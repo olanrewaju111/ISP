@@ -1,0 +1,39 @@
+# Build-context hygiene for the Docker builds (root + infra composes both use
+# `context: .`). The final runtime image only copies .next/standalone + prisma,
+# but without this file the whole working tree — including secrets and
+# financial records — is SENT to the daemon as build context and lands in the
+# build-stage layers and cache.
+
+# secrets — never enter the build context
+.env
+.env.*
+
+# local data / records
+db
+dev.log
+server.log
+*.tsbuildinfo
+
+# everything the Next build does not need
+node_modules
+.next
+.git
+.gitignore
+docs
+download
+upload
+mobile
+tests
+examples
+mini-services
+tool-results
+skills
+scripts
+# infra trees are mounted at runtime from the host, never COPYed into the
+# image — but the Dockerfile itself lives inside its own build context and
+# MUST stay readable (excluding it breaks `docker build` outright).
+infra/freeradius
+infra/production/*
+!infra/production/Dockerfile
+Caddyfile
+bun.lock
