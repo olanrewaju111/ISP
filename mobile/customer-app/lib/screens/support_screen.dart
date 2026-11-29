@@ -254,6 +254,6 @@ class _SupportThreadScreenState extends State<SupportThreadScreen> {
   String _fmt(dynamic iso) {
     final t = DateTime.tryParse(iso as String? ?? '');
     if (t == null) return '-';
-    return '${t.day}/${t.month}/${t.year} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+    return '${t.day}/${t.month} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
   }
 }

@@ -3,7 +3,7 @@
 # same platform session; event-level idempotency (FR-RAD-008) is enforced by the
 # platform on counters, not on the packet hash.
 acct_unique {
-        update request {
-                &Acct-Unique-Session-Id := "%{md5:%{User-Name},%{Acct-Session-ID},%{%{NAS-IPv6-Address}:-%{NAS-IP-Address}},%{NAS-Identifier}}"
-        }
+	update request {
+		&Acct-Unique-Session-Id := "%{md5:%{User-Name},%{Acct-Session-ID},%{%{NAS-IPv6-Address}:-%{NAS-IP-Address}},%{NAS-Identifier}}"
+	}
 }

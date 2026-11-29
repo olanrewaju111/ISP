@@ -5,6 +5,6 @@ $INCLUDE /usr/share/freeradius/dictionary
 
 VENDOR Heedfx 59216
 BEGIN-VENDOR Heedfx
-ATTRIBUTE Heedfx-Data-Allowance-Mb      1       integer
-ATTRIBUTE Heedfx-Rollover-Mb    2       integer
+ATTRIBUTE Heedfx-Data-Allowance-Mb	1	integer
+ATTRIBUTE Heedfx-Rollover-Mb	2	integer
 END-VENDOR Heedfx

@@ -9,21 +9,21 @@
 # platform behind TLS before exposing it beyond a private network.
 
 :80 {
-        # Compression for JSON/HTML payloads.
-        encode zstd gzip
+	# Compression for JSON/HTML payloads.
+	encode zstd gzip
 
-        header {
-                # Baseline hardening for the portal + customer API surface.
-                X-Content-Type-Options nosniff
-                X-Frame-Options DENY
-                Referrer-Policy strict-origin-when-cross-origin
-                -Server
-        }
+	header {
+		# Baseline hardening for the portal + customer API surface.
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
 
-        reverse_proxy app:3000 {
-                header_up Host {host}
-                header_up X-Forwarded-For {remote_host}
-                header_up X-Forwarded-Proto {scheme}
-                header_up X-Real-IP {remote_host}
-        }
+	reverse_proxy app:3000 {
+		header_up Host {host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+	}
 }
