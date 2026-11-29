@@ -1,0 +1,34 @@
+# Heedfx ISP — FreeRADIUS lab NAS stack (TAD §10, FR-RAD-001..014)
+#
+# Host networking: FreeRADIUS serves UDP 1812/1813 on the lab host and reaches the
+# platform dev server directly at 127.0.0.1:3000.
+#   docker compose up
+#   ./radtest-lab.sh <username> <password>
+#
+# Bridge mode alternative (e.g. on macOS/Windows or segregated lab VLAN):
+#   1. comment out network_mode, uncomment ports + extra_hosts
+#   2. replace http://127.0.0.1:3000 with http://host.docker.internal:3000 in etc/mods-enabled/rest
+#   3. set clients.conf client addresses to the container/NAS subnets
+services:
+  freeradius-lab:
+    image: freeradius/freeradius-server:3.2
+    container_name: heedfx-freeradius-lab
+    network_mode: host
+    # ports:
+    #   - "1812:1812/udp"
+    #   - "1813:1813/udp"
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
+    volumes:
+      - ./etc:/etc/raddb
+    # Pin the REST upstream to the dev server on the host. The committed tree
+    # is SHARED with the production composes, whose boot-time sed rewrites
+    # connect_uri to http://app:3000 (bridge mode) — this pin self-heals the
+    # tree on every lab boot so switching stacks never leaves a dead upstream.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        sed -i "s|connect_uri = \"[^\"]*\"|connect_uri = \"http://127.0.0.1:3000\"|" /etc/raddb/mods-enabled/rest
+        exec freeradius -X
+    restart: unless-stopped
