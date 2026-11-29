@@ -1,0 +1,129 @@
+// Staff & role administration — FR-IAM-004/005/007 (SUPER_ADMIN only).
+// Closes the last administrative CRUD gap: create staff, assign roles from the
+// Role catalogue, activate/suspend users, reset passwords, revoke sessions.
+import { NextRequest } from "next/server";
+import { requireUser, handle, ok, ApiError } from "@/lib/api";
+import { isSuperAdmin } from "@/lib/rbac";
+import { db } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { hashPassword } from "@/lib/auth";
+
+const ROLE_CODES = ["SUPER_ADMIN", "ISP_ADMIN", "FINANCE_MANAGER", "NETWORK_ADMIN", "MARKETING_MANAGER", "SUPPORT_MANAGER", "SUPPORT_AGENT", "AGENT_MANAGER", "AGENT", "AUDITOR"];
+
+export async function GET(req: NextRequest) {
+  return handle(async () => {
+    const user = await requireUser(req);
+    if (!isSuperAdmin(user.role)) throw new ApiError("FORBIDDEN", "Staff administration requires SUPER_ADMIN", 403);
+    const users = await db.user.findMany({
+      orderBy: [{ roleCode: "asc" }, { name: "asc" }],
+      include: { agent: { select: { code: true, businessName: true } }, sessions: { where: { revokedAt: null, expiresAt: { gt: new Date() } }, select: { id: true } } },
+    });
+    const roles = await db.role.findMany({ orderBy: { code: "asc" } });
+    return ok({
+      users: users.map((u) => ({
+        id: u.id, name: u.name, email: u.email, roleCode: u.roleCode, status: u.status,
+        phone: u.phone, agent: u.agent?.code ?? null,
+        activeSessions: u.sessions.length, lastLoginAt: u.lastLoginAt, createdAt: u.createdAt,
+      })),
+      roles: roles.map((r) => ({ code: r.code, name: r.name, isSystem: r.isSystem })),
+    });
+  });
+}
+
+export async function POST(req: NextRequest) {
+  return handle(async () => {
+    const user = await requireUser(req);
+    if (!isSuperAdmin(user.role)) throw new ApiError("FORBIDDEN", "Staff administration requires SUPER_ADMIN", 403);
+    const body = await req.json();
+    const name = String(body.name ?? "").trim();
+    const email = String(body.email ?? "").trim().toLowerCase();
+    const roleCode = String(body.roleCode ?? "");
+    const password = String(body.password ?? "");
+    if (!name || !email || !roleCode || !password) throw new ApiError("VALIDATION", "name, email, roleCode and password are required");
+    if (!ROLE_CODES.includes(roleCode)) throw new ApiError("VALIDATION", `Unknown role '${roleCode}'`);
+    if (password.length < 8) throw new ApiError("VALIDATION", "Password must be at least 8 characters");
+    const exists = await db.user.findUnique({ where: { email } });
+    if (exists) throw new ApiError("EMAIL_TAKEN", "A staff user with that email already exists");
+
+    let agentId: string | null = null;
+    if (body.agentCode) {
+      const agent = await db.agent.findUnique({ where: { code: String(body.agentCode) } });
+      if (!agent) throw new ApiError("AGENT_NOT_FOUND", "Agent code not found", 404);
+      if (roleCode !== "AGENT") throw new ApiError("VALIDATION", "agentCode applies only to role AGENT");
+      agentId = agent.id;
+    }
+    const created = await db.user.create({
+      data: {
+        name, email, roleCode,
+        passwordHash: await hashPassword(password),
+        phone: body.phone ? String(body.phone) : null,
+        agentId,
+        status: "ACTIVE",
+      },
+    });
+    await audit({ actor: user, action: "STAFF_CREATE", entityType: "User", entityId: created.id, after: { email, roleCode, agentId } });
+    return ok({ id: created.id, email: created.email, roleCode: created.roleCode }, 201);
+  });
+}
+
+export async function PATCH(req: NextRequest) {
+  return handle(async () => {
+    const user = await requireUser(req);
+    if (!isSuperAdmin(user.role)) throw new ApiError("FORBIDDEN", "Staff administration requires SUPER_ADMIN", 403);
+    const body = await req.json();
+    const target = await db.user.findUnique({ where: { id: String(body.userId ?? "") } });
+    if (!target) throw new ApiError("NOT_FOUND", "Staff user not found", 404);
+    if (target.id === user.userId && body.status === "SUSPENDED") {
+      throw new ApiError("VALIDATION", "You cannot suspend your own account");
+    }
+    // Last-admin guard (sweep round 3): the platform must always retain at least
+    // one ACTIVE SUPER_ADMIN. Demoting the last super admin (role change away
+    // from SUPER_ADMIN) or suspending the OTHER last super admin used to lock
+    // every super-admin action behind an unsatisfiable login; the UI's client-
+    // only hardcoded email guard was both fragile and spoofable.
+    const demoteFromSuper = body.roleCode && target.roleCode === "SUPER_ADMIN" && String(body.roleCode) !== "SUPER_ADMIN";
+    const suspendSuper = body.status === "SUSPENDED" && target.roleCode === "SUPER_ADMIN";
+    if (demoteFromSuper || suspendSuper) {
+      const otherActiveSuperAdmins = await db.user.count({
+        where: { roleCode: "SUPER_ADMIN", status: "ACTIVE", id: { not: target.id } },
+      });
+      if (otherActiveSuperAdmins === 0) {
+        throw new ApiError("VALIDATION", "At least one ACTIVE SUPER_ADMIN must remain — promote another admin first");
+      }
+    }
+    const data: Record<string, unknown> = {};
+    let action = "STAFF_UPDATE";
+    if (body.roleCode) {
+      if (!ROLE_CODES.includes(String(body.roleCode))) throw new ApiError("VALIDATION", `Unknown role '${body.roleCode}'`);
+      data.roleCode = String(body.roleCode);
+      action = "STAFF_ROLE_SET";
+      // Role change must invalidate the old permission space
+      await db.userSession.updateMany({ where: { userId: target.id, revokedAt: null }, data: { revokedAt: new Date() } });
+    }
+    if (body.agentCode !== undefined) {
+      if (body.agentCode) {
+        const agent = await db.agent.findUnique({ where: { code: String(body.agentCode) } });
+        if (!agent) throw new ApiError("AGENT_NOT_FOUND", "Agent code not found", 404);
+        data.agentId = agent.id;
+      } else data.agentId = null;
+    }
+    if (body.status) {
+      if (!["ACTIVE", "SUSPENDED"].includes(String(body.status))) throw new ApiError("VALIDATION", "status must be ACTIVE or SUSPENDED");
+      data.status = String(body.status);
+      action = body.status === "SUSPENDED" ? "STAFF_SUSPEND" : "STAFF_ACTIVATE";
+      if (body.status === "SUSPENDED") {
+        await db.userSession.updateMany({ where: { userId: target.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      }
+    }
+    if (body.newPassword) {
+      if (String(body.newPassword).length < 8) throw new ApiError("VALIDATION", "Password must be at least 8 characters");
+      data.passwordHash = await hashPassword(String(body.newPassword));
+      action = "STAFF_PASSWORD_RESET";
+      await db.userSession.updateMany({ where: { userId: target.id, revokedAt: null }, data: { revokedAt: new Date() } });
+    }
+    if (Object.keys(data).length === 0) throw new ApiError("VALIDATION", "Nothing to update — supply roleCode, agentCode, status or newPassword");
+    await db.user.update({ where: { id: target.id }, data });
+    await audit({ actor: user, action, entityType: "User", entityId: target.id, before: { roleCode: target.roleCode, status: target.status }, after: { ...data, passwordHash: data.passwordHash ? "«rotated»" : undefined } });
+    return ok({ id: target.id, action });
+  });
+}

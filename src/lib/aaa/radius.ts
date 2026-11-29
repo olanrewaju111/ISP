@@ -1,0 +1,646 @@
+// RADIUS REST service core — FR-RAD-001..014, TAD §10.
+// Consumed by /api/aaa/radius/authorize and /api/aaa/radius/accounting, which are in
+// turn called by the FreeRADIUS rlm_rest module (see infra/freeradius/).
+//
+// Auth model (TAD §10.2): the platform owns authoritative subscriber state; FreeRADIUS
+// forwards PAP credentials here. Accept returns control.Cleartext-Password so the
+// pap module performs the final comparison locally — the platform never returns
+// "accept any password".
+// Authorisation (TAD §10.3): Session-Timeout, Idle-Timeout, Acct-Interim-Interval
+// (BR-021, default 300s), bandwidth attributes (WISPr + Mikrotik), FUP post-threshold
+// speed (BR-029/032) — attributes validated against the lab NAS in the acceptance run.
+// Accounting (TAD §10.4/10.5): START/INTERIM/STOP, 32-bit counter + gigaword handling
+// (FR-RAD-011), duplicate tolerance and out-of-order detection (FR-RAD-008/009) via
+// the shared processAccountingEvent() path used by the console simulation.
+import { db } from "@/lib/db";
+import { audit, newCorrelationId } from "@/lib/audit";
+import { timingSafeEqual } from "node:crypto";
+import { processAccountingEvent } from "@/lib/network";
+import { activeRolloverMb } from "@/lib/rollover";
+
+// ---------------------------------------------------------------------------
+// Shared-secret authentication for the REST endpoints (SRS §9: protect APIs)
+// ---------------------------------------------------------------------------
+
+export function verifyRadiusSecret(headerValue: string | null | undefined): boolean {
+  const expected = (process.env.RADIUS_REST_SECRET ?? "").trim();
+  if (!expected || !headerValue) return false;
+  const a = Buffer.from(headerValue.trim());
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// Lightweight in-memory rate limiter (SRS §9: APIs implement rate limiting).
+const hits = new Map<string, { count: number; resetAt: number }>();
+export function rateLimit(key: string, limit = 240, windowMs = 60_000): boolean {
+  const now = Date.now();
+  // Bound the map: keys embed caller-supplied NAS identifiers, so without eviction an
+  // attacker-controlled flood grows the map without limit (L5 sweep finding).
+  if (hits.size > 5000) {
+    for (const [k, rec] of hits) {
+      if (rec.resetAt < now) hits.delete(k);
+    }
+    if (hits.size > 5000) {
+      // Still oversized (live flood): drop the oldest records regardless of window.
+      let excess = hits.size - 5000;
+      for (const k of hits.keys()) {
+        if (excess-- <= 0) break;
+        hits.delete(k);
+      }
+    }
+  }
+  const rec = hits.get(key);
+  if (!rec || rec.resetAt < now) {
+    hits.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  rec.count += 1;
+  return rec.count <= limit;
+}
+
+/**
+ * Shared-secret brute-force gate (adversarial sweep): invalid-secret attempts
+ * previously hit verifyRadiusSecret unthrottled, and XFF rotation defeated the
+ * per-IP buckets. FAILED attempts accumulate per caller IP AND in a global
+ * bucket — secret guessing is bounded no matter how the caller rotates
+ * forwarding headers. Only failures consume budget; legitimate NAS traffic is
+ * never throttled by this gate.
+ */
+export function radiusSecretGate(ip: string): { allowed: boolean } {
+  const now = Date.now();
+  const perIp = hits.get(`radius-secfail:${ip}`);
+  if (perIp && perIp.resetAt > now && perIp.count > 10) return { allowed: false };
+  const glob = hits.get("radius-secfail:__global__");
+  if (glob && glob.resetAt > now && glob.count > 60) return { allowed: false };
+  return { allowed: true };
+}
+
+/** Record a failed shared-secret attempt (never counts valid traffic). */
+export function noteRadiusSecretFailure(ip: string): void {
+  rateLimit(`radius-secfail:${ip}`, Number.MAX_SAFE_INTEGER, 60_000);
+  rateLimit("radius-secfail:__global__", Number.MAX_SAFE_INTEGER, 60_000);
+}
+
+// ---------------------------------------------------------------------------
+// Authorisation decision (FR-RAD-002/003)
+// ---------------------------------------------------------------------------
+
+export type RadiusAuthorizeRequest = {
+  userName: string;
+  password: string;
+  nasIdentifier: string;
+  calledStationId?: string;
+  callingStationId?: string; // subscriber CPE MAC — hotspot flows AND the BR-043 PPPoE device binding
+};
+
+export type RadiusAuthorizeDecision = {
+  accept: boolean;
+  reason?: string;
+  serviceId?: string;
+  subscriptionId?: string;
+  /** Reply attributes FreeRADIUS puts into Access-Accept (rlm_rest copies these). */
+  reply?: Record<string, string | number>;
+  /** Control attributes — Cleartext-Password lets the pap module do the final check. */
+  control?: Record<string, string | number>;
+};
+
+function macKey(v: string): string {
+  return v.replace(/[:.\-\s]/g, "").toUpperCase();
+}
+
+/** Length-safe constant-time string comparison. */
+function timingSafeStrEq(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
+
+async function findServiceByUser(userName: string) {
+  const exact = await db.service.findUnique({
+    where: { networkIdentity: userName },
+    include: { nasDevice: { select: { code: true, interimIntervalSec: true } }, account: { include: { customer: { select: { status: true } } } } },
+  });
+  if (exact) return exact;
+  // MAC identity fallback: hotspot MAC auth may differ in separators/case
+  if (/^[0-9a-f]{2}([:.\-]?[0-9a-f]{2}){5}$/i.test(userName)) {
+    const services = await db.service.findMany({
+      where: { networkIdentity: { contains: macKey(userName).slice(0, 2) } },
+      include: { nasDevice: { select: { code: true, interimIntervalSec: true } }, account: { include: { customer: { select: { status: true } } } } },
+    });
+    return services.find((s) => macKey(s.networkIdentity) === macKey(userName)) ?? null;
+  }
+  return null;
+}
+
+function activeSubscriptionOf(subs: { id: string; status: string; activationTime: Date | null; expiryTime: Date | null; graceUntilAt?: Date | null }[]) {
+  const actives = subs
+    .filter((s) => s.status === "ACTIVE" && s.expiryTime && s.expiryTime > new Date())
+    .sort((a, b) => (b.activationTime?.getTime() ?? 0) - (a.activationTime?.getTime() ?? 0));
+  if (actives[0]) return { sub: actives[0], grace: false };
+  // FR-REN-011: expired auto-renew subscriptions inside their grace window stay
+  // reachable — the reply carries a throttled rate and a session timeout that ends
+  // with the grace window so the NAS re-authorises (and drops) at the boundary.
+  const graced = subs
+    .filter((s) => s.status === "EXPIRED" && s.graceUntilAt && s.graceUntilAt > new Date())
+    .sort((a, b) => (b.graceUntilAt?.getTime() ?? 0) - (a.graceUntilAt?.getTime() ?? 0));
+  return graced[0] ? { sub: graced[0], grace: true } : { sub: null, grace: false };
+}
+
+// ---------------------------------------------------------------------------
+// BR-043 — PPPoE one-device rule (RouterOS only-one style)
+// ---------------------------------------------------------------------------
+
+/** Canonical MAC form AA:BB:CC:DD:EE:FF from any NAS dialect, or null. */
+function canonicalMac(raw: string): string | null {
+  const hex = macKey(raw);
+  if (!/^[0-9A-F]{12}$/.test(hex)) return null;
+  return hex.match(/.{2}/g)!.join(":");
+}
+
+export type PppoeDeviceVerdict = "BIND" | "MATCH" | "MISMATCH" | "UNBINDABLE";
+
+/**
+ * BR-043 pure device decision for PPPoE subscriber credentials. The presented
+ * Calling-Station-Id (the CPE router MAC a RouterOS NAS always sends on PPPoE)
+ * is compared against the device the credentials first came up on:
+ *   BIND       — credentials never bound a device and a MAC-shaped CSID is
+ *                presented: first fully-accepted use binds.
+ *   MATCH      — same device (separator/case dialects collapse).
+ *   MISMATCH   — different device: rejected on the wire, audited.
+ *   UNBINDABLE — no MAC-shaped CSID (attribute omitted or junk). Tolerated
+ *                without rebinding — same doctrine as the BR-016 voucher
+ *                backstop: a NAS that omits the attribute cannot be bound.
+ */
+export function pppoeDeviceVerdict(
+  boundIdentity: string | null | undefined,
+  callingStationId: string | null | undefined,
+): PppoeDeviceVerdict {
+  const csid = canonicalMac(callingStationId ?? "");
+  if (!csid) return "UNBINDABLE";
+  const bound = (boundIdentity ?? "").trim();
+  if (!bound) return "BIND";
+  return canonicalMac(bound) === csid ? "MATCH" : "MISMATCH";
+}
+
+/**
+ * Freshness window for the only-one session guard: a RadiusSession counts as
+ * alive while it has reported within 2 × interim interval (bounded below by
+ * 10 minutes — BR-021 default 300 s pacing → 600 s). Beyond the window the
+ * row is a silent-drop zombie (power cut, lost Stop, NAS reboot) and is
+ * reaped: only-one must never lock a customer out of a dead session forever.
+ */
+export function pppoeFreshnessWindowSec(nasInterimSec: number | null | undefined): number {
+  const interim = nasInterimSec && nasInterimSec > 0 ? nasInterimSec : 300;
+  return Math.max(600, interim * 2);
+}
+
+export type PppoeSessionLike = { id: string; startedAt: Date; lastUpdateAt: Date | null };
+
+/**
+ * Split a service's ACTIVE RadiusSession rows into fresh (still alive) and
+ * stale (reapable). Freshness baseline is lastUpdateAt (kept current by
+ * INTERIM/STOP), falling back to startedAt for sessions that have not
+ * reported their first interim yet.
+ */
+export function splitFreshSessions<T extends PppoeSessionLike>(rows: T[], now: Date, windowSec: number): { fresh: T[]; stale: T[] } {
+  const fresh: T[] = [];
+  const stale: T[] = [];
+  for (const row of rows) {
+    const last = row.lastUpdateAt ?? row.startedAt;
+    if ((now.getTime() - last.getTime()) / 1000 <= windowSec) fresh.push(row);
+    else stale.push(row);
+  }
+  return { fresh, stale };
+}
+
+export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<RadiusAuthorizeDecision> {
+  if (!req.userName) return { accept: false, reason: "EMPTY_USER_NAME" };
+
+  // --- Voucher credential path (FR-RAD-002: subscribers AND vouchers) ---
+  const voucher = await db.voucher.findUnique({
+    where: { code: req.userName },
+    include: { subscription: { include: { service: { select: { networkIdentity: true } } } } },
+  });
+  if (voucher) {
+    if (voucher.expiresAt && voucher.expiresAt < new Date()) return { accept: false, reason: "VOUCHER_EXPIRED" };
+    if (!voucher.subscription || voucher.subscription.status !== "ACTIVE") {
+      return { accept: false, reason: "VOUCHER_NOT_REDEEMED" };
+    }
+    // The presented password MUST equal the code — the previous guard let an EMPTY
+    // password through and still returned control.Cleartext-Password (the code itself),
+    // so any client holding the REST shared secret could mint an accept-with-secret
+    // for any redeemed voucher (L5 sweep finding).
+    if (!req.password || req.password !== voucher.code) {
+      return { accept: false, reason: "BAD_PASSWORD" };
+    }
+    // BR-016 device binding on the wire: a redeemed code may only come up on
+    // the device that redeemed it — a used voucher paper picked up by someone
+    // else must not open a session even if it bypasses the portal and hits the
+    // NAS login directly. Enforced when Calling-Station-Id is present and both
+    // identities are MAC-shaped; missing CSID is tolerated (a NAS that omits
+    // the attribute cannot be bound — same tolerance as the NAS-scope binding
+    // below), and `PORTAL-<random>` bound identities (lab direct visits with
+    // no NAS params) have nothing to bind to. The portal gate (connectVoucher)
+    // is the explained-refusal path; this is the enforcement backstop.
+    const boundIdentity = voucher.subscription.service?.networkIdentity ?? "";
+    const csid = macKey(req.callingStationId ?? "");
+    const boundMac = macKey(boundIdentity);
+    if (
+      boundIdentity && !boundIdentity.startsWith("PORTAL-")
+      && /^[0-9A-F]{12}$/.test(csid) && /^[0-9A-F]{12}$/.test(boundMac)
+      && csid !== boundMac
+    ) {
+      return { accept: false, reason: "VOUCHER_DEVICE_MISMATCH" };
+    }
+    const attrs = await buildAuthorizationAttributes(voucher.subscription.id);
+    if (!attrs.accept) return { accept: false, reason: attrs.reason };
+    return {
+      accept: true,
+      serviceId: voucher.subscription.serviceId,
+      subscriptionId: voucher.subscription.id,
+      reply: attrs.reply,
+      control: { "Cleartext-Password": voucher.code },
+    };
+  }
+
+  // --- Subscriber credential path ---
+  const service = await findServiceByUser(req.userName);
+  if (!service) return { accept: false, reason: "UNKNOWN_USER" };
+  // NAS-scope binding (adversarial sweep): when the service is provisioned onto a
+  // specific NAS, credentials replayed from a DIFFERENT (known) NAS are rejected —
+  // harvested credentials cannot roam the whole POP estate. Requests that carry
+  // no resolvable NAS identifier ("unknown-nas"/unregistered) are logged but not
+  // refused, keeping the lab acceptance flows intact.
+  const boundNasCode = service.nasDevice?.code ?? null;
+  if (
+    boundNasCode &&
+    req.nasIdentifier &&
+    req.nasIdentifier !== "unknown-nas" &&
+    !timingSafeStrEq(req.nasIdentifier, boundNasCode)
+  ) {
+    await audit({
+      actor: null,
+      action: "RADIUS_AUTH_REJECT",
+      entityType: "Service",
+      entityId: service.id,
+      after: { reason: "NAS_MISMATCH", nas: req.nasIdentifier.slice(0, 60), boundNas: boundNasCode },
+      source: "radius_rest",
+      correlationId: newCorrelationId("rad"),
+    });
+    return { accept: false, reason: "NAS_MISMATCH" };
+  }
+  if (service.status !== "ACTIVE") return { accept: false, reason: `SERVICE_${service.status}` };
+  if (service.account.customer.status !== "ACTIVE") return { accept: false, reason: `CUSTOMER_${service.account.customer.status}` };
+
+  // FR-RAD-002: validate credentials — pap compares against Cleartext-Password we return.
+  if (!service.radiusSecret) return { accept: false, reason: "NO_RADIUS_SECRET_PROVISIONED" };
+  if (!timingSafeStrEq(req.password, service.radiusSecret)) {
+    await audit({
+      actor: null,
+      action: "RADIUS_AUTH_REJECT",
+      entityType: "Service",
+      entityId: service.id,
+      after: { reason: "BAD_PASSWORD", nas: req.nasIdentifier },
+      source: "radius_rest",
+      correlationId: newCorrelationId("rad"),
+    });
+    return { accept: false, reason: "BAD_PASSWORD" };
+  }
+
+  const subs = await db.subscription.findMany({ where: { serviceId: service.id } });
+  const pick = activeSubscriptionOf(subs);
+  const sub = pick.sub;
+  if (!sub) {
+    return { accept: false, reason: subs.length ? "NO_ACTIVE_SUBSCRIPTION" : "NO_SUBSCRIPTION" };
+  }
+
+  // --- BR-043: one-device rule on PPPoE subscriber credentials ---------------
+  // Same principle as the BR-016 voucher binding, RouterOS only-one style: a
+  // PPPoE username/password works only from the CPE that first brought it up,
+  // and only one live session per credential. Checked AFTER the password gate
+  // so a credential thief without the password sees BAD_PASSWORD (and cannot
+  // probe binding state), and the binding write happens only after every
+  // other gate — a failed auth never poisons the binding.
+  let pppoeBindDevice: string | null = null;
+  if (service.type === "PPPOE") {
+    const verdict = pppoeDeviceVerdict(service.boundDeviceIdentity, req.callingStationId);
+    if (verdict === "MISMATCH") {
+      await audit({
+        actor: null,
+        action: "PPPOE_DEVICE_MISMATCH",
+        entityType: "Service",
+        entityId: service.id,
+        after: {
+          username: req.userName.slice(0, 60),
+          boundDevice: service.boundDeviceIdentity ?? "",
+          attemptedDevice: canonicalMac(req.callingStationId ?? "") ?? "",
+          nas: req.nasIdentifier.slice(0, 60),
+          correlationId: newCorrelationId("rad"),
+        },
+        source: "radius_rest",
+      });
+      return { accept: false, reason: "PPPOE_DEVICE_MISMATCH" };
+    }
+    if (verdict === "BIND") pppoeBindDevice = canonicalMac(req.callingStationId ?? "");
+
+    // RouterOS only-one style concurrency guard: while a session on these
+    // credentials is demonstrably alive (reported within the freshness
+    // window), the same credentials may not open a session on a DIFFERENT
+    // known NAS — credential roaming between POPs stops here. Same-NAS
+    // re-auths stay allowed (the NAS that owns the wire is authoritative for
+    // its own sessions; RouterOS enforces only-one per box itself), and
+    // unresolvable NAS identifiers are logged but not refused — same
+    // tolerance doctrine as the NAS-scope binding above. Stale rows (lost
+    // Stop) are reaped so the rule can never permanently lock a customer out.
+    const activeSessions = await db.radiusSession.findMany({
+      where: { serviceId: service.id, status: "ACTIVE" },
+      select: { id: true, startedAt: true, lastUpdateAt: true, nasDeviceId: true },
+    });
+    const { fresh, stale } = splitFreshSessions(activeSessions, new Date(), pppoeFreshnessWindowSec(service.nasDevice?.interimIntervalSec));
+    if (stale.length) {
+      await db.radiusSession.updateMany({ where: { id: { in: stale.map((s) => s.id) } }, data: { status: "STALE" } });
+    }
+    if (fresh.length) {
+      const incomingNas = req.nasIdentifier && req.nasIdentifier !== "unknown-nas"
+        ? await db.nASDevice.findUnique({ where: { code: req.nasIdentifier }, select: { id: true, code: true } })
+        : null;
+      const foreign = incomingNas ? fresh.filter((s) => s.nasDeviceId !== incomingNas.id) : [];
+      if (foreign.length) {
+        const foreignNas = await db.nASDevice.findMany({
+          where: { id: { in: [...new Set(foreign.map((s) => s.nasDeviceId))] } },
+          select: { code: true },
+        });
+        await audit({
+          actor: null,
+          action: "PPPOE_ONLY_ONE",
+          entityType: "Service",
+          entityId: service.id,
+          after: {
+            username: req.userName.slice(0, 60),
+            liveNas: foreignNas.map((n) => n.code).join(",").slice(0, 120),
+            attemptedNas: incomingNas?.code ?? req.nasIdentifier.slice(0, 60),
+            correlationId: newCorrelationId("rad"),
+          },
+          source: "radius_rest",
+        });
+        return { accept: false, reason: "PPPOE_ONLY_ONE" };
+      }
+    }
+  }
+
+  const attrs = await buildAuthorizationAttributes(sub.id);
+  if (!attrs.accept) return { accept: false, reason: attrs.reason };
+
+  // First fully-accepted CPE MAC binds (BR-043). The conditional update is the
+  // race gate: two first-use authorizes in flight — only the one that flips
+  // the null column wins; the loser is rejected exactly like a late mismatch.
+  if (pppoeBindDevice) {
+    const bound = await db.service.updateMany({
+      where: { id: service.id, boundDeviceIdentity: null },
+      data: { boundDeviceIdentity: pppoeBindDevice, boundDeviceAt: new Date() },
+    });
+    if (bound.count === 0) {
+      const row = await db.service.findUnique({
+        where: { id: service.id },
+        select: { boundDeviceIdentity: true },
+      });
+      if (row?.boundDeviceIdentity && canonicalMac(row.boundDeviceIdentity) !== pppoeBindDevice) {
+        return { accept: false, reason: "PPPOE_DEVICE_MISMATCH" };
+      }
+    } else {
+      await audit({
+        actor: null,
+        action: "PPPOE_DEVICE_BOUND",
+        entityType: "Service",
+        entityId: service.id,
+        after: {
+          username: req.userName.slice(0, 60),
+          device: pppoeBindDevice,
+          nas: req.nasIdentifier.slice(0, 60),
+          correlationId: newCorrelationId("rad"),
+        },
+        source: "radius_rest",
+      });
+    }
+  }
+
+  return {
+    accept: true,
+    serviceId: service.id,
+    subscriptionId: sub.id,
+    reply: attrs.reply,
+    control: { "Cleartext-Password": service.radiusSecret },
+  };
+}
+
+/** TAD §10.3: network attributes for the target NAS, reflecting entitlement + FUP state. */
+async function buildAuthorizationAttributes(subscriptionId: string): Promise<{ accept: boolean; reason?: string; reply: Record<string, string | number> }> {
+  const sub = await db.subscription.findUnique({
+    where: { id: subscriptionId },
+    include: {
+      product: true,
+      fupPolicy: true,
+      service: { include: { nasDevice: true } },
+      fupCounters: { orderBy: { periodKey: "desc" }, take: 1 },
+    },
+  });
+  if (!sub) return { accept: false, reason: "SUBSCRIPTION_NOT_FOUND", reply: {} };
+
+  const now = new Date();
+  // FR-REN-011: expired-with-grace authorisation — session ends at the grace
+  // boundary and speeds are throttled to the configured grace rate so the NAS
+  // keeps the customer reachable (and renewals can land) without full service.
+  const inGrace = sub.status === "EXPIRED" && sub.graceUntilAt && sub.graceUntilAt > now;
+  const sessionTimeoutSec = inGrace && sub.graceUntilAt
+    ? Math.max(60, Math.floor((sub.graceUntilAt.getTime() - now.getTime()) / 1000))
+    : sub.expiryTime
+      ? Math.max(60, Math.floor((sub.expiryTime.getTime() - now.getTime()) / 1000))
+      : 3600;
+  let graceThrottle = 2048;
+  const graceSetting = await db.systemSetting.findUnique({ where: { key: "grace_throttle_kbps" } });
+  if (graceSetting) graceThrottle = parseInt(graceSetting.value, 10) || 2048;
+
+  // BR-021 / TAD §10.4: interim interval — per-NAS value wins, else SystemSetting, else 300
+  let interim = sub.service.nasDevice?.interimIntervalSec ?? 0;
+  if (!interim) {
+    const setting = await db.systemSetting.findUnique({ where: { key: "interim_interval_sec" } });
+    interim = setting ? parseInt(setting.value, 10) || 300 : 300;
+  }
+
+  let idle = 600;
+  const idleSetting = await db.systemSetting.findUnique({ where: { key: "idle_timeout_sec" } });
+  if (idleSetting) idle = parseInt(idleSetting.value, 10) || 600;
+
+  let dlKbps = sub.speedSnapshotDl ?? sub.product.downloadKbps ?? 10240;
+  let ulKbps = sub.speedSnapshotUl ?? sub.product.uploadKbps ?? 5120;
+  if (inGrace) {
+    dlKbps = Math.min(dlKbps, graceThrottle);
+    ulKbps = Math.min(ulKbps, graceThrottle);
+  }
+
+  // BR-029/BR-032: FUP enforcement state shapes the authorisation attributes
+  const fupState = sub.fupState;
+  if (sub.fupPolicy && (fupState === "RESTRICTED" || fupState === "THRESHOLD_REACHED" || fupState === "ENFORCEMENT_PENDING")) {
+    if (sub.fupPolicy.postAction === "BLOCK") {
+      return { accept: false, reason: "FUP_BLOCKED", reply: {} };
+    }
+    if (sub.fupPolicy.postSpeedKbps) {
+      dlKbps = Math.min(dlKbps, sub.fupPolicy.postSpeedKbps);
+      ulKbps = Math.min(ulKbps, sub.fupPolicy.postSpeedKbps);
+    }
+  }
+
+  const reply: Record<string, string | number> = {
+    // TAD §10.3 attribute set — validated against the lab NAS in the acceptance run
+    "Session-Timeout": sessionTimeoutSec,
+    "Idle-Timeout": idle,
+    "Acct-Interim-Interval": interim,
+    "WISPr-Bandwidth-Max-Down": dlKbps * 1000, // WISPr uses bits/s
+    "WISPr-Bandwidth-Max-Up": ulKbps * 1000,
+    "Mikrotik-Rate-Limit": `${dlKbps}k/${ulKbps}k`,
+  };
+  if (sub.dataAllowanceMb) reply["Heedfx-Data-Allowance-Mb"] = sub.dataAllowanceMb; // informational VSA
+  const rolloverAvail = activeRolloverMb(sub, now);
+  if (rolloverAvail > 0) reply["Heedfx-Rollover-Mb"] = Math.round(rolloverAvail); // informational VSA — banked unused data still inside its grace window
+  return { accept: true, reply };
+}
+
+// ---------------------------------------------------------------------------
+// Accounting ingestion (FR-RAD-004..012, TAD §10.4/10.5)
+// ---------------------------------------------------------------------------
+
+const GIGA = 4294967296; // 2^32 — counter rollover per FR-RAD-011
+// Plausibility ceiling (adversarial sweep): a secret-holder previously inflated
+// one INTERIM with inputGigawords=2e9 (~8×10¹² MB) — which immediately tripped
+// FUP and fired a REAL CoA disconnect at the subscriber's NAS. A single session's
+// cumulative counter is capped at 5 TB; anything beyond is clamped to the ceiling.
+const MAX_SESSION_COUNTER_MB = 5 * 1024 * 1024;
+
+export type RadiusAccountingPayload = {
+  statusType: "START" | "INTERIM" | "STOP";
+  sessionKey: string; // Acct-Unique-Session-Id, fallback Acct-Session-Id
+  userName: string;
+  nasIdentifier: string;
+  nasIp?: string;
+  framedIp?: string;
+  inputOctets?: number; // raw 32-bit counter
+  inputGigawords?: number;
+  outputOctets?: number;
+  outputGigawords?: number;
+  sessionTimeSec?: number;
+  calledStationId?: string;
+  callingStationId?: string;
+  reportedAt?: Date;
+};
+
+/** Resolve or auto-register the reporting NAS (FR-RAD-012: sessions retain NAS identifiers). */
+async function resolveNas(identifier: string, nasIp?: string) {
+  if (!identifier) return null;
+  let nas = await db.nASDevice.findUnique({ where: { code: identifier } });
+  if (!nas) {
+    nas = await db.nASDevice.create({
+      data: {
+        code: identifier.slice(0, 60),
+        name: `Auto-registered NAS ${identifier}`,
+        vendor: "OTHER",
+        ipAddress: nasIp ?? "0.0.0.0",
+        site: "UNASSIGNED",
+        status: "ONLINE",
+        lastSeenAt: new Date(),
+      },
+    });
+  } else if (nas.lastSeenAt === null || Date.now() - nas.lastSeenAt.getTime() > 60_000) {
+    await db.nASDevice.update({ where: { id: nas.id }, data: { lastSeenAt: new Date(), status: "ONLINE" } });
+  }
+  return nas;
+}
+
+export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ processed: boolean; anomaly?: string; sessionId?: string }> {
+  const corr = newCorrelationId("rad");
+  // Defensive length caps — rlm_rest payloads are attacker-shapeable once the
+  // secret leaks; unbounded strings poison rows and logs (adversarial sweep).
+  const sessionKey = p.sessionKey.slice(0, 128);
+  const userName = p.userName.slice(0, 128);
+  if (!sessionKey || !userName || !p.statusType) return { processed: false, anomaly: "VALIDATION" };
+
+  const nas = await resolveNas(p.nasIdentifier.slice(0, 60), p.nasIp?.slice(0, 45));
+  if (!nas) return { processed: false, anomaly: "UNKNOWN_NAS" };
+
+  // Counter assembly incl. gigawords (FR-RAD-011), clamped to the plausibility
+  // ceiling — raw 32-bit counters plus gigawords cannot legitimately exceed it
+  // for a broadband session, so clamping cannot corrupt real traffic.
+  const inMb = Math.min(
+    MAX_SESSION_COUNTER_MB,
+    ((p.inputGigawords ?? 0) * GIGA + Math.max(0, p.inputOctets ?? 0)) / 1048576,
+  );
+  const outMb = Math.min(
+    MAX_SESSION_COUNTER_MB,
+    ((p.outputGigawords ?? 0) * GIGA + Math.max(0, p.outputOctets ?? 0)) / 1048576,
+  );
+
+  // Session owner resolution. Subscriber credentials resolve through the
+  // service networkIdentity; voucher-credential sessions (hotspot captive
+  // portal: the NAS sends User-Name = voucher code) resolve through the
+  // voucher's subscription and land on the walk-in service that redeemed the
+  // code — otherwise every hotspot session would be dropped as UNKNOWN_USER
+  // and hotspot usage would never reach FUP (found wiring the captive portal).
+  let serviceId: string | null = (await findServiceByUser(p.userName))?.id ?? null;
+  let voucherSubId: string | null = null;
+  if (!serviceId) {
+    const voucher = await db.voucher.findUnique({
+      where: { code: p.userName },
+      include: { subscription: { select: { id: true, serviceId: true } } },
+    });
+    if (voucher?.subscription) {
+      voucherSubId = voucher.subscription.id;
+      serviceId = voucher.subscription.serviceId;
+    }
+  }
+  if (!serviceId) return { processed: false, anomaly: "UNKNOWN_USER" };
+
+  let session = await db.radiusSession.findUnique({ where: { sessionKey } });
+  if (!session) {
+    let subscriptionId: string | null = voucherSubId;
+    if (!subscriptionId) {
+      const subs = await db.subscription.findMany({ where: { serviceId } });
+      const pick = activeSubscriptionOf(subs);
+      subscriptionId = pick.sub?.id ?? null;
+    }
+    try {
+      session = await db.radiusSession.create({
+        data: {
+          sessionKey,
+          subscriptionId,
+          serviceId,
+          username: userName,
+          nasDeviceId: nas.id,
+          framedIp: p.framedIp?.slice(0, 45) ?? null,
+          status: p.statusType === "STOP" ? "STOPPED" : "ACTIVE",
+          startedAt: p.reportedAt ?? new Date(),
+        },
+      });
+    } catch (err) {
+      // Retransmitted concurrent START won the unique sessionKey — reuse its row
+      // instead of surfacing a 500 to rlm_rest (L5 sweep finding).
+      if ((err as { code?: string }).code === "P2002") {
+        session = await db.radiusSession.findUnique({ where: { sessionKey } });
+      } else {
+        throw err;
+      }
+    }
+    if (p.statusType === "STOP") {
+      // Stop arrived with no prior session — missing Start (TAD §10.5 delayed events)
+      return { processed: false, anomaly: "STOP_WITHOUT_START", sessionId: session!.id };
+    }
+  }
+
+  return processAccountingEvent({
+    sessionKey,
+    eventType: p.statusType,
+    inputOctetsMb: Number(inMb.toFixed(3)),
+    outputOctetsMb: Number(outMb.toFixed(3)),
+    sessionTimeSec: p.sessionTimeSec,
+    reportedAt: p.reportedAt,
+    correlationId: corr,
+  });
+}

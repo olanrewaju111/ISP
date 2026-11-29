@@ -1,0 +1,12 @@
+import { PrismaClient } from "@prisma/client";
+const db = new PrismaClient();
+const rows = await db.walletLedger.findMany({ where: { type: "AGENT_STOCK" }, select: { reference: true, amount: true, note: true, status: true } });
+console.log("AGENT_STOCK rows:", rows.length);
+for (const r of rows) console.log(`  ${r.reference} amount=${r.amount} status=${r.status} note=${r.note}`);
+const txns = await db.voucherTransaction.findMany({ where: { type: "PURCHASED_BY_AGENT" }, select: { id: true, note: true, voucherId: true } });
+const noLedgerRef = txns.filter((t) => !/ledger\s+[A-Z0-9-]+/i.test(t.note ?? ""));
+console.log(`PURCHASED_BY_AGENT txns: ${txns.length}, without ledger ref in note: ${noLedgerRef.length}`);
+for (const t of noLedgerRef.slice(0, 10)) console.log(`  txn ${t.id} note=${t.note}`);
+const wallets = await db.wallet.findMany({ select: { id: true, agentId: true, currency: true } });
+console.log("wallets:", wallets.map((w) => `${w.agentId ? "agent" : "customer"} currency=${w.currency}`).join(" | "));
+await db.$disconnect();

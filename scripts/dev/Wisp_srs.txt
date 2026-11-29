@@ -1,0 +1,805 @@
+HEEDFX ISP SUBSCRIBER
+MANAGEMENT PLATFORM
+SOFTWARE REQUIREMENTS SPECIFICATION (SRS)
+Document ID: HFX-ISP-SRS-001
+Version: 1.0
+Date: 16 November 2026
+Status: Draft for Technical and Business Validation
+Parent Document: HFX-ISP-BRD-001, Version 2.3
+
+
+1. Purpose
+This Software Requirements Specification defines the functional, integration, data, security,
+performance and operational requirements for implementing the Heedfx ISP Subscriber
+Management Platform.
+
+It translates the approved business requirements into verifiable software behaviour.
+
+The SRS covers three independently deployable applications:
+
+   1. Core ISP Management Platform.
+   2. Heedfx ISP Agent Application.
+   3. Heedfx Customer Mobile Application.
+
+The platform will integrate with payment providers, FreeRADIUS, network gateways,
+notification providers and future advertising services.
+
+
+2. System Scope
+The system shall provide a central API-driven ISP management solution.
+
+The core backend shall own business records and business rules. The agent and customer
+applications shall consume authorised APIs and shall not access the core database directly.
+
+Network authentication and traffic enforcement shall be performed by FreeRADIUS and
+supported network access devices.
+
+
+3. Definitions
+                   Term                                         Definition
+
+Customer                                       Individual or organisation purchasing
+                                              internet services
+
+Customer Account                              Commercial account grouping a customer's
+                                              services and wallet
+
+Service                                       Individual internet access identity or
+                                              installation
+
+Subscription                                  Time-bound or condition-bound entitlement
+                                              to a product
+
+Product                                       Commercial internet package
+
+Voucher                                       Redeemable access credential
+
+Agent Inventory                               Voucher stock owned by an agent
+
+Wallet                                        Prepaid monetary balance
+
+Promotional Entitlement                       Non-cash promotional access benefit
+
+NAS                                           Network Access Server
+
+AAA                                           Authentication, Authorisation and
+                                              Accounting
+
+FUP                                           Fair Usage Policy
+
+CoA                                           Change of Authorization
+
+Interim-Update                                Periodic RADIUS accounting event
+
+
+4. System Context and Users
+The system shall support:
+
+   ●     Super Administrators.
+   ●     ISP Administrators.
+   ●     Finance Managers.
+   ●     Marketing Managers.
+   ●     Network Administrators.
+   ●     Customer Support Managers.
+   ●     Customer Support Agents.
+   ●     Agent Managers.
+   ●     Agents.
+   ●     Customers.
+   ●     Auditors.
+   ●     Future Advertisers.
+
+The system shall enforce role permissions at the API and application layers. Hiding a screen
+or button is not sufficient authorisation.
+5. Functional Requirements
+5.1 Identity and Access Management
+
+FR-IAM-001: The system shall allow authorised users to authenticate.
+
+FR-IAM-002: The system shall support role-based access control.
+
+FR-IAM-003: The system shall support fine-grained permissions.
+
+FR-IAM-004: The system shall support account activation, suspension and deactivation.
+
+FR-IAM-005: The system shall record security-sensitive authentication events.
+
+FR-IAM-006: The system shall support secure password reset and contact verification
+workflows.
+
+FR-IAM-007: The system shall enforce server-side authorisation on every protected
+operation.
+
+FR-IAM-008: The system shall support administrative session controls and configurable
+session expiry.
+
+FR-IAM-009: Privileged operations shall be auditable.
+
+FR-IAM-010: The system shall support configurable transaction and approval limits.
+
+5.2 Customer Management
+
+FR-CUS-001: Administrators shall be able to create customer accounts.
+
+FR-CUS-002: The system shall assign a unique customer identifier.
+
+FR-CUS-003: Administrators shall be able to update customer profiles.
+
+FR-CUS-004: The system shall support phone and email verification.
+
+FR-CUS-005: The system shall support customer categorisation.
+
+FR-CUS-006: The system shall support customer suspension and reactivation.
+
+FR-CUS-007: The system shall maintain customer activity and support history.
+
+FR-CUS-008: The system shall detect potential duplicate customer records using
+configurable matching rules.
+
+FR-CUS-009: Customer records shall support multiple services.
+
+FR-CUS-010: Customer access shall be restricted to the customer's own records.
+5.3 Service Management
+
+FR-SVC-001: The system shall allow authorised users to create services under a customer
+account.
+
+FR-SVC-002: Every service shall have a unique identifier.
+
+FR-SVC-003: A service shall have a service type, location, status and network identity.
+
+FR-SVC-004: A service shall support multiple historical subscriptions.
+
+FR-SVC-005: Service suspension shall not automatically suspend unrelated services under
+the same customer account.
+
+FR-SVC-006: The system shall record service activation, suspension, reactivation and
+termination events.
+
+FR-SVC-007: The system shall associate services with supported NAS/gateway
+infrastructure.
+
+FR-SVC-008: Service relocation shall be controlled by an authorised workflow.
+
+5.4 Product Catalogue
+
+FR-PRD-001: Administrators shall be able to create products.
+
+FR-PRD-002: Products shall have unique codes.
+
+FR-PRD-003: Products shall support fixed-data, unlimited, speed-rated, hybrid, time-based,
+promotional and complimentary categories.
+
+FR-PRD-004: Product configuration shall include price, currency, speed, allowance and
+validity.
+
+FR-PRD-005: Products shall support service-category and location restrictions.
+
+FR-PRD-006: Products shall support effective dates and active/inactive status.
+
+FR-PRD-007: Product terms shall be versioned.
+
+FR-PRD-008: Existing subscriptions shall retain the product terms applicable when they
+were purchased unless an explicitly approved migration is performed.
+
+FR-PRD-009: Products shall optionally reference an FUP policy.
+
+FR-PRD-010: Products shall support retail and wholesale pricing where applicable.
+
+5.5 Subscription Management
+FR-SUB-001: Customers and authorised staff shall be able to initiate subscription
+purchases.
+
+FR-SUB-002: The system shall validate product eligibility before purchase.
+
+FR-SUB-003: The system shall support immediate activation.
+
+FR-SUB-004: The system shall support scheduled future activation.
+
+FR-SUB-005: Scheduled subscriptions shall have a scheduled activation timestamp and
+status.
+
+FR-SUB-006: The activation processor shall activate eligible subscriptions at or after their
+scheduled time.
+
+FR-SUB-007: The activation processor shall be safe against duplicate execution.
+
+FR-SUB-008: The system shall support subscription renewal.
+
+FR-SUB-009: The system shall support subscription expiry.
+
+FR-SUB-010: The system shall support authorised suspension and reactivation.
+
+FR-SUB-011: The system shall maintain subscription lifecycle history.
+
+FR-SUB-012: Each subscription shall maintain its own usage, allowance, validity and FUP
+state.
+
+FR-SUB-013: The system shall support multiple subscriptions under a customer account.
+
+FR-SUB-014: The system shall enforce product and service compatibility.
+
+FR-SUB-015: The system shall support cancellation rules defined by the applicable product
+and commercial policy.
+
+FR-SUB-016: The system shall distinguish purchase time from activation time.
+
+FR-SUB-017: The system shall calculate validity using the product's configured validity rule.
+
+FR-SUB-018: Subscription activation shall trigger the applicable network provisioning
+workflow.
+
+5.6 Wallet Management
+
+FR-WAL-001: The system shall create a prepaid NGN wallet for eligible customer accounts.
+
+FR-WAL-002: The wallet shall maintain a monetary balance.
+
+FR-WAL-003: The system shall record all wallet credits and debits in a ledger.
+
+FR-WAL-004: Wallet funding shall be linked to a payment or approved adjustment record.
+FR-WAL-005: Wallet transactions shall have unique references.
+
+FR-WAL-006: Duplicate payment notifications shall not create duplicate credits.
+
+FR-WAL-007: Wallet debit shall be atomic.
+
+FR-WAL-008: Wallet debit shall reject insufficient funds.
+
+FR-WAL-009: The system shall not perform partial renewal debits.
+
+FR-WAL-010: Wallet funding shall not automatically activate a subscription.
+
+FR-WAL-011: Wallet balances shall be separate from data entitlements.
+
+FR-WAL-012: Wallet adjustments shall require permission and audit records.
+
+FR-WAL-013: The system shall support approved refunds and reversals.
+
+FR-WAL-014: The system shall provide wallet transaction history.
+
+FR-WAL-015: The system shall support financial reconciliation.
+
+5.7 Automatic Renewal
+
+FR-REN-001: Auto-renewal shall be independently configurable per subscription.
+
+FR-REN-002: Customers shall be able to enable or disable auto-renewal for eligible
+subscriptions.
+
+FR-REN-003: The renewal processor shall identify subscriptions approaching expiry.
+
+FR-REN-004: The renewal processor shall verify subscription eligibility and product
+availability.
+
+FR-REN-005: The renewal processor shall verify sufficient wallet funds.
+
+FR-REN-006: The system shall debit the full renewal amount or make no debit.
+
+FR-REN-007: The renewal operation shall be idempotent.
+
+FR-REN-008: The wallet transaction and renewal record shall remain financially consistent.
+
+FR-REN-009: Insufficient funds shall trigger customer notification.
+
+FR-REN-010: Retry intervals and maximum attempts shall be configurable.
+
+FR-REN-011: Grace periods shall be configurable.
+
+FR-REN-012: The system shall apply the configured restriction or suspension after renewal
+failure.
+FR-REN-013: Renewal success and failure shall be auditable.
+
+5.8 Payment Integration
+
+FR-PAY-001: The system shall initiate payments through approved payment providers.
+
+FR-PAY-002: The system shall validate provider payment notifications.
+
+FR-PAY-003: The system shall not trust client-side payment success messages as final
+confirmation.
+
+FR-PAY-004: Payment events shall be idempotent.
+
+FR-PAY-005: Payment status shall include initiated, pending, successful, failed, expired,
+reversed and refunded states as appropriate.
+
+FR-PAY-006: Payment records shall retain provider references.
+
+FR-PAY-007: The system shall support reconciliation between internal and provider records.
+
+FR-PAY-008: Refunds shall follow configured approval rules.
+
+5.9 Agent Management
+
+FR-AGT-001: Administrators shall be able to onboard agents.
+
+FR-AGT-002: Agents shall have unique identifiers.
+
+FR-AGT-003: Agent status shall support pending, active, suspended and terminated states.
+
+FR-AGT-004: Agents shall be assigned approved wholesale pricing.
+
+FR-AGT-005: Agents shall view only their permitted inventory and transactions.
+
+FR-AGT-006: Agent Managers shall access agents within their authorised scope.
+
+FR-AGT-007: Agent purchases shall be subject to configurable limits.
+
+FR-AGT-008: Agent activity shall be auditable.
+
+5.10 Wholesale Voucher Inventory
+
+FR-VCH-001: The system shall generate unique voucher codes.
+
+FR-VCH-002: The system shall group vouchers into batches.
+
+FR-VCH-003: Each voucher shall be linked to an eligible product.
+
+FR-VCH-004: The system shall maintain central inventory.
+
+FR-VCH-005: Agents shall purchase wholesale voucher inventory.
+FR-VCH-006: Purchases shall transfer ownership to the agent.
+
+FR-VCH-007: Inventory transfer shall be atomic.
+
+FR-VCH-008: The system shall preserve the wholesale cost snapshot.
+
+FR-VCH-009: The system shall record voucher sales separately from redemptions.
+
+FR-VCH-010: A voucher shall not be redeemed more than once.
+
+FR-VCH-011: The system shall support voucher expiry and revocation.
+
+FR-VCH-012: The system shall record voucher lifecycle events.
+
+FR-VCH-013: The system shall provide agent stock and margin reports.
+
+FR-VCH-014: Unsold voucher return rules shall be configurable after business approval.
+
+5.11 Promotions and Complimentary Access
+
+FR-PRO-001: Marketing Managers shall be able to configure promotions within their
+permissions.
+
+FR-PRO-002: Promotions shall support eligibility criteria.
+
+FR-PRO-003: Promotions shall support time, speed and data-based entitlements.
+
+FR-PRO-004: Promotions shall support combined entitlement rules.
+
+FR-PRO-005: Promotions shall have start and end dates.
+
+FR-PRO-006: Promotions shall support redemption limits and allocation budgets.
+
+FR-PRO-007: Promotions shall support manual and automated allocation.
+
+FR-PRO-008: High-value or bulk grants shall require configured approval.
+
+FR-PRO-009: Promotional entitlements shall be separate from wallet balances.
+
+FR-PRO-010: Promotional benefits shall not be cashable or transferable by default.
+
+FR-PRO-011: Promotional usage shall follow configured consumption priority.
+
+FR-PRO-012: Promotional entitlement changes shall be auditable.
+
+FR-PRO-013: Promotional access shall not bypass authentication or security policies.
+
+5.12 FUP Management
+
+FR-FUP-001: Administrators shall be able to create and version FUP policies.
+FR-FUP-002: Policies shall be assignable to eligible products.
+
+FR-FUP-003: Policies shall support download, upload or combined usage measurement.
+
+FR-FUP-004: Policies shall support daily, weekly, monthly and subscription-cycle periods.
+
+FR-FUP-005: Policies shall define thresholds and reset rules.
+
+FR-FUP-006: Policies shall define post-threshold speed and action.
+
+FR-FUP-007: Policies shall support location and customer-category applicability.
+
+FR-FUP-008: Policies shall support effective dates.
+
+FR-FUP-009: Policies shall support approved exceptions.
+
+FR-FUP-010: The system shall calculate usage against the applicable threshold.
+
+FR-FUP-011: The system shall generate notifications at configured thresholds.
+
+FR-FUP-012: The system shall initiate network enforcement when a threshold is breached.
+
+FR-FUP-013: Enforcement outcomes shall be recorded.
+
+FR-FUP-014: Failed enforcement shall be retried or escalated according to policy.
+
+FR-FUP-015: Promotional usage shall follow explicit FUP configuration.
+
+FR-FUP-016: FUP shall normally be calculated per service or subscription.
+
+FR-FUP-017: Shared FUP shall only apply when explicitly configured.
+
+FR-FUP-018: FUP and congestion-management policies shall remain distinct.
+
+FR-FUP-019: Customers shall be able to view relevant FUP terms and status.
+
+FR-FUP-020: Product purchase flows shall disclose applicable FUP conditions.
+
+5.13 FreeRADIUS and Accounting
+
+FR-RAD-001: The platform shall provide a controlled integration with FreeRADIUS.
+
+FR-RAD-002: FreeRADIUS shall authenticate eligible subscribers and vouchers.
+
+FR-RAD-003: Authorisation shall reflect current subscription and entitlement state.
+
+FR-RAD-004: The platform shall process Accounting-Start events.
+
+FR-RAD-005: The platform shall process Interim-Update events.
+
+FR-RAD-006: The platform shall process Accounting-Stop events.
+FR-RAD-007: The initial recommended Interim-Update interval shall be 300 seconds,
+configurable.
+
+FR-RAD-008: Accounting events shall be idempotently processed.
+
+FR-RAD-009: Accounting processing shall handle out-of-order records.
+
+FR-RAD-010: Missing Stop records shall be identified and reconciled.
+
+FR-RAD-011: Octet and gigaword counters shall be interpreted correctly.
+
+FR-RAD-012: Session records shall retain NAS and session identifiers.
+
+FR-RAD-013: Accounting processing failures shall be logged and monitored.
+
+FR-RAD-014: Strict quota enforcement shall use supported NAS-side or real-time
+enforcement mechanisms rather than relying only on periodic updates.
+
+5.14 Gateway Integration
+
+FR-GW-001: The platform shall provide a gateway adapter interface.
+
+FR-GW-002: Gateway adapters shall expose consistent internal operations.
+
+FR-GW-003: The system shall support subscriber policy provisioning where the gateway
+permits.
+
+FR-GW-004: The system shall support session termination where supported.
+
+FR-GW-005: The system shall support CoA where supported.
+
+FR-GW-006: The system shall record enforcement requests and outcomes.
+
+FR-GW-007: Gateway communication failures shall be retried or escalated.
+
+FR-GW-008: Gateway capabilities shall be validated per device and software version.
+
+5.15 Usage and Reporting
+
+FR-USG-001: The system shall aggregate usage by session.
+
+FR-USG-002: The system shall aggregate usage by subscription.
+
+FR-USG-003: The system shall aggregate usage by customer, product and location.
+
+FR-USG-004: The system shall distinguish download and upload usage.
+
+FR-USG-005: The system shall display estimated usage where accounting is incomplete.
+
+FR-USG-006: The system shall reconcile cumulative counters.
+FR-USG-007: Customers shall view their own usage.
+
+FR-USG-008: Administrators shall access authorised usage reports.
+
+5.16 Notifications
+
+FR-NTF-001: The system shall provide a notification service.
+
+FR-NTF-002: Notifications shall support in-app delivery.
+
+FR-NTF-003: The system shall support configurable SMS, email and push providers.
+
+FR-NTF-004: Notifications shall be associated with the relevant customer or agent.
+
+FR-NTF-005: Delivery status shall be tracked where supported.
+
+FR-NTF-006: Duplicate notifications shall be controlled.
+
+FR-NTF-007: Notification templates shall be configurable by authorised administrators.
+
+5.17 Customer Support
+
+FR-SUP-001: Customers shall be able to create support tickets.
+
+FR-SUP-002: Tickets shall support categories and priorities.
+
+FR-SUP-003: Support Managers shall assign tickets.
+
+FR-SUP-004: Support Agents shall update ticket status.
+
+FR-SUP-005: Tickets shall support internal notes and customer responses.
+
+FR-SUP-006: Tickets shall support escalation.
+
+FR-SUP-007: Ticket history shall be retained.
+
+5.18 Advertising
+
+FR-ADV-001: The data model shall support advertisers and campaigns.
+
+FR-ADV-002: Campaigns shall support placement and effective dates.
+
+FR-ADV-003: Campaigns shall support approval status.
+
+FR-ADV-004: The system shall be extensible for impression and click tracking.
+
+FR-ADV-005: Advertiser access shall be isolated from subscriber and financial
+administration.
+
+Full advertiser self-service is not an initial release dependency.
+6. Business Process and State Requirements
+6.1 Subscription Lifecycle
+
+Permitted states shall include:
+
+   ●   Draft.
+   ●   Pending Payment.
+   ●   Scheduled.
+   ●   Active.
+   ●   Expired.
+   ●   Suspended.
+   ●   Cancelled.
+   ●   Failed.
+
+Transitions must be validated by the subscription service. For example, a scheduled
+subscription becomes active only when its activation time is reached and all required
+conditions are met.
+
+6.2 Voucher Lifecycle
+
+Permitted states shall include:
+
+   ●   Generated.
+   ●   Available.
+   ●   Reserved.
+   ●   Purchased.
+   ●   Assigned.
+   ●   Sold.
+   ●   Redeemed.
+   ●   Expired.
+   ●   Cancelled.
+   ●   Revoked.
+
+A voucher shall not be both available in central inventory and owned by an agent.
+
+6.3 Payment Lifecycle
+
+Payment states shall include:
+
+   ●   Initiated.
+   ●   Pending.
+   ●   Successful.
+   ●   Failed.
+   ●   Expired.
+   ●   Reversed.
+   ●   Refunded.
+State transitions shall be validated and audited.
+
+6.4 FUP Lifecycle
+
+FUP states shall include:
+
+   ●   Not Applicable.
+   ●   Normal.
+   ●   Approaching Threshold.
+   ●   Threshold Reached.
+   ●   Enforcement Pending.
+   ●   Restricted.
+   ●   Restored.
+   ●   Exception Applied.
+
+The state must be recalculated from the applicable policy, usage and reset period.
+
+
+7. Data Requirements
+The system shall maintain, at minimum, the following logical entities:
+
+   ●   User.
+   ●   Role.
+   ●   Permission.
+   ●   Customer.
+   ●   CustomerAccount.
+   ●   Service.
+   ●   ServiceLocation.
+   ●   Subscription.
+   ●   Product.
+   ●   ProductVersion.
+   ●   Wallet.
+   ●   WalletLedger.
+   ●   Payment.
+   ●   Agent.
+   ●   AgentInventory.
+   ●   VoucherBatch.
+   ●   Voucher.
+   ●   VoucherTransaction.
+   ●   Promotion.
+   ●   PromotionalEntitlement.
+   ●   FUPPolicy.
+   ●   FUPCounter.
+   ●   RadiusSession.
+   ●   RadiusAccounting.
+   ●   NASDevice.
+   ●   GatewayPolicy.
+   ●   SupportTicket.
+   ●   Notification.
+   ●   AuditLog.
+   ●   Advertiser.
+   ●   AdvertisingCampaign.
+   ●   AdvertisementPlacement.
+
+All entities shall have appropriate identifiers, timestamps, status fields and relationships.
+Financial and lifecycle records must preserve historical traceability.
+
+
+8. External Interface Requirements
+8.1 Payment Provider
+
+The system shall support payment initiation, trusted confirmation, callback verification, status
+enquiry and reconciliation.
+
+8.2 FreeRADIUS
+
+The system shall integrate through supported RADIUS mechanisms and a controlled data or
+API integration boundary.
+
+8.3 NAS/Gateway
+
+The system shall support policy provisioning and session control through supported RADIUS
+attributes, CoA, Disconnect or vendor APIs.
+
+8.4 Notification Providers
+
+The system shall support pluggable SMS, email and push notification providers.
+
+8.5 Future Advertising Providers
+
+Advertising integrations shall use isolated interfaces and shall not have direct access to core
+subscriber credentials or wallet records.
+
+
+9. Security Requirements
+   ●   All external APIs shall use encrypted transport.
+   ●   All protected endpoints shall enforce server-side authorisation.
+   ●   Secrets shall not be stored in source code.
+   ●   Sensitive credentials shall be securely stored.
+   ●   Administrative actions shall be audited.
+   ●   Payment callbacks shall be verified.
+   ●   APIs shall implement rate limiting and input validation.
+   ●   Voucher codes shall be unpredictable and protected.
+   ●   Customer data shall be access-controlled.
+   ●   Financial operations shall be idempotent.
+   ●   Database and backup access shall be restricted.
+   ●   Security events shall be monitored.
+
+
+10. Non-Functional Requirements
+Performance
+
+The implementation shall define and test response-time and throughput targets for login,
+payment, voucher redemption, subscription activation, RADIUS authentication, accounting
+and reporting.
+
+Availability
+
+The implementation shall define service availability targets and recovery objectives before
+production approval.
+
+Scalability
+
+The platform shall support horizontal scaling of stateless application processes and
+background workers where needed.
+
+Reliability
+
+Critical transactions shall be atomic, idempotent and recoverable.
+
+Maintainability
+
+Business domains shall have clear module boundaries, automated tests and documented
+interfaces.
+
+Observability
+
+The system shall provide structured logs, metrics, traces where appropriate, health checks
+and operational alerts.
+
+
+11. Error Handling
+The system shall distinguish:
+
+   ●   Validation errors.
+   ●   Authentication errors.
+   ●   Authorisation errors.
+   ●   Business rule violations.
+   ●   Payment provider failures.
+   ●   RADIUS communication failures.
+   ●   Gateway enforcement failures.
+   ●   Database failures.
+   ●   Queue processing failures.
+   ●   Notification delivery failures.
+
+Retryable operations shall use controlled retry policies. Non-retryable failures shall be
+exposed to authorised users with traceable error references.
+
+
+12. Audit Requirements
+Audit records shall capture:
+
+   ●   Actor.
+   ●   Action.
+   ●   Timestamp.
+   ●   Target entity.
+   ●   Before-and-after values where relevant.
+   ●   Source application.
+   ●   Request or correlation identifier.
+   ●   Approval details where applicable.
+
+Financial ledger records must not be silently overwritten.
+
+
+13. Acceptance and Verification
+Each functional requirement shall be mapped to one or more test cases.
+
+Minimum test categories:
+
+   ●   Unit testing.
+   ●   API integration testing.
+   ●   Application workflow testing.
+   ●   Payment callback testing.
+   ●   Wallet concurrency testing.
+   ●   Voucher inventory concurrency testing.
+   ●   RADIUS authentication testing.
+   ●   Accounting reconciliation testing.
+   ●   Gateway enforcement testing.
+   ●   FUP boundary testing.
+   ●   Security testing.
+   ●   Performance and load testing.
+   ●   Backup and recovery testing.
+   ●   User acceptance testing.
+
+
+14. Traceability
+The delivery team shall maintain a traceability matrix connecting:
+
+   ●   BRD requirement.
+   ●   SRS requirement.
+   ●   Design component.
+   ●   API or interface.
+   ●   Implementation task.
+   ●   Test case.
+   ●   Acceptance evidence.
+
+No approved business requirement should be omitted without an agreed change request.
+
+
+15. Open Requirements
+The following remain dependent on business approval:
+
+   ●   Agent funding and retail pricing.
+   ●   Unsold voucher returns.
+   ●   Voucher validity commencement.
+   ●   Wallet refund policy.
+   ●   Scheduled cancellation.
+   ●   Multiple active subscriptions per service.
+   ●   Residential billing method.
+   ●   Identity verification.
+   ●   Service roaming.
+   ●   Renewal retry and grace rules.
+   ●   FUP thresholds, periods and speeds.
+   ●   Promotional FUP treatment.
+   ●   FUP exceptions.
+   ●   Advertising commercial model.
+   ●   Support operating hours.
+

@@ -1,0 +1,419 @@
+// Customer self-service identity — Phase 4 mobile app (UI-UX §6, FR-CUS-004/010).
+// A credential space fully separate from staff users; every /api/mobile/* route
+// resolves the caller through requireCustomer() and can only ever touch the
+// customer's own account (FR-CUS-010).
+import { db } from "@/lib/db";
+import { randomBytes, createHash, scryptSync, timingSafeEqual, randomInt } from "node:crypto";
+import { NextRequest } from "next/server";
+import { ApiError } from "@/lib/api";
+import { codeDigest, OTP_TTL_MINUTES, parseStoredCodeValue, storedCodeValue } from "@/lib/otp";
+import { dispatchOtp, type OtpDeliveryAttempt } from "@/lib/otp-delivery";
+import { hashSessionToken, isSessionDigest } from "@/lib/session-token";
+import { CUSTOMER_SESSION_CAP, pickSessionEvictions } from "@/lib/session-policy";
+import { maxNumericSuffix } from "@/lib/sequence";
+import type { Customer, CustomerAccount, CustomerPortalUser } from "@prisma/client";
+
+export const CUSTOMER_COOKIE = "hfx_customer_session";
+const SESSION_MIN = 60 * 24 * 14; // customer apps get long-lived sessions
+
+/** OTP echo gate — dev convenience only; production delivers codes over WhatsApp/email via Commtunnel (BR-044). */
+export function otpEchoEnabled(): boolean {
+  if (process.env.HFX_EXPOSE_OTP_IN_RESPONSE === "1") return true;
+  if (process.env.HFX_EXPOSE_OTP_IN_RESPONSE === "0") return false;
+  return process.env.NODE_ENV !== "production"; // secure default in production
+}
+
+export type CustomerContext = {
+  sessionId: string; // BR-045 self-service: the caller's own session row (device list, revoke-others)
+  portalUser: CustomerPortalUser;
+  account: CustomerAccount & { customer: Customer };
+};
+
+/** v2 format: `cfx2:<salt-hex>:<scrypt-hex>` — salted customer-portal hash. */
+export function hashCustomerPassword(pw: string): string {
+  const salt = randomBytes(16).toString("hex");
+  const hash = scryptSync(pw, salt, 32).toString("hex");
+  return `cfx2:${salt}:${hash}`;
+}
+
+/**
+ * Constant-time verification across hash generations (customer portal):
+ *  - `cfx2:` scrypt (current)
+ *  - legacy: bare 64-hex sha256 digest of `hfx-portal:<pw>`
+ */
+export function verifyCustomerPassword(pw: string, stored: string): boolean {
+  try {
+    if (stored.startsWith("cfx2:")) {
+      const [, salt, hash] = stored.split(":");
+      if (!salt || !hash) return false;
+      const given = scryptSync(pw, salt, 32);
+      const expect = Buffer.from(hash, "hex");
+      return given.length === expect.length && timingSafeEqual(given, expect);
+    }
+    const given = createHash("sha256").update(`hfx-portal:${pw}`).digest("hex");
+    const a = Buffer.from(given);
+    const b = Buffer.from(stored);
+    return a.length === b.length && timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
+export function isLegacyCustomerHash(stored: string): boolean {
+  return /^[0-9a-f]{64}$/i.test(stored);
+}
+
+export function newVerifyCode(): string {
+  // CSPRNG — Math.random() (xorshift128+) is state-recoverable from a few observed
+  // outputs, which combined with the dev OTP echo makes codes predictable.
+  return String(randomInt(100000, 1000000));
+}
+
+const VERIFY_MAX_ATTEMPTS = 5;
+const VERIFY_TTL_MS = OTP_TTL_MINUTES * 60000; // single source of truth with the message copy
+
+/**
+ * Purpose-scoped OTP storage keys (sweep round 3): registration codes and
+ * password-reset codes used to share ONE slot per email, so requesting a reset
+ * silently invalidated a pending registration code (and vice versa). Keys are
+ * now scoped by purpose; legacy plaintext-era rows (unscoped key) stay readable
+ * for one TTL via the fallback in readVerifyCode.
+ */
+export type VerifyPurpose = "register" | "reset";
+
+function verifyKey(email: string, purpose: VerifyPurpose): string {
+  return `portal_verify:${purpose}:${email.toLowerCase()}`;
+}
+
+async function storeVerifyCode(email: string, code: string, purpose: VerifyPurpose): Promise<void> {
+  const key = verifyKey(email, purpose);
+  // BR-044: codes are hashed at rest — the row is `h1:<sha256>:<expiryMs>:<attempts>`.
+  // These codes are real credentials now (they reset passwords and prove contact
+  // ownership), so a dump of SystemSetting must not yield usable OTPs.
+  const value = storedCodeValue(codeDigest(code), Date.now() + VERIFY_TTL_MS);
+  await db.systemSetting.upsert({
+    where: { key },
+    create: { key, value, category: "PORTAL", label: "Contact verification code" },
+    update: { value },
+  });
+}
+
+async function readVerifyCode(email: string, purpose: VerifyPurpose): Promise<{ digest: string; attempts: number } | null> {
+  const row = await db.systemSetting.findUnique({ where: { key: verifyKey(email, purpose) } });
+  if (row) {
+    const parsed = parseStoredCodeValue(row.value); // handles h1: rows AND legacy plaintext
+    if (parsed && !parsed.expired) return { digest: parsed.digest, attempts: parsed.attempts };
+    return null;
+  }
+  // Legacy fallback: rows written before purpose-scoping lived at `portal_verify:<email>`
+  const legacy = await db.systemSetting.findUnique({ where: { key: `portal_verify:${email.toLowerCase()}` } });
+  if (!legacy) return null;
+  const parsed = parseStoredCodeValue(legacy.value);
+  if (!parsed || parsed.expired) return null;
+  return { digest: parsed.digest, attempts: parsed.attempts };
+}
+
+/** Timing-safe comparison of the presented code against the stored digest. */
+function codeMatches(given: string, storedDigest: string): boolean {
+  const a = createHash("sha256").update(given.trim()).digest();
+  const b = Buffer.from(storedDigest, "hex");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Record a failed guess; locks the code out once the attempt budget is exhausted. */
+async function recordVerifyFailure(email: string, purpose: VerifyPurpose): Promise<void> {
+  const key = verifyKey(email, purpose);
+  const row = await db.systemSetting.findUnique({ where: { key } });
+  if (!row) return;
+  // The attempts counter is ALWAYS the last segment in both value formats
+  // (`h1:<digest>:<exp>:<n>` and legacy `<code>:<exp>:<n>`); the digest never
+  // contains a colon, so rewriting only the tail is format-safe.
+  const idx = row.value.lastIndexOf(":");
+  if (idx < 0) return;
+  const n = (Number(row.value.slice(idx + 1)) || 0) + 1;
+  if (n >= VERIFY_MAX_ATTEMPTS) {
+    await db.systemSetting.delete({ where: { key } }).catch(() => { });
+    return;
+  }
+  await db.systemSetting.update({ where: { key }, data: { value: `${row.value.slice(0, idx + 1)}${n}` } }).catch(() => { });
+}
+
+/**
+ * FR-CUS-001/002/004: self-registration creates Customer + CustomerAccount + Wallet
+ * and a portal identity. BR-044: the verification code is dispatched to the
+ * customer's own contacts via Commtunnel (WhatsApp when a phone is on file, email
+ * always) and returned here ONLY for the dev echo gate (otpEchoEnabled) —
+ * production responses carry the masked delivery summary instead.
+ */
+export async function registerCustomerIdentity(opts: {
+  name: string;
+  email: string;
+  password: string;
+  phone?: string;
+  area?: string;
+  address?: string;
+  type?: string;
+}): Promise<{ accountId: string; accountNumber: string; verifyCode: string; delivery: OtpDeliveryAttempt[] }> {
+  const email = opts.email.trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new ApiError("VALIDATION", "A valid email is required");
+  if (opts.password.length < 8) throw new ApiError("VALIDATION", "Password must be at least 8 characters");
+  if (opts.password.length > 128) throw new ApiError("VALIDATION", "Password must be at most 128 characters");
+  const CUSTOMER_TYPES = ["RESIDENTIAL", "SME", "ENTERPRISE", "COMMUNITY", "HOTSPOT"] as const;
+  const type = String(opts.type ?? "RESIDENTIAL").toUpperCase();
+  if (!CUSTOMER_TYPES.includes(type as (typeof CUSTOMER_TYPES)[number])) {
+    throw new ApiError("VALIDATION", `type must be one of ${CUSTOMER_TYPES.join(", ")}`);
+  }
+  // Length caps — a multi-megabyte identity field previously stored verbatim
+  // (DB bloat + downstream UI breakage) while other routes slice their inputs.
+  const name = opts.name.trim().slice(0, 120) || "Unnamed Customer";
+  const phone = opts.phone?.trim().slice(0, 30) || undefined;
+  const address = opts.address?.trim().slice(0, 200) || undefined;
+  const area = opts.area?.trim().slice(0, 60) || undefined;
+  const existing = await db.customerPortalUser.findUnique({ where: { email } });
+  if (existing) throw new ApiError("VALIDATION", "An account with this email already exists", 409);
+
+  // Sequence derivation (functional deepening): count()+1 collides once customers
+  // are ever deleted (the count drops below the highest issued suffix). Derive the
+  // next sequence from the highest issued NUMERIC suffix instead, and retry through
+  // P2002 races. Special codes sort above digits lexicographically (§21 introduced
+  // HFX-C-HOTSPOT, which made parseInt("HOTSPOT") NaN and reset every new
+  // registration to seq 1 → five collisions → 503), so the scan skips any
+  // non-numeric suffix. Customer + account + wallet are created atomically —
+  // no half-provisioned identities on a retry.
+  let created: { customer: { id: string }; account: { id: string; accountNumber: string } } | null = null;
+  for (let attempt = 0; attempt < 5 && !created; attempt++) {
+    // §43: prefix-scoped scan + maxNumericSuffix — one more non-numeric
+    // HFX-C- sibling in the old take-12 window (HFX-C-HOTSPOT is already at
+    // the top) would starve it to a seq-reset 503; see src/lib/sequence.ts.
+    const recent = await db.customer.findMany({
+      where: { code: { startsWith: "HFX-C-" } },
+      select: { code: true },
+    });
+    const lastSeq = maxNumericSuffix(recent, "HFX-C-");
+    const seq = lastSeq + 1 + attempt;
+    try {
+      created = await db.$transaction(async (tx) => {
+        const customer = await tx.customer.create({
+          data: {
+            code: `HFX-C-${String(seq).padStart(4, "0")}`,
+            name,
+            type,
+            email,
+            phone: phone ?? null,
+            address: address ?? null,
+            area: area ?? null,
+            notes: "Self-registered via customer mobile app",
+          },
+          select: { id: true },
+        });
+        const account = await tx.customerAccount.create({
+          data: { accountNumber: `HFX-A-${String(seq).padStart(4, "0")}`, customerId: customer.id },
+          select: { id: true, accountNumber: true },
+        });
+        await tx.wallet.create({ data: { customerAccountId: account.id } }); // FR-WAL-001 prepaid wallet
+        return { customer, account };
+      });
+    } catch (err) {
+      if ((err as { code?: string }).code === "P2002") continue; // concurrent registration took the suffix — retry
+      throw err;
+    }
+  }
+  if (!created) throw new ApiError("VALIDATION", "Could not allocate a customer code, please retry", 503);
+  const { customer, account } = created;
+  const portalUser = await db.customerPortalUser.create({
+    data: {
+      email,
+      phone: phone ?? null,
+      passwordHash: hashCustomerPassword(opts.password),
+      customerAccountId: account.id,
+    },
+  });
+
+  const verifyCode = newVerifyCode();
+  await storeVerifyCode(email, verifyCode, "register");
+  // BR-044 — the code actually leaves the server now. Dispatch runs AFTER the
+  // identity is durable: a messaging outage degrades delivery (the response
+  // reports it honestly), it never un-creates the account.
+  const delivery = await dispatchOtp({ purpose: "REGISTER", email, phone, code: verifyCode, customerAccountId: account.id });
+  await db.auditLog.create({
+    data: {
+      actorType: "CUSTOMER",
+      actorId: null, // AuditLog.actorId is an FK to staff User; customers stay name-identified
+      actorName: email,
+      action: "PORTAL_REGISTER",
+      entityType: "CustomerPortalUser",
+      entityId: portalUser.id,
+      afterJson: JSON.stringify({ accountNumber: account.accountNumber }),
+      source: "customer_app",
+    },
+  });
+  return { accountId: account.id, accountNumber: account.accountNumber, verifyCode, delivery };
+}
+
+/** FR-IAM-001-equivalent for the customer app; records the security event (FR-IAM-005).
+ *  BR-045: minting a session also trims the account to the newest
+ *  CUSTOMER_SESSION_CAP live sessions (oldest-wins); the count is returned so
+ *  the login response can say honestly which devices were signed out. */
+export async function loginCustomer(email: string, password: string, deviceLabel?: string, ip?: string): Promise<{ token: string; expiresAt: Date; evicted: number }> {
+  const portalUser = await db.customerPortalUser.findUnique({ where: { email: email.trim().toLowerCase() } });
+  if (!portalUser || portalUser.status !== "ACTIVE") throw new ApiError("UNAUTHENTICATED", "Invalid credentials", 401);
+  if (!verifyCustomerPassword(password, portalUser.passwordHash)) {
+    await db.auditLog.create({
+      data: { actorType: "CUSTOMER", actorId: null, actorName: portalUser.email, action: "PORTAL_LOGIN_FAILED", entityType: "CustomerPortalUser", entityId: portalUser.id, source: "customer_app" },
+    });
+    throw new ApiError("UNAUTHENTICATED", "Invalid credentials", 401);
+  }
+  if (isLegacyCustomerHash(portalUser.passwordHash)) {
+    await db.customerPortalUser.update({ where: { id: portalUser.id }, data: { passwordHash: hashCustomerPassword(password) } });
+  }
+  const token = randomBytes(32).toString("hex");
+  // Sweep round 3: hashed at rest (s1: digest) — a DB dump no longer yields
+  // usable 14-day customer credentials.
+  const expiresAt = new Date(Date.now() + SESSION_MIN * 60000);
+  // BR-045: create + trim atomically — a concurrent login racing the same
+  // account can never see MORE than cap+1 rows even momentarily, and an
+  // eviction that failed to commit cannot strand the excess.
+  const { evicted } = await db.$transaction(async (tx) => {
+    const created = await tx.customerSession.create({
+      data: { token: hashSessionToken(token), portalUserId: portalUser.id, expiresAt, deviceLabel: deviceLabel?.slice(0, 120), ipAddress: ip?.slice(0, 60) },
+    });
+    const active = await tx.customerSession.findMany({
+      where: { portalUserId: portalUser.id, revokedAt: null, expiresAt: { gt: new Date() } },
+      select: { id: true, createdAt: true, revokedAt: true, expiresAt: true },
+      orderBy: { createdAt: "desc" },
+      take: 64,
+    });
+    const plan = pickSessionEvictions(active, CUSTOMER_SESSION_CAP, new Date(), created.id);
+    let n = 0;
+    if (plan.evictedIds.length) {
+      const res = await tx.customerSession.updateMany({ where: { id: { in: plan.evictedIds } }, data: { revokedAt: new Date() } });
+      n = res.count;
+    }
+    return { evicted: n };
+  });
+  await db.customerPortalUser.update({ where: { id: portalUser.id }, data: { lastLoginAt: new Date() } });
+  await db.auditLog.create({
+    data: { actorType: "CUSTOMER", actorId: null, actorName: portalUser.email, action: "PORTAL_LOGIN", entityType: "CustomerPortalUser", entityId: portalUser.id, afterJson: JSON.stringify({ evictedSessions: evicted }), source: "customer_app" },
+  });
+  return { token, expiresAt, evicted };
+}
+
+export async function customerFromToken(token: string | undefined): Promise<CustomerContext | null> {
+  if (!token) return null;
+  const include = { portalUser: { include: { account: { include: { customer: true } } } } };
+  // Digest lookup first (current format); a legacy plaintext row is upgraded on
+  // first successful read so existing app sessions survive the deploy.
+  let session = await db.customerSession.findUnique({ where: { token: hashSessionToken(token) }, include });
+  if (!session && !isSessionDigest(token)) {
+    session = await db.customerSession.findUnique({ where: { token }, include });
+    if (session && !session.revokedAt && session.expiresAt > new Date() && session.portalUser.status === "ACTIVE") {
+      await db.customerSession.update({ where: { id: session.id }, data: { token: hashSessionToken(token) } }).catch(() => { });
+    }
+  }
+  if (!session || session.revokedAt || session.expiresAt < new Date()) return null;
+  if (session.portalUser.status !== "ACTIVE") return null;
+  return { sessionId: session.id, portalUser: session.portalUser, account: session.portalUser.account };
+}
+
+/** FR-CUS-010: every mobile route resolves its caller; missing/bad token -> 401. */
+export async function requireCustomer(req: NextRequest): Promise<CustomerContext> {
+  const auth = req.headers.get("authorization");
+  const token = auth?.startsWith("Bearer ") ? auth.slice(7) : req.cookies.get(CUSTOMER_COOKIE)?.value;
+  const ctx = await customerFromToken(token);
+  if (!ctx) throw new ApiError("UNAUTHENTICATED", "Customer authentication required", 401);
+  if (ctx.account.status !== "ACTIVE" || ctx.account.customer.status !== "ACTIVE") {
+    throw new ApiError("ACCOUNT_SUSPENDED", "This account is not active. Contact support.", 403);
+  }
+  return ctx;
+}
+
+export async function verifyContactCode(email: string, code: string): Promise<void> {
+  const key = email.trim().toLowerCase();
+  // The register flow verifies contact ownership with REGISTER-purposed codes;
+  // the reset flow (resetPassword) verifies with RESET-purposed codes before
+  // calling in here. A legacy unscoped row still verifies through the fallback.
+  let stored = await readVerifyCode(key, "register");
+  let purpose: VerifyPurpose = "register";
+  if (!stored) {
+    const resetStored = await readVerifyCode(key, "reset");
+    if (resetStored) {
+      stored = resetStored;
+      purpose = "reset";
+    }
+  }
+  if (!stored) throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
+  if (!codeMatches(code, stored.digest)) {
+    // Brute-force budget: a 6-digit code with 15-min TTL must not survive unlimited
+    // guessing (found by the L5 sweep — the verify endpoint had NO rate limit and
+    // NO attempt counter; mode=password_reset made it a full account-takeover path).
+    await recordVerifyFailure(key, purpose);
+    throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
+  }
+  const portalUser = await db.customerPortalUser.findUnique({
+    where: { email: key },
+    include: { account: { select: { customerId: true } } }, // needed for the verifiedEmail/verifiedPhone roll-up
+  });
+  if (!portalUser) throw new ApiError("NOT_FOUND", "No portal account for this email", 404);
+  await db.$transaction([
+    db.customerPortalUser.update({ where: { id: portalUser.id }, data: { contactVerified: true } }),
+    db.customer.update({ where: { id: portalUser.account.customerId }, data: { verifiedEmail: true, verifiedPhone: Boolean(portalUser.phone) } }),
+  ]);
+  // Consume whichever purpose held the verified code (scoped key first, then the
+  // legacy unscoped slot).
+  await db.systemSetting.delete({ where: { key: verifyKey(key, purpose) } }).catch(() => { });
+  await db.systemSetting.delete({ where: { key: `portal_verify:${key}` } }).catch(() => { });
+}
+
+export async function resetPassword(email: string, code: string, newPassword: string): Promise<void> {
+  if (newPassword.length < 8) throw new ApiError("VALIDATION", "Password must be at least 8 characters");
+  if (newPassword.length > 128) throw new ApiError("VALIDATION", "Password must be at most 128 characters");
+  await verifyContactCode(email, code); // same code channel proves contact ownership
+  const portalUser = await db.customerPortalUser.update({
+    where: { email: email.trim().toLowerCase() },
+    data: { passwordHash: hashCustomerPassword(newPassword) },
+  });
+  // Credential-change hygiene (adversarial sweep): a stolen/over-the-shoulder
+  // session previously survived the password reset (14-day sessions, logout was
+  // the only revocation path). Every session dies with the old credential.
+  await db.customerSession.updateMany({
+    where: { portalUserId: portalUser.id, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+  await db.auditLog.create({
+    data: {
+      actorType: "CUSTOMER", actorId: null, actorName: portalUser.email,
+      action: "PORTAL_PASSWORD_RESET", entityType: "CustomerPortalUser", entityId: portalUser.id,
+      afterJson: JSON.stringify({ sessionsRevoked: true }),
+      source: "customer_app",
+    },
+  });
+}
+
+/**
+ * Password reset code request — anti-enumeration: behaves identically for known
+ * and unknown emails (silent no-op returns `{ code: null, delivery: [] }`).
+ * BR-044: the code is dispatched over Commtunnel WhatsApp/email to the contacts
+ * already on file — it is NEVER read back from storage; the plaintext is
+ * returned only for the dev OTP echo gate, and the route decides whether to
+ * expose it (production responses carry the masked delivery summary).
+ */
+export async function requestPasswordReset(email: string): Promise<{ code: string | null; delivery: OtpDeliveryAttempt[] }> {
+  const portalUser = await db.customerPortalUser.findUnique({
+    where: { email: email.trim().toLowerCase() },
+    include: { account: { select: { id: true, customer: { select: { phone: true } } } } },
+  });
+  if (!portalUser) return { code: null, delivery: [] }; // no account — stay silent (anti-enumeration)
+  const code = newVerifyCode();
+  await storeVerifyCode(email, code, "reset");
+  // Phone precedence: the portal identity's phone, else the customer record's.
+  const phone = portalUser.phone || portalUser.account.customer.phone;
+  const delivery = await dispatchOtp({ purpose: "PASSWORD_RESET", email: portalUser.email, phone, code, customerAccountId: portalUser.customerAccountId });
+  await db.auditLog.create({
+    data: {
+      actorType: "CUSTOMER", actorId: null, actorName: email.trim().toLowerCase(),
+      action: "PORTAL_RESET_REQUESTED", entityType: "CustomerPortalUser", entityId: portalUser.id,
+      source: "customer_app",
+    },
+  });
+  return { code, delivery };
+}

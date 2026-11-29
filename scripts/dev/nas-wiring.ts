@@ -1,0 +1,151 @@
+// Per-NAS §21 wiring generator (dev tooling only) — prints the exact,
+// value-interpolated RouterOS paste block + FreeRADIUS client stanza for one
+// NASDevice row, so a physical MikroTik box can be brought onto the platform
+// without hand-editing generic snippets. Optionally registers the row first
+// (--register) so the bench NAS exists before the acceptance driver runs.
+//
+// Usage:
+//   bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 --register \
+//       [--ip 127.0.0.1:8080] [--site LAB] [--coa-port 3799]
+//       [--coa-secret hfx-bench-coa-secret-2026]
+//       [--api-base http://127.0.0.1:8081] [--api-user hfx-api] [--api-secret hfx-api-secret-2026]
+//   bun scripts/dev/nas-wiring.ts --code NAS-LKK-01            # print only
+import { PrismaClient } from "@prisma/client";
+
+const db = new PrismaClient();
+
+function arg(name: string, fallback?: string): string | undefined {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith("--") ? process.argv[i + 1] : fallback;
+}
+function flag(name: string): boolean {
+  return process.argv.includes(`--${name}`);
+}
+
+const code = arg("code");
+if (!code) {
+  console.log("usage: bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 [--register --ip 127.0.0.1:8080 --site LAB --coa-port 3799 --coa-secret S --api-base U --api-user U --api-secret S]");
+  process.exit(1);
+}
+
+// --register: create the bench row if missing (never silently overwrites an
+// existing device — re-running with --register only backfills empty fields).
+if (flag("register")) {
+  const existing = await db.nASDevice.findUnique({ where: { code } });
+  if (!existing) {
+    const ip = arg("ip") ?? "127.0.0.1:8080";
+    const device = await db.nASDevice.create({
+      data: {
+        code,
+        name: arg("name") ?? "Bench MikroTik (RouterOS sim)",
+        vendor: "MIKROTIK",
+        model: arg("model") ?? "hAP ax² (sim)",
+        softwareVersion: arg("sw") ?? "7.14 (sim)",
+        ipAddress: ip,
+        site: arg("site") ?? "LAB",
+        status: "ONLINE",
+        capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: Boolean(arg("api-base")), strictQuota: false, benchSim: true }),
+        interimIntervalSec: 300,
+        coaPort: Number(arg("coa-port") ?? 3799),
+        coaSecret: arg("coa-secret") ?? "hfx-bench-coa-secret-2026",
+        apiBaseUri: arg("api-base") ?? null,
+        apiUsername: arg("api-user") ?? null,
+        apiSecret: arg("api-secret") ?? null,
+        lastSeenAt: new Date(),
+      },
+    });
+    console.log(`registered NAS row ${device.code} (id ${device.id}, ip ${device.ipAddress})`);
+  } else {
+    // backfill-only update: credentials the operator asked to set that are not on the row yet
+    const patch: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries({
+      ipAddress: arg("ip"), coaPort: arg("coa-port") ? Number(arg("coa-port")) : undefined,
+      coaSecret: arg("coa-secret"), apiBaseUri: arg("api-base"),
+      apiUsername: arg("api-user"), apiSecret: arg("api-secret"),
+    })) {
+      if (v !== undefined && !(existing as Record<string, unknown>)[k]) patch[k] = v;
+    }
+    if (Object.keys(patch).length) await db.nASDevice.update({ where: { code }, data: patch });
+    console.log(`NAS row ${code} exists${Object.keys(patch).length ? ` — backfilled ${Object.keys(patch).join(", ")}` : ""}`);
+  }
+}
+
+const nas = await db.nASDevice.findUnique({ where: { code } });
+if (!nas) {
+  console.log(`no NAS row ${code} — run with --register first`);
+  process.exit(1);
+}
+
+// Values that the §21 block needs. Lab defaults match the committed infra tree
+// (infra/freeradius/etc/clients.conf) and boot-portal-lab.sh; production
+// operators override via env (PORTAL_BASE_URL, NAS_RADIUS_SECRET, RADIUS_HOST).
+const portal = (process.env.PORTAL_BASE_URL ?? "http://127.0.0.1:3000").replace(/\/$/, "");
+const radiusHost = process.env.RADIUS_HOST ?? "127.0.0.1";
+const nasRadiusSecret = process.env.NAS_RADIUS_SECRET ?? "hfx-lab-nas-secret-2026";
+const isBench = Boolean((JSON.parse(nas.capabilitiesJson || "{}") as Record<string, unknown>).benchSim);
+const production = !isBench && !nas.ipAddress.startsWith("127.");
+
+const hostPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/.exec(nas.ipAddress);
+const loginAuthority = nas.ipAddress; // the hand-back URL authority (host[:port] for bench rows)
+const portalHost = new URL(portal).host;
+const portalName = new URL(portal).hostname;
+const portalWildcard = /^[a-z-]+(\.[a-z-]+)+$/i.test(portalName)
+  ? `\n/ip hotspot walled-garden add dst-host=*.${portalName.split(".").slice(-2).join(".")} disabled=no`
+  : "";
+
+console.log(`
+── Physical MikroTik wiring for ${nas.code} (${nas.name}, ${nas.model ?? "?"}, ${nas.site}) ──────────────
+
+1) RouterOS 7 paste block (SSH → /system note: values come from the ${nas.code} row):
+
+/ip hotspot profile set [find] html-directory=flash/hotspot \\
+    login-by=http-chap,dst          # keep the stock login.html; it 302s to the portal
+/ip hotspot walled-garden add dst-host=${portalHost} disabled=no
+/ip hotspot walled-garden add dst-host=checkout.flutterwave.com disabled=no
+/ip hotspot walled-garden add dst-host=api.flutterwave.com disabled=no${portalWildcard}
+/radius add service=hotspot address=${radiusHost} secret=${nasRadiusSecret} timeout=3000ms
+/radius incoming add accept=yes                    # CoA/Disconnect, port 3799
+
+# The platform's enforcement adapters also drive the box directly:
+#   • RouterOS REST (MIKROTIK_API): create an API user and put it on the row
+${nas.apiBaseUri
+      ? `#       ✓ registered: apiBaseUri=${nas.apiBaseUri} user=${nas.apiUsername ?? "?"}`
+      : `#       bun scripts/dev/nas-wiring.ts --code ${nas.code} --register --api-base https://<nas-ip> --api-user <user> --api-secret <secret>`}
+#   • RADIUS CoA (RADIUS_COA): shared secret + port on the row
+${nas.coaSecret
+      ? `#       ✓ registered: coaSecret «set» coaPort=${nas.coaPort}`
+      : `#       bun scripts/dev/nas-wiring.ts --code ${nas.code} --register --coa-port 3799 --coa-secret <secret>`}
+
+2) Stock login.html — the redirect that hands unauthenticated clients to the
+   portal (flash/hotspot/login.html):
+
+<html><head><meta http-equiv="refresh"
+  content="0;url=${portal}/hotspot?nas=$(identity)&mac=$(client-mac)&ip=$(client-ip)&dst=$(link-orig)">
+</head><body>Redirecting…</body></html>
+
+   The portal answers with a GET to http://${loginAuthority}/login?username=<code>&password=<code>&popup=true&dst=<orig>
+   (RouterOS accepts GET logins) and performs the RADIUS round trip itself${hostPort ? " — bench sim on a nonstandard HTTP port, production serves :80" : ""}.
+
+3) FreeRADIUS side — pin THIS NAS in infra/freeradius/etc/clients.conf (§2):
+
+client ${/nas-/.test(nas.code.toLowerCase()) ? nas.code.toLowerCase() : `nas-${nas.code.toLowerCase()}`} {
+        ipaddr = ${nas.ipAddress.replace(/:\d{2,5}$/, "")}
+        secret = ${nasRadiusSecret}
+        shortname = ${nas.code}
+        nas_type = other
+        require_message_authenticator = no
+}
+
+   (Lab rows on 127.0.0.1 are already covered by the committed lab-loopback
+   client — the stanza is what a real, differently-addressed NAS needs.)
+
+4) Platform row (what the portal + enforcement dispatch read):
+   code=${nas.code}  ip=${nas.ipAddress}  vendor=${nas.vendor}  status=${nas.status}
+   coaPort=${nas.coaPort}  coaSecret=${nas.coaSecret ? "«set»" : "—"}  api=${nas.apiBaseUri ? `${nas.apiBaseUri} (user ${nas.apiUsername ?? "?"})` : "—"}
+   interim=${nas.interimIntervalSec}s
+
+${production
+      ? "5) GO-LIVE: rotate every lab secret above (NAS↔FreeRADIUS, CoA, API user), pin the real NAS address, serve the portal over HTTPS, and keep Flutterwave hosts in the walled garden only for the checkout hop."
+      : "5) Bench row — lab secrets are the committed lab values; rotate before pointing real hardware at the platform."}
+`);
+await db.$disconnect();

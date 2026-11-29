@@ -1,0 +1,144 @@
+// Adversarial hardening — rate limiter with pluggable stores.
+// Applied to authentication endpoints (staff/portal login, register, reset).
+//
+// Store selection:
+//   • default: per-process in-memory buckets (single-node lab deployment,
+//     resets on process restart — acceptable for the dev/lab profile);
+//   • REDIS_URL set: fixed-window counters live in Redis (INCR + PEXPIRE),
+//     so limits hold across instances/workers (production profile, TRD §16).
+//     A failing Redis degrades to the memory store after logging once, and
+//     reconnects are retried with backoff — availability beats strictness.
+// Fixed-window semantics and verdicts are identical in both stores.
+import { NextRequest } from "next/server";
+import { RedisClient } from "@/lib/resp";
+
+export type RateVerdict = { ok: boolean; retryAfterSec: number; remaining: number };
+
+// ---------------------------------------------------------------- memory store
+const buckets = new Map<string, { count: number; resetAt: number }>();
+const MEMORY_BUCKET_CAP = 5000;
+
+function evictMemoryBuckets(now: number): void {
+  if (buckets.size <= MEMORY_BUCKET_CAP) return;
+  // Keys embed caller-supplied emails/IPs — without eviction a key-spray attack
+  // grows the map without bound (L5 sweep finding). Drop expired first, then
+  // oldest-inserted until under the cap.
+  for (const [k, b] of buckets) {
+    if (b.resetAt <= now) buckets.delete(k);
+  }
+  let excess = buckets.size - MEMORY_BUCKET_CAP;
+  if (excess > 0) {
+    for (const k of buckets.keys()) {
+      if (excess-- <= 0) break;
+      buckets.delete(k);
+    }
+  }
+}
+
+function memoryHit(key: string, limit: number, windowMs: number, now: number): RateVerdict {
+  evictMemoryBuckets(now);
+  const b = buckets.get(key);
+  if (!b || b.resetAt <= now) {
+    buckets.set(key, { count: 1, resetAt: now + windowMs });
+    return { ok: true, retryAfterSec: 0, remaining: limit - 1 };
+  }
+  b.count += 1;
+  if (b.count > limit) {
+    return { ok: false, retryAfterSec: Math.max(1, Math.ceil((b.resetAt - now) / 1000)), remaining: 0 };
+  }
+  return { ok: true, retryAfterSec: 0, remaining: limit - b.count };
+}
+
+// ---------------------------------------------------------------- redis store
+const KEY_PREFIX = "hfx:rl:";
+
+let redis: RedisClient | null = null;
+let redisBrokenUntil = 0;
+let redisWarned = false;
+
+function redisUrl(): string | null {
+  return process.env.REDIS_URL || process.env.HFX_REDIS_URL || null;
+}
+
+async function redisHit(key: string, limit: number, windowMs: number, now: number): Promise<RateVerdict> {
+  const rkey = `${KEY_PREFIX}${key}`;
+  const count = await redis!.incr(rkey);
+  let ttlMs = 0;
+  if (count === 1) {
+    // First hit in the window arms the expiry (fixed window).
+    await redis!.pexpire(rkey, windowMs);
+    ttlMs = windowMs;
+  } else {
+    ttlMs = await redis!.pttl(rkey);
+    if (ttlMs < 0) {
+      // Self-heal: a key left without TTL (e.g. a lost PEXPIRE) must not pin
+      // the bucket forever — re-arm it and treat the window as fresh.
+      await redis!.pexpire(rkey, windowMs);
+      ttlMs = windowMs;
+    }
+  }
+  const resetAt = now + Math.max(0, ttlMs);
+  if (count > limit) {
+    return { ok: false, retryAfterSec: Math.max(1, Math.ceil(ttlMs / 1000)), remaining: 0 };
+  }
+  void resetAt;
+  return { ok: true, retryAfterSec: 0, remaining: limit - count };
+}
+
+/** True when the Redis store is configured and not currently degraded. */
+export function redisStoreActive(): boolean {
+  return redisUrl() !== null && Date.now() >= redisBrokenUntil;
+}
+
+// ---------------------------------------------------------------- public API
+export async function rateLimitAsync(key: string, limit: number, windowMs = 60_000): Promise<RateVerdict> {
+  const now = Date.now();
+  const url = redisUrl();
+  if (url && redisStoreActive()) {
+    try {
+      if (!redis) redis = new RedisClient(url);
+      return await redisHit(key, limit, windowMs, now);
+    } catch (err) {
+      // Degrade to memory so auth availability never depends on Redis; retry
+      // the Redis path after a cool-down instead of on every request.
+      redisBrokenUntil = now + 30_000;
+      if (!redisWarned) {
+        redisWarned = true;
+        console.warn(`[rate-limit] Redis store unavailable (${err instanceof Error ? err.message : "error"}) — using in-process buckets for 30s`);
+      }
+    }
+  }
+  return memoryHit(key, limit, windowMs, now);
+}
+
+/** Sync flavour preserved for call sites that cannot await (legacy route code). */
+export function rateLimit(key: string, limit: number, windowMs = 60_000): RateVerdict {
+  return memoryHit(key, limit, windowMs, Date.now());
+}
+
+/** Best-effort client IP (edge proxy may rewrite x-forwarded-for). */
+export function clientIp(req: NextRequest): string {
+  const fwd = req.headers.get("x-forwarded-for");
+  if (fwd) return fwd.split(",")[0].trim();
+  return req.headers.get("x-real-ip")?.trim() || "local";
+}
+
+/** Throws 429 RATE_LIMITED when the bucket is exhausted. */
+export async function enforceRateLimit(key: string, limit: number, windowMs = 60_000): Promise<void> {
+  const v = await rateLimitAsync(key, limit, windowMs);
+  if (!v.ok) {
+    throw Object.assign(new Error(`Too many attempts — retry in ${v.retryAfterSec}s`), {
+      code: "RATE_LIMITED",
+      status: 429,
+    });
+  }
+}
+
+/** Test/reset seam — drops all in-memory buckets and closes the Redis client. */
+export function resetRateLimiter(): void {
+  buckets.clear();
+  redis?.close();
+  redis = null;
+  redisBrokenUntil = 0;
+  redisWarned = false;
+}

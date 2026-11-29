@@ -1,0 +1,86 @@
+// GET /api/payments/[id] — staff payment receipt (finance plane, §34 round 3).
+// The payments table shows actions (confirm / refund) but no per-payment
+// money-proof; this serves ONE payment's full receipt — provider reference,
+// timestamps, honest failure reason and the wallet ledger rows that prove
+// where the money landed (FUND- / REF- rows for THIS payment only, boundary-
+// safe against REF-PAY-0001234 prefix collisions).
+//
+// Param guard runs BEFORE the permission decision (parseAgentReportRange house
+// pattern: params first, then authz). PII discipline: customer name + code +
+// account number only — the same identity fields the payments table already
+// renders; never checkoutUrl (token-bearing), idempotencyKey, or customer
+// contact details. Unknown ids are an indistinguishable 404.
+import { NextRequest } from "next/server";
+import { requirePermission, handle, ok, ApiError } from "@/lib/api";
+import { db } from "@/lib/db";
+import { isRefRowFor } from "@/lib/payments/refund-math";
+
+/** Printability/length guard for a path id — rejects control characters and
+ *  oversized blobs before any auth or database work. A cuid(25) passes; a
+ *  10 MB header-smuggled path (or embedded newline) gets 400 INVALID_PARAM. */
+function guardPaymentId(raw: string): string {
+  const id = raw.trim();
+  if (!id || id.length > 64 || !/^[\x21-\x7e]+$/.test(id)) {
+    throw new ApiError("INVALID_PARAM", "id must be 1-64 printable ASCII characters", 400);
+  }
+  return id;
+}
+
+export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
+  return handle(async () => {
+    const { id } = await ctx.params;
+    const paymentId = guardPaymentId(id);
+    await requirePermission(req, "finance.read");
+
+    const payment = await db.payment.findUnique({
+      where: { id: paymentId },
+      include: { account: { include: { customer: { select: { name: true, code: true } } } } },
+    });
+    if (!payment) throw new ApiError("NOT_FOUND", "Payment not found", 404);
+
+    // This payment's ledger rows only. Ledger references are globally unique,
+    // so a reference-pattern lookup attributes rows even for legacy payments
+    // whose Payment.walletId went null (pre-linkage era): the FUND-/REF- row
+    // itself carries the payment's reference. REF- prefix matches are filtered
+    // through isRefRowFor — REF-PAY-0001234 belongs to another payment.
+    const LEDGER_CAP = 50;
+    const matched = await db.walletLedger.findMany({
+      where: {
+        OR: [
+          { reference: `FUND-${payment.reference}` },
+          { reference: { startsWith: `REF-${payment.reference}` } },
+        ],
+      },
+      orderBy: { createdAt: "asc" },
+      select: { reference: true, direction: true, amount: true, type: true, note: true, createdAt: true },
+    });
+    const owned = matched.filter((l) => l.reference === `FUND-${payment.reference}` || isRefRowFor(payment.reference, l.reference));
+    const ledgerTruncated = owned.length > LEDGER_CAP;
+    const ledgerRows = ledgerTruncated ? owned.slice(0, LEDGER_CAP) : owned;
+
+    return ok({
+      payment: {
+        id: payment.id,
+        reference: payment.reference,
+        provider: payment.provider,
+        providerRef: payment.providerRef,
+        amountNaira: payment.amount / 100,
+        currency: payment.currency,
+        purpose: payment.purpose,
+        status: payment.status,
+        failureReason: payment.failureReason,
+        initiatedAt: payment.initiatedAt.toISOString(),
+        confirmedAt: payment.confirmedAt?.toISOString() ?? null,
+        customer: payment.account.customer.name,
+        customerCode: payment.account.customer.code,
+        accountNumber: payment.account.accountNumber,
+        linkedToWallet: payment.walletId !== null,
+      },
+      ledger: ledgerRows.map((l) => ({
+        reference: l.reference, direction: l.direction, amountNaira: l.amount / 100,
+        type: l.type, note: l.note, createdAt: l.createdAt.toISOString(),
+      })),
+      ledgerTruncated,
+    });
+  });
+}

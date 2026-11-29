@@ -1,0 +1,321 @@
+// §23 bench acceptance — wire a physical MikroTik NAS (RouterOS sim) to the
+// platform and prove every leg of the §21 pattern live:
+//   portal connect → MIKROTIK hand-back URL → the NAS performs its own RADIUS
+//   Access-Request (real UDP → FreeRADIUS → rlm_rest) → Access-Accept with the
+//   full attribute set → accounting Start/Interim → RADIUS CoA speed change
+//   (validated ACK) → CoA NAK on an unknown session (BR-037) → CoA disconnect
+//   (+ acct Stop) → RouterOS REST enforcement (MIKROTIK_API) → RECONNECT.
+//
+// Usage: bun scripts/dev/verify-nas-wiring.ts [NAS_CODE]   (default NAS-BENCH-01)
+import { PrismaClient } from "@prisma/client";
+import { dispatchEnforcement } from "@/lib/gateway";
+
+const db = new PrismaClient();
+const BASE = "http://127.0.0.1:3000";
+const NAS_CODE = process.argv[2] ?? "NAS-BENCH-01";
+const CLIENT_MAC = "AA:BB:CC:DD:EE:F0";
+const CLIENT_IP = "10.5.50.41";
+const HTTP_PORT = 8080;
+const REST_PORT = 8081;
+const COA_PORT = 3799;
+const COA_SECRET = "hfx-bench-coa-secret-2026";
+const XFF = "203.0.113.77"; // fresh bucket — portal rate limits are per-IP
+
+let failed = 0;
+const t0 = Date.now();
+function stamp(): string { return `[+${String(Math.round((Date.now() - t0) / 1000)).padStart(3, "s")}s]`; }
+function check(label: string, cond: unknown, detail?: unknown): boolean {
+  const ok = Boolean(cond);
+  if (!ok) failed++;
+  console.log(`${stamp()} ${ok ? "PASS" : "FAIL"}  ${label}${detail !== undefined && !ok ? ` — ${JSON.stringify(detail)}` : ""}`);
+  return ok;
+}
+
+async function api(path: string, init?: RequestInit) {
+  const res = await fetch(`${BASE}${path}`, { ...init, signal: AbortSignal.timeout(15_000) });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body, res };
+}
+
+// ---------------------------------------------------------------- preflight
+const pre = await api("/api/payments/config");
+if (pre.status === 0 || pre.status >= 500) {
+  console.log("app not reachable — run: bash scripts/dev/boot-portal-lab.sh");
+  process.exit(1);
+}
+
+// ---------------------------------------------------------------- 1. bench row
+const bench = await db.nASDevice.upsert({
+  where: { code: NAS_CODE },
+  create: {
+    code: NAS_CODE,
+    name: "Bench MikroTik (RouterOS sim)",
+    vendor: "MIKROTIK",
+    model: "hAP ax² (sim)",
+    softwareVersion: "7.14 (sim)",
+    ipAddress: `127.0.0.1:${HTTP_PORT}`,
+    site: "LAB",
+    status: "ONLINE",
+    capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: true, strictQuota: false, benchSim: true }),
+    interimIntervalSec: 300,
+    coaPort: COA_PORT,
+    coaSecret: COA_SECRET,
+    apiBaseUri: `http://127.0.0.1:${REST_PORT}`,
+    apiUsername: "hfx-api",
+    apiSecret: "hfx-api-secret-2026",
+    lastSeenAt: new Date(),
+  },
+  update: {
+    ipAddress: `127.0.0.1:${HTTP_PORT}`, coaPort: COA_PORT, coaSecret: COA_SECRET,
+    apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: "hfx-api-secret-2026",
+    status: "ONLINE",
+  },
+});
+console.log(`== bench NAS row ${bench.code} (id ${bench.id})`);
+
+// ---------------------------------------------------------------- 2. start the sim
+// stdout/stderr are piped and pumped to files (line-buffered sim output, always
+// on disk for forensics — a crashed NAS must still explain itself).
+const simOut = Bun.file("/tmp/nas-sim-stdout.log").writer();
+const simErr = Bun.file("/tmp/nas-sim-stderr.log").writer();
+const sim = Bun.spawn(["python3", "-u", "scripts/dev/mikrotik-nas-sim.py",
+  "--nas-code", NAS_CODE,
+  "--http-port", String(HTTP_PORT), "--rest-port", String(REST_PORT), "--coa-port", String(COA_PORT),
+  "--coa-secret", COA_SECRET,
+  "--client-mac", CLIENT_MAC, "--client-ip", CLIENT_IP,
+  "--interim-sec", "3",
+  "--portal", BASE,
+], { stdout: "pipe", stderr: "pipe" });
+
+function pump(stream: ReadableStream<Uint8Array>, sink: { write: (b: Uint8Array) => number; flush?: () => void; end?: () => void }): void {
+  void (async () => {
+    const reader = stream.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sink.write(value);
+        sink.flush?.();
+      }
+    } catch { /* stream closed */ } finally { sink.end?.(); }
+  })();
+}
+pump(sim.stdout as ReadableStream<Uint8Array>, simOut);
+pump(sim.stderr as ReadableStream<Uint8Array>, simErr);
+
+function flushSimLogs(): void {
+  try { simOut.flush?.(); simErr.flush?.(); } catch { /* sinks may be closed */ }
+}
+
+async function simStatus(): Promise<Record<string, any>> {
+  const res = await fetch(`http://127.0.0.1:${HTTP_PORT}/status`, { signal: AbortSignal.timeout(5_000) });
+  return res.json();
+}
+let up = false;
+let occupant: string | null = null;
+for (let i = 0; i < 30 && !up; i++) {
+  try {
+    const st = await simStatus();
+    // guard against a stale bench box holding the ports — accepting a foreign
+    // NAS's answers would validate the wrong device silently
+    if (st.nas_code !== NAS_CODE) { occupant = String(st.nas_code); break; }
+    up = true;
+  } catch { await new Promise(r => setTimeout(r, 300)); }
+}
+if (occupant) {
+  console.log(`FAIL  port ${HTTP_PORT} is held by another NAS sim "${occupant}" — pkill -f mikrotik-nas-sim and retry`);
+  cleanup();
+  process.exit(1);
+}
+if (!up) {
+  flushSimLogs();
+  console.log("FAIL  NAS sim did not start — /tmp/nas-sim-stderr.log:");
+  console.log(await Bun.file("/tmp/nas-sim-stderr.log").text());
+  process.exit(1);
+}
+console.log(`${stamp()} == NAS sim up (hotspot :8080, RouterOS REST :8081, CoA :3799)`);
+
+const cleanup = () => { try { sim.kill(); } catch { /* gone */ } };
+process.on("exit", cleanup);
+process.on("SIGTERM", () => { cleanup(); process.exit(143); });
+process.on("SIGINT", () => { cleanup(); process.exit(130); });
+
+try {
+  // -------------------------------------------------------- 3. physical landing leg
+  const landing = await fetch(`http://127.0.0.1:${HTTP_PORT}/`, { redirect: "manual", signal: AbortSignal.timeout(5_000) });
+  const loc = landing.headers.get("location") ?? "";
+  check("hotspot landing redirects the walk-in client to the portal with NAS identity (§21 stock-login.html pattern)",
+    landing.status === 302 && loc.includes(`/hotspot?nas=${NAS_CODE}`) && loc.includes(`mac=AA-BB-CC-DD-EE-F0`) && loc.includes(`ip=${CLIENT_IP}`),
+    { status: landing.status, loc });
+
+  // -------------------------------------------------------- 4. sell fresh codes (agent rail)
+  const login = await api("/api/auth/login", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "agent.freedomnet@heedfx.ng", password: "demo123" }),
+  });
+  const token = /hfx_session=([^;]+)/.exec(login.res.headers.get("set-cookie") ?? "")?.[1];
+  if (!token) throw new Error("agent login failed");
+  const me = await api("/api/auth/me", { headers: { Cookie: `hfx_session=${token}` } });
+  const agentId = me.body.data.user.agentId as string;
+  const opts = await api("/api/vouchers/purchase-options", { headers: { Cookie: `hfx_session=${token}` } });
+  const dayPass = (opts.body.data.products as { id: string; code: string }[]).find(p => p.code === "PRD-DAY-PASS")!;
+  const sale = await api("/api/vouchers", {
+    method: "POST", headers: { "Content-Type": "application/json", Cookie: `hfx_session=${token}` },
+    body: JSON.stringify({ action: "AGENT_SELL", agentId, productId: dayPass.id, quantity: 2 }),
+  });
+  const codes = (sale.body.data.items as { code: string }[]).map(i => i.code);
+  check("fresh Day Pass codes sold on the agent rail (BR-012 redeem discipline)", codes.length === 2, sale.body);
+  const code = codes[0];
+
+  // -------------------------------------------------------- 5. portal connect → hand-back
+  const connect = await api("/api/hotspot/connect", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": XFF },
+    body: JSON.stringify({ code, mac: CLIENT_MAC, ip: CLIENT_IP, nas: NAS_CODE, dst: "http://example.com/after-login" }),
+  });
+  const red = connect.body.data?.redirect ?? {};
+  check("portal connect REDEEMs and hands back to the NAS login URL (adapter MIKROTIK)",
+    connect.body.data?.outcome === "REDEEM" && red.adapter === "MIKROTIK"
+      && red.url?.startsWith(`http://127.0.0.1:${HTTP_PORT}/login?username=${encodeURIComponent(code)}`)
+      && red.url?.includes(`password=${encodeURIComponent(code)}`) && red.url?.includes("popup=true"),
+    connect.body);
+  const subRef = connect.body.data?.subscriptionReference as string | null;
+
+  // -------------------------------------------------------- 6. the NAS does the RADIUS round trip itself
+  const handback = await fetch(red.url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
+  const hb = await handback.json();
+  check("hand-back GET /login → real UDP Access-Request → Access-Accept (authenticator verified end-to-end)",
+    handback.status === 200 && hb.authenticated === true,
+    { status: handback.status, hb });
+  check("Access-Accept carries the §10.3/§21 attribute set (Session-Timeout, Mikrotik-Rate-Limit, WISPr, welcome)",
+    hb.attributes?.["Session-Timeout"] > 0 && hb.attributes?.["Mikrotik-Rate-Limit"] === "10240k/4096k"
+      && hb.attributes?.["WISPr-Bandwidth-Max-Down"] === 10240000 && hb.attributes?.["Reply-Message"] === "Welcome to Heedfx ISP",
+    hb.attributes);
+  const sid = hb.session_id as string;
+
+  // -------------------------------------------------------- 7. accounting start/interim land in the DB
+  let session: { status: string; nasDeviceId: string; inputOctetsMb: number } | null = null;
+  for (let i = 0; i < 20; i++) {
+    session = await db.radiusSession.findFirst({ where: { username: code, nasDeviceId: bench.id }, orderBy: { startedAt: "desc" } });
+    if (session && session.status === "ACTIVE" && session.inputOctetsMb > 0) break;
+    await new Promise(r => setTimeout(r, 500));
+  }
+  check("RadiusSession ACTIVE on the bench NAS (acct Start) with Interim counters flowing (lab-accelerated 3 s)",
+    Boolean(session && session.status === "ACTIVE" && session.inputOctetsMb > 0), session);
+
+  const portalStatus = await api(`/api/hotspot/status?mac=${CLIENT_MAC}`);
+  check("device status online for the walk-in visitor card", portalStatus.body.data?.online === true, portalStatus.body);
+
+  // -------------------------------------------------------- 8. RADIUS CoA leg (RADIUS_COA)
+  await db.nASDevice.update({ where: { id: bench.id }, data: { apiBaseUri: null, apiUsername: null, apiSecret: null } });
+  const speed = await dispatchEnforcement({
+    operation: "COA_SPEED_CHANGE", nasDeviceId: bench.id, subscriptionId: undefined,
+    networkIdentity: CLIENT_MAC, sessionKey: sid,
+    downloadKbps: 8192, uploadKbps: 2048, detail: "Bench speed change (plan upgrade)",
+  });
+  check("RADIUS CoA speed change → validated CoA-ACK (Response Authenticator per RFC 5176 §4.2)",
+    speed.status === "SUCCESS" && speed.adapter === "RADIUS_COA" && /CoA-ACK/.test(speed.detail), speed);
+  const st1 = await simStatus();
+  // the CoA VSA carries plain kbps ("8192/2048") — the authorize path sends the "k"-suffixed form
+  check("NAS applied the new rate limit on the live session", st1.sessions[0]?.rate_limit === "8192/2048", st1.sessions[0]);
+
+  const log1 = await db.enforcementLog.findFirst({ where: { nasDeviceId: bench.id, operation: "COA_SPEED_CHANGE" }, orderBy: { createdAt: "desc" } });
+  check("EnforcementLog records the real adapter (BR-037 evidence)", log1?.adapter === "RADIUS_COA" && log1?.status === "SUCCESS", log1);
+
+  // -------------------------------------------------------- 9. CoA negative: unknown session NAKs
+  const bad = await dispatchEnforcement({
+    operation: "DISCONNECT", nasDeviceId: bench.id,
+    networkIdentity: "FF:EE:DD:CC:BB:AA", detail: "Bench negative — session that never existed",
+  });
+  const badLog = await db.enforcementLog.findFirst({ where: { nasDeviceId: bench.id, operation: "DISCONNECT", status: "FAILED" }, orderBy: { createdAt: "desc" } });
+  check("CoA Disconnect for an unknown session → NAK → dispatch recorded FAILED (BR-037, never a silent success)",
+    bad.status === "FAILED" && bad.adapter === "RADIUS_COA" && badLog?.status === "FAILED", bad);
+
+  // -------------------------------------------------------- 10. CoA disconnect of the live session
+  const disc = await dispatchEnforcement({
+    operation: "DISCONNECT", nasDeviceId: bench.id,
+    networkIdentity: CLIENT_MAC, sessionKey: sid, detail: "Bench disconnect (FUP BLOCK emulation)",
+  });
+  check("RADIUS CoA Disconnect → Disconnect-ACK, NAS closes the hotspot session", disc.status === "SUCCESS" && disc.adapter === "RADIUS_COA", disc);
+  let stopped: { status: string; sessionTimeSec: number } | null = null;
+  for (let i = 0; i < 15; i++) {
+    stopped = await db.radiusSession.findFirst({ where: { username: code, nasDeviceId: bench.id }, orderBy: { startedAt: "desc" } });
+    if (stopped?.status === "STOPPED") break;
+    await new Promise(r => setTimeout(r, 400));
+  }
+  check("NAS sent Accounting-Stop on the CoA disconnect → RadiusSession STOPPED with session time",
+    stopped?.status === "STOPPED" && (stopped?.sessionTimeSec ?? 0) > 0, stopped);
+  const st2 = await simStatus();
+  check("no hotspot sessions left online on the NAS", (st2.sessions as unknown[]).length === 0, st2.sessions);
+  const subAfter = await db.subscription.findFirst({ where: { reference: subRef ?? "___" } });
+  check("plan entitlement untouched by the disconnect (the subscription still runs — only the session ended)",
+    subAfter?.status === "ACTIVE", subAfter);
+
+  // -------------------------------------------------------- 11. RouterOS REST leg (MIKROTIK_API)
+  await db.nASDevice.update({
+    where: { id: bench.id },
+    data: { apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: "hfx-api-secret-2026" },
+  });
+  const restSpeed = await dispatchEnforcement({
+    operation: "COA_SPEED_CHANGE", nasDeviceId: bench.id,
+    networkIdentity: CLIENT_MAC, downloadKbps: 4096, uploadKbps: 1024,
+    detail: "Bench speed change via RouterOS REST",
+  });
+  const st3 = await simStatus();
+  check("RouterOS REST (MIKROTIK_API) — PPP secret rate-limit patched on the box",
+    restSpeed.status === "SUCCESS" && restSpeed.adapter === "MIKROTIK_API" && /RouterOS REST/.test(restSpeed.detail)
+      && st3.rest.ppp_secret["rate-limit"] === "4096k/1024k", { restSpeed, rest: st3.rest });
+
+  const restDisc = await dispatchEnforcement({
+    operation: "DISCONNECT", nasDeviceId: bench.id, networkIdentity: CLIENT_MAC, detail: "Bench disconnect via REST",
+  });
+  const st4 = await simStatus();
+  check("RouterOS REST disconnect — active session removed from /rest/ppp/active",
+    restDisc.status === "SUCCESS" && restDisc.adapter === "MIKROTIK_API" && st4.rest.ppp_active === null, restDisc);
+
+  // -------------------------------------------------------- 11b. BR-016 device binding — a used code works only on the device that used it
+  console.log(`${stamp()} == leg 9b: device binding (BR-016) — the thrown-away voucher paper must not work`);
+  const foreignMac = "AA-BB-CC-DD-EE-F1"; // second device, different MAC dialect on purpose
+  const foreignPortal = await api("/api/hotspot/connect", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": "203.0.113.88" },
+    body: JSON.stringify({ code, mac: foreignMac, ip: "10.5.50.42", nas: NAS_CODE }),
+  });
+  check("portal connect: SAME live code from a DIFFERENT device → explained DEVICE_MISMATCH refusal (422)",
+    foreignPortal.status === 422 && foreignPortal.body?.error?.code === "DEVICE_MISMATCH", foreignPortal.body);
+  const mismatchAudit = await db.auditLog.findFirst({
+    where: { action: "HOTSPOT_DEVICE_MISMATCH" },
+    orderBy: { createdAt: "desc" },
+  });
+  check("the attempted take-over is audited with bound vs attempted device",
+    Boolean(mismatchAudit) && (mismatchAudit!.afterJson ?? "").includes("AA:BB:CC:DD:EE:F1"), mismatchAudit?.afterJson);
+  const foreignLogin = await fetch(`http://127.0.0.1:${HTTP_PORT}/login?username=${code}&password=${code}&mac=${foreignMac}`, {
+    headers: { Accept: "application/json" }, signal: AbortSignal.timeout(10_000),
+  });
+  const foreignBody = await foreignLogin.json().catch(() => ({}));
+  check("NAS /login with the same code but the foreign MAC → real UDP Access-Request → RADIUS Access-Reject (wire backstop)",
+    foreignLogin.status === 403 && foreignBody?.radius === "reject", { status: foreignLogin.status, body: foreignBody });
+
+  // -------------------------------------------------------- 12. RECONNECT (BR-015) through the same rail
+  console.log(`${stamp()} == leg 10: RECONNECT (BR-015) — and BR-016 must not break the legitimate device`);
+  const reconnect = await api("/api/hotspot/connect", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": XFF },
+    body: JSON.stringify({ code, mac: CLIENT_MAC, ip: CLIENT_IP, nas: NAS_CODE }),
+  });
+  check("same code re-authenticates as RECONNECT (no second redemption) with a fresh hand-back",
+    reconnect.body.data?.outcome === "RECONNECT" && reconnect.body.data?.redirect?.adapter === "MIKROTIK"
+      && reconnect.body.data?.subscriptionReference === subRef, reconnect.body);
+
+  console.log(`\n${stamp()} == summary ==\nsold ${codes.join(", ")}\nsubscription ${subRef}\nsessions on ${NAS_CODE}: Start → Interim → CoA speed → CoA Stop`);
+  console.log(`FAILED: ${failed}`);
+  process.exitCode = failed ? 1 : 0;
+} catch (err) {
+  // every failure must be attributed and the NAS always torn down — never a
+  // silent mid-run crash that strands the bench box running
+  failed++;
+  console.error(`${stamp()} CRASH — ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}\n${err instanceof Error ? err.stack ?? "" : ""}`);
+  console.log(`FAILED: ${failed}`);
+  process.exitCode = 1;
+} finally {
+  cleanup();
+  flushSimLogs();
+}
+await db.$disconnect();

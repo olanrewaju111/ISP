@@ -1,0 +1,16 @@
+import { PrismaClient } from "@prisma/client";
+const db = new PrismaClient();
+const agents = await db.agent.findMany({ select: { id: true, code: true, status: true, commissionRate: true, monthlySpendKobo: true, spendMonth: true } });
+console.log("agents:", agents.length);
+for (const a of agents) console.log(`  ${a.code} ${a.status} rate=${a.commissionRate} monthSpend=${a.monthlySpendKobo}/${a.spendMonth}`);
+const wallets = await db.wallet.findMany({ where: { agentId: { not: null } }, select: { id: true, agentId: true, balance: true, totalFunded: true, totalSpent: true } });
+console.log("agent wallets:", wallets.length);
+const byVoucher = await db.voucher.groupBy({ by: ["ownerAgentId", "status"], _count: true, where: { ownerAgentId: { not: null } } });
+console.log("voucher states by agent:", byVoucher.map(r => `${r.ownerAgentId?.slice(-6)}:${r.status}=${r._count}`).join(" "));
+const txns = await db.voucherTransaction.groupBy({ by: ["type"], _count: true });
+console.log("txn types:", txns.map(r => `${r.type}=${r._count}`).join(" "));
+const led = await db.walletLedger.groupBy({ by: ["type", "direction"], _count: true, where: { wallet: { agentId: { not: null } } } });
+console.log("agent ledger rows:", led.map(r => `${r.type}/${r.direction}=${r._count}`).join(" "));
+const payouts = await db.agentPayout.findMany({ take: 5, orderBy: { createdAt: "desc" } });
+console.log("payouts(sample):", payouts.map(p => `${p.reference}:${p.agentId.slice(-6)}:${p.status}:${p.amount}`).join(" ") || "none");
+await db.$disconnect();

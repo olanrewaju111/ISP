@@ -1,0 +1,247 @@
+// GET/POST /api/network — FR-GW/RAD/USG overview + NAS/gateway-policy CRUD (BR-025).
+// POST actions: CREATE_DEVICE | UPDATE_DEVICE | CREATE_POLICY | UPDATE_POLICY | TEST_DEVICE.
+// Adapter credentials (apiSecret/coaSecret) are WRITE-ONLY: stored for the dispatch
+// layer, never returned by GET and never echoed in responses.
+import { NextRequest } from "next/server";
+import { requirePermission, handle, ok, ApiError } from "@/lib/api";
+import { db } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { assertPublicHttpUrl } from "@/lib/url-guard";
+
+/**
+ * SSRF guard for the MikroTik REST base URI: the server fetches
+ * `${apiBaseUri}/rest/...` with stored credentials, so an unvalidated URI turns
+ * the console into an internal-network probe (cloud metadata, RFC1918 services).
+ * Delegates to the shared url-guard (DNS-resolved, all IP families) — the old
+ * string blocklist was bypassed by IPv4-mapped IPv6 literals (adversarial sweep).
+ */
+export function validateAdapterBaseUriShape(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ApiError("VALIDATION", "apiBaseUri must be an absolute URL (e.g. https://nas.example.com)");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new ApiError("VALIDATION", "apiBaseUri must use http or https");
+  }
+  return raw.trim();
+}
+
+/** Full validation: shape + resolved-IP public check (async — DNS resolution). */
+export async function validateAdapterBaseUri(raw: string): Promise<string> {
+  return assertPublicHttpUrl(validateAdapterBaseUriShape(raw));
+}
+
+export async function GET(req: NextRequest) {
+  return handle(async () => {
+    await requirePermission(req, "network.read");
+    const [devices, policies, sessions, accounting, enforcement, interimSetting] = await Promise.all([
+      db.nASDevice.findMany({
+        include: { _count: { select: { services: true, sessions: true, gatewayPolicies: true } } },
+        orderBy: { code: "asc" },
+      }),
+      db.gatewayPolicy.findMany({ include: { nasDevice: { select: { code: true } } }, orderBy: { priority: "desc" } }),
+      db.radiusSession.findMany({
+        where: { status: "ACTIVE" },
+        include: {
+          subscription: { include: { account: { include: { customer: { select: { name: true, code: true } } } }, product: { select: { name: true } } } },
+          service: { select: { code: true, name: true } },
+          nasDevice: { select: { code: true, site: true } },
+        },
+        orderBy: { startedAt: "desc" },
+        take: 500, // sweep round 3: the live-session table is the network view's hot path
+      }),
+      db.radiusAccounting.findMany({
+        orderBy: { reportedAt: "desc" }, take: 40,
+        include: { session: { select: { sessionKey: true, username: true, subscription: { select: { reference: true } } } } },
+      }),
+      db.enforcementLog.findMany({
+        orderBy: { createdAt: "desc" }, take: 20,
+      }),
+      db.systemSetting.findUnique({ where: { key: "interim_interval_sec" } }),
+    ]);
+    return ok({
+      interimIntervalSec: interimSetting ? parseInt(interimSetting.value, 10) : 300,
+      devices: devices.map((d) => ({
+        id: d.id, code: d.code, name: d.name, vendor: d.vendor, model: d.model,
+        softwareVersion: d.softwareVersion, ipAddress: d.ipAddress, site: d.site, status: d.status,
+        capabilities: JSON.parse(d.capabilitiesJson || "{}"),
+        interimIntervalSec: d.interimIntervalSec, lastSeenAt: d.lastSeenAt,
+        services: d._count.services, activeSessions: d._count.sessions, policies: d._count.gatewayPolicies,
+      })),
+      policies: policies.map((p) => ({
+        id: p.id, name: p.name, nas: p.nasDevice?.code, productCode: p.productCode,
+        downloadKbps: p.downloadKbps, uploadKbps: p.uploadKbps, priority: p.priority, status: p.status,
+      })),
+      sessions: sessions.map((s) => ({
+        id: s.id, sessionKey: s.sessionKey, username: s.username, framedIp: s.framedIp,
+        customer: s.subscription?.account.customer.name, product: s.subscription?.product.name,
+        subscription: s.subscription?.reference, service: s.service.name,
+        nas: s.nasDevice.code, site: s.nasDevice.site,
+        startedAt: s.startedAt, lastUpdateAt: s.lastUpdateAt, sessionTimeSec: s.sessionTimeSec,
+        downGb: +(s.inputOctetsMb / 1024).toFixed(2), upGb: +(s.outputOctetsMb / 1024).toFixed(2),
+      })),
+      accounting: accounting.map((a) => ({
+        id: a.id, eventType: a.eventType, acctUniqueId: a.acctUniqueId,
+        session: a.session.sessionKey, username: a.session.username, subscription: a.session.subscription?.reference,
+        downMb: +a.inputOctetsMb.toFixed(1), upMb: +a.outputOctetsMb.toFixed(1),
+        sessionTimeSec: a.sessionTimeSec, reportedAt: a.reportedAt, anomaly: a.anomaly,
+      })),
+      enforcement: enforcement.map((e) => ({
+        id: e.id, operation: e.operation, adapter: e.adapter, status: e.status,
+        subscription: e.subscriptionId, nas: e.nasDeviceId, detail: e.detail, at: e.createdAt,
+      })),
+    });
+  });
+}
+
+/** NAS device + gateway policy CRUD (BR-025 adapter configuration). Permission: network.write. */
+export async function POST(req: NextRequest) {
+  return handle(async () => {
+    const user = await requirePermission(req, "network.write");
+    const body = await req.json();
+    const action = String(body.action ?? "");
+
+    if (action === "CREATE_DEVICE") {
+      if (!body.code || !body.name || !body.ipAddress || !body.site) {
+        throw new ApiError("VALIDATION", "code, name, ipAddress and site are required");
+      }
+      const exists = await db.nASDevice.findUnique({ where: { code: String(body.code) } });
+      if (exists) throw new ApiError("CODE_TAKEN", `Device code ${body.code} already exists`);
+      const device = await db.nASDevice.create({
+        data: {
+          code: String(body.code), name: String(body.name),
+          vendor: String(body.vendor ?? "MIKROTIK"),
+          model: body.model ? String(body.model) : null,
+          softwareVersion: body.softwareVersion ? String(body.softwareVersion) : null,
+          ipAddress: String(body.ipAddress), site: String(body.site),
+          status: String(body.status ?? "ONLINE"),
+          interimIntervalSec: Number(body.interimIntervalSec ?? 300),
+          apiBaseUri: body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null,
+          apiUsername: body.apiUsername ? String(body.apiUsername) : null,
+          apiSecret: body.apiSecret ? String(body.apiSecret) : null,
+          coaPort: Number(body.coaPort ?? 3799),
+          coaSecret: body.coaSecret ? String(body.coaSecret) : null,
+          capabilitiesJson: JSON.stringify(body.capabilities ?? {}),
+        },
+      });
+      await audit({ actor: user, action: "NAS_DEVICE_CREATE", entityType: "NASDevice", entityId: device.id, after: { code: device.code, vendor: device.vendor, adapterConfigured: Boolean(device.apiBaseUri || device.coaSecret) } });
+      return ok({ id: device.id, code: device.code }, 201);
+    }
+
+    if (action === "UPDATE_DEVICE") {
+      const device = await db.nASDevice.findUnique({ where: { id: String(body.deviceId ?? "") } });
+      if (!device) throw new ApiError("NOT_FOUND", "NAS device not found", 404);
+      const data: Record<string, unknown> = {};
+      for (const f of ["name", "vendor", "model", "softwareVersion", "ipAddress", "site", "status"] as const) {
+        if (body[f] !== undefined) data[f === "softwareVersion" ? "softwareVersion" : f] = String(body[f]);
+      }
+      if (body.interimIntervalSec !== undefined) data.interimIntervalSec = Number(body.interimIntervalSec) || 300;
+      if (body.coaPort !== undefined) data.coaPort = Number(body.coaPort) || 3799;
+      // Credentials: write-only — empty string clears, absent leaves untouched
+      if (body.apiBaseUri !== undefined) data.apiBaseUri = body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null;
+      if (body.apiUsername !== undefined) data.apiUsername = body.apiUsername ? String(body.apiUsername) : null;
+      if (body.apiSecret !== undefined && body.apiSecret !== "") data.apiSecret = String(body.apiSecret);
+      if (body.clearApiSecret) data.apiSecret = null;
+      if (body.coaSecret !== undefined && body.coaSecret !== "") data.coaSecret = String(body.coaSecret);
+      if (body.clearCoaSecret) data.coaSecret = null;
+      await db.nASDevice.update({ where: { id: device.id }, data });
+      await audit({ actor: user, action: "NAS_DEVICE_UPDATE", entityType: "NASDevice", entityId: device.id, after: { ...data, apiSecret: data.apiSecret ? "«set»" : undefined, coaSecret: data.coaSecret ? "«set»" : undefined } });
+      return ok({ id: device.id });
+    }
+
+    if (action === "CREATE_POLICY" || action === "UPDATE_POLICY") {
+      const data: Record<string, unknown> = {};
+      let policyId = "";
+      // Sweep round 3: kbps values are positive integers — the old truthiness
+      // check accepted negative numbers and NaN (UPDATE) straight into the DB.
+      const validKbps = (v: unknown): number | null => {
+        const n = Number(v);
+        return Number.isFinite(n) && Number.isInteger(n) && n > 0 && n <= 10_000_000 ? n : null;
+      };
+      if (action === "CREATE_POLICY") {
+        if (!body.name) throw new ApiError("VALIDATION", "Policy name is required");
+        const dl = validKbps(body.downloadKbps);
+        const ul = validKbps(body.uploadKbps);
+        if (dl === null || ul === null) throw new ApiError("VALIDATION", "downloadKbps and uploadKbps must be positive integers (bits per second)");
+        data.name = String(body.name);
+        data.downloadKbps = dl;
+        data.uploadKbps = ul;
+      } else {
+        const existing = await db.gatewayPolicy.findUnique({ where: { id: String(body.policyId ?? "") } });
+        if (!existing) throw new ApiError("NOT_FOUND", "Gateway policy not found", 404);
+        policyId = existing.id;
+        if (body.name !== undefined) data.name = String(body.name);
+        if (body.downloadKbps !== undefined) {
+          const dl = validKbps(body.downloadKbps);
+          if (dl === null) throw new ApiError("VALIDATION", "downloadKbps must be a positive integer");
+          data.downloadKbps = dl;
+        }
+        if (body.uploadKbps !== undefined) {
+          const ul = validKbps(body.uploadKbps);
+          if (ul === null) throw new ApiError("VALIDATION", "uploadKbps must be a positive integer");
+          data.uploadKbps = ul;
+        }
+        if (body.priority !== undefined) {
+          const p = Number(body.priority);
+          if (!Number.isFinite(p) || p < -1000 || p > 1000) throw new ApiError("VALIDATION", "priority must be between -1000 and 1000");
+          data.priority = Math.round(p);
+        }
+        if (body.status !== undefined) {
+          const st = String(body.status).toUpperCase();
+          if (!["ACTIVE", "INACTIVE"].includes(st)) throw new ApiError("VALIDATION", "status must be ACTIVE or INACTIVE");
+          data.status = st;
+        }
+      }
+      if (body.productCode !== undefined) data.productCode = body.productCode ? String(body.productCode) : null;
+      if (body.nasDeviceId !== undefined) {
+        if (body.nasDeviceId) {
+          const nas = await db.nASDevice.findUnique({ where: { id: String(body.nasDeviceId) } });
+          if (!nas) throw new ApiError("NOT_FOUND", "NAS device not found", 404);
+          data.nasDeviceId = nas.id;
+        } else data.nasDeviceId = null;
+      }
+      const policy = action === "CREATE_POLICY"
+        ? await db.gatewayPolicy.create({ data: { ...data, profileJson: JSON.stringify(body.profile ?? {}), priority: Number(body.priority ?? 0) } as { name: string; downloadKbps: number; uploadKbps: number; profileJson: string; priority: number } })
+        : await db.gatewayPolicy.update({ where: { id: policyId }, data });
+      await audit({ actor: user, action, entityType: "GatewayPolicy", entityId: policy.id, after: { name: policy.name, dl: policy.downloadKbps, ul: policy.uploadKbps } });
+      return ok({ id: policy.id }, action === "CREATE_POLICY" ? 201 : 200);
+    }
+
+    if (action === "TEST_DEVICE") {
+      // Adapter reachability probe — verifies credentials WITHOUT exposing them.
+      const device = await db.nASDevice.findUnique({ where: { id: String(body.deviceId ?? "") } });
+      if (!device) throw new ApiError("NOT_FOUND", "NAS device not found", 404);
+      if (device.vendor === "MIKROTIK" && device.apiBaseUri && device.apiUsername && device.apiSecret) {
+        try {
+          // Re-validate the stored URI at dispatch time (defence in depth — the
+          // device row may predate the guard, and DNS pinning changes over time).
+          await validateAdapterBaseUri(device.apiBaseUri);
+          const auth = Buffer.from(`${device.apiUsername}:${device.apiSecret}`).toString("base64");
+          const res = await fetch(`${device.apiBaseUri.replace(/\/$/, "")}/rest/system/resource`, {
+            headers: { Authorization: `Basic ${auth}` },
+            signal: AbortSignal.timeout(8000),
+            cache: "no-store",
+            redirect: "manual", // never follow a redirect that could pivot to an internal target
+          });
+          const info = res.ok ? (await res.json().catch(() => ({}))) as Record<string, unknown> : {};
+          await audit({ actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id, after: { ok: res.ok, http: res.status } });
+          return ok({
+            reachable: res.ok,
+            adapter: "MIKROTIK_API",
+            detail: res.ok ? `RouterOS REST answered — RouterOS ${String(info.version ?? "?")} on ${device.code}` : `HTTP ${res.status} from RouterOS REST`,
+          });
+        } catch (err) {
+          return ok({ reachable: false, adapter: "MIKROTIK_API", detail: `Unreachable: ${err instanceof Error ? err.message : "error"}` });
+        }
+      }
+      if (device.coaSecret) {
+        return ok({ reachable: false, adapter: "RADIUS_COA", detail: `CoA configured for ${device.ipAddress}:${device.coaPort} — live CoA dispatch is exercised by FUP enforcement, not by this probe` });
+      }
+      return ok({ reachable: false, adapter: "LOG_ONLY", detail: "No adapter credentials configured on this device — enforcement stays log-only" });
+    }
+
+    throw new ApiError("VALIDATION", `Unknown action '${action}'`);
+  });
+}

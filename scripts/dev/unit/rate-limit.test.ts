@@ -1,0 +1,86 @@
+// Unit tests — rate-limit verdicts (fixed-window, in-memory store) and the
+// RESP2 wire codec used by the Redis-backed production store (src/lib/resp.ts).
+// The Redis client itself is env-gated (REDIS_URL) and integration-tested in
+// the production compose stack; here the protocol codec and verdict contract
+// are locked at unit level.
+import { describe, expect, test, beforeEach } from "bun:test";
+import { rateLimit, resetRateLimiter } from "@/lib/rate-limit";
+import { encodeCommand, parseRedisUrl, RespParser } from "@/lib/resp";
+
+describe("rateLimit (memory store)", () => {
+  beforeEach(() => resetRateLimiter());
+
+  test("allows up to the limit, then blocks with retryAfter", () => {
+    const key = "login:test-allow";
+    for (let i = 0; i < 3; i++) {
+      const v = rateLimit(key, 3);
+      expect(v.ok).toBe(true);
+    }
+    const blocked = rateLimit(key, 3);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.remaining).toBe(0);
+    expect(blocked.retryAfterSec).toBeGreaterThanOrEqual(1);
+  });
+
+  test("buckets are independent per key", () => {
+    expect(rateLimit("k-a", 1).ok).toBe(true);
+    expect(rateLimit("k-a", 1).ok).toBe(false);
+    expect(rateLimit("k-b", 1).ok).toBe(true);
+  });
+
+  test("window expiry resets the bucket", async () => {
+    const key = "login:test-window";
+    expect(rateLimit(key, 1, 30).ok).toBe(true);
+    expect(rateLimit(key, 1, 30).ok).toBe(false);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(rateLimit(key, 1, 30).ok).toBe(true);
+  });
+});
+
+describe("RESP codec", () => {
+  test("encodes arrays of bulk strings", () => {
+    const wire = encodeCommand(["INCR", "hfx:rl:login:a"]).toString("ascii");
+    expect(wire).toBe("*2\r\n$4\r\nINCR\r\n$14\r\nhfx:rl:login:a\r\n");
+  });
+
+  test("parses integer, simple, bulk, null and error replies", () => {
+    const p = new RespParser();
+    p.push(Buffer.from(":5\r\n+PONG\r\n$3\r\nabc\r\n$-1\r\n-ERR bad\r\n"));
+    const replies = p.drain();
+    expect(replies).toEqual([5, "PONG", Buffer.from("abc"), null, new Error("ERR bad")]);
+    expect(p.pending).toBe(0);
+  });
+
+  test("handles chunked arrival (partial frames held back)", () => {
+    const p = new RespParser();
+    p.push(Buffer.from("$1\r")); // header incomplete (no LF yet)
+    expect(p.drain()).toEqual([]);
+    p.push(Buffer.from("\n")); // header complete, payload byte missing
+    expect(p.drain()).toEqual([]);
+    p.push(Buffer.from("a")); // payload byte present, trailing CRLF missing
+    expect(p.drain()).toEqual([]);
+    p.push(Buffer.from("\r\n")); // frame complete
+    expect(p.drain()).toEqual([Buffer.from("a")]);
+    expect(p.pending).toBe(0);
+  });
+
+  test("parses arrays (e.g. KEYS-style replies)", () => {
+    const p = new RespParser();
+    p.push(Buffer.from("*2\r\n$1\r\na\r\n$1\r\nb\r\n"));
+    expect(p.drain()).toEqual([[Buffer.from("a"), Buffer.from("b")]]);
+  });
+});
+
+describe("parseRedisUrl", () => {
+  test("host/port defaults and explicit values", () => {
+    expect(parseRedisUrl("redis://localhost:6379")).toEqual({ host: "localhost", port: 6379 });
+    expect(parseRedisUrl("redis://r.internal")).toEqual({ host: "r.internal", port: 6379 });
+  });
+  test("password and db extraction", () => {
+    expect(parseRedisUrl("redis://:secret@redis:6380/2")).toEqual({ host: "redis", port: 6380, password: "secret", db: 2 });
+  });
+  test("rejects non-redis schemes and TLS (documented limitation)", () => {
+    expect(() => parseRedisUrl("http://nope")).toThrow();
+    expect(() => parseRedisUrl("rediss://secure")).toThrow(/TLS/);
+  });
+});

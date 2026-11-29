@@ -1,0 +1,186 @@
+// Live verification — BR-044 OTP delivery via Commtunnel (Runbook §28).
+// Drives the REAL lib orchestration (registerCustomerIdentity → dispatchOtp →
+// Commtunnel adapter → Notification/audit rows → verifyContactCode) against the
+// lab SQLite DB, with a stub Commtunnel gateway capturing the wire requests.
+// Proves:
+//   1. register dispatches WHATSAPP + EMAIL legs; both accepted; recipients MASKED
+//      in the response; the raw phone/email never appears outside the stub payload
+//   2. the wire: Bearer auth, WhatsApp payload carries the code to the raw phone,
+//      email payload carries subject+body to the raw email
+//   3. REDACTION: Notification rows, audit rows and the SystemSetting code row are
+//      all code-free; the code row is hashed at rest (h1: format)
+//   4. hashed-at-rest verification round-trip: wrong code rejected (+attempt bump),
+//      right code verifies and deletes the row; LEGACY plaintext rows still verify
+//   5. anti-enumeration: unknown email → silent { code: null, delivery: [] }
+//   6. password-reset dispatch: WhatsApp leg uses the portal/customer phone on file
+//   7. per-recipient BUDGETS: the 4th WhatsApp send to one phone inside an hour is
+//      refused without a provider call (cost-bombing backstop)
+//   8. unconfigured provider → honest FAILED legs ("not configured"), no throw
+//   9. notification engine WHATSAPP channel routes through Commtunnel
+// Usage: bun scripts/dev/verify-otp-delivery.ts
+import { PrismaClient } from "@prisma/client";
+import { randomBytes } from "node:crypto";
+import { registerCustomerIdentity, verifyContactCode, requestPasswordReset, otpEchoEnabled } from "../../src/lib/customer-auth";
+import { dispatchOtp } from "../../src/lib/otp-delivery";
+import { sendNotification } from "../../src/lib/notifications";
+import { resetRateLimiter } from "../../src/lib/rate-limit";
+import { codeDigest, maskPhone, maskEmail } from "../../src/lib/otp";
+
+const db = new PrismaClient();
+const ts = Date.now().toString(36);
+const EMAIL = `otp-live-${ts}@heedfx.ng`;
+const EMAIL_UNKNOWN = `otp-unknown-${ts}@heedfx.ng`;
+const PHONE = "+2348012345678";
+
+let failures = 0;
+function banner(t: string) { console.log(`\n== ${t}`); }
+function check(label: string, ok: boolean, extra?: string) {
+  if (ok) console.log(`  PASS  ${label}`);
+  else { failures += 1; console.log(`  FAIL  ${label}${extra ? ` — ${extra}` : ""}`); }
+}
+
+// ---------------------------------------------------------------- stub gateway
+const captured: { path: string; auth: string | null; body: Record<string, unknown> }[] = [];
+const stub = Bun.serve({
+  port: 0,
+  fetch(req) {
+    const url = new URL(req.url);
+    const bodyText = req.text ? null : null; // placeholder to satisfy types in older bun
+    return req.text().then((text) => {
+      captured.push({ path: url.pathname, auth: req.headers.get("authorization"), body: JSON.parse(text || "{}") });
+      return Response.json({ ok: true, id: `stub-${captured.length}` });
+    });
+  },
+});
+process.env.COMMTUNNEL_API_KEY = `stub-key-${randomBytes(8).toString("hex")}`;
+process.env.COMMTUNNEL_API_BASE = `http://127.0.0.1:${stub.port}`;
+// paths stay at their defaults — the stub accepts anything
+
+const CODE_IN_FLIGHT = new Map<string, string>(); // email → code (issue-time echo, dev parity)
+
+async function cleanup() {
+  const accounts = await db.customerAccount.findMany({ where: { customer: { email: EMAIL } }, select: { id: true } });
+  const ids = accounts.map((a) => a.id);
+  await db.notification.deleteMany({ where: { customerAccountId: { in: ids } } });
+  await db.auditLog.deleteMany({ where: { actorName: { in: [EMAIL, EMAIL_UNKNOWN] } } });
+  await db.systemSetting.deleteMany({ where: { key: { startsWith: `portal_verify:${EMAIL}` } } });
+  await db.wallet.deleteMany({ where: { customerAccountId: { in: ids } } });
+  await db.customerPortalUser.deleteMany({ where: { email: EMAIL } });
+  await db.customerAccount.deleteMany({ where: { id: { in: ids } } });
+  await db.customer.deleteMany({ where: { email: EMAIL } });
+}
+
+try {
+  resetRateLimiter();
+  await cleanup();
+
+  // ---------------------------------------------- 1+2+3. registration dispatch
+  banner("1. registration dispatches WhatsApp + email via Commtunnel (masked response)");
+  const reg = await registerCustomerIdentity({
+    name: "OTP Live Verify", email: EMAIL, password: "liveverify123", phone: PHONE, type: "RESIDENTIAL",
+  });
+  const wa = reg.delivery.find((d) => d.channel === "WHATSAPP");
+  const em = reg.delivery.find((d) => d.channel === "EMAIL");
+  check("WhatsApp leg accepted", wa?.sent === true, JSON.stringify(wa));
+  check("WhatsApp recipient masked (never raw)", wa?.to === maskPhone(PHONE), wa?.to);
+  check("email leg accepted", em?.sent === true, JSON.stringify(em));
+  check("email recipient masked (never raw)", em?.to === maskEmail(EMAIL), em?.to);
+  check("delivery summary carries no code anywhere", !JSON.stringify(reg.delivery).includes(reg.verifyCode));
+  check("dev echo gate is on in this lab run (issue-time echo contract)", otpEchoEnabled());
+
+  banner("2. the wire — stub saw bearer auth + raw recipients + code in the MESSAGE only");
+  const waWire = captured.find((c) => c.path.includes("whatsapp"));
+  const emWire = captured.find((c) => c.path.includes("email"));
+  check("WhatsApp: Bearer key present", waWire?.auth === `Bearer ${process.env.COMMTUNNEL_API_KEY}`);
+  check("WhatsApp: raw phone as recipient", waWire?.body.to === PHONE, JSON.stringify(waWire?.body.to));
+  check("WhatsApp: message carries the code", String(waWire?.body.message ?? "").includes(reg.verifyCode));
+  check("email: raw email as recipient", emWire?.body.to === EMAIL, JSON.stringify(emWire?.body.to));
+  check("email: subject present", String(emWire?.body.subject ?? "").length > 0);
+  check("email: body carries the code", String(emWire?.body.text ?? "").includes(reg.verifyCode));
+
+  banner("3. redaction — no code, no raw contact, in ANY human-readable row");
+  const codeAtRest = await db.systemSetting.findUnique({ where: { key: `portal_verify:${EMAIL}` } });
+  check("code row stored hashed (h1:<sha256>:...)", !!codeAtRest && codeAtRest.value.startsWith(`h1:${codeDigest(reg.verifyCode)}`), codeAtRest?.value?.slice(0, 20));
+  check("code row contains no plaintext code", !codeAtRest?.value.includes(reg.verifyCode));
+  const inbox = await db.notification.findMany({ where: { customerAccountId: reg.accountId } });
+  check("one inbox row per leg (WHATSAPP+EMAIL)", inbox.length === 2 && inbox.every((n) => n.channel === "WHATSAPP" || n.channel === "EMAIL"), `${inbox.length} rows`);
+  check("inbox rows SENT and code-free", inbox.every((n) => n.status === "SENT" && !n.body.includes(reg.verifyCode) && !n.title.includes(reg.verifyCode)));
+  check("inbox rows mask the recipient", inbox.every((n) => !n.body.includes(PHONE) && !n.body.includes(EMAIL)));
+  const audits = await db.auditLog.findMany({ where: { actorName: EMAIL, action: { startsWith: "OTP_" } } });
+  check("OTP audit rows recorded for both legs", audits.length === 2, `${audits.length} rows`);
+  check("audit rows: no code, no raw contact anywhere; each leg masked", audits.every((a) => {
+    const j = a.afterJson ?? "";
+    return !j.includes(reg.verifyCode) && !j.includes(PHONE) && !j.includes(EMAIL)
+      && (j.includes(maskPhone(PHONE)) || j.includes(maskEmail(EMAIL)));
+  }), JSON.stringify(audits.map((a) => a.afterJson)));
+
+  banner("4. hashed-at-rest verification round-trip (+ legacy plaintext compatibility)");
+  let threw = false;
+  try { await verifyContactCode(EMAIL, "000000"); } catch { threw = true; }
+  check("wrong code rejected", threw);
+  const afterFail = await db.systemSetting.findUnique({ where: { key: `portal_verify:${EMAIL}` } });
+  check("failed guess bumps the attempt counter, digest intact", !!afterFail && afterFail.value.endsWith(":1") && afterFail.value.startsWith(`h1:${codeDigest(reg.verifyCode)}`), afterFail?.value?.slice(0, 30));
+  await verifyContactCode(EMAIL, reg.verifyCode);
+  const afterOk = await db.systemSetting.findUnique({ where: { key: `portal_verify:${EMAIL}` } });
+  check("right code verifies and deletes the row", afterOk === null);
+  // legacy compatibility against a REAL account: plant a pre-BR-044 plaintext
+  // row for the same email (deploy-window rows) and verify through it
+  await db.systemSetting.create({ data: { key: `portal_verify:${EMAIL}`, value: `246810:${Date.now() + 600000}:0`, category: "PORTAL", label: "legacy" } });
+  await verifyContactCode(EMAIL, "246810"); // must not throw
+  const legacyGone = await db.systemSetting.findUnique({ where: { key: `portal_verify:${EMAIL}` } });
+  check("legacy plaintext row still verifies (normalised on read)", legacyGone === null);
+
+  banner("5. anti-enumeration — unknown email stays silent");
+  const ghost = await requestPasswordReset(EMAIL_UNKNOWN);
+  check("unknown email → code null, delivery empty", ghost.code === null && ghost.delivery.length === 0);
+
+  banner("6. password-reset dispatch reaches the phone on file");
+  const reset = await requestPasswordReset(EMAIL);
+  check("reset code issued at call time (for dev echo only)", typeof reset.code === "string" && /^\d{6}$/.test(reset.code));
+  check("reset legs: WhatsApp + email both accepted", reset.delivery.every((d) => d.sent));
+  const waResetWire = captured.filter((c) => c.path.includes("whatsapp")).at(-1);
+  check("reset WhatsApp payload reached the raw phone", waResetWire?.body.to === PHONE);
+
+  banner("7. per-recipient budget — 4th WhatsApp send inside an hour is refused, no provider call");
+  resetRateLimiter(); // fresh budget window for this stage
+  const before = captured.length;
+  let blockedDetail = "";
+  for (let i = 0; i < 4; i++) {
+    const r = await dispatchOtp({ purpose: "CONTACT_VERIFY", email: EMAIL, phone: PHONE, code: `${100000 + i}` });
+    if (i === 3) blockedDetail = r.find((d) => d.channel === "WHATSAPP")?.detail ?? "";
+  }
+  check("4th WhatsApp leg blocked by budget", blockedDetail.includes("budget exhausted"), blockedDetail);
+  // 3 WhatsApp passes + 4 email passes reach the stub; the blocked 4th WhatsApp leg makes NO call
+  check("no provider call was made for the blocked leg", captured.length - before === 7, `${captured.length - before} calls (3 WhatsApp + 4 email legs)`);
+
+  banner("8. unconfigured provider — honest FAILED legs, never a throw");
+  resetRateLimiter(); // isolate from stage 7's budget window — this stage tests the provider gap, not budgets
+  const realKey = process.env.COMMTUNNEL_API_KEY;
+  process.env.COMMTUNNEL_API_KEY = "";
+  const r2 = await dispatchOtp({ purpose: "CONTACT_VERIFY", email: EMAIL, phone: PHONE, code: "999999" });
+  process.env.COMMTUNNEL_API_KEY = realKey;
+  check("both legs FAILED with the named gap", r2.every((d) => !d.sent && d.detail.includes("not configured")), JSON.stringify(r2.map((d) => d.detail)));
+
+  banner("9. notification engine WHATSAPP channel routes through Commtunnel");
+  resetRateLimiter();
+  const before9 = captured.length;
+  const sn = await sendNotification({
+    audienceType: "CUSTOMER", customerAccountId: reg.accountId,
+    title: "Renewal reminder", body: "Your plan renews tomorrow.", channels: ["WHATSAPP"],
+  });
+  const waDisp = sn.dispatched.find((d) => d.channel === "WHATSAPP");
+  check("WHATSAPP channel accepted by the stub gateway", waDisp?.sent === true, JSON.stringify(waDisp));
+  const wa9 = captured.slice(before9).find((c) => c.path.includes("whatsapp"));
+  check("engine payload carried the notification text", String(wa9?.body.message ?? "").includes("renews tomorrow"));
+  const engineRow = await db.notification.findFirst({ where: { customerAccountId: reg.accountId, channel: "WHATSAPP", title: "Renewal reminder" } });
+  check("engine WHATSAPP dispatch row recorded", engineRow?.status === "SENT");
+} catch (err) {
+  failures += 1;
+  console.log(`\nUNEXPECTED FAILURE: ${err instanceof Error ? err.stack : err}`);
+} finally {
+  await cleanup();
+  stub.stop(true);
+}
+
+console.log(failures === 0 ? "\nALL CHECKS PASS — BR-044 OTP delivery verified live" : `\n${failures} CHECK(S) FAILED`);
+process.exit(failures === 0 ? 0 : 1);

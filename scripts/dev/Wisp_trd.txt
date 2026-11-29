@@ -1,0 +1,1402 @@
+HEEDFX ISP SUBSCRIBER
+MANAGEMENT PLATFORM
+TECHNICAL ARCHITECTURE DOCUMENT
+Document ID: HFX-ISP-TAD-001
+Version: 1.0
+Date: 16 November 2026
+Status: Proposed Architecture Baseline
+Parent Documents: HFX-ISP-BRD-001 v2.3, HFX-ISP-SRS-001 v1.0 and HFX-ISP-UX-001
+v1.0
+
+
+1. Purpose
+This document defines the proposed technical architecture for the Heedfx ISP Subscriber
+Management Platform.
+
+It describes:
+
+   ●   Application architecture.
+   ●   Backend and frontend separation.
+   ●   Database architecture.
+   ●   API architecture.
+   ●   Payment integration.
+   ●   Wallet and financial integrity.
+   ●   Voucher inventory.
+   ●   FreeRADIUS integration.
+   ●   Network gateway enforcement.
+   ●   Usage accounting.
+   ●   FUP processing.
+   ●   Promotions.
+   ●   Infrastructure and deployment.
+   ●   Security.
+   ●   Observability.
+   ●   Scalability.
+   ●   Backup and recovery.
+   ●   Implementation and technical risks.
+
+The architecture is intended to provide a production-oriented foundation without introducing
+unnecessary distributed-system complexity during the initial implementation.
+
+
+2. Architecture Principles
+The solution shall follow these principles:
+
+   1. Business system of record: The core platform owns customer, service, product,
+       subscription, wallet, voucher and commercial policy records.
+   2. API-first integration: Agent and customer applications communicate with the core
+       platform through secured APIs.
+   3. Independent applications: The three applications can be deployed and released
+       independently.
+   4. Modular backend: The initial core backend shall use a modular monolith with clearly
+       defined domain boundaries.
+   5. Network separation: Business applications shall not directly control network
+       equipment through uncontrolled database access.
+   6. Gateway-enforced policy: Network speed and access restrictions must be enforced
+       at the NAS/gateway.
+   7. Financial integrity: Wallet, payment, renewal and inventory transactions must be
+       atomic, idempotent and auditable.
+   8. Asynchronous processing: Notifications, accounting aggregation, reporting and
+       non-critical tasks shall use background processing.
+   9. Vendor-neutral integration: Gateway-specific functionality shall be isolated behind
+       adapters.
+   10. Security by design: Authentication, authorisation, encryption, audit and least
+       privilege shall be foundational requirements.
+   11. Operational simplicity: Start with a manageable deployment model and scale
+       components when actual demand justifies it.
+
+
+3. High-Level Architecture
+            CUSTOMER MOBILE APP
+                 Flutter
+                    |
+                    |
+               HTTPS / REST
+                    |
+                    |
+AGENT WEB/PWA APP ---- API / BACKEND ENTRY
+                    |
+                    |
+           HEEDFX ISP CORE BACKEND
+             Django / DRF
+                    |
+   +--------------------+--------------------+
+   |                |               |
+ CUSTOMER DOMAIN                SUBSCRIPTION   FINANCE DOMAIN
+   |            DOMAIN                     |
+   |                |               |
+   +--------------------+--------------------+
+                    |
+        MODULAR BUSINESS APPLICATION
+                      |
+   +---------------------+----------------------+
+   |                  |                 |
+ VOUCHER DOMAIN                   PROMOTION DOMAIN     FUP DOMAIN
+   |                  |                 |
+   +---------------------+----------------------+
+                      |
+             INTEGRATION ADAPTERS
+                      |
+     +--------------------+--------------------+
+     |                |               |
+ PAYMENT ADAPTER                   AAA ADAPTER    NOTIFICATION
+     |                |               |
+ PAYMENT PROVIDER FREERADIUS                      PROVIDERS
+                      |
+                   RADIUS
+                      |
+                NAS / GATEWAY
+                      |
+               ACCESS NETWORK
+                      |
+                   STARLINK
+
+
+4. Application Architecture
+4.1 Core Backend
+
+Recommended technology: Django and Django REST Framework.
+
+The core backend shall be a modular monolith.
+
+This means the business domains will be separated into well-defined application modules
+but initially deployed as one core backend application.
+
+Recommended modules:
+
+                 Module                                    Responsibility
+
+Identity                                     Authentication, users, roles and
+                                             permissions
+
+Customers                                    Customer profiles and accounts
+
+Services                                     Service identities and locations
+
+Products                                     Product catalogue and versions
+
+Subscriptions                                Purchases, activation and lifecycle
+Wallet                                         Customer wallet and ledger
+
+Payments                                       Payment provider integration
+
+Agents                                         Agent management
+
+Inventory                                      Wholesale voucher inventory
+
+Promotions                                     Promotional campaign and entitlement
+
+FUP                                            Usage policies and enforcement decisions
+
+AAA                                            FreeRADIUS integration
+
+Network                                        NAS, gateways and adapters
+
+Usage                                          Session accounting and aggregation
+
+Notifications                                  SMS, email, push and in-app delivery
+
+Support                                        Tickets and customer assistance
+
+Reporting                                      Operational and financial reporting
+
+Audit                                          Security and business activity records
+
+Advertising                                    Future advertising capabilities
+
+Each module shall own its business rules and expose controlled internal services.
+
+Modules must not bypass another module's business rules by directly modifying its tables.
+
+4.2 Administrative Frontend
+
+Recommended technology: React/Next.js.
+
+The administrative frontend shall provide role-specific dashboards and workflows.
+
+It shall consume backend APIs and shall not connect directly to PostgreSQL, Redis or
+FreeRADIUS.
+
+4.3 Agent Application
+
+Recommended initial approach: React/Next.js responsive web application or PWA.
+
+The agent application shall be separately deployable and consume the core platform APIs.
+
+A native mobile application may be introduced later if commercial usage justifies it.
+
+4.4 Customer Mobile Application
+
+Recommended technology: Flutter.
+The mobile application shall consume secured backend APIs.
+
+The backend shall remain authoritative for balances, subscription status, payments and
+entitlement decisions.
+
+The application must not calculate or independently determine authoritative wallet balances
+or subscription entitlement.
+
+
+5. Deployment and Service Boundaries
+The initial deployment may contain:
+
+   ●   Core API application.
+   ●   Administrative frontend.
+   ●   Agent frontend.
+   ●   Customer mobile distribution.
+   ●   PostgreSQL.
+   ●   Redis.
+   ●   Celery worker.
+   ●   Celery scheduler.
+   ●   FreeRADIUS.
+   ●   Nginx reverse proxy.
+   ●   MinIO.
+   ●   Monitoring and logging services.
+
+The frontends may be deployed separately from the backend.
+
+The backend modules may be deployed together initially. They should not be split into
+independent microservices until measurable operational or scaling needs justify that change.
+
+
+6. Data Architecture
+6.1 Primary Database
+
+Recommended database: PostgreSQL.
+
+PostgreSQL shall hold the authoritative business records.
+
+PostGIS may be enabled for service locations, coverage areas, network sites and future
+geographic reporting.
+
+6.2 Logical Data Domains
+
+Identity domain
+
+   ●   User.
+   ●   Role.
+   ●   Permission.
+   ●   UserRole.
+   ●   AccessPolicy.
+
+Customer domain
+
+   ●   Customer.
+   ●   CustomerAccount.
+   ●   CustomerContact.
+   ●   CustomerVerification.
+
+Service domain
+
+   ●   Service.
+   ●   ServiceLocation.
+   ●   ServiceIdentifier.
+   ●   ServiceStatusHistory.
+
+Product domain
+
+   ●   Product.
+   ●   ProductVersion.
+   ●   ProductPrice.
+   ●   ProductEligibility.
+   ●   ProductServiceType.
+
+Subscription domain
+
+   ●   Subscription.
+   ●   SubscriptionEvent.
+   ●   SubscriptionRenewal.
+   ●   ScheduledActivation.
+
+Finance domain
+
+   ●   Wallet.
+   ●   WalletLedger.
+   ●   Payment.
+   ●   Refund.
+   ●   FinancialReconciliation.
+
+Agent and inventory domain
+
+   ●   Agent.
+   ●   AgentAccount.
+   ●   VoucherBatch.
+   ●   Voucher.
+   ●   AgentInventory.
+   ●   InventoryTransaction.
+   ●   VoucherSale.
+   ●   VoucherRedemption.
+Promotion domain
+
+   ●   Promotion.
+   ●   PromotionRule.
+   ●   PromotionalEntitlement.
+   ●   PromotionalUsage.
+
+FUP domain
+
+   ●   FUPPolicy.
+   ●   FUPPolicyVersion.
+   ●   FUPAssignment.
+   ●   FUPCounter.
+   ●   FUPEnforcementEvent.
+   ●   FUPException.
+
+Network domain
+
+   ●   NASDevice.
+   ●   Gateway.
+   ●   GatewayCapability.
+   ●   GatewayPolicy.
+   ●   RadiusSession.
+   ●   RadiusAccountingEvent.
+   ●   NetworkEnforcementRequest.
+
+Support and audit domain
+
+   ●   SupportTicket.
+   ●   SupportMessage.
+   ●   Notification.
+   ●   AuditLog.
+
+Advertising domain
+
+   ●   Advertiser.
+   ●   Campaign.
+   ●   Placement.
+   ●   Impression.
+   ●   ClickEvent.
+
+6.3 Data Integrity
+
+The system shall use:
+
+   ●   Primary and foreign keys.
+   ●   Unique constraints.
+   ●   Check constraints.
+   ●   Appropriate indexes.
+   ●   Database transactions.
+   ●   Idempotency keys.
+   ●   Referential integrity.
+   ●   Historical snapshots where business terms can change.
+
+Financial ledgers and historical voucher transactions must be append-oriented and
+auditable.
+
+Corrections should be recorded as reversal or adjustment entries rather than silently
+overwriting historical financial records.
+
+6.4 Customer and Subscription Relationship
+
+Recommended relationship:
+
+Customer
+ |
+ +---- CustomerAccount
+        |
+        +---- Wallet
+        |
+        +---- Service A
+        |     |
+        |     +---- Subscription 1
+        |     +---- Subscription 2
+        |
+        +---- Service B
+        |     |
+        |     +---- Subscription 3
+        |
+        +---- Service C
+              |
+              +---- Subscription 4
+
+The data model shall preserve separate usage, activation, expiry, renewal and FUP state for
+each subscription.
+
+6.5 Data Separation
+
+The following must remain distinct:
+
+   ●   Customer wallet money.
+   ●   Paid subscription data allowance.
+   ●   Promotional data entitlement.
+   ●   Voucher inventory.
+   ●   Agent financial balance or purchase funding.
+   ●   RADIUS accounting counters.
+   ●   Gateway-enforced network state.
+These concepts must not be represented by one generic balance field.
+
+
+7. API Architecture
+7.1 API Approach
+
+The platform shall expose versioned REST APIs over HTTPS.
+
+Recommended base path:
+
+/api/v1/
+
+The API shall use consistent response structures, validation errors, pagination, filtering and
+correlation identifiers.
+
+7.2 API Domains
+
+Recommended API groupings:
+
+                 API domain                                Example resource paths
+
+Authentication                                 /auth/
+
+Customers                                      /customers/
+
+Accounts                                       /accounts/
+
+Services                                       /services/
+
+Products                                       /products/
+
+Subscriptions                                  /subscriptions/
+
+Wallets                                        /wallets/
+
+Payments                                       /payments/
+
+Agents                                         /agents/
+
+Inventory                                      /inventory/
+
+Vouchers                                       /vouchers/
+
+Promotions                                     /promotions/
+
+FUP                                            /fup/
+
+Usage                                          /usage/
+
+Network                                        /network/
+
+NAS                                            /nas/
+Support                                         /support/
+
+Notifications                                   /notifications/
+
+Reports                                         /reports/
+
+Audit                                           /audit/
+
+These are proposed API groupings, not final endpoint contracts. Detailed request and
+response schemas shall be documented separately.
+
+7.3 API Security
+
+The API shall implement:
+
+   ●    TLS.
+   ●    Authentication.
+   ●    Server-side authorisation.
+   ●    Role and object-level permissions.
+   ●    Rate limiting.
+   ●    Input validation.
+   ●    Request size limits.
+   ●    Audit logging.
+   ●    Idempotency for critical operations.
+   ●    Secure secret management.
+   ●    API versioning.
+
+Internal integration endpoints shall not be publicly exposed without a documented security
+requirement.
+
+
+8. Financial Architecture
+8.1 Wallet Model
+
+The customer wallet shall be a prepaid monetary account.
+
+The wallet shall be funded through confirmed payment events or authorised adjustments.
+
+A wallet ledger shall record every credit and debit.
+
+8.2 Atomic Wallet Operations
+
+Wallet debit shall execute within a database transaction.
+
+A typical renewal transaction shall:
+
+   1. Lock or safely reserve the relevant wallet balance.
+   2. Verify sufficient funds.
+    3.   Create a unique renewal operation.
+    4.   Create the wallet debit ledger entry.
+    5.   Create or extend the subscription.
+    6.   Commit the transaction.
+    7.   Trigger asynchronous network provisioning and notification.
+
+If any critical database operation fails, the transaction shall roll back.
+
+Gateway provisioning should not be performed as an unbounded external network call while
+holding a database transaction open.
+
+Instead, use a transactional outbox or equivalent reliable event mechanism.
+
+8.3 Payment Processing
+
+Payment provider callbacks shall be treated as untrusted until verified.
+
+The payment adapter shall:
+
+    ●    Verify callback signatures or provider authenticity.
+    ●    Check transaction references.
+    ●    Validate amount and currency.
+    ●    Prevent duplicate processing.
+    ●    Update payment status.
+    ●    Create a wallet credit only once.
+    ●    Record reconciliation information.
+
+The system shall support payment status enquiries to recover from missed callbacks.
+
+8.4 Agent Wholesale Purchase
+
+Agent inventory purchase shall be a financially consistent transaction.
+
+It shall validate:
+
+    ●    Agent status.
+    ●    Product eligibility.
+    ●    Quantity.
+    ●    Available central inventory.
+    ●    Wholesale price.
+    ●    Available funding or approved payment.
+
+The transaction shall record inventory ownership, cost snapshot and financial entries.
+
+8.5 Financial Reconciliation
+
+Scheduled reconciliation shall compare:
+
+    ●    Payment provider transactions.
+   ●   Internal payment records.
+   ●   Wallet ledger entries.
+   ●   Subscription purchases.
+   ●   Agent inventory purchases.
+   ●   Refunds and reversals.
+
+Discrepancies shall be recorded and surfaced to authorised finance users.
+
+
+9. Subscription and Provisioning Architecture
+9.1 Subscription Processing
+
+Subscription purchase shall create a durable commercial record before network provisioning
+is attempted.
+
+The workflow shall separate:
+
+   ●   Purchase validation.
+   ●   Payment confirmation.
+   ●   Subscription creation.
+   ●   Activation scheduling.
+   ●   Network provisioning.
+   ●   Customer notification.
+
+9.2 Future Activation
+
+Scheduled subscriptions shall be stored with an explicit activation timestamp.
+
+A background scheduler shall identify subscriptions that are due.
+
+The activation process must be idempotent and safe against duplicate task execution.
+
+All timestamps shall be stored in UTC. Customer-facing displays shall use Africa/Lagos as
+the default timezone unless another timezone is required.
+
+9.3 Network Provisioning
+
+The core platform shall create an enforcement intent and dispatch it through the network
+adapter.
+
+The platform shall track:
+
+   ●   Requested policy.
+   ●   Target service.
+   ●   Target NAS.
+   ●   Request time.
+   ●   Response.
+   ●   Retry state.
+   ●   Final enforcement status.
+
+A subscription must not be presented as successfully provisioned when gateway
+enforcement has failed.
+
+The interface should distinguish commercial activation from network provisioning status.
+
+
+10. FreeRADIUS and AAA Architecture
+10.1 Role of FreeRADIUS
+
+FreeRADIUS shall provide the initial AAA integration layer.
+
+It shall communicate with supported NAS devices and obtain subscriber authorisation
+information through the approved integration mechanism.
+
+The core platform shall own the authoritative customer and subscription business records.
+
+10.2 Authentication
+
+Authentication shall validate:
+
+   ●   Subscriber or voucher credentials.
+   ●   Account and service status.
+   ●   Subscription entitlement.
+   ●   Validity.
+   ●   Applicable access policy.
+   ●   Applicable restrictions.
+
+Authentication requests must not require slow reporting or unrelated background processing.
+
+10.3 Authorisation
+
+Authorisation shall provide the network attributes supported by the relevant NAS.
+
+These may include:
+
+   ●   Rate limits.
+   ●   Session limits.
+   ●   Access restrictions.
+   ●   VLAN or service attributes.
+   ●   Quota attributes where supported.
+   ●   Session timeout.
+   ●   Idle timeout.
+
+The exact attributes must be validated against the chosen gateway and FreeRADIUS
+configuration.
+10.4 Accounting
+
+The platform shall process:
+
+   ●   Accounting-Start.
+   ●   Interim-Update.
+   ●   Accounting-Stop.
+
+The initial recommended Interim-Update interval is 300 seconds.
+
+The interval shall be configurable after testing.
+
+The system shall process counters including input and output octets and gigawords.
+
+10.5 Accounting Reliability
+
+Accounting processing shall support:
+
+   ●   Duplicate detection.
+   ●   Event ordering.
+   ●   Counter rollover.
+   ●   Missing Stop reconciliation.
+   ●   Delayed events.
+   ●   NAS restarts.
+   ●   Session correlation.
+   ●   Queue retries.
+   ●   Dead-letter handling.
+
+A stable accounting event identity should be derived from the NAS/session/event information
+available. Where a source does not provide a globally unique event identifier, the
+implementation must define a safe deduplication strategy.
+
+10.6 Strict Quota Enforcement
+
+Periodic accounting is not sufficient for strict real-time quota enforcement.
+
+Where required, the design shall use:
+
+   ●   NAS-side quota enforcement.
+   ●   Supported RADIUS quota attributes.
+   ●   CoA.
+   ●   Disconnect.
+   ●   Gateway API controls.
+
+The capability must be proven against the selected NAS.
+
+
+11. Gateway Adapter Architecture
+11.1 Purpose
+
+The platform shall avoid hard-coding business logic around one network equipment vendor.
+
+A common internal gateway interface shall define operations such as:
+
+    ●   Provision subscriber.
+    ●   Update subscriber policy.
+    ●   Suspend subscriber.
+    ●   Restore subscriber.
+    ●   Disconnect session.
+    ●   Apply speed restriction.
+    ●   Retrieve session state.
+    ●   Reconcile enforcement state.
+
+11.2 Initial Adapters
+
+Initial integration targets:
+
+    ●   OPNsense.
+    ●   MikroTik RouterOS.
+
+These are targets for technical validation, not a claim that all required capabilities are
+automatically supported by every version or configuration.
+
+11.3 Capability Registry
+
+Each gateway adapter shall expose a capability profile.
+
+For example:
+
+                    Capability                               Validation required
+
+RADIUS authentication                            Yes
+
+Accounting                                       Yes
+
+Rate limiting                                    Yes
+
+CoA                                              Yes
+
+Disconnect                                       Yes
+
+Quota enforcement                                Yes
+
+Session retrieval                                Yes
+
+Dynamic policy changes                           Yes
+
+The platform shall not offer an enforcement function as available unless the connected
+gateway has passed the relevant capability test.
+12. Usage and FUP Architecture
+12.1 Usage Processing
+
+Accounting events shall be ingested, validated, deduplicated and persisted.
+
+A usage processor shall calculate session and subscription usage.
+
+The system shall preserve raw accounting events or sufficient immutable source records to
+support reconciliation and investigation.
+
+12.2 FUP Evaluation
+
+The FUP engine shall evaluate:
+
+   ●   Applicable subscription.
+   ●   Active policy version.
+   ●   Measurement window.
+   ●   Usage totals.
+   ●   Threshold.
+   ●   Current enforcement state.
+   ●   Reset time.
+   ●   Exceptions.
+
+The engine shall create an enforcement decision when a threshold is reached.
+
+12.3 FUP Enforcement Workflow
+RADIUS Accounting Event
+      |
+      v
+Validate and Deduplicate
+      |
+      v
+Update Usage Counters
+      |
+      v
+Load Applicable FUP Policy
+      |
+      v
+Evaluate Threshold
+      |
+   +----+----+
+   |      |
+Below       Reached
+   |      |
+Continue v
+Usage Create Enforcement Intent
+         |
+         v
+    Gateway Adapter
+         |
+         v
+    Apply Speed Policy
+         |
+         v
+   Record Enforcement Result
+         |
+    +------+------+
+    |         |
+   Success        Failure
+    |         |
+ Update State Retry / Alert
+    |
+    v
+ Notify Customer
+
+12.4 FUP Counter Design
+
+FUP counters shall be associated with the subscription and policy measurement window.
+
+They shall support:
+
+   ●   Download.
+   ●   Upload.
+   ●   Combined usage.
+   ●   Reset timestamp.
+   ●   Threshold.
+   ●   Current state.
+   ●   Enforcement state.
+
+12.5 FUP Reset
+
+A reset process shall calculate the next measurement window and restore the applicable
+policy when the reset boundary is reached.
+
+Reset operations must be idempotent.
+
+12.6 FUP Exceptions
+
+An exception shall record:
+
+   ●   Customer.
+   ●   Service.
+   ●   Subscription.
+   ●   Policy.
+   ●   Reason.
+   ●   Approver.
+   ●   Start and expiry.
+   ●   Scope.
+   ●   Audit details.
+
+12.7 Congestion Management
+
+Network-wide congestion management shall remain separate from subscriber FUP.
+
+It should be implemented through network QoS, queueing, capacity management and traffic
+policies appropriate to the access network.
+
+
+13. Promotions Architecture
+Promotional entitlements shall be represented independently of paid subscriptions and wallet
+balances.
+
+The entitlement engine shall evaluate:
+
+   ●   Customer eligibility.
+   ●   Service eligibility.
+   ●   Promotion validity.
+   ●   Allocation limits.
+   ●   Redemption limits.
+   ●   Entitlement type.
+   ●   Consumption priority.
+
+The network integration layer shall provision promotional access using the same
+authentication and policy enforcement controls as other access.
+
+Promotional access shall not bypass network security.
+
+
+14. Background Processing and Messaging
+14.1 Redis and Celery
+
+Redis and Celery are proposed for:
+
+   ●   Scheduled activation.
+   ●   Renewal checks.
+   ●   Payment reconciliation.
+   ●   Notifications.
+   ●   Usage aggregation.
+   ●   FUP evaluation.
+   ●   Gateway provisioning retries.
+   ●   Report generation.
+   ●   Expiry processing.
+
+Redis should not be treated as the authoritative financial database.
+
+14.2 Reliability Pattern
+
+Critical database changes that must result in asynchronous work should use a transactional
+outbox or equivalent reliable event publication pattern.
+
+This prevents a database transaction from committing while its required event is silently lost.
+
+14.3 RabbitMQ
+
+RabbitMQ is not mandatory for the initial deployment.
+
+Celery with Redis may be sufficient for the first release.
+
+RabbitMQ can be introduced if testing demonstrates a need for stronger broker capabilities,
+more complex routing, independent consumers or higher messaging resilience.
+
+Introducing both Redis and RabbitMQ without a defined requirement would increase
+operational complexity.
+
+
+15. Security Architecture
+15.1 Application Security
+
+   ●   HTTPS for all external application traffic.
+   ●   Secure session and token handling.
+   ●   Strong password hashing.
+   ●   Role and object-level authorisation.
+   ●   API rate limiting.
+   ●   Input validation.
+   ●   Protection against common web vulnerabilities.
+   ●   Secure file upload handling.
+   ●   Audit logging.
+   ●   Dependency and container image scanning.
+
+15.2 Infrastructure Security
+
+   ●   Restrict database access to application and authorised operations.
+   ●   Restrict Redis and FreeRADIUS management access.
+   ●   Do not expose administrative database ports publicly.
+   ●   Use firewall rules and private networks.
+   ●   Store secrets outside source control.
+   ●   Use least-privilege service accounts.
+   ●   Secure SSH access.
+   ●   Maintain patching procedures.
+   ●   Use encrypted backups where supported.
+
+15.3 Payment Security
+
+   ●   Verify payment callbacks.
+   ●   Validate provider references.
+   ●   Enforce idempotency.
+   ●   Avoid storing sensitive payment credentials unless a compliant integration explicitly
+       requires it.
+   ●   Maintain audit and reconciliation.
+
+15.4 Network Security
+
+   ●   Separate management and subscriber traffic.
+   ●   Restrict NAS management access.
+   ●   Authenticate and protect RADIUS communication.
+   ●   Use secure shared secrets or supported protected transport.
+   ●   Restrict gateway APIs to trusted management networks.
+   ●   Log policy changes and session control actions.
+
+
+16. Infrastructure Architecture
+16.1 Proposed Initial Deployment
+
+A practical initial production layout may include:
+
+Application host
+
+   ●   Core Django API.
+   ●   Administrative frontend or frontend delivery.
+   ●   Agent frontend or frontend delivery.
+   ●   Celery workers.
+   ●   Celery scheduler.
+   ●   Nginx reverse proxy.
+
+Data services
+
+   ●   PostgreSQL.
+   ●   Redis.
+   ●   MinIO.
+
+AAA/network services
+
+   ●   FreeRADIUS.
+   ●   Gateway adapters or integration workers.
+
+Monitoring
+   ●   Prometheus.
+   ●   Grafana.
+   ●   Sentry or equivalent error monitoring.
+   ●   Centralised structured logs.
+
+The initial deployment may be containerised using Docker Compose, with separate
+persistent volumes and controlled network boundaries.
+
+A single-server deployment is suitable only as an initial topology subject to capacity, security
+and availability review. It is not high availability by itself.
+
+16.2 Suggested Hostnames
+
+Illustrative hostnames:
+
+   ●   isp.heedfx.com — administrative application.
+   ●   agents.heedfx.com — agent application.
+   ●   api.isp.heedfx.com — core API.
+   ●   status.isp.heedfx.com — customer-facing service status, if required.
+
+The final DNS, TLS and hosting topology shall be confirmed during deployment design.
+
+16.3 Container Boundaries
+
+Suggested logical containers:
+
+   ●   isp-api
+   ●   isp-admin
+   ●   isp-agent
+   ●   isp-worker
+   ●   isp-scheduler
+   ●   postgres
+   ●   redis
+   ●   freeradius
+   ●   minio
+   ●   nginx
+   ●   prometheus
+   ●   grafana
+
+Container names are illustrative. Actual deployment may combine or separate processes
+depending on operational requirements.
+
+16.4 Storage
+
+PostgreSQL shall store transactional business records.
+
+MinIO may store:
+
+   ●   Customer attachments.
+     ●   Support evidence.
+     ●   Product images.
+     ●   Advertisements.
+     ●   Generated reports.
+     ●   Other approved documents.
+
+Sensitive files shall use controlled access and retention policies.
+
+
+17. Network Architecture Context
+The software platform shall integrate with the ISP network through FreeRADIUS and
+gateway adapters.
+
+A logical network arrangement may be:
+
+          STARLINK UPSTREAM
+                |
+            CORE ROUTER
+                |
+            CORE SWITCH
+                |
+          BACKHAUL NETWORK
+                |
+        +----------+----------+
+        |                |
+      REMOTE HUB A              REMOTE HUB B
+        |                |
+      PTMP SECTORS               PTMP SECTORS
+        |                |
+     RESIDENTIAL CPEs            RESIDENTIAL CPEs
+        |
+     HOTSPOT ACCESS POINTS
+
+This is a logical reference topology, not a final RF or physical network design.
+
+The platform shall not assume that the initial Starlink connection, radios, backhaul or access
+points can support the planned concurrent subscriber target without network engineering
+validation.
+
+17.1 Network Segmentation
+
+An illustrative VLAN structure:
+
+                   VLAN                                           Purpose
+
+10                                              Network management
+
+20                                              Residential subscriber traffic
+30                                           Public hotspot traffic
+
+40                                           Backhaul
+
+50                                           CCTV and IoT
+
+Actual VLANs, routing and addressing shall be finalised through the network design.
+
+The platform management network should be separated from public subscriber traffic.
+
+
+18. Observability and Monitoring
+The platform shall provide:
+
+Application metrics
+
+     ●   API request volume.
+     ●   Response time.
+     ●   Error rates.
+     ●   Authentication failures.
+     ●   Background job duration.
+     ●   Queue backlog.
+
+Database metrics
+
+     ●   Connection count.
+     ●   Query latency.
+     ●   Lock contention.
+     ●   Storage growth.
+     ●   Backup status.
+
+AAA metrics
+
+     ●   Authentication success/failure.
+     ●   Accounting event rate.
+     ●   Accounting processing delay.
+     ●   Duplicate events.
+     ●   Missing Stop records.
+     ●   NAS availability.
+
+Gateway metrics
+
+     ●   Provisioning success/failure.
+     ●   CoA outcomes.
+     ●   Disconnect outcomes.
+     ●   Policy reconciliation.
+     ●   Session state.
+Business metrics
+
+   ●   Customer registrations.
+   ●   Active subscriptions.
+   ●   Payment success.
+   ●   Wallet reconciliation.
+   ●   Voucher sales.
+   ●   Renewal success.
+   ●   FUP restrictions.
+   ●   Promotional allocation.
+
+Alerts shall be configured for service failures, unusual financial discrepancies, growing
+queues, database capacity and network enforcement failures.
+
+
+19. Backup and Disaster Recovery
+The implementation shall define:
+
+   ●   PostgreSQL backup frequency.
+   ●   Point-in-time recovery requirements.
+   ●   Backup encryption.
+   ●   Off-host backup storage.
+   ●   Backup retention.
+   ●   MinIO backup or replication.
+   ●   Configuration backup.
+   ●   Secret recovery procedures.
+   ●   Restoration tests.
+   ●   Disaster recovery ownership.
+
+Recovery Point Objective (RPO) and Recovery Time Objective (RTO) must be approved
+before production launch.
+
+A backup that has not been restoration-tested shall not be considered a proven recovery
+mechanism.
+
+
+20. Scalability and Performance
+The system shall be load-tested for:
+
+   ●   Concurrent customer logins.
+   ●   Voucher redemption bursts.
+   ●   Payment callbacks.
+   ●   Subscription activation.
+   ●   Auto-renewal batches.
+   ●   RADIUS authentication.
+   ●   Accounting event ingestion.
+   ●   FUP evaluation.
+   ●     Reporting queries.
+   ●     Concurrent agent activity.
+
+The initial 500 concurrent hotspot-user planning target is a network and platform test
+consideration, not a guaranteed system capacity.
+
+The engineering team must separately test:
+
+   ●     Network throughput.
+   ●     Gateway session capacity.
+   ●     RADIUS authentication throughput.
+   ●     API concurrency.
+   ●     Database transaction throughput.
+   ●     Accounting ingestion rate.
+
+Stateless API processes and background workers may be scaled independently when
+needed.
+
+
+21. Technical Decisions and Rationale
+           Decision                   Recommendation                    Rationale
+
+Backend                         Django + DRF                   Strong business application
+                                                               and API framework
+
+Core architecture               Modular monolith               Lower initial operational
+                                                               complexity
+
+Database                        PostgreSQL                     Transactional integrity and
+                                                               mature relational capabilities
+
+Geospatial                      PostGIS                        Service locations and
+                                                               network geography
+
+Cache/task broker               Redis                          Suitable initial caching and
+                                                               Celery broker
+
+Background processing           Celery                         Scheduled and
+                                                               asynchronous workloads
+
+AAA                             FreeRADIUS                     Established RADIUS
+                                                               implementation
+
+Mobile                          Flutter                        Cross-platform customer
+                                                               application
+
+Admin and agent UI              React/Next.js                  Independent web
+                                                               applications
+
+Object storage                  MinIO                          Self-hosted object storage
+                                                               option
+Reverse proxy                 Nginx/NPM                     Familiar deployment and
+                                                            routing approach
+
+Containers                    Docker Compose                Manageable initial
+                                                            deployment
+
+Monitoring                    Prometheus/Grafana            Metrics and operational
+                                                            visibility
+
+
+22. Technical Risks
+             Risk                        Impact                      Mitigation
+
+RADIUS accounting delay       Late usage and FUP            Gateway-side enforcement
+                              evaluation                    and reconciliation
+
+Gateway feature mismatch      Inability to apply required   Capability testing and
+                              policies                      adapter validation
+
+Duplicate payment callbacks   Incorrect wallet balance      Idempotency and
+                                                            reconciliation
+
+Concurrent wallet spending    Negative or incorrect         Database locking and
+                              balances                      atomic transactions
+
+Voucher overselling           Inventory inconsistency       Atomic inventory allocation
+
+Failed network provisioning   Paid service unavailable      Provisioning state, retry and
+                                                            alerting
+
+Queue backlog                 Delayed activation or         Monitoring, retries and
+                              notifications                 worker scaling
+
+Single-server failure         Total service interruption    Backup, recovery and later
+                                                            HA design
+
+Unbounded reporting           Database performance          Indexing, pagination and
+queries                       degradation                   reporting optimisation
+
+FUP calculation errors        Customer disputes             Immutable accounting data
+                                                            and reconciliation
+
+Misleading unlimited-plan     Customer and regulatory       Product disclosure and
+configuration                 exposure                      approval workflow
+
+Excessive microservice        Increased delivery and        Modular monolith first
+decomposition                 operating cost
+
+
+23. Implementation Sequence
+Stage 1: Engineering Foundation
+
+  ●   Repository and branching strategy.
+  ●   Backend project structure.
+  ●   Database.
+  ●   Authentication and RBAC.
+  ●   API standards.
+  ●   Docker development environment.
+  ●   CI/CD.
+  ●   Logging and audit.
+
+Stage 2: Core Business Domains
+
+  ●   Customers.
+  ●   Accounts.
+  ●   Services.
+  ●   Products.
+  ●   Subscriptions.
+  ●   Wallet.
+  ●   Payments.
+  ●   Financial ledger.
+
+Stage 3: Agent Commercial Operations
+
+  ●   Agent management.
+  ●   Wholesale pricing.
+  ●   Voucher generation.
+  ●   Central inventory.
+  ●   Agent inventory.
+  ●   Purchase and sale.
+  ●   Redemption.
+  ●   Agent reporting.
+
+Stage 4: Customer Application
+
+  ●   Registration.
+  ●   Account management.
+  ●   Multiple services.
+  ●   Product purchase.
+  ●   Wallet funding.
+  ●   Scheduling.
+  ●   Auto-renewal.
+  ●   Usage.
+  ●   Support.
+
+Stage 5: AAA and Network Integration
+
+  ●   FreeRADIUS.
+   ●   Authentication.
+   ●   Authorisation.
+   ●   Accounting.
+   ●   NAS inventory.
+   ●   Gateway adapters.
+   ●   Session management.
+   ●   Provisioning and reconciliation.
+
+Stage 6: Promotions and FUP
+
+   ●   Promotion engine.
+   ●   Promotional entitlements.
+   ●   FUP configuration.
+   ●   Usage evaluation.
+   ●   Gateway enforcement.
+   ●   Customer notifications.
+
+Stage 7: Production Hardening
+
+   ●   Security assessment.
+   ●   Load testing.
+   ●   Backup and restore.
+   ●   Monitoring.
+   ●   Operational runbooks.
+   ●   User acceptance.
+   ●   Production readiness.
+
+Stage 8: Advanced Commercial Capabilities
+
+   ●   Advertiser onboarding.
+   ●   Campaign management.
+   ●   Placement.
+   ●   Analytics.
+   ●   Billing and settlement.
+
+
+24. Technical Definition of Done
+A module shall not be considered complete merely because its interface has been built.
+
+Completion requires:
+
+   ●   Approved requirements.
+   ●   Database migrations.
+   ●   Backend business logic.
+   ●   API implementation.
+   ●   Server-side permission enforcement.
+   ●   Frontend integration.
+   ●    Input validation.
+   ●    Audit coverage.
+   ●    Automated tests.
+   ●    Error handling.
+   ●    Monitoring.
+   ●    Documentation.
+   ●    Security review.
+   ●    Acceptance evidence.
+
+For network-dependent modules, completion also requires validation against the actual
+supported FreeRADIUS and gateway configuration.
+
+
+25. Architecture Decisions Requiring Validation
+The following must be confirmed during detailed technical design:
+
+   1. Production gateway and NAS selection.
+   2. Supported RADIUS attributes and CoA behaviour.
+   3. Whether OPNsense is the initial production gateway or only a lab integration.
+   4. Payment provider selection.
+   5. Customer identity verification requirements.
+   6. Production hosting topology.
+   7. High-availability requirements.
+   8. RPO and RTO.
+   9. Accounting event throughput.
+   10. Actual subscriber and concurrent session capacity.
+   11. Exact FUP policy and enforcement capabilities.
+   12. Whether Redis remains sufficient as the initial task broker.
+   13. Whether a separate message broker is justified.
+   14. Production notification providers.
+   15. Object storage backup and retention policy.
+
+
+26. Architecture Approval
+This document establishes the proposed technical architecture baseline. Detailed
+implementation designs, deployment diagrams, security threat models, data ERDs, API
+contracts and network integration specifications shall be developed from it.
+
+       Approver                Name                Signature                Date
+
+Technical Owner
+
+ISP Operations
+
+Security
+Representative
+
+Business Sponsor
+Delivery Partner    Heedfx Limited
+
+End of Technical Architecture Document
+

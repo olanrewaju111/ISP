@@ -1,0 +1,85 @@
+// POST /api/aaa/radius/accounting — FreeRADIUS rlm_rest accounting call
+// (FR-RAD-004/005/006: Accounting-Start / Interim-Update / Stop; FR-RAD-008/009:
+// idempotent, out-of-order tolerant; FR-RAD-011: octets + gigaword counters).
+// Authenticated by the RADIUS_REST_SECRET shared secret (X-RADIUS-SECRET header).
+import { NextRequest, NextResponse } from "next/server";
+import { ingestAccounting, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure, type RadiusAccountingPayload } from "@/lib/aaa/radius";
+
+function n(v: unknown, max = 2147483647): number | undefined {
+  if (v === undefined || v === null || v === "") return undefined;
+  const num = Number(v);
+  // Int32 ceiling — Prisma Int columns overflow on larger payloads (adversarial sweep:
+  // sessionTimeSec 1e15 previously 500'd the endpoint and spammed error logs).
+  return Number.isFinite(num) && num >= 0 ? Math.min(num, max) : undefined;
+}
+
+function pick(body: Record<string, unknown>, ...keys: string[]): unknown {
+  for (const k of keys) {
+    if (body[k] !== undefined && body[k] !== null && body[k] !== "") return body[k];
+  }
+  return undefined;
+}
+
+export async function POST(req: NextRequest) {
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim().slice(0, 64) ?? "local";
+  // Brute-force gate BEFORE verification (see authorize route rationale).
+  if (!radiusSecretGate(ip).allowed) {
+    return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429 });
+  }
+  if (!verifyRadiusSecret(req.headers.get("x-radius-secret"))) {
+    noteRadiusSecretFailure(ip);
+    return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401 });
+  }
+  if (!rateLimit(`acct:${ip}`, 1200)) {
+    return NextResponse.json({ error: "RATE_LIMITED", message: "Too many accounting requests" }, { status: 429 });
+  }
+  let body: Record<string, unknown>;
+  try {
+    body = (await req.json()) as Record<string, unknown>;
+  } catch {
+    return NextResponse.json({ error: "BAD_JSON", message: "Body must be JSON" }, { status: 400 });
+  }
+
+  const statusRaw = String(pick(body, "statusType", "Acct-Status-Type", "acct-status-type") ?? "").toUpperCase();
+  // RFC 2866 Acct-Status-Type: 1=Start, 2=Stop, 3=Interim-Update
+  const statusType = ["START", "INTERIM", "STOP"].includes(statusRaw)
+    ? (statusRaw as "START" | "INTERIM" | "STOP")
+    : statusRaw === "1" ? "START" : statusRaw === "2" ? "STOP" : statusRaw === "3" ? "INTERIM" : "INTERIM";
+  const sessionKey = String(pick(body, "sessionKey", "Acct-Unique-Session-Id", "Acct-Session-Id", "acct-session-id") ?? "");
+  const userName = String(pick(body, "userName", "User-Name", "user-name") ?? "");
+  const nasIdentifier = String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas");
+
+  const payload: RadiusAccountingPayload = {
+    statusType,
+    sessionKey,
+    userName,
+    nasIdentifier,
+    nasIp: pick(body, "nasIp", "NAS-IP-Address") ? String(pick(body, "nasIp", "NAS-IP-Address")).slice(0, 45) : undefined,
+    framedIp: pick(body, "framedIp", "Framed-IP-Address") ? String(pick(body, "framedIp", "Framed-IP-Address")).slice(0, 45) : undefined,
+    inputOctets: n(pick(body, "inputOctets", "Acct-Input-Octets")),
+    inputGigawords: n(pick(body, "inputGigawords", "Acct-Input-Gigawords")),
+    outputOctets: n(pick(body, "outputOctets", "Acct-Output-Octets")),
+    outputGigawords: n(pick(body, "outputGigawords", "Acct-Output-Gigawords")),
+    sessionTimeSec: n(pick(body, "sessionTimeSec", "Acct-Session-Time")),
+    calledStationId: pick(body, "calledStationId", "Called-Station-Id") ? String(pick(body, "calledStationId", "Called-Station-Id")).slice(0, 64) : undefined,
+    callingStationId: pick(body, "callingStationId", "Calling-Station-Id") ? String(pick(body, "callingStationId", "Calling-Station-Id")).slice(0, 64) : undefined,
+    reportedAt: new Date(),
+  };
+
+  if (!sessionKey || !userName) {
+    return NextResponse.json({ ok: false, error: "VALIDATION", message: "sessionKey and userName are required" }, { status: 400 });
+  }
+
+  try {
+    const result = await ingestAccounting(payload);
+    // Accounting deliveries are always 200 once authenticated — anomalies are recorded
+    // on the event row for reconciliation (FR-RAD-013 monitoring), not surfaced as HTTP errors.
+    return NextResponse.json({ ok: true, ...result });
+  } catch (err) {
+    // PII redaction: log only the error class, never the payload (usernames, framed IPs)
+    // into server logs (adversarial sweep finding).
+    const e = err as { code?: string; message?: string };
+    console.error("[radius-accounting] processing failure", e?.code ?? "UNKNOWN", typeof e?.message === "string" ? e.message.slice(0, 160) : "");
+    return NextResponse.json({ ok: false, error: "PROCESSING", message: "Accounting event could not be processed" }, { status: 500 });
+  }
+}

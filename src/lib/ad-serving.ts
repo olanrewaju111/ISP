@@ -1,0 +1,183 @@
+// Ad-serving gates (BR-042 Stage-8 closure) — shared by the public pixel/click
+// endpoints and the consent-gated customer-app serve endpoint.
+//
+// A placement is SERVABLE only when every gate passes:
+//   placement ACTIVE · campaign LIVE · advertiser ACTIVE ·
+//   effective window (FR-ADV-002) · budget headroom for the next event.
+// Budget exhaustion and window expiry never 4xx/5xx the public endpoints —
+// they simply stop counting, so a dead campaign degrades to a silent pixel.
+import { db } from "@/lib/db";
+import { viewerHashOf, withinEffectiveWindow, budgetAllowsNextEvent, sanitizeCreativeText, hasCreativeText } from "@/lib/advertising";
+
+export type ServablePlacement = Awaited<ReturnType<typeof getServable>>;
+
+export async function getServable(placementId: string, now: Date, eventType: "IMPRESSION" | "CLICK") {
+  const placement = await db.advertisementPlacement.findUnique({
+    where: { id: placementId },
+    include: { campaign: { include: { advertiser: { select: { status: true } }, placements: { select: { impressions: true, clicks: true } } } } },
+  });
+  if (!placement) return null;
+  if (placement.status !== "ACTIVE") return null;
+  const campaign = placement.campaign;
+  if (campaign.status !== "LIVE") return null;
+  if (campaign.advertiser.status !== "ACTIVE") return null;
+  if (!withinEffectiveWindow(campaign.startsAt, campaign.endsAt, now)) return null;
+  const spendInputs = campaign.placements.map((p) => ({ impressions: p.impressions, clicks: p.clicks }));
+  if (!budgetAllowsNextEvent(campaign, spendInputs, eventType)) return null;
+  return { placement, campaign };
+}
+
+export function viewerHash(ip: string, now: Date): string {
+  return viewerHashOf(ip, now);
+}
+
+export async function recordImpression(placementId: string, campaignId: string, surface: string, ip: string, now: Date): Promise<void> {
+  const vh = viewerHash(ip, now);
+  await db.$transaction([
+    db.advertisementPlacement.update({ where: { id: placementId }, data: { impressions: { increment: 1 } } }),
+    db.adImpression.create({ data: { placementId, campaignId, surface, viewerHash: vh, createdAt: now } }),
+  ]);
+}
+
+export async function recordClick(placementId: string, campaignId: string, ip: string, now: Date, revenueKobo: number): Promise<void> {
+  const vh = viewerHash(ip, now);
+  await db.$transaction([
+    db.advertisementPlacement.update({ where: { id: placementId }, data: { clicks: { increment: 1 } } }),
+    db.adClickEvent.create({ data: { placementId, campaignId, viewerHash: vh, revenueKobo, createdAt: now } }),
+  ]);
+}
+
+// ---------------------------------------------------------------------------
+// SMS_FOOTER surface (BR-042 full delivery scope) — the notification engine
+// asks for an optional footer before dispatching a customer SMS.
+//
+// Targeting does NOT apply on this surface: an SMS recipient has no
+// customer-type / plan-category context at compose time, so footers are
+// untargeted by design. Every other serving gate still applies — placement
+// ACTIVE · campaign LIVE · advertiser ACTIVE · effective window · budget
+// headroom — so an expired or exhausted campaign stops appearing immediately.
+//
+// Billing honesty: pickSmsFooter() NEVER counts anything. The caller must
+// count the impression via recordImpression() only after the SMS provider
+// accepts the message, so undelivered SMS never bill. The viewer pseudonym is
+// derived from the recipient identifier through the same daily-rotating salted
+// hash as web viewers — the raw phone number is never persisted.
+// ---------------------------------------------------------------------------
+export type SmsFooter = {
+  placementId: string;
+  campaignId: string;
+  text: string; // pre-composed footer text — control-char free, length-capped
+};
+
+const SMS_FOOTER_MAX = 90; // keeps the sponsored tail within ~1 extra SMS segment
+
+export async function pickSmsFooter(now: Date): Promise<SmsFooter | null> {
+  const placements = await db.advertisementPlacement.findMany({
+    where: { surface: "SMS_FOOTER", status: "ACTIVE" },
+    include: {
+      campaign: {
+        include: { advertiser: { select: { status: true } }, placements: { select: { impressions: true, clicks: true } } },
+      },
+    },
+  });
+  const candidates = placements.filter((p) => {
+    const c = p.campaign;
+    if (c.status !== "LIVE") return false;
+    if (c.advertiser.status !== "ACTIVE") return false;
+    if (!withinEffectiveWindow(c.startsAt, c.endsAt, now)) return false;
+    if (!budgetAllowsNextEvent(c, c.placements.map((x) => ({ impressions: x.impressions, clicks: x.clicks })), "IMPRESSION")) return false;
+    return true;
+  });
+  if (!candidates.length) return null;
+  // Weighted rotation among servable footers (same semantics as the web slot).
+  const totalWeight = candidates.reduce((s, p) => s + Math.max(1, Math.min(100, p.weight)), 0);
+  let roll = Math.random() * totalWeight;
+  let chosen = candidates[candidates.length - 1];
+  for (const p of candidates) {
+    roll -= Math.max(1, Math.min(100, p.weight));
+    if (roll <= 0) { chosen = p; break; }
+  }
+  const title = sanitizeCreativeText(chosen.creativeTitle, SMS_FOOTER_MAX);
+  const body = sanitizeCreativeText(chosen.creativeBody, SMS_FOOTER_MAX);
+  const text = title && body ? `${title} — ${body}`.slice(0, SMS_FOOTER_MAX) : title ?? body;
+  if (!text) return null;
+  return { placementId: chosen.id, campaignId: chosen.campaignId, text };
+}
+
+// ---------------------------------------------------------------------------
+// CAPTIVE_PORTAL surface (RUNBOOK §43) — the /hotspot walk-in banner.
+//
+// Untargeted by design (same rationale as SMS_FOOTER): a walk-in visitor on
+// the public portal carries no customer/account context, so there is nothing
+// to target against. Every other serving gate still applies — placement
+// ACTIVE · campaign LIVE · advertiser ACTIVE · effective window · budget
+// headroom — so an expired or exhausted campaign stops appearing immediately.
+//
+// Billing honesty mirrors the CUSTOMER_APP slot: the serve endpoint NEVER
+// counts anything; the client fetches the tracking pixel (/api/ads/[id],
+// rate-limited per IP+placement) only when the banner is actually shown.
+// ---------------------------------------------------------------------------
+export type CaptiveAd = {
+  placementId: string;
+  campaignId: string;
+  title: string;
+  body: string | null;
+  imageUrl: string | null;
+  targetUrl: string | null;
+};
+
+/** Write-time URL validation exists (assertPublicHttpUrl) but rows written
+ *  before the guard could carry javascript:/data: or arbitrary schemes —
+ *  strip anything that is not a plain absolute http(s) URL so a poisoned
+ *  creative can never become a browser-side fetch or an open redirect from
+ *  the public portal. Shared by the captive + CUSTOMER_APP serve paths. */
+export function publicHttpUrlOrNull(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const v = raw.trim().slice(0, 512);
+  return /^https?:\/\//i.test(v) ? v : null;
+}
+
+export async function pickCaptivePlacement(now: Date): Promise<CaptiveAd | null> {
+  const placements = await db.advertisementPlacement.findMany({
+    where: { surface: "CAPTIVE_PORTAL", status: "ACTIVE" },
+    include: {
+      campaign: {
+        include: { advertiser: { select: { status: true } }, placements: { select: { impressions: true, clicks: true } } },
+      },
+    },
+  });
+  const candidates = placements.filter((p) => {
+    const c = p.campaign;
+    if (c.status !== "LIVE") return false;
+    if (c.advertiser.status !== "ACTIVE") return false;
+    if (!withinEffectiveWindow(c.startsAt, c.endsAt, now)) return false;
+    if (!budgetAllowsNextEvent(c, c.placements.map((x) => ({ impressions: x.impressions, clicks: x.clicks })), "IMPRESSION")) return false;
+    // Honesty gate (2026-11-29): a placement with NO creative text must not
+    // serve. The banner's title falls back to the internal placement name
+    // when creativeTitle is empty, so a creative-less row used to render as
+    // a bare internal label ("Captive banner Nov") that reads as "no advert"
+    // to the walk-in — worse than rendering nothing. Same rule as
+    // pickSmsFooter (no text → no serve) and the CUSTOMER_APP slot.
+    if (!hasCreativeText(p.creativeTitle, p.creativeBody)) return false;
+    return true;
+  });
+  if (!candidates.length) return null;
+  // Weighted rotation among servable placements (same semantics as the
+  // SMS_FOOTER and CUSTOMER_APP slots).
+  const totalWeight = candidates.reduce((s, p) => s + Math.max(1, Math.min(100, p.weight)), 0);
+  let roll = Math.random() * totalWeight;
+  let chosen = candidates[candidates.length - 1];
+  for (const p of candidates) {
+    roll -= Math.max(1, Math.min(100, p.weight));
+    if (roll <= 0) { chosen = p; break; }
+  }
+  const title = sanitizeCreativeText(chosen.creativeTitle, 120) ?? chosen.name;
+  return {
+    placementId: chosen.id,
+    campaignId: chosen.campaignId,
+    title,
+    body: sanitizeCreativeText(chosen.creativeBody, 240),
+    imageUrl: publicHttpUrlOrNull(chosen.creativeImageUrl),
+    targetUrl: publicHttpUrlOrNull(chosen.targetUrl),
+  };
+}

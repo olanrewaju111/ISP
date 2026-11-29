@@ -1,0 +1,429 @@
+// GET/POST /api/advertising — FR-ADV-001..005 + BR-042 Stage-8 closure.
+//
+// Adversarial hardening: requires the DEDICATED advertising.read/advertising.write
+// permissions (FR-ADV-005 isolation — products.write no longer grants ad admin);
+// campaign AND placement lifecycles are legal-transition state machines;
+// approval-grade transitions enforce FOUR-EYES (the creator/author can never
+// approve or go-live their own campaign or wave their own creative onto a
+// public surface); pricing/targeting/creatives are validated; every mutation
+// is audit-logged; target/image URLs re-run the public-host guard at write
+// time. Approval decisions are stamped (approvedBy/approvedAt) so the review
+// trail is data-backed, not just an audit-log line.
+import { NextRequest } from "next/server";
+import { requirePermission, handle, ok, ApiError } from "@/lib/api";
+import { db } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { checkPublicHttpUrl } from "@/lib/url-guard";
+import {
+  ADVERTISER_STATUSES, ADVERTISER_TRANSITIONS, CAMPAIGN_TRANSITIONS, isApprovalGradeTransition,
+  isLegalTransition, isLegalAdvertiserTransition, validateTargeting, sanitizeCreativeText,
+  CREATIVE_TITLE_MAX, CREATIVE_BODY_MAX, PRICING_MODELS, derivedSpendKobo, hasCreativeText,
+  campaignContentBlockers, PLACEMENT_TRANSITIONS, isLegalPlacementTransition,
+  isApprovalGradePlacementTransition, PLACEMENT_EDITABLE_CAMPAIGN_STATUSES,
+} from "@/lib/advertising";
+
+async function guardPublicUrl(raw: string, field: string): Promise<string> {
+  const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  let u: URL;
+  try {
+    u = new URL(candidate);
+  } catch {
+    throw new ApiError("VALIDATION", `${field} must be a valid web address`);
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new ApiError("VALIDATION", `${field} must be an http(s) URL`);
+  const verdict = await checkPublicHttpUrl(candidate);
+  if (!verdict.allowed) throw new ApiError("VALIDATION", `${field} must be a public web address — ${verdict.reason ?? "rejected"}`);
+  return candidate;
+}
+
+export async function GET(req: NextRequest) {
+  return handle(async () => {
+    await requirePermission(req, "advertising.read");
+    const advertisers = await db.advertiser.findMany({
+      include: { campaigns: { include: { placements: true } } },
+      orderBy: { createdAt: "asc" },
+    });
+    return ok({
+      advertisers: advertisers.map((a) => ({
+        id: a.id, name: a.name, contactEmail: a.contactEmail, status: a.status, notes: a.notes,
+        campaigns: a.campaigns.map((c) => {
+          const spendKobo = derivedSpendKobo(c, c.placements);
+          return {
+            id: c.id, name: c.name, status: c.status, startsAt: c.startsAt, endsAt: c.endsAt,
+            budgetNaira: c.budgetKobo !== null ? c.budgetKobo / 100 : null,
+            pricingModel: c.pricingModel,
+            cpmNaira: c.cpmKobo !== null ? c.cpmKobo / 100 : null,
+            cpcNaira: c.cpcKobo !== null ? c.cpcKobo / 100 : null,
+            spendNaira: spendKobo / 100,
+            budgetRemainingNaira: c.budgetKobo !== null ? Math.max(0, c.budgetKobo - spendKobo) / 100 : null,
+            targeting: c.targetingJson ? JSON.parse(c.targetingJson) : {},
+            createdBy: c.createdBy,
+            approvedBy: c.approvedBy,
+            approvedAt: c.approvedAt,
+            notes: c.notes,
+            placements: c.placements.map((p) => ({
+              id: p.id, name: p.name, surface: p.surface, status: p.status,
+              creativeTitle: p.creativeTitle, creativeBody: p.creativeBody, creativeImageUrl: p.creativeImageUrl,
+              targetUrl: p.targetUrl, weight: p.weight,
+              createdBy: p.createdBy, approvedBy: p.approvedBy, approvedAt: p.approvedAt, note: p.note,
+              impressions: p.impressions, clicks: p.clicks,
+              ctr: p.impressions ? +((p.clicks / p.impressions) * 100).toFixed(2) : 0,
+            })),
+          };
+        }),
+      })),
+    });
+  });
+}
+
+export async function POST(req: NextRequest) {
+  return handle(async () => {
+    const body = await req.json();
+    const action = String(body.action ?? "CREATE_ADVERTISER");
+
+    if (action === "CREATE_ADVERTISER") {
+      const user = await requirePermission(req, "advertising.write");
+      const name = String(body.name ?? "").trim();
+      if (!name) throw new ApiError("VALIDATION", "name is required");
+      // New advertisers always start as PROSPECT — activation (PROSPECT →
+      // ACTIVE) is the separate, audited advertiser-approval step via
+      // UPDATE_ADVERTISER, never a creation-time field.
+      if (body.status && String(body.status) !== "PROSPECT") {
+        throw new ApiError("VALIDATION", "new advertisers start as PROSPECT — activate via UPDATE_ADVERTISER");
+      }
+      if (body.contactEmail) {
+        const email = String(body.contactEmail).trim();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError("VALIDATION", "contactEmail must be a valid email address");
+      }
+      const adv = await db.advertiser.create({
+        data: {
+          name, contactEmail: body.contactEmail ? String(body.contactEmail).trim() : null,
+          status: "PROSPECT", notes: body.notes ? sanitizeCreativeText(String(body.notes), 500) : null,
+        },
+      });
+      await audit({ actor: user, action: "ADVERTISER_CREATE", entityType: "Advertiser", entityId: adv.id, after: { name: adv.name, status: adv.status } });
+      return ok({ advertiser: { id: adv.id, name: adv.name, status: adv.status } }, 201);
+    }
+
+    if (action === "UPDATE_ADVERTISER") {
+      const user = await requirePermission(req, "advertising.write");
+      if (!body.advertiserId) throw new ApiError("VALIDATION", "advertiserId is required");
+      const existing = await db.advertiser.findUnique({ where: { id: String(body.advertiserId) } });
+      if (!existing) throw new ApiError("NOT_FOUND", "Advertiser not found", 404);
+      const data: Record<string, unknown> = {};
+      if (body.name !== undefined) {
+        const name = String(body.name).trim();
+        if (!name) throw new ApiError("VALIDATION", "name cannot be empty");
+        data.name = name;
+      }
+      if (body.contactEmail !== undefined) {
+        const email = body.contactEmail === null ? null : String(body.contactEmail).trim();
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError("VALIDATION", "contactEmail must be a valid email address");
+        data.contactEmail = email || null;
+      }
+      if (body.notes !== undefined) {
+        data.notes = body.notes === null ? null : sanitizeCreativeText(String(body.notes), 500);
+      }
+      if (body.status !== undefined && body.status !== existing.status) {
+        const status = String(body.status);
+        if (!ADVERTISER_STATUSES.includes(status as never)) {
+          throw new ApiError("VALIDATION", `status must be one of ${ADVERTISER_STATUSES.join(", ")}`);
+        }
+        // Advertiser status changes walk the legal-transition machine — the
+        // console can no longer teleport a PROSPECT to TERMINATED or
+        // resurrect a TERMINATED relationship. Activation is the approval step.
+        if (!isLegalAdvertiserTransition(existing.status, status)) {
+          throw new ApiError("VALIDATION", `illegal advertiser transition ${existing.status} -> ${status} — allowed: ${(ADVERTISER_TRANSITIONS[existing.status] ?? []).join(", ") || "none"}`);
+        }
+        data.status = status;
+      }
+      if (!Object.keys(data).length) throw new ApiError("VALIDATION", "nothing to update");
+      const adv = await db.advertiser.update({ where: { id: existing.id }, data });
+      await audit({ actor: user, action: "ADVERTISER_STATUS", entityType: "Advertiser", entityId: adv.id, before: { status: existing.status }, after: { ...data } });
+      return ok({ advertiser: { id: adv.id, status: adv.status, name: adv.name } });
+    }
+
+    if (action === "CREATE_CAMPAIGN") {
+      const user = await requirePermission(req, "advertising.write");
+      const name = String(body.name ?? "").trim();
+      if (!name || !body.advertiserId) throw new ApiError("VALIDATION", "name and advertiserId are required");
+      const advertiser = await db.advertiser.findUnique({ where: { id: String(body.advertiserId) } });
+      if (!advertiser) throw new ApiError("NOT_FOUND", "Advertiser not found", 404);
+      if (advertiser.status !== "ACTIVE") throw new ApiError("VALIDATION", "campaigns can only be created for ACTIVE advertisers");
+      const budgetNaira = body.budgetNaira === undefined ? null : Number(body.budgetNaira);
+      if (budgetNaira !== null && (!Number.isFinite(budgetNaira) || budgetNaira < 0)) {
+        throw new ApiError("VALIDATION", "budgetNaira must be a non-negative number");
+      }
+      const pricingModel = String(body.pricingModel ?? "CPM");
+      if (!PRICING_MODELS.includes(pricingModel as never)) {
+        throw new ApiError("VALIDATION", `pricingModel must be one of ${PRICING_MODELS.join(", ")}`);
+      }
+      const cpmNaira = body.cpmNaira === undefined ? null : Number(body.cpmNaira);
+      const cpcNaira = body.cpcNaira === undefined ? null : Number(body.cpcNaira);
+      for (const [label, v] of [["cpmNaira", cpmNaira], ["cpcNaira", cpcNaira]] as const) {
+        if (v !== null && (!Number.isFinite(v) || v <= 0)) throw new ApiError("VALIDATION", `${label} must be a positive number`);
+      }
+      if (pricingModel === "CPM" && (cpmNaira === null || cpmNaira === undefined)) throw new ApiError("VALIDATION", "CPM campaigns require cpmNaira");
+      if (pricingModel === "CPC" && (cpcNaira === null || cpcNaira === undefined)) throw new ApiError("VALIDATION", "CPC campaigns require cpcNaira");
+      const targeting = validateTargeting(body.targeting);
+      if (!targeting.ok) throw new ApiError("VALIDATION", targeting.error);
+      const startsAt = body.startsAt ? new Date(String(body.startsAt)) : null;
+      const endsAt = body.endsAt ? new Date(String(body.endsAt)) : null;
+      for (const [label, d] of [["startsAt", startsAt], ["endsAt", endsAt]] as const) {
+        if (d && Number.isNaN(d.getTime())) throw new ApiError("VALIDATION", `${label} is not a valid date`);
+      }
+      if (startsAt && endsAt && endsAt.getTime() <= startsAt.getTime()) {
+        throw new ApiError("VALIDATION", "endsAt must be after startsAt");
+      }
+      const camp = await db.advertisingCampaign.create({
+        data: {
+          advertiserId: advertiser.id,
+          name,
+          status: "PENDING_APPROVAL", // FR-ADV-003 approval workflow
+          startsAt, endsAt,
+          budgetKobo: budgetNaira !== null ? Math.round(budgetNaira * 100) : null,
+          pricingModel,
+          cpmKobo: cpmNaira !== null ? Math.round(cpmNaira * 100) : null,
+          cpcKobo: cpcNaira !== null ? Math.round(cpcNaira * 100) : null,
+          targetingJson: Object.keys(targeting.value).length ? JSON.stringify(targeting.value) : null,
+          createdBy: user.userId, // four-eyes base: this actor can never approve it
+          notes: body.notes ? sanitizeCreativeText(String(body.notes), 500) : null,
+        },
+      });
+      await audit({ actor: user, action: "CAMPAIGN_CREATE", entityType: "AdvertisingCampaign", entityId: camp.id, after: { name: camp.name, advertiser: advertiser.name, pricingModel, budgetKobo: camp.budgetKobo } });
+      return ok({ campaign: { id: camp.id, name: camp.name, status: camp.status } }, 201);
+    }
+
+    if (action === "UPDATE_CAMPAIGN") {
+      const user = await requirePermission(req, "advertising.write");
+      if (!body.campaignId) throw new ApiError("VALIDATION", "campaignId is required");
+      const existing = await db.advertisingCampaign.findUnique({ where: { id: String(body.campaignId) }, include: { placements: true } });
+      if (!existing) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+      // Edits are only allowed pre-LIVE (LIVE campaigns must be paused first) so
+      // an approver always reviews what will actually serve.
+      if (!["PENDING_APPROVAL", "APPROVED", "REJECTED"].includes(existing.status)) {
+        throw new ApiError("VALIDATION", `campaign in status ${existing.status} cannot be edited — pause or end it first`);
+      }
+      const data: Record<string, unknown> = {};
+      if (body.name !== undefined) {
+        const name = String(body.name).trim();
+        if (!name) throw new ApiError("VALIDATION", "name cannot be empty");
+        data.name = name;
+      }
+      if (body.budgetNaira !== undefined) {
+        const v = Number(body.budgetNaira);
+        if (!Number.isFinite(v) || v < 0) throw new ApiError("VALIDATION", "budgetNaira must be a non-negative number");
+        data.budgetKobo = Math.round(v * 100);
+      }
+      if (body.startsAt !== undefined || body.endsAt !== undefined) {
+        const startsAt = body.startsAt !== undefined ? (body.startsAt ? new Date(String(body.startsAt)) : null) : existing.startsAt;
+        const endsAt = body.endsAt !== undefined ? (body.endsAt ? new Date(String(body.endsAt)) : null) : existing.endsAt;
+        for (const [label, d] of [["startsAt", startsAt], ["endsAt", endsAt]] as const) {
+          if (d && Number.isNaN(d.getTime())) throw new ApiError("VALIDATION", `${label} is not a valid date`);
+        }
+        if (startsAt && endsAt && endsAt.getTime() <= startsAt.getTime()) throw new ApiError("VALIDATION", "endsAt must be after startsAt");
+        data.startsAt = startsAt;
+        data.endsAt = endsAt;
+      }
+      if (body.pricingModel !== undefined || body.cpmNaira !== undefined || body.cpcNaira !== undefined) {
+        const pricingModel = String(body.pricingModel ?? existing.pricingModel);
+        if (!PRICING_MODELS.includes(pricingModel as never)) throw new ApiError("VALIDATION", `pricingModel must be one of ${PRICING_MODELS.join(", ")}`);
+        const cpmNaira = body.cpmNaira !== undefined ? (body.cpmNaira === null ? null : Number(body.cpmNaira)) : (existing.cpmKobo !== null ? existing.cpmKobo / 100 : null);
+        const cpcNaira = body.cpcNaira !== undefined ? (body.cpcNaira === null ? null : Number(body.cpcNaira)) : (existing.cpcKobo !== null ? existing.cpcKobo / 100 : null);
+        for (const [label, v] of [["cpmNaira", cpmNaira], ["cpcNaira", cpcNaira]] as const) {
+          if (v !== null && (!Number.isFinite(v!) || v! <= 0)) throw new ApiError("VALIDATION", `${label} must be a positive number`);
+        }
+        if (pricingModel === "CPM" && (cpmNaira === null || cpmNaira === undefined)) throw new ApiError("VALIDATION", "CPM campaigns require cpmNaira");
+        if (pricingModel === "CPC" && (cpcNaira === null || cpcNaira === undefined)) throw new ApiError("VALIDATION", "CPC campaigns require cpcNaira");
+        data.pricingModel = pricingModel;
+        data.cpmKobo = cpmNaira !== null && cpmNaira !== undefined ? Math.round(cpmNaira * 100) : null;
+        data.cpcKobo = cpcNaira !== null && cpcNaira !== undefined ? Math.round(cpcNaira * 100) : null;
+      }
+      if (body.targeting !== undefined) {
+        const targeting = validateTargeting(body.targeting);
+        if (!targeting.ok) throw new ApiError("VALIDATION", targeting.error);
+        data.targetingJson = Object.keys(targeting.value).length ? JSON.stringify(targeting.value) : null;
+      }
+      const camp = await db.advertisingCampaign.update({ where: { id: existing.id }, data });
+      await audit({ actor: user, action: "CAMPAIGN_UPDATE", entityType: "AdvertisingCampaign", entityId: camp.id, before: { status: existing.status }, after: { status: camp.status } });
+      return ok({ campaign: { id: camp.id, status: camp.status } });
+    }
+
+    if (action === "CREATE_PLACEMENT") {
+      const user = await requirePermission(req, "advertising.write");
+      if (!body.campaignId || !body.name) throw new ApiError("VALIDATION", "campaignId and name are required");
+      const campaign = await db.advertisingCampaign.findUnique({ where: { id: String(body.campaignId) } });
+      if (!campaign) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+      if (["ENDED", "REJECTED"].includes(campaign.status)) {
+        throw new ApiError("VALIDATION", `cannot add placements to a ${campaign.status} campaign`);
+      }
+      const surface = String(body.surface ?? "CAPTIVE_PORTAL");
+      if (!["CAPTIVE_PORTAL", "CUSTOMER_APP", "SMS_FOOTER"].includes(surface)) {
+        throw new ApiError("VALIDATION", "surface must be CAPTIVE_PORTAL, CUSTOMER_APP or SMS_FOOTER");
+      }
+      // New placements always land in PENDING_APPROVAL (FR-ADV-003 review):
+      // creative content never reaches a public surface unreviewed. Approval
+      // (PENDING_APPROVAL → ACTIVE) is a separate four-eyes action.
+      if (body.status && String(body.status) !== "PENDING_APPROVAL") {
+        throw new ApiError("VALIDATION", "new placements start as PENDING_APPROVAL — approve via SET_PLACEMENT_STATUS");
+      }
+      const weight = body.weight === undefined ? 1 : Math.floor(Number(body.weight));
+      if (!Number.isFinite(weight) || weight < 1 || weight > 100) throw new ApiError("VALIDATION", "weight must be an integer 1..100");
+      // Open-redirect guard: /api/ads/[id]/click 302s the public captive-portal
+      // traffic to this URL — it must be a well-formed PUBLIC http(s) web
+      // address, not a scheme trick (javascript:, data:) or an internal/metadata
+      // host. Delegates to the shared DNS-resolving url-guard.
+      let targetUrl: string | null = null;
+      if (body.targetUrl) targetUrl = await guardPublicUrl(String(body.targetUrl).trim(), "targetUrl");
+      let creativeImageUrl: string | null = null;
+      if (body.creativeImageUrl) creativeImageUrl = await guardPublicUrl(String(body.creativeImageUrl).trim(), "creativeImageUrl");
+      const creativeTitle = sanitizeCreativeText(body.creativeTitle == null ? null : String(body.creativeTitle), CREATIVE_TITLE_MAX);
+      const creativeBody = sanitizeCreativeText(body.creativeBody == null ? null : String(body.creativeBody), CREATIVE_BODY_MAX);
+      const placement = await db.advertisementPlacement.create({
+        data: {
+          campaignId: campaign.id,
+          name: String(body.name),
+          surface, status: "PENDING_APPROVAL", targetUrl,
+          creativeTitle, creativeBody, creativeImageUrl,
+          weight,
+          note: body.note ? sanitizeCreativeText(String(body.note), 500) : null,
+          createdBy: user.userId, // four-eyes base: the author can never approve this creative
+        },
+      });
+      await audit({ actor: user, action: "PLACEMENT_CREATE", entityType: "AdvertisementPlacement", entityId: placement.id, after: { name: placement.name, surface, campaign: campaign.name } });
+      return ok({
+        placement: { id: placement.id, name: placement.name },
+        // Tracking URLs the advertiser portal/captive portal will embed (FR-ADV-004)
+        serveUrl: `/api/ads/${placement.id}`,
+        clickUrl: placement.targetUrl ? `/api/ads/${placement.id}/click` : null,
+      }, 201);
+    }
+
+    if (action === "SET_PLACEMENT_STATUS") {
+      const user = await requirePermission(req, "advertising.write");
+      if (!body.placementId) throw new ApiError("VALIDATION", "placementId is required");
+      const status = String(body.status ?? "");
+      const existing = await db.advertisementPlacement.findUnique({ where: { id: String(body.placementId) } });
+      if (!existing) throw new ApiError("NOT_FOUND", "Placement not found", 404);
+      if (!Object.prototype.hasOwnProperty.call(PLACEMENT_TRANSITIONS, status)) {
+        throw new ApiError("VALIDATION", `status must be one of ${Object.keys(PLACEMENT_TRANSITIONS).join(", ")}`);
+      }
+      if (!isLegalPlacementTransition(existing.status, status)) {
+        throw new ApiError("VALIDATION", `illegal placement transition ${existing.status} -> ${status} — allowed: ${(PLACEMENT_TRANSITIONS[existing.status] ?? []).join(", ") || "none"}`);
+      }
+      // FOUR-EYES (BR-042): approving a creative onto a public surface is
+      // approval-grade — the creative's author can never approve their own
+      // placement (legacy "system" rows are exempt, same as campaigns).
+      if (isApprovalGradePlacementTransition(existing.status, status) && existing.createdBy && existing.createdBy !== "system" && existing.createdBy === user.userId) {
+        throw new ApiError("CONFLICT", "SELF_APPROVAL_FORBIDDEN — the placement author cannot approve their own creative (four-eyes)", 409);
+      }
+      // Serving honesty: a placement with no surviving creative text can
+      // never serve — approving one would just flip a dead row to ACTIVE.
+      if (isApprovalGradePlacementTransition(existing.status, status) && !hasCreativeText(existing.creativeTitle, existing.creativeBody)) {
+        throw new ApiError("VALIDATION", "placement has no creative text — add the title/body before approving, otherwise it would serve nothing");
+      }
+      const data: Record<string, unknown> = { status };
+      if (isApprovalGradePlacementTransition(existing.status, status)) {
+        data.approvedBy = user.userId; // four-eyes stamp: who waved this creative through
+        data.approvedAt = new Date();
+      }
+      const placement = await db.advertisementPlacement.update({ where: { id: existing.id }, data });
+      await audit({ actor: user, action: "PLACEMENT_STATUS", entityType: "AdvertisementPlacement", entityId: placement.id, before: { status: existing.status }, after: { status: placement.status } });
+      return ok({ placement: { id: placement.id, status: placement.status } });
+    }
+
+    if (action === "UPDATE_PLACEMENT") {
+      const user = await requirePermission(req, "advertising.write");
+      if (!body.placementId) throw new ApiError("VALIDATION", "placementId is required");
+      const existing = await db.advertisementPlacement.findUnique({
+        where: { id: String(body.placementId) },
+        include: { campaign: { select: { id: true, name: true, status: true } } },
+      });
+      if (!existing) throw new ApiError("NOT_FOUND", "Placement not found", 404);
+      // Content freezes once its campaign is LIVE or closed — pause the
+      // campaign first, edit, then the resume (PAUSED → LIVE) re-enters
+      // four-eyes review. ENDED/REJECTED campaigns never accept edits.
+      if (!(PLACEMENT_EDITABLE_CAMPAIGN_STATUSES as readonly string[]).includes(existing.campaign.status)) {
+        throw new ApiError("VALIDATION", `placements of a ${existing.campaign.status} campaign cannot be edited — pause the campaign first`);
+      }
+      const data: Record<string, unknown> = {};
+      if (body.name !== undefined) {
+        const name = String(body.name).trim();
+        if (!name) throw new ApiError("VALIDATION", "name cannot be empty");
+        data.name = name;
+      }
+      if (body.weight !== undefined) {
+        const weight = Math.floor(Number(body.weight));
+        if (!Number.isFinite(weight) || weight < 1 || weight > 100) throw new ApiError("VALIDATION", "weight must be an integer 1..100");
+        data.weight = weight;
+      }
+      if (body.note !== undefined) data.note = body.note === null ? null : sanitizeCreativeText(String(body.note), 500);
+      let contentChanged = false;
+      if (body.creativeTitle !== undefined) { data.creativeTitle = sanitizeCreativeText(body.creativeTitle == null ? null : String(body.creativeTitle), CREATIVE_TITLE_MAX); contentChanged = true; }
+      if (body.creativeBody !== undefined) { data.creativeBody = sanitizeCreativeText(body.creativeBody == null ? null : String(body.creativeBody), CREATIVE_BODY_MAX); contentChanged = true; }
+      if (body.creativeImageUrl !== undefined) {
+        data.creativeImageUrl = body.creativeImageUrl === null || body.creativeImageUrl === "" ? null : await guardPublicUrl(String(body.creativeImageUrl).trim(), "creativeImageUrl");
+        contentChanged = true;
+      }
+      if (body.targetUrl !== undefined) {
+        data.targetUrl = body.targetUrl === null || body.targetUrl === "" ? null : await guardPublicUrl(String(body.targetUrl).trim(), "targetUrl");
+        contentChanged = true;
+      }
+      // Any change to what the public sees invalidates a prior approval —
+      // reviewed content goes back to PENDING_APPROVAL for a fresh review.
+      if (contentChanged && existing.status !== "PENDING_APPROVAL") data.status = "PENDING_APPROVAL";
+      if (!Object.keys(data).length) throw new ApiError("VALIDATION", "nothing to update");
+      const placement = await db.advertisementPlacement.update({ where: { id: existing.id }, data });
+      await audit({ actor: user, action: "PLACEMENT_UPDATE", entityType: "AdvertisementPlacement", entityId: placement.id, before: { status: existing.status }, after: { status: placement.status, contentChanged, campaign: existing.campaign.name } });
+      return ok({ placement: { id: placement.id, status: placement.status, reReview: contentChanged && existing.status !== "PENDING_APPROVAL" } });
+    }
+
+    if (action === "SET_STATUS") {
+      const user = await requirePermission(req, "advertising.write");
+      const status = String(body.status ?? "");
+      if (!body.campaignId) throw new ApiError("VALIDATION", "campaignId is required");
+      const existing = await db.advertisingCampaign.findUnique({
+        where: { id: String(body.campaignId) },
+        include: { placements: { select: { creativeTitle: true, creativeBody: true } } },
+      });
+      if (!existing) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+      if (!Object.prototype.hasOwnProperty.call(CAMPAIGN_TRANSITIONS, status)) {
+        throw new ApiError("VALIDATION", `status must be one of ${Object.keys(CAMPAIGN_TRANSITIONS).join(", ")}`);
+      }
+      if (!isLegalTransition(existing.status, status)) {
+        throw new ApiError("VALIDATION", `illegal transition ${existing.status} -> ${status} — allowed: ${(CAMPAIGN_TRANSITIONS[existing.status as keyof typeof CAMPAIGN_TRANSITIONS] ?? []).join(", ") || "none"}`);
+      }
+      // FOUR-EYES (BR-042): approval-grade transitions (-> APPROVED, -> LIVE)
+      // must come from a different staff member than the campaign creator.
+      if (isApprovalGradeTransition(status) && existing.createdBy && existing.createdBy !== "system" && existing.createdBy === user.userId) {
+        throw new ApiError("CONFLICT", "SELF_APPROVAL_FORBIDDEN — the campaign creator cannot approve or go-live their own campaign (four-eyes)", 409);
+      }
+      if (status === "LIVE") {
+        const spend = derivedSpendKobo(existing, await db.advertisementPlacement.findMany({ where: { campaignId: existing.id } }));
+        if (existing.budgetKobo !== null && spend >= existing.budgetKobo) {
+          throw new ApiError("VALIDATION", "budget is already exhausted — raise the budget before going live");
+        }
+      }
+      // Content-readiness (FR-ADV-003): an approved campaign with no creative
+      // placement would serve nothing — the honesty gate filters every
+      // placement — so approval is refused until a reviewable creative exists.
+      if (status === "APPROVED") {
+        const blockers = campaignContentBlockers(existing.placements);
+        if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
+      }
+      const data: Record<string, unknown> = { status };
+      if (status === "APPROVED") {
+        data.approvedBy = user.userId; // four-eyes stamp: who approved it
+        data.approvedAt = new Date();
+      }
+      if (status === "REJECTED" && body.reviewNote) {
+        data.notes = sanitizeCreativeText(String(body.reviewNote), 500);
+      }
+      const camp = await db.advertisingCampaign.update({ where: { id: existing.id }, data });
+      await audit({ actor: user, action: "CAMPAIGN_STATUS", entityType: "AdvertisingCampaign", entityId: camp.id, before: { status: existing.status }, after: { status: camp.status } });
+      return ok({ campaign: { id: camp.id, status: camp.status } });
+    }
+
+    throw new ApiError("VALIDATION", `Unknown action '${action}'`);
+  });
+}

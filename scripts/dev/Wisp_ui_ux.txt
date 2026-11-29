@@ -1,0 +1,953 @@
+HEEDFX ISP SUBSCRIBER
+MANAGEMENT PLATFORM
+USER INTERFACE AND USER EXPERIENCE
+SPECIFICATION
+Document ID: HFX-ISP-UX-001
+Version: 1.0
+Date: 16 November 2026
+Status: Draft for Design and Product Validation
+Parent Documents: HFX-ISP-BRD-001 v2.3 and HFX-ISP-SRS-001 v1.0
+
+
+1. Purpose
+This document defines the user experience, application structure, navigation, screen
+requirements, interface behaviours and design principles for the Heedfx ISP platform.
+
+The solution shall have three independently deployable applications:
+
+   1. Core ISP Management Platform.
+   2. Heedfx ISP Agent Application.
+   3. Heedfx Customer Mobile Application.
+
+Each application shall have a consistent Heedfx visual identity while providing interfaces
+appropriate to its users and tasks.
+
+
+2. UX Design Objectives
+The interfaces shall:
+
+   ●   Make common operations easy to discover and complete.
+   ●   Reduce errors in financial and inventory operations.
+   ●   Present subscription and usage information clearly.
+   ●   Make service status and network restrictions understandable.
+   ●   Support mobile, tablet and desktop layouts as appropriate.
+   ●   Provide consistent navigation and terminology.
+   ●   Distinguish paid, promotional and complimentary entitlements.
+   ●   Clearly communicate FUP terms and status.
+   ●   Provide useful empty, loading, error and success states.
+   ●   Enforce role permissions in the interface while relying on backend authorisation for
+       security.
+3. Visual Design System
+3.1 Brand Direction
+
+The interface should communicate:
+
+   ●   Reliability.
+   ●   Connectivity.
+   ●   Technical competence.
+   ●   Simplicity.
+   ●   Security.
+   ●   Commercial professionalism.
+
+The visual identity should use Heedfx-approved brand assets and colours. Final colour
+values, typography and logo assets shall be supplied or approved by Heedfx before design
+sign-off.
+
+3.2 Layout Principles
+
+Administrative interfaces should use:
+
+   ●   Persistent navigation sidebar.
+   ●   Top navigation bar.
+   ●   Breadcrumbs.
+   ●   Page title and contextual actions.
+   ●   Search and filter controls.
+   ●   Data tables with pagination.
+   ●   Detail views with clearly grouped information.
+   ●   Confirmation dialogs for consequential actions.
+
+Agent and customer applications should prioritise simpler task-focused navigation.
+
+3.3 Design Tokens
+
+The design system shall define:
+
+   ●   Brand colours.
+   ●   Neutral backgrounds.
+   ●   Text hierarchy.
+   ●   Typography scale.
+   ●   Spacing scale.
+   ●   Border radius.
+   ●   Shadows.
+   ●   Form field sizes.
+   ●   Button variants.
+   ●   Status colours.
+   ●   Iconography.
+   ●   Responsive breakpoints.
+Status colours must be used consistently:
+
+                   Status                                  Suggested visual treatment
+
+Active / Successful                             Positive
+
+Pending / Scheduled                             Informational
+
+Warning / Near expiry                           Warning
+
+Failed / Suspended                              Critical
+
+Inactive / Cancelled                            Neutral
+
+Colour must never be the only way to communicate status; text labels and icons should also
+be provided.
+
+
+4. Application 1: Core ISP Management Platform
+4.1 Primary Users
+
+   ●   Super Administrator.
+   ●   ISP Administrator.
+   ●   Finance Manager.
+   ●   Marketing Manager.
+   ●   Network Administrator.
+   ●   Customer Support Manager.
+   ●   Customer Support Agent.
+   ●   Agent Manager.
+   ●   Auditor.
+
+4.2 Global Application Layout
+
+The administrative application shall contain:
+
+Sidebar
+
+   ●   Dashboard.
+   ●   Customers.
+   ●   Services.
+   ●   Subscriptions.
+   ●   Products and Plans.
+   ●   Agents.
+   ●   Voucher Inventory.
+   ●   Wallets and Payments.
+   ●   Promotions.
+   ●   FUP Policies.
+   ●   Network and AAA.
+   ●   Support.
+   ●   Advertising.
+   ●   Reports.
+   ●   Audit Logs.
+   ●   Settings.
+
+Navigation visibility shall depend on the authenticated user's permissions.
+
+Top navigation
+
+   ●   Global search.
+   ●   Notifications.
+   ●   Help/support.
+   ●   User profile.
+   ●   Current organisation or operational context, if applicable.
+
+4.3 Dashboard
+
+The dashboard shall show role-appropriate summaries.
+
+Management dashboard:
+
+   ●   Total customers.
+   ●   Active services.
+   ●   Active subscriptions.
+   ●   Revenue.
+   ●   New customers.
+   ●   Churn indicators.
+   ●   Agent performance.
+   ●   Service availability indicators.
+   ●   Outstanding reconciliation issues.
+
+Finance dashboard:
+
+   ●   Wallet funding.
+   ●   Wallet liabilities.
+   ●   Payment success/failure.
+   ●   Revenue.
+   ●   Refunds.
+   ●   Agent wholesale purchases.
+   ●   Reconciliation exceptions.
+
+Network dashboard:
+
+   ●   Active sessions.
+   ●   NAS status.
+   ●   Authentication failures.
+   ●   Accounting backlog.
+   ●   Usage trends.
+   ●    FUP enforcement failures.
+   ●    Gateway availability.
+
+Marketing dashboard:
+
+   ●    Active promotions.
+   ●    Promotional allocations.
+   ●    Redemption rates.
+   ●    Campaign performance.
+   ●    Customer acquisition and retention indicators.
+
+Dashboard cards shall link to the relevant filtered detail page.
+
+4.4 Customer Management Screens
+
+Customer List
+
+Display:
+
+   ●    Customer ID.
+   ●    Customer name.
+   ●    Phone.
+   ●    Email.
+   ●    Category.
+   ●    Number of services.
+   ●    Account status.
+   ●    Registration date.
+   ●    Actions.
+
+Functions:
+
+   ●    Search.
+   ●    Filter.
+   ●    Sort.
+   ●    Pagination.
+   ●    Export, subject to permission.
+   ●    Create customer.
+
+Customer Detail
+
+Tabs:
+
+   ●    Overview.
+   ●    Profile.
+   ●    Services.
+   ●    Subscriptions.
+   ●    Wallet.
+   ●    Payments.
+   ●    Usage.
+   ●   Promotions.
+   ●   Support.
+   ●   Activity and Audit.
+
+The overview shall show customer status, service count, active subscriptions and wallet
+balance.
+
+Customer Creation/Edit
+
+Fields shall include customer type, name, contact details, verification status, category and
+relevant address information.
+
+The form shall validate required fields and potential duplicate records.
+
+4.5 Service Management Screens
+
+Service List
+
+Display:
+
+   ●   Service ID.
+   ●   Customer.
+   ●   Service type.
+   ●   Location.
+   ●   Assigned product.
+   ●   Network identifier.
+   ●   Status.
+   ●   Active subscription.
+   ●   Actions.
+
+Service Detail
+
+Sections:
+
+   ●   Service overview.
+   ●   Customer.
+   ●   Location.
+   ●   Network assignment.
+   ●   Subscription history.
+   ●   Usage.
+   ●   Sessions.
+   ●   FUP.
+   ●   Support history.
+   ●   Audit trail.
+
+Actions may include suspend, reactivate, relocate or terminate, subject to permission and
+confirmation.
+
+4.6 Subscription Screens
+Subscription List
+
+Display:
+
+    ●      Subscription ID.
+    ●      Customer.
+    ●      Service.
+    ●      Product.
+    ●      Price.
+    ●      Activation.
+    ●      Expiry.
+    ●      Status.
+    ●      Auto-renewal.
+    ●      FUP status.
+
+Filters:
+
+    ●      Active.
+    ●      Scheduled.
+    ●      Expired.
+    ●      Suspended.
+    ●      Pending payment.
+    ●      Failed.
+
+Subscription Detail
+
+Display:
+
+    ●      Product snapshot.
+    ●      Purchase transaction.
+    ●      Activation and expiry.
+    ●      Usage allowance.
+    ●      Current usage.
+    ●      Auto-renewal.
+    ●      FUP policy and status.
+    ●      Payment history.
+    ●      Network provisioning status.
+    ●      Lifecycle events.
+
+Subscription Creation
+
+Workflow:
+
+    1.     Select customer.
+    2.     Select service.
+    3.     Select product.
+    4.     Review price and terms.
+    5.     Choose immediate or scheduled activation.
+    6.     Select payment method.
+    7. Review order.
+    8. Confirm purchase.
+
+If scheduled activation is selected, the interface shall display the scheduled date, time and
+applicable timezone.
+
+The interface shall distinguish purchase time from activation time.
+
+4.7 Product Management Screens
+
+Product list:
+
+    ●   Product name.
+    ●   Code.
+    ●   Category.
+    ●   Retail price.
+    ●   Wholesale price, where applicable.
+    ●   Speed.
+    ●   Data allowance.
+    ●   Validity.
+    ●   FUP policy.
+    ●   Status.
+
+Product editor sections:
+
+    ●   Basic information.
+    ●   Pricing.
+    ●   Speed and allowance.
+    ●   Validity.
+    ●   Service applicability.
+    ●   Activation rules.
+    ●   FUP.
+    ●   Wholesale settings.
+    ●   Availability.
+    ●   Version history.
+
+The interface shall display the customer-facing terms that will be presented during purchase.
+
+4.8 Wallet and Finance Screens
+
+Wallet List
+
+    ●   Customer.
+    ●   Wallet identifier.
+    ●   Available balance.
+    ●   Last transaction.
+    ●   Status.
+
+Wallet Detail
+    ●   Current balance.
+    ●   Credits.
+    ●   Debits.
+    ●   Ledger.
+    ●   Funding history.
+    ●   Refunds.
+    ●   Adjustments.
+
+Financial Transactions
+
+    ●   Transaction reference.
+    ●   Customer or agent.
+    ●   Transaction type.
+    ●   Amount.
+    ●   Provider.
+    ●   Status.
+    ●   Timestamp.
+    ●   Reconciliation state.
+
+Financial adjustments shall require a reason and appropriate authorisation.
+
+4.9 Agent Management Screens
+
+Agent list:
+
+    ●   Agent ID.
+    ●   Name.
+    ●   Contact.
+    ●   Location.
+    ●   Status.
+    ●   Current inventory.
+    ●   Sales.
+    ●   Gross margin.
+
+Agent detail:
+
+    ●   Profile.
+    ●   Inventory.
+    ●   Wholesale purchases.
+    ●   Voucher sales.
+    ●   Redemptions.
+    ●   Financial transactions.
+    ●   Performance.
+    ●   Activity.
+
+4.10 Voucher Inventory Screens
+
+The voucher module shall provide separate views for:
+   ●   Central inventory.
+   ●   Voucher batches.
+   ●   Agent inventory.
+   ●   Wholesale purchases.
+   ●   Voucher sales.
+   ●   Voucher redemptions.
+   ●   Expired and revoked vouchers.
+
+The inventory interface must clearly distinguish:
+
+   ●   Available central stock.
+   ●   Agent-owned stock.
+   ●   Sold vouchers.
+   ●   Redeemed vouchers.
+   ●   Expired vouchers.
+
+The wholesale purchase workflow shall display quantity, unit wholesale price, total amount,
+available balance or payment requirement, and confirmation.
+
+High-value or bulk purchases may require approval.
+
+4.11 Promotions Screens
+
+The promotion interface shall provide:
+
+   ●   Promotion list.
+   ●   Promotion editor.
+   ●   Eligibility rules.
+   ●   Entitlement configuration.
+   ●   Allocation budget.
+   ●   Approval workflow.
+   ●   Customer assignment.
+   ●   Redemption history.
+   ●   Campaign reporting.
+
+The editor shall distinguish time-based, speed-based, data-based and combined benefits.
+
+4.12 FUP Management Screens
+
+FUP Policy List
+
+Display:
+
+   ●   Policy name.
+   ●   Product applicability.
+   ●   Measurement period.
+   ●   Threshold.
+   ●   Post-FUP speed.
+   ●   Action.
+   ●   Status.
+   ●   Version.
+
+FUP Policy Editor
+
+Sections:
+
+   1. Policy identity.
+   2. Applicable products.
+   3. Usage measurement.
+   4. Threshold.
+   5. Measurement period.
+   6. Post-threshold action.
+   7. Notification thresholds.
+   8. Reset rules.
+   9. Exceptions.
+   10. Effective dates.
+   11. Customer-facing disclosure.
+
+FUP Monitoring
+
+Display:
+
+   ●   Subscriber.
+   ●   Service.
+   ●   Product.
+   ●   Usage.
+   ●   Threshold.
+   ●   Percentage consumed.
+   ●   Current speed.
+   ●   FUP state.
+   ●   Enforcement status.
+   ●   Reset time.
+
+The interface must distinguish an FUP restriction from a general network congestion event.
+
+4.13 Network and AAA Screens
+
+The network module shall provide:
+
+   ●   NAS inventory.
+   ●   Gateway inventory.
+   ●   Gateway health.
+   ●   Active sessions.
+   ●   Authentication logs.
+   ●   Accounting records.
+   ●   Usage reconciliation.
+   ●   Policy assignments.
+   ●   CoA and Disconnect history.
+   ●   Enforcement errors.
+
+A session detail view should show session ID, username, NAS, start time, last accounting
+update, counters, IP address and termination details where available.
+
+4.14 Support Screens
+
+The support interface shall provide:
+
+   ●   Ticket list.
+   ●   Ticket details.
+   ●   Customer context.
+   ●   Service context.
+   ●   Priority.
+   ●   Assignment.
+   ●   Status.
+   ●   Internal notes.
+   ●   Customer replies.
+   ●   Escalation.
+   ●   Resolution.
+
+4.15 Reports and Audit Screens
+
+Reports shall support relevant filters, date ranges, export permissions and drill-down.
+
+Audit screens shall be read-only for ordinary users and shall provide filters for actor, action,
+entity and date.
+
+
+5. Application 2: Agent Application
+5.1 Design Objectives
+
+The agent application shall be simple, mobile-friendly and optimised for sales and inventory
+tasks.
+
+5.2 Primary Navigation
+
+   ●   Home.
+   ●   Buy Vouchers.
+   ●   My Inventory.
+   ●   Sales.
+   ●   Transactions.
+   ●   Reports.
+   ●   Profile.
+   ●   Support.
+
+5.3 Agent Dashboard
+Display:
+
+   ●    Available stock.
+   ●    Wholesale purchases.
+   ●    Vouchers sold.
+   ●    Vouchers redeemed.
+   ●    Gross sales.
+   ●    Gross margin.
+   ●    Recent transactions.
+   ●    Account status.
+
+5.4 Wholesale Purchase
+
+Workflow:
+
+   1.   Select voucher product.
+   2.   Select quantity.
+   3.   View wholesale unit price.
+   4.   View total purchase value.
+   5.   Select approved payment source.
+   6.   Review purchase.
+   7.   Confirm.
+   8.   Display transaction result and inventory update.
+
+The interface must prevent accidental duplicate submissions and display a clear transaction
+reference.
+
+5.5 My Inventory
+
+Display:
+
+   ●    Voucher product.
+   ●    Batch.
+   ●    Quantity available.
+   ●    Quantity sold.
+   ●    Quantity redeemed.
+   ●    Expiry information.
+   ●    Stock status.
+
+Agents shall only access their own inventory.
+
+5.6 Sales
+
+The sales interface shall support:
+
+   ●    Voucher selection.
+   ●    Retail price entry where permitted.
+   ●    Customer contact capture where required.
+   ●    Sale confirmation.
+   ●   Receipt or transaction reference.
+   ●   Sales history.
+
+The system shall distinguish selling a voucher from redeeming it.
+
+5.7 Agent Reports
+
+Provide:
+
+   ●   Purchases.
+   ●   Sales.
+   ●   Unsold stock.
+   ●   Redemption status.
+   ●   Gross revenue.
+   ●   Gross margin.
+   ●   Transaction history.
+
+
+6. Application 3: Customer Mobile Application
+6.1 Design Objectives
+
+The customer application shall provide a simple self-service experience with clear visibility of
+services, balances, subscriptions and payments.
+
+6.2 Primary Navigation
+
+Recommended bottom navigation:
+
+   ●   Home.
+   ●   My Services.
+   ●   Buy.
+   ●   Wallet.
+   ●   Account.
+
+Notifications and support shall be accessible from the relevant pages and account area.
+
+6.3 Onboarding and Authentication
+
+Screens:
+
+   ●   Welcome.
+   ●   Registration.
+   ●   Login.
+   ●   Contact verification.
+   ●   Password reset.
+   ●   Terms and privacy consent.
+
+The onboarding flow shall communicate the information required to create an account.
+6.4 Customer Home
+
+Display:
+
+    ●   Customer greeting.
+    ●   Wallet balance.
+    ●   Active services.
+    ●   Active subscriptions.
+    ●   Usage summary.
+    ●   Expiring subscriptions.
+    ●   Scheduled activations.
+    ●   Relevant promotions.
+    ●   Notifications.
+
+If the customer has multiple services, the home page shall provide a clear service selector.
+
+6.5 My Services
+
+Service list:
+
+    ●   Service name or identifier.
+    ●   Service type.
+    ●   Location.
+    ●   Status.
+    ●   Active package.
+    ●   Usage summary.
+
+Service detail:
+
+    ●   Service information.
+    ●   Subscription.
+    ●   Usage.
+    ●   Sessions where available.
+    ●   FUP status.
+    ●   Payment history.
+    ●   Support.
+
+6.6 Buy Internet
+
+The purchase experience shall support:
+
+    ●   Product category.
+    ●   Available plans.
+    ●   Speed.
+    ●   Data allowance.
+    ●   Validity.
+    ●   Price.
+    ●   FUP disclosure.
+    ●   Applicable service.
+   ●   Payment method.
+
+The customer must be able to select an existing service or follow the approved service-
+creation workflow.
+
+6.7 Subscription Scheduling
+
+The customer shall choose:
+
+   ●   Immediate activation.
+   ●   Future activation date and time, where supported.
+
+The confirmation screen shall show:
+
+   ●   Product.
+   ●   Service.
+   ●   Amount.
+   ●   Purchase time.
+   ●   Activation time.
+   ●   Expected validity.
+   ●   Renewal setting.
+
+6.8 Wallet
+
+Screens:
+
+   ●   Wallet overview.
+   ●   Fund wallet.
+   ●   Funding history.
+   ●   Wallet transaction detail.
+
+The wallet screen shall clearly distinguish monetary funds from data allowance.
+
+6.9 Auto-Renewal
+
+Customers shall be able to view and change the auto-renewal setting per eligible
+subscription.
+
+The interface shall explain:
+
+   ●   Renewal amount.
+   ●   Renewal date.
+   ●   Funding source.
+   ●   What happens when funds are insufficient.
+   ●   Applicable grace period or restrictions, where defined.
+
+A change shall require confirmation and server-side validation.
+
+6.10 Usage
+Display:
+
+   ●   Download usage.
+   ●   Upload usage.
+   ●   Total usage.
+   ●   Remaining data, where applicable.
+   ●   Usage period.
+   ●   Last updated time.
+   ●   Accounting status where necessary.
+
+The interface shall not imply that delayed accounting data is real-time.
+
+6.11 FUP Status
+
+For applicable plans, display:
+
+   ●   FUP threshold.
+   ●   Usage counted towards threshold.
+   ●   Percentage consumed.
+   ●   Remaining amount before threshold.
+   ●   Normal speed.
+   ●   Post-FUP speed.
+   ●   Reset time.
+   ●   Current enforcement status.
+
+FUP terms shall be visible before purchase and accessible after purchase.
+
+6.12 Promotions
+
+Display:
+
+   ●   Eligible promotions.
+   ●   Benefit.
+   ●   Validity.
+   ●   Conditions.
+   ●   Redemption action.
+   ●   Redemption result.
+
+Promotional balances shall be visually distinguished from paid entitlements.
+
+6.13 Payments and Transactions
+
+Customers shall be able to view:
+
+   ●   Payment reference.
+   ●   Amount.
+   ●   Payment method.
+   ●   Status.
+   ●   Date.
+   ●   Associated purchase.
+
+6.14 Support
+
+The customer shall be able to:
+
+   ●   Create a ticket.
+   ●   Select category.
+   ●   Describe the issue.
+   ●   Attach supported evidence.
+   ●   View ticket status.
+   ●   Respond to support.
+   ●   Review resolution.
+
+
+7. Common Interaction Requirements
+7.1 Forms
+
+Forms shall provide:
+
+   ●   Clear labels.
+   ●   Required-field indicators.
+   ●   Inline validation.
+   ●   Helpful error messages.
+   ●   Save or cancel actions.
+   ●   Confirmation for consequential changes.
+
+7.2 Tables
+
+Administrative tables shall provide:
+
+   ●   Search.
+   ●   Filtering.
+   ●   Sorting.
+   ●   Pagination.
+   ●   Column visibility where appropriate.
+   ●   Export where authorised.
+   ●   Empty states.
+   ●   Loading states.
+
+7.3 Confirmation
+
+The interface shall require explicit confirmation for:
+
+   ●   Wallet adjustments.
+   ●   Refunds.
+   ●   Bulk voucher operations.
+   ●   Subscription cancellation.
+   ●   Service suspension.
+   ●   Service termination.
+   ●   FUP policy changes.
+   ●   Promotional bulk grants.
+   ●   Agent suspension.
+   ●   High-value transactions.
+
+7.4 Error Handling
+
+Errors shall be understandable and actionable.
+
+The interface must not expose stack traces, internal secrets, database details or sensitive
+infrastructure information.
+
+7.5 Accessibility
+
+The applications should follow recognised accessibility practices, including:
+
+   ●   Keyboard navigation where applicable.
+   ●   Adequate contrast.
+   ●   Meaningful labels.
+   ●   Screen-reader-friendly controls.
+   ●   Text alternatives for status indicators.
+   ●   Scalable text.
+   ●   Touch-friendly mobile controls.
+
+
+8. Responsive Behaviour
+The administrative application shall be optimised for desktop and tablet use, with responsive
+support for smaller screens.
+
+The agent application shall prioritise mobile devices.
+
+The customer application shall be mobile-first.
+
+
+9. UI Security Requirements
+   ●   Hide controls the user is not authorised to access.
+   ●   Enforce all permissions again on the server.
+   ●   Do not expose secrets in the client.
+   ●   Mask sensitive financial or credential data where appropriate.
+   ●   Require confirmation for high-impact actions.
+   ●   Use safe session expiry and reauthentication for sensitive operations.
+   ●   Avoid storing payment credentials unnecessarily.
+   ●   Provide clear logout and account security controls.
+10. Design Deliverables
+The design team shall produce:
+
+   1. Design system and component library.
+   2. Information architecture.
+   3. User flow diagrams.
+   4. Low-fidelity wireframes.
+   5. High-fidelity screen designs.
+   6. Responsive layouts.
+   7. Clickable prototypes.
+   8. Form validation and error-state designs.
+   9. Accessibility review.
+   10. Developer handoff specifications.
+
+
+11. UX Acceptance Criteria
+   ●   Users can locate the major functions relevant to their roles.
+   ●   Administrators can manage customers, services and subscriptions.
+   ●   Finance users can review wallet and payment activity.
+   ●   Agents can purchase and track wholesale inventory.
+   ●   Customers can manage multiple services.
+   ●   Customers can purchase subscriptions and schedule activation.
+   ●   Customers can understand wallet versus data balances.
+   ●   Customers can manage auto-renewal per subscription.
+   ●   Customers can view usage and FUP information.
+   ●   FUP conditions are visible before purchase.
+   ●   Promotional entitlements are distinguishable from paid balances.
+   ●   High-impact operations require appropriate confirmation.
+   ●   Responsive layouts work at agreed screen sizes.
+   ●   All permissions are enforced by the backend.
+
+
+12. Open Design Decisions
+   ●   Final Heedfx brand colour and typography tokens.
+   ●   Final logo and brand assets.
+   ●   Exact customer registration and verification journey.
+   ●   Customer app visual navigation preference.
+   ●   Whether the agent application is initially web/PWA, native mobile or both.
+   ●   Exact receipt and invoice formats.
+   ●   Customer notification preferences.
+   ●   Accessibility target and supported languages.
+   ●   Approved FUP disclosure wording.
+   ●   Exact empty, error and escalation states.
+

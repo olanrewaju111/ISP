@@ -1,0 +1,10 @@
+import { buildFinanceReport, buildFinanceIntegrity } from "../../../src/lib/reports/finance";
+const from = new Date(0);
+const fin = await buildFinanceReport(from, new Date());
+console.log("kpis:", JSON.stringify(fin.kpis, null, 1));
+const exc = fin.liabilities.exceptions.map((e: { class: string }) => e.class);
+console.log("exceptions:", exc.length ? exc.join(",") : "none");
+console.log("AGENT_SPEND_DRIFT present:", exc.includes("AGENT_SPEND_DRIFT"));
+const integ = await buildFinanceIntegrity();
+console.log("zero-drift:", integ.zeroDriftProof.driftCount, "drifts of", integ.zeroDriftProof.walletsChecked, "wallets");
+process.exit(0);

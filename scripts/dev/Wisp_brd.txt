@@ -1,0 +1,570 @@
+HEEDFX ISP SUBSCRIBER
+MANAGEMENT PLATFORM
+BUSINESS REQUIREMENTS DOCUMENT (BRD)
+Document ID: HFX-ISP-BRD-001
+Version: 2.3
+Date: 16 November 2026
+Status: Approved Business Baseline
+Organisation: Heedfx Limited
+
+
+1. Executive Summary
+Heedfx Limited intends to implement an integrated ISP Subscriber Management Platform to
+manage its internet service business, including residential broadband, public hotspot access,
+customer subscriptions, agent distribution, financial transactions, network authentication,
+usage monitoring and customer support.
+
+The solution will consist of three independently deployable applications:
+
+   1. Core ISP Management Platform: Central administration and operational system.
+   2. Heedfx ISP Agent Application: Wholesale voucher inventory purchasing, stock
+      management, sales and agent reporting.
+   3. Heedfx Customer Mobile Application: Customer account, service, subscription,
+      wallet, payment, usage and support management.
+
+All applications will communicate through secured APIs. The central platform will be the
+authoritative business system of record. FreeRADIUS and supported network gateways will
+provide the AAA and network enforcement integration.
+
+The platform will support fixed-data, unlimited, speed-rated, hybrid, time-based and
+promotional products. It will also support configurable Fair Usage Policies (FUP), with
+transparent customer disclosure and actual enforcement at the network gateway.
+
+
+2. Business Background
+Heedfx is establishing an ISP/WISP business with Starlink as its initial upstream connectivity
+provider.
+
+Initial business planning targets include approximately 50 residential broadband customers
+and up to 500 concurrent public hotspot users. These are planning targets, not verified
+network capacity commitments.
+The platform must support the initial deployment while allowing expansion across additional
+locations, access networks, agents and subscriber categories.
+
+
+3. Business Objectives
+   ●   Centralise customer and subscription management.
+   ●   Automate subscriber provisioning and service activation.
+   ●   Support residential and public hotspot services.
+   ●   Enable wholesale voucher distribution through agents.
+   ●   Provide customer self-service.
+   ●   Support prepaid customer wallets.
+   ●   Allow immediate and future-dated subscription activation.
+   ●   Support multiple independent subscriptions under one customer account.
+   ●   Integrate with FreeRADIUS and network gateways.
+   ●   Provide reliable usage accounting and reconciliation.
+   ●   Support promotional and complimentary access.
+   ●   Implement configurable FUP.
+   ●   Improve financial visibility and operational accountability.
+   ●   Provide management reporting and business intelligence.
+   ●   Establish a foundation for future advertising and commercial partnerships.
+
+
+4. Project Scope
+4.1 In Scope
+
+   ●   Core ISP administration.
+   ●   Customer and account management.
+   ●   Service and location management.
+   ●   Product and subscription management.
+   ●   Agent onboarding and management.
+   ●   Wholesale voucher inventory.
+   ●   Voucher purchase, transfer, sale and redemption.
+   ●   Customer prepaid wallet.
+   ●   Payment integration.
+   ●   Subscription scheduling and renewal.
+   ●   Customer mobile application.
+   ●   Agent application.
+   ●   FreeRADIUS integration.
+   ●   Gateway/NAS integration.
+   ●   Usage monitoring and accounting.
+   ●   Promotions and complimentary access.
+   ●   FUP policy management and enforcement.
+   ●   Notifications.
+   ●   Support tickets.
+   ●   Financial and operational reporting.
+   ●   Audit and role-based access control.
+   ●      Future-ready advertising campaign data structures.
+
+4.2 Later-Phase Scope
+
+Full third-party advertiser self-service, campaign bidding, advanced attribution and
+commercial settlement are later-phase capabilities. They must not delay the initial ISP
+operating platform.
+
+
+5. Stakeholders
+                  Stakeholder                                  Responsibility
+
+Business Sponsor                                Business direction and investment oversight
+
+ISP Management                                  ISP operating policies
+
+Super Administrator                             Platform-wide administration
+
+ISP Administrator                               Customer, service and product operations
+
+Finance Manager                                 Payments, wallets and reconciliation
+
+Marketing Manager                               Products, promotions and campaigns
+
+Network Administrator                           AAA, gateways and network policies
+
+Customer Support                                Customer assistance and escalations
+
+Agent Manager                                   Agent onboarding and oversight
+
+Agent                                           Wholesale inventory purchase and resale
+
+Customer                                        Internet service subscriber
+
+Auditor                                         Independent audit and compliance
+
+Advertiser                                      Future campaign placement
+
+
+6. Solution Components
+6.1 Core ISP Management Platform
+
+The central platform shall manage customers, accounts, services, subscriptions, products,
+agents, voucher inventory, wallets, payments, promotions, FUP, network integration,
+support, reporting and audit.
+
+6.2 Agent Application
+Agents shall be able to register, access approved wholesale pricing, purchase voucher
+inventory, manage their own stock, sell vouchers, view margins and transactions, and submit
+support requests.
+
+The approved agent commercial model is wholesale inventory purchase at discounted prices
+followed by resale. The platform must not treat the primary model as commission-only
+voucher generation.
+
+Agents shall not directly access the core database, FreeRADIUS database or network
+devices.
+
+6.3 Customer Mobile Application
+
+Customers shall be able to manage their profiles, multiple services, subscriptions, wallet,
+payments, data bundles, future activation dates, auto-renewal settings, usage, FUP status,
+promotions and support requests.
+
+6.4 Application Separation
+
+Each application shall be independently deployable and shall communicate with the core
+platform through secured APIs.
+
+
+7. Customer, Account and Service Requirements
+The business model shall distinguish:
+
+
+
+
+One customer account may manage multiple independent services, such as home
+broadband and hotspot services.
+
+Each service shall have its own identifier, service type, location, network identity, status and
+subscription history.
+
+Each subscription shall have its own activation date, expiry date, product, usage counters,
+data entitlement, FUP state and renewal settings.
+
+
+8. Product and Subscription Requirements
+The product catalogue shall support:
+
+   ●   Fixed-data packages.
+   ●   Unlimited packages.
+   ●   Speed-rated packages.
+   ●   Speed-rated packages with FUP.
+   ●   Hybrid packages.
+   ●   Time-based packages.
+   ●   Promotional packages.
+   ●   Complimentary access.
+
+Product configuration shall include price, currency, speed, allowance, validity, activation
+rules, applicable service category, location, FUP policy, eligibility and effective dates.
+
+Subscriptions shall support immediate activation, scheduled activation, renewal, extension,
+suspension, reactivation, cancellation and expiry.
+
+Future-dated subscriptions must not activate before their scheduled date and time.
+
+For prepaid quota bundles, validity should normally commence at actual activation.
+Residential billing may be calendar-based or duration-based, subject to product approval.
+
+
+9. Customer Wallet and Financial Requirements
+Each customer account shall have a prepaid NGN wallet.
+
+Wallet capabilities shall include funding, debit, credit, transaction history, payment
+reconciliation and approved refunds or adjustments.
+
+Wallet balances must be separate from subscription data balances. Funding a wallet must
+not automatically activate a subscription.
+
+The platform shall maintain an auditable financial ledger and enforce atomic, idempotent
+wallet transactions.
+
+
+10. Automatic Renewal
+Auto-renewal shall be optional and independently configurable per subscription.
+
+When enabled, the billing engine shall check the wallet balance before expiry and debit the
+full renewal price only when sufficient funds exist.
+
+No partial debit shall occur when funds are insufficient.
+
+The platform shall notify the customer, apply configurable retry rules and grace periods, and
+restrict or suspend the subscription according to approved policy.
+
+Renewal processing must be idempotent and financially consistent.
+
+
+11. Agent Wholesale Inventory
+The platform shall maintain central voucher inventory and agent-owned inventory.
+
+An agent purchase shall atomically:
+
+   ●   Validate the agent's eligibility and available funds or approved payment.
+   ●   Validate central stock.
+   ●   Record the wholesale purchase.
+   ●   Transfer inventory ownership.
+   ●   Update stock balances.
+   ●   Record the financial transaction.
+   ●   Preserve the wholesale cost snapshot.
+
+Voucher sale and redemption shall be separate events.
+
+Voucher states shall include generated, available, reserved, purchased, assigned, sold,
+redeemed, expired, cancelled and revoked.
+
+Voucher codes must be unique, unpredictable and protected against duplicate redemption.
+
+
+12. Promotions and Complimentary Access
+The platform shall support welcome, retention, data bonus, free browsing, speed-based,
+time-based, discounted, loyalty, service-recovery and special campaign benefits.
+
+Free access may be configured by time, speed, data or a combination.
+
+Promotions shall support eligibility, location, customer category, effective dates, activation,
+expiry, redemption limits, allocation budgets, approval requirements and assignment rules.
+
+Promotional entitlements shall remain separate from paid wallet and subscription balances.
+They shall not be cashable or transferable by default.
+
+The recommended consumption priority is earliest-expiry-first, subject to gateway
+enforcement and reconciliation.
+
+
+13. Fair Usage Policy
+The platform shall provide configurable FUP for applicable unlimited, speed-rated, high-
+volume, hybrid, hotspot, residential and promotional products.
+
+FUP policy configuration shall include:
+
+   ●   Product applicability.
+   ●   Advertised and normal speeds.
+   ●   Usage threshold.
+   ●   Download, upload or combined measurement.
+   ●   Daily, weekly, monthly or subscription-cycle measurement period.
+   ●   Post-threshold speed and action.
+   ●   Reset rules.
+   ●   Notification thresholds.
+   ●   Customer and location applicability.
+   ●   Effective dates and policy versions.
+   ●   Exceptions and exemptions.
+Possible post-threshold actions include reduced speed, restricted speed, additional data
+bundle, suspension or continued access.
+
+The recommended default for unlimited products is reduced speed rather than automatic
+suspension.
+
+Customer notifications should be configurable at 50%, 75%, 90% and 100% of the
+applicable threshold.
+
+FUP must be enforced at the gateway/NAS using supported RADIUS attributes, CoA,
+Disconnect or gateway APIs. A database update alone is not enforcement.
+
+FUP is distinct from network-wide congestion management.
+
+FUP should normally be per subscription or service. Shared limits must be explicitly
+configured.
+
+Promotional data treatment under FUP must be configurable.
+
+
+14. AAA and Network Integration
+FreeRADIUS shall provide the initial AAA integration layer.
+
+The platform shall support voucher and subscriber authentication, authorisation, Accounting-
+Start, Interim-Update and Accounting-Stop.
+
+The recommended initial Interim-Update interval is 300 seconds, configurable after load
+testing. Start and Stop events should be processed promptly.
+
+The platform shall handle duplicate and out-of-order records, missing Stop events, counter
+rollover, delayed updates and reconciliation.
+
+Strict quota enforcement must not depend solely on periodic accounting updates.
+
+Gateway integrations shall use adapters to isolate manufacturer-specific functionality. Initial
+integration targets include OPNsense and MikroTik RouterOS, subject to validation of
+supported capabilities.
+
+
+15. Notifications and Support
+Notifications shall cover registration, verification, payment, wallet activity, subscription
+purchase and activation, expiry, renewal, data usage, FUP, promotions, voucher
+redemption, service restriction and support updates.
+
+Channels may include in-app, push, SMS and email.
+
+The support module shall provide ticket creation, categorisation, priority, assignment,
+escalation, customer responses, internal notes, status tracking and resolution reporting.
+16. Advertising
+The architecture shall support future advertisers, campaigns, placements, targeting,
+approvals, impression and click tracking, billing and reporting.
+
+Full advertiser self-service and settlement are later-phase features.
+
+Advertising must not compromise network authentication or customer privacy.
+
+
+17. Roles and Access Control
+Roles shall include Super Admin, ISP Admin, Finance Manager, Marketing Manager,
+Network Admin, Customer Support Manager, Customer Support Agent, Agent Manager,
+Agent, Auditor and Customer.
+
+Fine-grained permissions shall support transaction limits, approval thresholds, bulk-
+operation limits and location restrictions.
+
+Privileged actions shall be audited.
+
+
+18. Reporting
+Management reports shall cover customers, active services, subscriptions, revenue, churn,
+agents, voucher inventory, payments, wallet balances, network sessions, authentication
+failures, accounting, usage, FUP, promotions, support and reconciliation.
+
+
+19. Non-Functional Requirements
+The platform shall provide secure authentication, role-based access, encrypted transport,
+input validation, API rate limiting, audit logging, backups, monitoring, error reporting and
+recovery procedures.
+
+Performance, availability, scalability and recovery objectives shall be defined and validated
+during technical design and testing.
+
+The system shall be designed to scale across customers, services, agents, sessions,
+accounting events, transactions and network locations.
+
+
+20. Proposed Technology Direction
+   ●   Backend: Django and Django REST Framework.
+   ●   Frontends: React/Next.js.
+   ●   Customer mobile: Flutter.
+   ●   Database: PostgreSQL and PostGIS.
+   ●   Cache and task broker: Redis.
+   ●   Background jobs: Celery.
+   ●    AAA: FreeRADIUS.
+   ●    Gateway integration: adapter-based OPNsense and MikroTik support.
+   ●    Reverse proxy: Nginx / Nginx Proxy Manager.
+   ●    Deployment: Docker and Docker Compose.
+   ●    Object storage: MinIO.
+   ●    Monitoring: Prometheus and Grafana.
+   ●    Error monitoring: Sentry.
+   ●    Operating system: Ubuntu Server.
+
+
+21. Implementation Phases
+   1.   Technical foundation.
+   2.   Core ISP management.
+   3.   Agent application and wholesale inventory.
+   4.   Customer mobile application.
+   5.   FreeRADIUS and gateway integration.
+   6.   Promotions and FUP.
+   7.   Advertising capabilities.
+   8.   Production hardening and scale.
+
+
+22. Regulatory and Compliance Considerations
+Heedfx shall verify applicable NCC authorisation, Starlink commercial and resale terms,
+Nigeria Data Protection Act 2023 and NDPC requirements, payment obligations, consumer
+protection and advertising consent.
+
+The platform shall support privacy controls, consent records, retention rules and auditable
+access.
+
+
+23. Business Rules
+   ●    BR-001: Each customer has a unique account identifier.
+   ●    BR-002: A customer account may manage multiple services.
+   ●    BR-003: Each service has an independent identifier.
+   ●    BR-004: Subscriptions are associated with a customer and service.
+   ●    BR-005: Activation follows configured date and time.
+   ●    BR-006: Future-dated subscriptions cannot activate early.
+   ●    BR-007: Wallet funding does not activate a subscription.
+   ●    BR-008: Wallet and data entitlements remain separate.
+   ●    BR-009: Auto-renewal is optional per subscription.
+   ●    BR-010: Renewal debits the full price or nothing.
+   ●    BR-011: Renewal is atomic and idempotent.
+   ●    BR-012: Agents purchase wholesale inventory before resale.
+   ●    BR-013: Voucher ownership is traceable.
+   ●    BR-014: Voucher sale and redemption are distinct.
+   ●    BR-015: A voucher cannot be redeemed twice.
+  ●   BR-016: Agent access is restricted to authorised inventory and records.
+  ●   BR-017: Promotional entitlements are separate from paid balances.
+  ●   BR-018: Promotional access follows eligibility and validity rules.
+  ●   BR-019: Promotional benefits are non-cashable and non-transferable by default.
+  ●   BR-020: RADIUS events are processed with duplicate and ordering protection.
+  ●   BR-021: Initial Interim-Update recommendation is 300 seconds.
+  ●   BR-022: Start and Stop events are processed promptly.
+  ●   BR-023: Strict quota enforcement cannot rely solely on periodic accounting.
+  ●   BR-024: Gateway/NAS performs network enforcement.
+  ●   BR-025: Gateway-specific functionality is isolated through adapters.
+  ●   BR-026: FUP is configurable per applicable product.
+  ●   BR-027: FUP thresholds and periods are configurable.
+  ●   BR-028: FUP supports download, upload or combined measurement.
+  ●   BR-029: Post-FUP actions are configurable.
+  ●   BR-030: FUP terms must be disclosed before purchase.
+  ●   BR-031: Unlimited plans must not have undisclosed fixed caps.
+  ●   BR-032: Reduced speed is the recommended default post-FUP action for unlimited
+      plans.
+  ●   BR-033: FUP is normally per service or subscription.
+  ●   BR-034: Shared FUP applies only when explicitly configured.
+  ●   BR-035: Promotional FUP treatment is configurable.
+  ●   BR-036: FUP notifications are configurable at 50%, 75%, 90% and 100%.
+  ●   BR-037: FUP enforcement failures are logged and reconciled.
+  ●   BR-038: FUP and congestion management are distinct.
+  ●   BR-039: Financial transactions are auditable.
+  ●   BR-040: Privileged actions are permission-controlled and audited.
+  ●   BR-041: Customer data is accessible only to authorised users and services.
+  ●   BR-042: Advertising must not compromise privacy or network security.
+
+
+24. Acceptance Criteria
+  ●   AC-001: Administrators can manage customers.
+  ●   AC-002: Customers can manage multiple services.
+  ●   AC-003: Administrators can configure products.
+  ●   AC-004: Customers can purchase subscriptions.
+  ●   AC-005: Customers can schedule future activation.
+  ●   AC-006: Scheduled subscriptions do not activate early.
+  ●   AC-007: Customers can fund wallets.
+  ●   AC-008: Wallet funding does not automatically activate subscriptions.
+  ●   AC-009: Wallet funds can purchase eligible subscriptions.
+  ●   AC-010: Auto-renewal is configurable per subscription.
+  ●   AC-011: Insufficient funds cause no partial renewal debit.
+  ●   AC-012: Duplicate payment callbacks do not create duplicate credits.
+  ●   AC-013: Agents can purchase wholesale inventory.
+  ●   AC-014: Inventory is assigned to the correct agent.
+  ●   AC-015: Wholesale cost and sales information are recorded.
+  ●   AC-016: Voucher sale and redemption are separate.
+   ●   AC-017: Duplicate voucher redemption is prevented.
+   ●   AC-018: Administrators can configure promotions.
+   ●   AC-019: Promotional benefits are separate from paid balances.
+   ●   AC-020: Free access follows authentication and network policies.
+   ●   AC-021: FreeRADIUS authenticates eligible subscribers.
+   ●   AC-022: Start, Interim and Stop events are processed.
+   ●   AC-023: Duplicate accounting does not double-count usage.
+   ●   AC-024: Delayed or missing accounting is reconciled.
+   ●   AC-025: Administrators can configure FUP.
+   ●   AC-026: FUP thresholds are configurable per product.
+   ●   AC-027: Download, upload or combined usage is measurable.
+   ●   AC-028: Supported gateways enforce post-FUP policy.
+   ●   AC-029: Customers can view FUP status.
+   ●   AC-030: Customers receive configured FUP notifications.
+   ●   AC-031: Promotional usage follows configured FUP treatment.
+   ●   AC-032: FUP is independently calculated per subscription unless shared.
+   ●   AC-033: Enforcement failures are logged.
+   ●   AC-034: Privileged changes are audited.
+   ●   AC-035: Finance can reconcile transactions.
+   ●   AC-036: Management can access operational and financial reports.
+
+
+25. Outstanding Business Decisions
+The following remain pending and require formal approval:
+
+   1. Agent wholesale purchase funding methods.
+   2. Agent retail pricing controls.
+   3. Unsold voucher return rules.
+   4. Voucher validity commencement.
+   5. Customer wallet refundability.
+   6. Scheduled purchase cancellation rules.
+   7. Multiple active subscriptions per service.
+   8. Residential billing calendar versus duration model.
+   9. Customer verification requirements.
+   10. Advertising pricing and approval model.
+   11. Referral programme.
+   12. Service roaming between locations.
+   13. RADIUS accounting frequency after load testing.
+   14. Customer support hours and escalation model.
+   15. Renewal retry schedule.
+   16. Renewal grace period.
+   17. Promotional approval thresholds.
+   18. FUP applicability by product.
+   19. FUP thresholds.
+   20. FUP measurement method.
+   21. FUP measurement period.
+   22. Post-FUP speeds.
+   23. Post-FUP action.
+   24. Promotional data treatment under FUP.
+   25. Residential versus hotspot FUP differences.
+   26. Network congestion-management rules.
+   27. FUP exception approval.
+
+
+26. Recommended Initial FUP Defaults
+These are implementation recommendations, not approved commercial values:
+
+   ●    Monthly measurement period.
+   ●    Configurable per-product threshold.
+   ●    Configurable download/upload/combined measurement.
+   ●    Notifications at 50%, 75%, 90% and 100%.
+   ●    Reduced speed as the default unlimited-plan action.
+   ●    Reset at the configured period boundary.
+   ●    Gateway/NAS enforcement.
+   ●    Per-subscription FUP by default.
+   ●    Explicit promotional data treatment.
+   ●    Approval-controlled exceptions.
+
+Illustrative examples only:
+
+       Product                Normal speed           Threshold         Post-FUP speed
+
+Residential Standard 10/5 Mbps                500 GB                 2/1 Mbps
+
+Residential Premium     20/10 Mbps            1 TB                   5/2 Mbps
+
+Speed-Rated Basic       5 Mbps                Optional               Configurable
+
+Fixed Data              Product-specific      Fixed allowance        No additional FUP
+                                                                     required by default
+
+
+27. Project Success
+The project is successful when the platform can manage customers, services, subscriptions,
+wallets, payments, agents, wholesale vouchers, promotions, FUP, AAA, gateway
+enforcement, support and reporting reliably, securely and at the approved operational scale.
+
+
+28. Approval
+This document is the approved business baseline. Detailed system, interface and technical
+specifications shall be derived from it. Outstanding commercial parameters remain subject to
+separate approval.
+
+       Approver                  Name                Signature               Date
+Business Sponsor
+
+Project Owner
+
+ISP Operations
+
+Finance
+
+Technical
+Representative
+
+Delivery Partner   Heedfx Limited
+

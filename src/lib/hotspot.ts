@@ -1,0 +1,554 @@
+// Real captive portal core — hotspot voucher connect (FR-RAD-002 voucher path,
+// FR-VCH-009/010, BR-012/BR-015, BRD "public hotspot access").
+//
+// How a real captive portal plugs into this stack:
+//   1. The NAS (MikroTik hotspot / CoovaChilli) intercepts an unauthenticated
+//      client and redirects its browser to /hotspot with query params
+//      (nas=, mac=, ip=, dst= — chilli additionally uamip/uamport).
+//   2. The visitor enters a voucher code bought from an agent (BR-012: codes
+//      move wholesale → sold → redeemed; central stock cannot be redeemed).
+//   3. connectVoucher() classifies the code, auto-provisions the walk-in
+//      customer/account/HOTSPOT service for the device MAC (first visit only),
+//      and redeems the code against that service via redeemVoucher() — the
+//      same single-redemption path as staff redemption (BR-015).
+//   4. The portal hands the client back to the NAS with the code as
+//      credentials (MikroTik GET /login, chilli /logon). The NAS then does a
+//      REAL RADIUS Access-Request → FreeRADIUS → /api/aaa/radius/authorize →
+//      voucher accept with Session-Timeout / bandwidth VSAs (TAD §10.3).
+//   5. Accounting flows through the existing RADIUS path (FR-RAD-004..012).
+import { db } from "@/lib/db";
+import { audit, newCorrelationId } from "@/lib/audit";
+import { randomBytes } from "node:crypto";
+import { redeemVoucher } from "@/lib/voucher";
+import { isPrivateIpv4, isPrivateIpv6 } from "@/lib/url-guard";
+import { maxNumericSuffix } from "@/lib/sequence";
+
+// --------------------------------------------------------------- pure helpers
+
+/** Canonicalise a MAC from any NAS dialect (`aa-bb-cc…`, `aabbcc…`, dotted) → `AA:BB:CC:DD:EE:FF`, or null. */
+export function normalizeMac(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const hex = raw.trim().replace(/[:.\-\s]/g, "");
+  if (!/^[0-9a-fA-F]{12}$/.test(hex)) return null;
+  return hex.toUpperCase().match(/.{2}/g)!.join(":");
+}
+
+/**
+ * Device identity for the walk-in HOTSPOT service (Service.networkIdentity,
+ * unique). MAC when the NAS provided one, else the client IP, else a random
+ * portal id — direct portal visits without NAS params still work in the lab.
+ */
+export function deviceIdentity(mac: string | null | undefined, ip?: string | null): string {
+  const m = normalizeMac(mac);
+  if (m) return m;
+  const cleanIp = (ip ?? "").trim().slice(0, 45);
+  if (/^[0-9a-fA-F.:]{3,45}$/.test(cleanIp)) return `IP-${cleanIp}`;
+  return `PORTAL-${randomBytes(4).toString("hex").toUpperCase()}`;
+}
+
+/** Where the client originally wanted to go — echoed back through the NAS login, never trusted as a portal link. */
+export function safeDst(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const v = raw.trim().slice(0, 512);
+  if (!/^https?:\/\//i.test(v)) return null; // no javascript:/data: injections into the NAS redirect
+  return v;
+}
+
+export type NasRedirect =
+  | { adapter: "MIKROTIK"; url: string }
+  | { adapter: "CHILLI"; url: string }
+  | { adapter: "NONE"; url: null };
+
+/**
+ * Trust gate for CoovaChilli hand-back params (sweep round 3). uamip/uamport
+ * are CLIENT-supplied query parameters: the old code happily built
+ * `http://<uamip>:<uamport>/logon?username=<code>&password=<code>` for any
+ * value, so a phishing link (?uamip=6.6.6.6&uamport=80) redirected the victim
+ * — and the freshly minted voucher code riding the query string — to any
+ * attacker host after the 2.5s auto-redirect. A chilli controller always sits
+ * on the LAN it serves, so the params are trusted only when the controller is
+ * a private/scope-restricted address OR the exact ipAddress of a registered
+ * NAS. Public targets fail closed. (Caller is responsible for only passing
+ * this gate's verdict through to buildNasRedirect.)
+ */
+export function chilliHandbackTrusted(uamip: string | null | undefined, knownNasIps: string[] = []): boolean {
+  const ip = (uamip ?? "").trim().replace(/^\[|\]$/g, "");
+  if (!ip) return false;
+  if (knownNasIps.some((n) => n.trim() === ip)) return true;
+  // Strict shape checks FIRST: isPrivateIpv4/isPrivateIpv6 fail CLOSED for the
+  // SSRF guard (unparseable = private = block), which here would mean "unparseable
+  // = LAN = trusted" — exactly backwards for this gate. Garbage must be rejected.
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) return isPrivateIpv4(ip);
+  if (ip.includes(":")) return isPrivateIpv6(ip);
+  return false;
+}
+
+/**
+ * Build the hand-back URL that logs the client in on the NAS. The NAS performs
+ * its own RADIUS Access-Request with the code as username AND password — the
+ * platform never opens access directly (authorisation stays with FreeRADIUS).
+ */
+export function buildNasRedirect(opts: {
+  code: string;
+  dst?: string | null;
+  nasIpAddress?: string | null;
+  uamip?: string | null;
+  uamport?: string | null;
+}): NasRedirect {
+  const dst = safeDst(opts.dst);
+  // CoovaChilli params win when present — they identify the controller that
+  // actually intercepted the client, which a NAS row cannot.
+  const uamip = (opts.uamip ?? "").trim();
+  const uamport = (opts.uamport ?? "").trim();
+  if (/^[0-9a-fA-F.:]{3,45}$/.test(uamip) && /^\d{2,5}$/.test(uamport)) {
+    const q = new URLSearchParams({ username: opts.code, password: opts.code });
+    return { adapter: "CHILLI", url: `http://${uamip}:${uamport}/logon?${q.toString()}` };
+  }
+  const nasIp = (opts.nasIpAddress ?? "").trim();
+  // An explicit host:port is a bench/lab NAS on a nonstandard HTTP port (the
+  // §23 wiring generator provisions one on 127.0.0.1:<port>); a physical
+  // RouterOS box serves hotspot login on :80 and stores a bare address, so the
+  // URL stays identical to the §21 pattern there.
+  const hostPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/.exec(nasIp);
+  if (nasIp && (/^[0-9a-fA-F.:]{3,45}$/.test(nasIp) || hostPort)) {
+    const q = new URLSearchParams({ username: opts.code, password: opts.code, popup: "true" });
+    if (dst) q.set("dst", dst);
+    return { adapter: "MIKROTIK", url: `http://${hostPort ? hostPort[1] + ":" + hostPort[2] : nasIp}/login?${q.toString()}` };
+  }
+  return { adapter: "NONE", url: null }; // lab / direct visit — the receipt stands alone
+}
+
+// ------------------------------------------------------- connect decision map
+
+export type ConnectOutcome =
+  | "REDEEM" // valid sold code — activate now
+  | "RECONNECT" // already redeemed, subscription still live — same code logs back in
+  | "ALREADY_USED"
+  | "SUBSCRIPTION_ENDED"
+  | "NOT_SOLD_YET"
+  | "CODE_EXPIRED"
+  | "CODE_REVOKED"
+  | "DEVICE_MISMATCH"; // BR-016: live code presented from a DIFFERENT device than the one that redeemed it
+
+export type VoucherShape = {
+  status: string;
+  expiresAt: Date | null;
+  subscription: { status: string; expiryTime: Date | null } | null;
+};
+
+/**
+ * Pure lifecycle classification for the portal (mirrors redeemVoucher's
+ * transactional gates — the engine remains the enforcement path, this only
+ * picks the user-facing outcome and message).
+ */
+export function classifyVoucher(v: VoucherShape, now = new Date()): { outcome: ConnectOutcome } {
+  const lifecycle = ["REDEEMED", "CANCELLED", "REVOKED", "EXPIRED"];
+  if (lifecycle.includes(v.status)) {
+    if (v.status === "CANCELLED" || v.status === "REVOKED") return { outcome: "CODE_REVOKED" };
+    if (v.status === "EXPIRED" || (v.expiresAt && v.expiresAt < now)) return { outcome: "CODE_EXPIRED" };
+    const sub = v.subscription;
+    if (sub && sub.status === "ACTIVE" && sub.expiryTime && sub.expiryTime > now) {
+      return { outcome: "RECONNECT" }; // same code re-authenticates while the plan runs
+    }
+    return { outcome: "SUBSCRIPTION_ENDED" };
+  }
+  if (v.expiresAt && v.expiresAt < now) return { outcome: "CODE_EXPIRED" };
+  if (["AVAILABLE", "RESERVED", "GENERATED"].includes(v.status)) return { outcome: "NOT_SOLD_YET" };
+  return { outcome: "REDEEM" }; // PURCHASED | SOLD | ASSIGNED
+}
+
+export function connectMessage(outcome: ConnectOutcome): string {
+  switch (outcome) {
+    case "REDEEM":
+      return "Connecting you…";
+    case "RECONNECT":
+      return "Welcome back — this code is still active on this device.";
+    case "ALREADY_USED":
+      return "This code has already been used and cannot be redeemed again.";
+    case "SUBSCRIPTION_ENDED":
+      return "This code has already been used and its access plan has ended. Buy a new code from any Heedfx agent to get back online.";
+    case "NOT_SOLD_YET":
+      return "This code is still in stock and has not been sold yet — buy an activated code from a Heedfx agent.";
+    case "CODE_EXPIRED":
+      return "This code has expired and can no longer be used.";
+    case "CODE_REVOKED":
+      return "This code was revoked and cannot be used. Contact support if you paid for it.";
+    case "DEVICE_MISMATCH":
+      // BR-016: the code already lives on the device that first used it — the
+      // paper ending up in someone else's hands must not grant them access.
+      return "This code is already active on the device that first used it. One code works only on that device — if this is your device, connect from it; otherwise buy a new code from any Heedfx agent.";
+  }
+}
+
+/**
+ * BR-016 device binding — does the reconnecting device match the device that
+ * redeemed the code? Identities are the canonical walk-in forms (normalizeMac
+ * output, `IP-<addr>` fallback, `PORTAL-<random>` lab fallback):
+ *   MAC vs MAC      → compare canonically (separator/case dialects collapse)
+ *   IP- vs IP-      → compare verbatim (stable hotspot-subnet address)
+ *   anything mixed  → NOT a match (an unverifiable device never gets in)
+ *   bound PORTAL-…  → lab direct visit with no NAS identity — nothing to bind
+ *                     to, gate stays open (still single-redemption + rate-
+ *                     limited); production NAS visits always carry a MAC.
+ */
+export function voucherDeviceMatches(incomingIdentity: string, boundIdentity: string): boolean {
+  if (boundIdentity.startsWith("PORTAL-")) return true;
+  const a = normalizeMac(incomingIdentity);
+  const b = normalizeMac(boundIdentity);
+  if (a && b) return a === b;
+  return incomingIdentity === boundIdentity;
+}
+
+// ------------------------------------------------------- walk-in provisioning
+
+export const HOTSPOT_WALKIN_CUSTOMER_CODE = "HFX-C-HOTSPOT";
+export const HOTSPOT_WALKIN_ACCOUNT_NUMBER = "HFX-A-HOTSPOT";
+
+/** Real customer account a walk-in device can be linked to (portal self-registration). */
+export type WalkinOwner = { accountId: string; accountNumber: string };
+
+/**
+ * One shared walk-in customer + account; one HOTSPOT service per device MAC
+ * (Service.networkIdentity is unique). Keeps hotspot devices fully traceable
+ * in customers/subscriptions/reports without spraying PII-less customer rows.
+ *
+ * `owner` — captive-portal self-registration (Runbook §25): when a walk-in
+ * creates a real account from the portal, this function either provisions the
+ * device's HOTSPOT service directly under the new account (device had no
+ * service yet) or re-parents the existing walk-in-owned service to it
+ * (audited HOTSPOT_DEVICE_CLAIM). Two guards keep the link honest:
+ *   - only MAC-backed identities claim (IP/PORTAL fallbacks never link);
+ *   - a service already owned by a real account is NEVER re-parented again —
+ *     a second registration cannot steal another customer's device.
+ * Without `owner` the behaviour is exactly the §21 walk-in rail: existing
+ * services are reused, missing ones are created under the shared walk-in.
+ */
+export async function ensureWalkinProvision(
+  identity: string,
+  nasCode: string | null,
+  owner?: WalkinOwner,
+): Promise<{ serviceId: string; provisioned: boolean; claimed: boolean }> {
+  let customer = await db.customer.findUnique({
+    where: { code: HOTSPOT_WALKIN_CUSTOMER_CODE },
+    include: { account: true },
+  });
+  if (!customer) {
+    try {
+      await db.customer.create({
+        data: {
+          code: HOTSPOT_WALKIN_CUSTOMER_CODE,
+          name: "Hotspot Walk-in Customers",
+          type: "COMMUNITY",
+          notes: "Auto-provisioned parent record for hotspot captive-portal devices (one HOTSPOT service per device MAC).",
+        },
+      });
+    } catch (err) {
+      if ((err as { code?: string })?.code !== "P2002") throw err; // concurrent first visit — re-read below
+    }
+    customer = await db.customer.findUnique({
+      where: { code: HOTSPOT_WALKIN_CUSTOMER_CODE },
+      include: { account: true },
+    });
+  }
+  let account = customer!.account;
+  if (!account) {
+    try {
+      await db.customerAccount.create({
+        data: { accountNumber: HOTSPOT_WALKIN_ACCOUNT_NUMBER, customerId: customer!.id, billingMode: "PREPAID" },
+      });
+    } catch (err) {
+      if ((err as { code?: string })?.code !== "P2002") throw err;
+    }
+    account = await db.customerAccount.findUnique({ where: { customerId: customer!.id } });
+  }
+
+  const existing = await db.service.findUnique({ where: { networkIdentity: identity } });
+  if (existing) {
+    // Registration claim: a walk-in-owned device service moves to the real
+    // account. MAC-backed identities only; already-owned services stay put.
+    // Guarded claim (sweep round 3): the plain update let two concurrent
+    // registrations for the same MAC both pass the read and last-write-win;
+    // only a service still owned by the walk-in account can move.
+    if (owner && normalizeMac(identity) && existing.customerAccountId === account!.id) {
+      const claimed = await db.service.updateMany({
+        where: { id: existing.id, customerAccountId: account!.id },
+        data: {
+          customerAccountId: owner.accountId,
+          notes: existing.notes
+            ? `${existing.notes} Linked to a customer account via captive-portal self-registration.`
+            : "Linked to a customer account via captive-portal self-registration.",
+        },
+      });
+      if (claimed.count === 1) {
+        await audit({
+          actor: null,
+          action: "HOTSPOT_DEVICE_CLAIM",
+          entityType: "Service",
+          entityId: existing.id,
+          after: {
+            device: identity,
+            account: owner.accountNumber,
+            serviceCode: existing.code,
+            nas: nasCode,
+            correlationId: newCorrelationId("hs"),
+          },
+          source: "captive_portal",
+        });
+        return { serviceId: existing.id, provisioned: false, claimed: true };
+      }
+      // Lost the claim race — the service already belongs to its new owner.
+      return { serviceId: existing.id, provisioned: false, claimed: false };
+    }
+    return { serviceId: existing.id, provisioned: false, claimed: false };
+  }
+
+  // Service code shares the HFX-S- sequence; collision-recovering like every
+  // other sequence allocation in the platform (P2002 → re-sync and retry).
+  // Sweep round 3: the sequence is derived from the highest issued NUMERIC
+  // suffix, not count()+1 — HFX-S codes are shared by every provisioning rail
+  // and deletions leave gaps that count()+1 walked straight back into (five
+  // collisions → permanent REF_EXHAUSTED provisioning outage, the exact bug
+  // class §21 documented for customer registration).
+  // §43: the max is derived over a PREFIX-SCOPED SCAN via maxNumericSuffix —
+  // the old take-12 `code desc` window starves when non-numeric sibling codes
+  // exist (57 live HFX-S-VERIFY-… rows sorted above every numeric code, all 12
+  // window rows parseInt NaN → seq reset → REF_EXHAUSTED again, this time
+  // breaking portal purchase/connect provisioning for NEW devices).
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const recent = await db.service.findMany({
+      where: { code: { startsWith: "HFX-S-" } },
+      select: { code: true },
+    });
+    const lastSeq = maxNumericSuffix(recent, "HFX-S-");
+    const seq = lastSeq + 1 + attempt;
+    try {
+      const svc = await db.service.create({
+        data: {
+          code: `HFX-S-${String(seq).padStart(4, "0")}`,
+          customerAccountId: owner?.accountId ?? account!.id,
+          type: "HOTSPOT",
+          name: `Hotspot device ${identity}`,
+          locationText: nasCode ? `Hotspot zone — ${nasCode}` : "Hotspot zone — unassigned",
+          networkIdentity: identity,
+          status: "ACTIVE",
+          installedAt: new Date(),
+          notes: owner
+            ? "Provisioned for a customer account at captive-portal self-registration."
+            : "Auto-provisioned by the captive portal on first voucher activation.",
+        },
+      });
+      return { serviceId: svc.id, provisioned: true, claimed: false };
+    } catch (err) {
+      if ((err as { code?: string })?.code !== "P2002") throw err;
+      const raced = await db.service.findUnique({ where: { networkIdentity: identity } });
+      if (raced) return { serviceId: raced.id, provisioned: false, claimed: false };
+    }
+  }
+  throw Object.assign(new Error("Could not allocate a unique service code"), { code: "REF_EXHAUSTED", status: 500 });
+}
+
+// ----------------------------------------------------------- connect (public)
+
+export type HotspotConnectRequest = {
+  code: string;
+  mac?: string | null;
+  ip?: string | null;
+  nas?: string | null;
+  dst?: string | null;
+  /** CoovaChilli controller params — they win over the NAS row when present. */
+  uamip?: string | null;
+  uamport?: string | null;
+};
+
+export type HotspotPlanReceipt = {
+  product: string;
+  productCode: string;
+  category: string;
+  priceNaira: number;
+  speedDownMbps: number | null;
+  speedUpMbps: number | null;
+  dataGb: number | null;
+  validityLabel: string;
+  expiresAt: string | null;
+};
+
+export type HotspotConnectResult = {
+  outcome: ConnectOutcome;
+  message: string;
+  reconnected: boolean;
+  code: string; // full code — the buyer needs it to re-authenticate on the NAS
+  device: string;
+  subscriptionReference: string | null;
+  plan: HotspotPlanReceipt | null;
+  redirect: NasRedirect;
+};
+
+/** Public-facing plan board entry — retail storefront fields only (no wholesale, no margins, no bounds). */
+export function planBoardRow(p: {
+  code: string; name: string; category: string; retailPrice: number;
+  downloadKbps: number | null; uploadKbps: number | null;
+  dataAllowanceMb: number | null; validityDays: number | null; validityHours: number | null; billingCycle: string | null;
+}) {
+  const validityLabel = p.validityHours
+    ? `${p.validityHours}h access`
+    : p.validityDays
+      ? `${p.validityDays}-day plan`
+      : p.billingCycle
+        ? `${p.billingCycle.toLowerCase()} plan`
+        : "plan";
+  return {
+    code: p.code,
+    name: p.name,
+    category: p.category,
+    priceNaira: p.retailPrice / 100,
+    speedDownMbps: p.downloadKbps ? Math.round(p.downloadKbps / 1024) : null,
+    speedUpMbps: p.uploadKbps ? Math.round(p.uploadKbps / 1024) : null,
+    dataGb: p.dataAllowanceMb ? Math.round(p.dataAllowanceMb / 1024) : null,
+    validityLabel,
+  };
+}
+
+function maskCode(code: string): string {
+  // keep the batch prefix + first segment; nothing else is auditable in clear
+  return code.slice(0, 9) + "-".repeat(Math.max(0, code.length - 9));
+}
+
+/**
+ * The captive-portal connect orchestration. Throws ApiError-shaped errors for
+ * invalid input only — every business lifecycle outcome goes through
+ * classifyVoucher so the UI can explain it (an expired code is a message,
+ * not a 500).
+ */
+export async function connectVoucher(opts: HotspotConnectRequest): Promise<HotspotConnectResult> {
+  const correlation = newCorrelationId("hs");
+  const code = opts.code.trim().toUpperCase();
+  if (!/^HFXV-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/.test(code)) {
+    throw Object.assign(new Error("Voucher codes look like HFXV-1234-ABCD-5678 — check the code and try again."), { code: "INVALID_CODE", status: 422 });
+  }
+
+  const nas = opts.nas
+    ? await db.nASDevice.findFirst({ where: { OR: [{ code: opts.nas.trim().slice(0, 60) }, { ipAddress: opts.nas.trim().slice(0, 60) }] } })
+    : null;
+
+  const voucher = await db.voucher.findUnique({
+    where: { code },
+    include: { subscription: true },
+  });
+  if (!voucher) {
+    throw Object.assign(new Error("Code not recognised — check it against the receipt from your agent and try again."), { code: "INVALID_CODE", status: 404 });
+  }
+  const cls = classifyVoucher(voucher);
+  if (cls.outcome !== "REDEEM" && cls.outcome !== "RECONNECT") {
+    throw Object.assign(new Error(connectMessage(cls.outcome)), { code: cls.outcome, status: 422 });
+  }
+
+  const identity = deviceIdentity(opts.mac, opts.ip);
+  let subscriptionId = voucher.subscription?.id ?? null;
+  let reconnected = false;
+  let provisioned = false;
+
+  if (cls.outcome === "REDEEM") {
+    const walkin = await ensureWalkinProvision(identity, nas?.code ?? null);
+    provisioned = walkin.provisioned;
+    const redeemed = await redeemVoucher({
+      code,
+      serviceId: walkin.serviceId,
+      actor: null,
+      correlationId: correlation,
+    });
+    subscriptionId = redeemed.subscriptionId;
+  } else {
+    // BR-016 device binding: a redeemed code belongs to the device that used
+    // it. The paper being thrown away and picked up by someone else must not
+    // come online — same live code from a different device is an explained
+    // refusal, never a free session. (BR-015 already guarantees the code
+    // cannot be redeemed twice; this stops the SECOND device from riding the
+    // first device's live subscription.)
+    const bound = voucher.subscription?.serviceId
+      ? await db.service.findUnique({ where: { id: voucher.subscription.serviceId }, select: { networkIdentity: true } })
+      : null;
+    if (bound && !voucherDeviceMatches(identity, bound.networkIdentity)) {
+      await audit({
+        actor: null,
+        action: "HOTSPOT_DEVICE_MISMATCH",
+        entityType: "Service",
+        entityId: voucher.subscription!.serviceId,
+        after: {
+          voucher: maskCode(code),
+          boundDevice: bound.networkIdentity,
+          attemptedDevice: identity,
+          nas: nas?.code ?? null,
+          correlationId: correlation,
+        },
+        source: "captive_portal",
+      });
+      throw Object.assign(new Error(connectMessage("DEVICE_MISMATCH")), { code: "DEVICE_MISMATCH", status: 422 });
+    }
+    reconnected = true; // RECONNECT — no state change, BR-015 already consumed the code once
+  }
+
+  const sub = await db.subscription.findUnique({
+    where: { id: subscriptionId! },
+    include: { product: true },
+  });
+  const plan: HotspotPlanReceipt | null = sub
+    ? {
+        product: sub.product.name,
+        productCode: sub.product.code,
+        category: sub.product.category,
+        priceNaira: sub.priceAtPurchase / 100,
+        speedDownMbps: (sub.speedSnapshotDl ?? sub.product.downloadKbps) ? Math.round((sub.speedSnapshotDl ?? sub.product.downloadKbps ?? 0) / 1024) || null : null,
+        speedUpMbps: (sub.speedSnapshotUl ?? sub.product.uploadKbps) ? Math.round((sub.speedSnapshotUl ?? sub.product.uploadKbps ?? 0) / 1024) || null : null,
+        dataGb: sub.dataAllowanceMb ? Math.round(sub.dataAllowanceMb / 1024) : null,
+        validityLabel: sub.product.validityHours ? `${sub.product.validityHours}h access` : sub.product.validityDays ? `${sub.product.validityDays}-day plan` : "plan",
+        expiresAt: sub.expiryTime ? sub.expiryTime.toISOString() : null,
+      }
+    : null;
+
+  // Chilli trust gate (sweep round 3): the registered-NAS check runs server-side
+  // before any hand-back URL is built. Untrusted uamip/uamport pairs are dropped
+  // entirely — the redirect falls back to the NAS row (or NONE in the lab),
+  // never to an attacker-chosen host.
+  const uamipTrim = (opts.uamip ?? "").trim();
+  const uamipTrusted = chilliHandbackTrusted(
+    uamipTrim,
+    uamipTrim
+      ? [(await db.nASDevice.findFirst({ where: { ipAddress: uamipTrim }, select: { ipAddress: true } }))?.ipAddress ?? ""]
+      : [],
+  );
+  const redirect = buildNasRedirect({
+    code,
+    dst: opts.dst ?? null,
+    nasIpAddress: nas?.ipAddress ?? null,
+    uamip: uamipTrusted ? opts.uamip : null,
+    uamport: uamipTrusted ? opts.uamport : null,
+  });
+
+  await audit({
+    actor: null,
+    action: reconnected ? "HOTSPOT_RECONNECT" : "HOTSPOT_CONNECT",
+    entityType: "Service",
+    entityId: sub?.serviceId ?? "unknown-service",
+    after: {
+      voucher: maskCode(code),
+      outcome: cls.outcome,
+      provisioned,
+      device: identity,
+      nas: nas?.code ?? null,
+      subscription: sub?.reference ?? null,
+      correlationId: correlation,
+    },
+    source: "captive_portal",
+  });
+
+  return {
+    outcome: cls.outcome,
+    message: connectMessage(cls.outcome),
+    reconnected,
+    code,
+    device: identity,
+    subscriptionReference: sub?.reference ?? null,
+    plan,
+    redirect,
+  };
+}

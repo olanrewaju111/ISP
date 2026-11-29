@@ -1,0 +1,941 @@
+"use client";
+
+// Heedfx REAL captive portal (BRD "public hotspot access") — the page an
+// unauthenticated hotspot visitor lands on when the NAS (MikroTik hotspot /
+// CoovaChilli) intercepts her browser and redirects here with ?nas=&mac=&ip=
+// (&uamip=&uamport= for chilli). Flow: voucher code in → /api/hotspot/connect
+// activates the code against the device's walk-in service → the portal hands
+// the client back to the NAS with the code as credentials → the NAS does the
+// real RADIUS Access-Request (FreeRADIUS → /api/aaa/radius/authorize).
+//
+// Public surface discipline (adversarial sweeps): no staff/session state, no
+// wholesale or margin data on the plan board, lifecycle failures render as
+// explained messages (never silent blanks), and every fetch follows the
+// tri-state loading / error+retry / empty contract used across the platform.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, post } from "@/lib/client";
+import { safeBrowsingTarget } from "@/lib/portal-url";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Spinner, ErrorNote } from "@/components/isp/shared";
+import {
+  Wifi, Clock, Gauge, Database, CircleCheck, CircleAlert, RefreshCcw,
+  ArrowRight, Store, ShieldCheck, Ticket, CreditCard, Hourglass, UserPlus,
+  Copy, Check, XCircle, Search, LogIn, Megaphone,
+} from "lucide-react";
+
+type PlanRow = {
+  code: string; name: string; category: string; priceNaira: number;
+  speedDownMbps: number | null; speedUpMbps: number | null; dataGb: number | null; validityLabel: string;
+};
+
+type DeviceStatus = {
+  device: string; online: boolean;
+  plan: { name: string; expiresAt: string | null } | null;
+};
+
+type Receipt = {
+  outcome: "REDEEM" | "RECONNECT";
+  message: string; reconnected: boolean; code: string; device: string;
+  subscriptionReference: string | null;
+  plan: {
+    product: string; priceNaira: number; validityLabel: string;
+    speedDownMbps: number | null; speedUpMbps: number | null; dataGb: number | null; expiresAt: string | null;
+  } | null;
+  redirect: { adapter: "MIKROTIK" | "CHILLI" | "NONE"; url: string | null };
+};
+
+type PortalParams = { mac: string | null; ip: string | null; nas: string | null; dst: string | null; uamip: string | null; uamport: string | null };
+
+type PurchaseStart = {
+  reference: string; token: string; provider: string;
+  providerMode: "LIVE" | "TEST" | "SIMULATED";
+  checkoutUrl: string | null; amountNaira: number;
+  plan: { code: string; name: string; validityLabel: string };
+  device: string;
+};
+
+type PurchasePoll = {
+  status: "PENDING" | "INITIATED" | "SUCCESSFUL" | "FAILED" | "EXPIRED" | "REVERSED";
+  provider: string; providerMode: string; plan: string; amountNaira: number;
+  code?: string; failureReason?: string;
+};
+
+type RegisterResult = {
+  accountNumber: string;
+  device: string | null; linked: boolean; provisioned: boolean;
+  verificationRequired: boolean; devVerificationCode?: string;
+  delivery?: { channel: string; to: string; sent: boolean; detail: string }[];
+};
+
+const naira = (v: number) => `₦${v.toLocaleString("en-NG")}`;
+const fmtWhen = (iso: string | null | undefined) =>
+  iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
+
+/**
+ * /hotspot → /portal sign-in link style — the "existing customer" exit from
+ * the captive portal. Every surface that used to MENTION the customer portal
+ * in prose (Code tab note, Account tab, both register-result branches) now
+ * carries a real anchor, so an already-registered visitor reaches the actual
+ * login page (/portal) instead of re-registering or hunting for the URL.
+ */
+const portalLinkClass = "font-medium text-sky-700 underline underline-offset-2 hover:text-sky-800";
+
+/**
+ * Plan search (every term must match): name, category, validity label, price
+ * and the speed/data numbers all count — a buyer can find "2gb", "night",
+ * "500" or "weekly" with the same box.
+ */
+function planMatches(p: PlanRow, query: string): boolean {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return true;
+  const hay = [
+    p.name, p.category, p.validityLabel,
+    p.priceNaira.toLocaleString("en-NG"),
+    p.dataGb ? `${p.dataGb}gb` : "",
+    p.speedDownMbps ? `${p.speedDownMbps}mbps` : "",
+    p.speedUpMbps ? `${p.speedUpMbps}mbps` : "",
+  ].join(" ").toLowerCase();
+  return terms.every((t) => hay.includes(t));
+}
+
+/**
+ * BR-044: where the verification code actually went (masked recipients from the
+ * API's delivery summary). Returns "" when no leg succeeded — the caller then
+ * shows the honest "could not deliver" copy instead of pretending it was sent.
+ */
+function otpDestination(delivery?: { channel: string; to: string; sent: boolean }[]): string {
+  const ok = (delivery ?? []).filter((d) => d.sent);
+  if (!ok.length) return "";
+  return ok.map((d) => `${d.channel === "WHATSAPP" ? "WhatsApp" : "email"} ${d.to}`).join(" and ");
+}
+
+function parsePortalParams(): PortalParams {
+  const sp = new URLSearchParams(window.location.search);
+  const g = (k: string) => sp.get(k);
+  return { mac: g("mac"), ip: g("ip"), nas: g("nas"), dst: g("dst"), uamip: g("uamip"), uamport: g("uamport") };
+}
+
+/** Buyer context left in the URL by the provider's return leg (pay=ref & ptok=token). */
+function parsePurchaseReturn(): { reference: string; token: string } | null {
+  const sp = new URLSearchParams(window.location.search);
+  const reference = sp.get("pay");
+  const token = sp.get("ptok");
+  return reference && token && /^PAY-[0-9]{6}$/.test(reference) && /^[0-9a-f]{32}$/.test(token)
+    ? { reference, token }
+    : null;
+}
+
+// Sweep round 3 — refresh resilience: an in-flight purchase used to live only
+// in React state, so a page refresh mid-checkout lost the ref+token pair (the
+// buyer then re-paid from scratch while her first payment stayed pending).
+// The active purchase is mirrored in sessionStorage; the return leg (pay/ptok)
+// still wins when present.
+const PENDING_PURCHASE_KEY = "hfx-portal-purchase";
+
+function savePendingPurchase(p: { reference: string; token: string; label: string } | null): void {
+  try {
+    if (p) sessionStorage.setItem(PENDING_PURCHASE_KEY, JSON.stringify(p));
+    else sessionStorage.removeItem(PENDING_PURCHASE_KEY);
+  } catch {
+    /* private mode — poll resume degrades to the provider return leg */
+  }
+}
+
+function readPendingPurchase(): { reference: string; token: string; label: string } | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_PURCHASE_KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as { reference?: string; token?: string; label?: string };
+    if (!v.reference || !v.token || !/^PAY-[0-9]{6}$/.test(v.reference) || !/^[0-9a-f]{32}$/.test(v.token)) return null;
+    return { reference: v.reference, token: v.token, label: v.label?.slice(0, 80) || "Your plan" };
+  } catch {
+    return null;
+  }
+}
+
+// Sponsored strip (RUNBOOK §43) — the captive portal's CAPTIVE_PORTAL ad
+// surface, the last of the three BR-042 web/app surfaces to get a real
+// consumer. Honesty rules carried from the /portal AdSlot: nothing renders
+// unless /api/ads/captive returns a servable creative (the endpoint enforces
+// placement ACTIVE · campaign LIVE · advertiser ACTIVE · window · budget —
+// and is untargeted, because a walk-in visitor carries no customer context);
+// the impression is counted only by fetching the tracking pixel once the
+// banner is actually shown (ad-blocked viewers never bill); clicks go through
+// the platform redirect tracker; a serving outage renders as silence, never
+// as a broken portal.
+type CaptiveAd = {
+  placementId: string;
+  title: string;
+  body: string | null;
+  imageUrl: string | null;
+  impressionUrl: string;
+  clickUrl: string | null;
+};
+
+type CaptiveServe = { ad: CaptiveAd | null; reason: string };
+
+function CaptiveAdBanner() {
+  const [ad, setAd] = useState<CaptiveAd | null>(null);
+  const countedRef = useRef("");
+
+  useEffect(() => {
+    let dead = false;
+    api<CaptiveServe>("/api/ads/captive")
+      .then((d) => { if (!dead && d.ad) setAd(d.ad); })
+      .catch(() => { /* silent — an ad outage must never break the portal */ });
+    return () => { dead = true; };
+  }, []);
+
+  // Impression counting: fetch the 1x1 pixel only when the banner is actually
+  // shown (and once per shown placement). The serve endpoint never counts by
+  // itself, so an ad that never renders is an ad that never bills.
+  useEffect(() => {
+    if (ad && ad.placementId !== countedRef.current) {
+      countedRef.current = ad.placementId;
+      fetch(ad.impressionUrl, { cache: "no-store" }).catch(() => { });
+    }
+  }, [ad]);
+
+  if (!ad) return null;
+  return (
+    <Card className="border-slate-200 bg-white/80">
+      <CardContent className="flex items-start gap-3 p-3">
+        {ad.imageUrl ? (
+          <img src={ad.imageUrl} alt="" referrerPolicy="no-referrer" className="h-12 w-20 shrink-0 rounded object-cover" />
+        ) : null}
+        <div className="min-w-0">
+          <Badge variant="outline" className="text-[10px] uppercase tracking-wide text-slate-500">Sponsored</Badge>
+          <p className="mt-1 text-sm font-medium text-slate-800">{ad.title}</p>
+          {ad.body ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{ad.body}</p> : null}
+          {ad.clickUrl ? (
+            <a href={ad.clickUrl} target="_blank" rel="noopener noreferrer sponsored"
+              className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-sky-700 underline underline-offset-2 hover:text-sky-800">
+              Learn more <Megaphone className="h-3 w-3" />
+            </a>
+          ) : null}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+export default function CaptivePortalView() {
+  const [params, setParams] = useState<PortalParams | null>(null);
+  const [plans, setPlans] = useState<{ loading: boolean; error: string | null; data: PlanRow[] | null }>({ loading: true, error: null, data: null });
+  const [status, setStatus] = useState<{ loading: boolean; data: DeviceStatus | null }>({ loading: false, data: null });
+  const [mode, setMode] = useState<"code" | "buy" | "account">("code");
+  const [code, setCode] = useState("");
+  const [planSel, setPlanSel] = useState<string>("");
+  // Plan search on both surfaces that show plans: the buy-tab picker (replaces
+  // the raw <select> dropdown, which could not be searched once the board
+  // grew past a handful of plans) and the "Plans you can buy as codes" board.
+  const [buyQuery, setBuyQuery] = useState("");
+  const [boardQuery, setBoardQuery] = useState("");
+  // Portal self-registration (§25): the walk-in creates a real account and the
+  // device links to it in the same request.
+  const [regName, setRegName] = useState("");
+  const [regEmail, setRegEmail] = useState("");
+  const [regPhone, setRegPhone] = useState("");
+  const [regPassword, setRegPassword] = useState("");
+  const [regResult, setRegResult] = useState<RegisterResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const receiptRef = useRef<HTMLDivElement | null>(null);
+  // Online purchase: the active payment being watched (ref+token pair), the
+  // human-readable poll phase, and a hard stop after ~2 minutes of waiting.
+  const [purchase, setPurchase] = useState<{ reference: string; token: string; label: string } | null>(null);
+  const [payPhase, setPayPhase] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [pollNonce, setPollNonce] = useState(0); // bumped by "Check payment again"
+  const pollTries = useRef(0);
+  const pollErrors = useRef(0);
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // NAS params come from the redirect URL — read them once on the client.
+  // A provider return leg (?pay=&ptok=) re-opens the page AFTER checkout and
+  // resumes the poll right here — the buyer never re-picks her plan. Without a
+  // return leg (hosted-checkout loss, refresh mid-payment) the mirrored
+  // sessionStorage entry resumes the same poll.
+  useEffect(() => {
+    setParams(parsePortalParams());
+    const back = parsePurchaseReturn();
+    if (back) {
+      const restored = { reference: back.reference, token: back.token, label: "Your plan" };
+      setPurchase(restored);
+      setMode("buy");
+      savePendingPurchase(restored);
+    } else {
+      const saved = readPendingPurchase();
+      if (saved) {
+        setPurchase(saved);
+        setMode("buy");
+      }
+    }
+  }, []);
+
+  const loadPlans = useCallback(async () => {
+    setPlans({ loading: true, error: null, data: null });
+    try {
+      const d = await api<{ plans: PlanRow[] }>("/api/hotspot/plans");
+      setPlans({ loading: false, error: null, data: d.plans });
+    } catch (err) {
+      setPlans({ loading: false, error: err instanceof Error ? err.message : "Could not load plans", data: null });
+    }
+  }, []);
+
+  const loadStatus = useCallback(async (p: PortalParams) => {
+    if (!p.mac && !p.ip) return;
+    setStatus({ loading: true, data: null });
+    try {
+      const q = new URLSearchParams();
+      if (p.mac) q.set("mac", p.mac);
+      if (p.ip) q.set("ip", p.ip);
+      const d = await api<DeviceStatus>(`/api/hotspot/status?${q.toString()}`);
+      setStatus({ loading: false, data: d });
+    } catch {
+      setStatus({ loading: false, data: null }); // status is a nicety — never blocks the login form
+    }
+  }, []);
+
+  useEffect(() => { if (params) { loadPlans(); loadStatus(params); } }, [params, loadPlans, loadStatus]);
+
+  const connect = async (codeArg?: string) => {
+    const theCode = (codeArg ?? code).trim().toUpperCase();
+    if (!theCode) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const d = await post<Receipt>("/api/hotspot/connect", {
+        code: theCode,
+        ...(params ?? {}),
+      });
+      setReceipt(d);
+      setPurchase(null);
+      setPayPhase(null);
+      savePendingPurchase(null);
+      setTimeout(() => receiptRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not connect — try again");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Real portals hand the client straight back to the NAS — auto-redirect so
+  // the visitor lands online without a second tap; the button stays as fallback.
+  useEffect(() => {
+    const url = receipt?.redirect.url;
+    if (!url) return;
+    const t = setTimeout(() => { window.location.href = url; }, 2500);
+    return () => clearTimeout(t);
+  }, [receipt]);
+
+  // Sweep round 3 (DOM open redirect/XSS): the "start browsing" fallback used
+  // to navigate to the RAW ?dst= query value — a crafted portal link
+  // (?dst=javascript:…) executed when the victim connected and tapped the
+  // button. Both the receipt URL and the query fallback now pass the same
+  // absolute-http(s)-only guard the server applies to NAS redirects.
+  const browsingTarget = safeBrowsingTarget(receipt?.redirect.url) ?? (receipt ? safeBrowsingTarget(params?.dst) : null);
+
+  // Plan search results — one matcher, both surfaces (buy-tab picker + board).
+  const buyPlans = (plans.data ?? []).filter((p) => planMatches(p, buyQuery));
+  const boardPlans = (plans.data ?? []).filter((p) => planMatches(p, boardQuery));
+  const selectedPlan = plans.data?.find((p) => p.code === planSel) ?? null;
+
+  // Live session card: while the device is online, refresh its expiry/plan
+  // every 60 s so the countdown stays honest without a manual reload.
+  useEffect(() => {
+    if (!params || !status.data?.online) return;
+    const t = setInterval(() => { void loadStatus(params); }, 60_000);
+    return () => clearInterval(t);
+  }, [params, status.data?.online, loadStatus]);
+
+  // ---- online purchase: initiate at the SERVER price, then watch settlement ----
+  const startPurchase = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const d = await post<PurchaseStart>("/api/hotspot/purchase", {
+        planCode: planSel,
+        ...(params ?? {}),
+      });
+      setPurchase({ reference: d.reference, token: d.token, label: d.plan.name });
+      savePendingPurchase({ reference: d.reference, token: d.token, label: d.plan.name });
+      setPayPhase(
+        d.providerMode === "SIMULATED"
+          ? "Demo provider — waiting for the lab settlement…"
+          : "Payment opened — complete it in the provider window…",
+      );
+      if (d.checkoutUrl) {
+        window.location.href = d.checkoutUrl; // hosted checkout — return leg carries pay/ptok
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start the payment — try again");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ---- portal self-registration: account + device link in one request ----
+  const registerSelf = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const d = await post<RegisterResult>("/api/hotspot/register", {
+        name: regName.trim(),
+        email: regEmail.trim(),
+        password: regPassword,
+        phone: regPhone.trim() || undefined,
+        ...(params ?? {}),
+      });
+      setRegResult(d);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create the account — try again");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stopPolling = () => {
+    if (pollTimer.current) { clearTimeout(pollTimer.current); pollTimer.current = null; }
+  };
+
+  /** Give up the watch and let the buyer pick a plan again (no server call — the
+   * payment simply settles or expires on its own; the sweep releases its stock). */
+  const abandonPurchase = () => {
+    stopPolling();
+    setPurchase(null);
+    setPayPhase(null);
+    savePendingPurchase(null);
+  };
+
+  // Poll every 3 s for up to ~2 min: settlement lands via the verified provider
+  // webhook (or the lab settle engine); SUCCESS returns the voucher code to the
+  // token holder only, and the portal immediately connects this device with it.
+  // Sweep round 3: persistent poll failures now surface after 5 consecutive
+  // errors with a manual "check again" affordance instead of being swallowed
+  // forever, and terminal outcomes clear the mirrored sessionStorage entry.
+  useEffect(() => {
+    if (!purchase) return;
+    stopPolling();
+    pollTries.current = 0;
+    pollErrors.current = 0;
+    const tick = async () => {
+      pollTries.current += 1;
+      if (pollTries.current > 40) {
+        setPayPhase("Still waiting for the payment confirmation — check again below or start over.");
+        return;
+      }
+      try {
+        const d = await api<PurchasePoll>(`/api/hotspot/purchase/status?ref=${purchase.reference}&token=${purchase.token}`);
+        pollErrors.current = 0;
+        if (d.status === "SUCCESSFUL" && d.code) {
+          stopPolling();
+          savePendingPurchase(null);
+          setPayPhase("Payment received — connecting you…");
+          void connect(d.code); // reuse the ordinary redeem/connect rail (RADIUS)
+          return;
+        }
+        if (d.status === "FAILED" || d.status === "EXPIRED" || d.status === "REVERSED") {
+          stopPolling();
+          setPurchase(null);
+          setPayPhase(null);
+          savePendingPurchase(null);
+          setError(d.failureReason ?? "The payment did not complete — nothing was charged beyond the provider attempt.");
+          return;
+        }
+      } catch {
+        // transient poll errors (rate limit, network) — keep waiting, but not forever
+        pollErrors.current += 1;
+        if (pollErrors.current >= 5) {
+          setPayPhase("Connection to the payment service is flaky — use “Check payment again” below.");
+          return;
+        }
+      }
+      pollTimer.current = setTimeout(() => void tick(), 3000);
+    };
+    void tick();
+    return stopPolling;
+  }, [purchase?.reference, pollNonce]);
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-sky-50 via-white to-indigo-50 flex flex-col items-center px-4 py-8">
+      <div className="w-full max-w-md space-y-4">
+
+        {/* brand header */}
+        <div className="flex flex-col items-center gap-1 pt-2 text-center">
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-600 text-white shadow-lg shadow-sky-200">
+            <Wifi className="h-7 w-7" />
+          </div>
+          <h1 className="text-xl font-semibold tracking-tight">Heedfx WiFi</h1>
+          <p className="text-sm text-muted-foreground">Public hotspot internet access</p>
+        </div>
+
+        {/* device session status */}
+        {status.loading ? (
+          <Card><CardContent className="py-3 text-sm text-muted-foreground flex items-center gap-2"><Spinner label="Checking this device…" /></CardContent></Card>
+        ) : status.data ? (
+          <Card>
+            <CardContent className="py-3 flex items-center gap-3">
+              {status.data.online ? (
+                <>
+                  <CircleCheck className="h-5 w-5 shrink-0 text-emerald-600" />
+                  <div className="text-sm">
+                    <span className="font-medium text-emerald-800">This device is online</span>
+                    {status.data.plan ? (
+                      <span className="block text-muted-foreground">
+                        {status.data.plan.name} — access ends {fmtWhen(status.data.plan.expiresAt)}
+                      </span>
+                    ) : null}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <CircleAlert className="h-5 w-5 shrink-0 text-amber-600" />
+                  <div className="text-sm">
+                    <span className="font-medium text-amber-800">
+                      {status.data.plan ? "Access ended on this device" : "This device is not connected yet"}
+                    </span>
+                    <span className="block text-muted-foreground">Enter a voucher code below to get online.</span>
+                  </div>
+                </>
+              )}
+            </CardContent>
+          </Card>
+        ) : null}
+
+        {/* sponsored banner (all tabs) — renders only when a servable creative exists */}
+        <CaptiveAdBanner />
+
+        {/* voucher login / online buy */}
+        <Card>
+          <CardContent className="space-y-4 pt-6">
+            <div className="grid grid-cols-3 gap-2">
+              <Button
+                variant={mode === "code" ? "default" : "outline"}
+                size="sm"
+                className={mode === "code" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
+                onClick={() => setMode("code")}
+              >
+                <Ticket className="h-4 w-4" /> Code
+              </Button>
+              <Button
+                variant={mode === "buy" ? "default" : "outline"}
+                size="sm"
+                className={mode === "buy" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
+                onClick={() => setMode("buy")}
+              >
+                <CreditCard className="h-4 w-4" /> Buy
+              </Button>
+              <Button
+                variant={mode === "account" ? "default" : "outline"}
+                size="sm"
+                className={mode === "account" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
+                onClick={() => setMode("account")}
+              >
+                <UserPlus className="h-4 w-4" /> Account
+              </Button>
+            </div>
+
+            {mode === "code" ? (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="vcode" className="flex items-center gap-2"><Ticket className="h-4 w-4 text-sky-700" /> Enter your voucher code</Label>
+                  <Input
+                    id="vcode"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter" && !busy) void connect(); }}
+                    placeholder="HFXV-0000-0000-0000"
+                    autoCapitalize="characters"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className="h-11 font-mono tracking-wider"
+                    disabled={busy}
+                  />
+                </div>
+                <ErrorNote message={error} />
+                <Button className="h-11 w-full bg-sky-600 hover:bg-sky-700" onClick={() => void connect()} disabled={busy || !code.trim()}>
+                  {busy ? "Connecting…" : "Connect"}
+                </Button>
+                <p className="text-xs text-muted-foreground flex items-start gap-2">
+                  <Store className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  Codes are sold at every Heedfx agent shop — they are printed on your receipt and work on this page.
+                </p>
+                <p className="text-xs text-muted-foreground flex items-start gap-2">
+                  <LogIn className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Already have a Heedfx account?{" "}
+                    <a href="/portal" className={portalLinkClass}>Sign in at the customer portal</a>{" "}
+                    to manage your subscription, wallet and support — this page stays the way to get this device online.
+                  </span>
+                </p>
+              </div>
+            ) : mode === "buy" ? (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="plansearch" className="flex items-center gap-2"><CreditCard className="h-4 w-4 text-sky-700" /> Pick a plan and pay online</Label>
+                  {/* Tri-state (sweep round 3): the initial load used to render the
+                      "unavailable" copy while the board was still loading. */}
+                  {plans.loading ? (
+                    <div className="py-3 flex justify-center"><Spinner label="Loading plans…" /></div>
+                  ) : plans.error ? (
+                    <div className="space-y-2">
+                      <ErrorNote message={`Could not load the plan board: ${plans.error}`} />
+                      <Button size="sm" variant="outline" onClick={() => void loadPlans()}><RefreshCcw className="h-3.5 w-3.5" /> Retry</Button>
+                    </div>
+                  ) : plans.data && plans.data.length > 0 ? (
+                    /* Searchable plan picker (was a raw <select> dropdown): type to
+                       filter by name / speed / data / price, tap a row to select.
+                       The native dropdown could not be searched and hid the
+                       speed/data details the board shows. */
+                    <div className="space-y-2">
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                          id="plansearch"
+                          value={buyQuery}
+                          onChange={(e) => setBuyQuery(e.target.value)}
+                          placeholder="Search plans — name, speed, data, price…"
+                          className="h-11 pl-9"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          disabled={busy || !!purchase}
+                        />
+                      </div>
+                      <div
+                        role="radiogroup"
+                        aria-label="Plans"
+                        className="max-h-56 space-y-1.5 overflow-y-auto rounded-md border bg-background p-1.5"
+                      >
+                        {buyPlans.length === 0 ? (
+                          <p className="px-2 py-3 text-sm text-muted-foreground">
+                            No plan matches “{buyQuery.trim()}” — clear the search to see all {plans.data.length} plan{plans.data.length === 1 ? "" : "s"}.
+                          </p>
+                        ) : (
+                          buyPlans.map((p) => {
+                            const selected = planSel === p.code;
+                            return (
+                              <button
+                                key={p.code}
+                                type="button"
+                                role="radio"
+                                aria-checked={selected}
+                                disabled={busy || !!purchase}
+                                onClick={() => setPlanSel(p.code)}
+                                className={`w-full rounded-lg border px-3 py-2 text-left transition-colors disabled:opacity-60 ${
+                                  selected
+                                    ? "border-sky-600 bg-sky-50 ring-1 ring-sky-600"
+                                    : "border-border bg-white hover:bg-sky-50/60"
+                                }`}
+                              >
+                                <span className="flex items-center justify-between gap-2">
+                                  <span className="min-w-0 truncate text-sm font-medium">{p.name}</span>
+                                  <Badge className={`shrink-0 ${selected ? "bg-sky-600 hover:bg-sky-700" : "bg-slate-600 hover:bg-slate-700"}`}>
+                                    {naira(p.priceNaira)}
+                                  </Badge>
+                                </span>
+                                <span className="block text-xs text-muted-foreground">
+                                  {p.speedDownMbps ? `${p.speedDownMbps} Mbps ↓` : null}
+                                  {p.speedUpMbps ? ` · ${p.speedUpMbps} Mbps ↑` : null}
+                                  {p.dataGb ? ` · ${p.dataGb} GB` : " · no fixed cap"}
+                                  {` · ${p.validityLabel}`}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                      {selectedPlan ? (
+                        <p className="text-xs text-muted-foreground">
+                          Selected: <b>{selectedPlan.name}</b> — {naira(selectedPlan.priceNaira)} · {selectedPlan.validityLabel}. Payment opens on the provider&apos;s secure checkout.
+                        </p>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">Tap a plan above to select it, then pay online below.</p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">Plan board unavailable right now — try the code tab or an agent shop.</p>
+                  )}
+                </div>
+                <ErrorNote message={error} />
+                {purchase ? (
+                  <div className="space-y-2 rounded-lg border bg-sky-50/60 p-3 text-sm">
+                    <p className="flex items-center gap-2 font-medium text-sky-900">
+                      <Hourglass className="h-4 w-4 animate-pulse" /> {payPhase ?? "Waiting for payment confirmation…"}
+                    </p>
+                    <p className="text-xs text-muted-foreground">{purchase.label} · reference {purchase.reference} · keep this page open</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      In this demo the operator confirms lab payments from the admin console — or use the buttons below.
+                    </p>
+                    <div className="flex gap-2 pt-1">
+                      <Button size="sm" variant="outline" className="flex-1" onClick={() => setPollNonce((n) => n + 1)}>
+                        <RefreshCcw className="h-3.5 w-3.5" /> Check payment again
+                      </Button>
+                      <Button size="sm" variant="ghost" className="flex-1 text-muted-foreground" onClick={abandonPurchase}>
+                        <XCircle className="h-3.5 w-3.5" /> Start over
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <Button className="h-11 w-full bg-sky-600 hover:bg-sky-700" onClick={() => void startPurchase()} disabled={busy || !planSel}>
+                    {busy ? "Opening checkout…" : "Buy & pay securely"}
+                  </Button>
+                )}
+                <p className="text-xs text-muted-foreground flex items-start gap-2">
+                  <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  Payment runs on the provider&apos;s secure checkout page — the portal never sees your card details. When it succeeds, this device connects automatically.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {regResult ? (
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-3">
+                      <CircleCheck className="h-8 w-8 shrink-0 text-emerald-600" />
+                      <div>
+                        <p className="font-semibold text-emerald-800">Account created</p>
+                        <p className="text-xs text-muted-foreground">Account {regResult.accountNumber} — keep your password safe.</p>
+                      </div>
+                    </div>
+                    <div className="space-y-1.5 rounded-lg border bg-white p-3 text-sm">
+                      {regResult.linked && regResult.device ? (
+                        <p className="flex items-start gap-2">
+                          <Wifi className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-700" />
+                          <span>This device ({regResult.device}) is linked to your account — every code you enter here and every plan you buy on this page now belongs to your account history.</span>
+                        </p>
+                      ) : (
+                        <p className="text-muted-foreground">
+                          Sign in at the{" "}
+                          <a href="/portal" className={portalLinkClass}>customer portal</a>{" "}
+                          from any browser to manage your account. Device linking works automatically when you open this page through the hotspot router.
+                        </p>
+                      )}
+                      {regResult.verificationRequired ? (
+                        <p className="text-xs text-muted-foreground flex items-start gap-2">
+                          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            {otpDestination(regResult.delivery)
+                              ? `We sent a verification code to ${otpDestination(regResult.delivery)} — enter it in the app or portal to verify your contact.`
+                              : "Your verification code could not be delivered automatically right now — request a fresh one from the app or portal (resend) and try again."}
+                            {regResult.devVerificationCode ? ` (Dev code: ${regResult.devVerificationCode})` : ""}
+                          </span>
+                        </p>
+                      ) : null}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Already registered?{" "}
+                      <a href="/portal" className={portalLinkClass}>Sign in at the customer portal</a>{" "}
+                      — no need to create another account.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-2">
+                      <Label htmlFor="regname" className="flex items-center gap-2"><UserPlus className="h-4 w-4 text-sky-700" /> Create your Heedfx account</Label>
+                      <Input
+                        id="regname"
+                        value={regName}
+                        onChange={(e) => setRegName(e.target.value)}
+                        placeholder="Your full name"
+                        autoCapitalize="words"
+                        className="h-11"
+                        disabled={busy}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Input
+                        id="regemail"
+                        type="email"
+                        value={regEmail}
+                        onChange={(e) => setRegEmail(e.target.value)}
+                        placeholder="Email address"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        className="h-11"
+                        disabled={busy}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Input
+                        id="regphone"
+                        type="tel"
+                        value={regPhone}
+                        onChange={(e) => setRegPhone(e.target.value)}
+                        placeholder="Phone (optional)"
+                        className="h-11"
+                        disabled={busy}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Input
+                        id="regpass"
+                        type="password"
+                        value={regPassword}
+                        onChange={(e) => setRegPassword(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter" && !busy) void registerSelf(); }}
+                        placeholder="Password (at least 8 characters)"
+                        autoCorrect="off"
+                        className="h-11"
+                        disabled={busy}
+                      />
+                    </div>
+                    <ErrorNote message={error} />
+                    <Button
+                      className="h-11 w-full bg-sky-600 hover:bg-sky-700"
+                      onClick={() => void registerSelf()}
+                      disabled={busy || !regName.trim() || !regEmail.trim() || regPassword.length < 8}
+                    >
+                      {busy ? "Creating account…" : "Create my account"}
+                    </Button>
+                    <p className="text-xs text-muted-foreground flex items-start gap-2">
+                      <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        This device links to your account automatically — your voucher codes, purchases and usage land under your name instead of the anonymous walk-in record.{" "}
+                        <a href="/portal" className={portalLinkClass}>Sign in at the customer portal</a>.
+                      </span>
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* success receipt */}
+        {receipt ? (
+          <div ref={receiptRef}>
+            <Card className={receipt.reconnected ? "border-emerald-200 bg-emerald-50/60" : "border-emerald-200"}>
+              <CardContent className="space-y-3 pt-6">
+                <div className="flex items-center gap-3">
+                  <CircleCheck className="h-8 w-8 shrink-0 text-emerald-600" />
+                  <div>
+                    <p className="font-semibold text-emerald-800">{receipt.reconnected ? "Welcome back — you are online" : "You are online"}</p>
+                    <p className="text-xs text-muted-foreground">{receipt.message}</p>
+                  </div>
+                </div>
+                {receipt.plan ? (
+                  <div className="space-y-2 rounded-lg border bg-white p-3 text-sm">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium">{receipt.plan.product}</span>
+                      <Badge variant="outline" className="border-emerald-200 text-emerald-700">{receipt.plan.validityLabel}</Badge>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                      <span className="flex items-center gap-1"><Gauge className="h-3.5 w-3.5" /> {receipt.plan.speedDownMbps ?? "?"} Mbps ↓ / {receipt.plan.speedUpMbps ?? "?"} Mbps ↑</span>
+                      <span className="flex items-center gap-1"><Database className="h-3.5 w-3.5" /> {receipt.plan.dataGb ? `${receipt.plan.dataGb} GB data` : "No fixed cap*"}</span>
+                      <span className="flex items-center gap-1 col-span-2"><Clock className="h-3.5 w-3.5" /> Access until {fmtWhen(receipt.plan.expiresAt)}</span>
+                    </div>
+                    <p className="text-[10px] text-muted-foreground">*Subject to fair-usage policy where the plan carries one.</p>
+                  </div>
+                ) : null}
+                <div className="rounded-lg border bg-white p-3 text-sm space-y-1">
+                  <p className="text-xs text-muted-foreground">Your code (keep it — you re-enter it to log back in):</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-mono text-base font-semibold tracking-wider break-all">{receipt.code}</p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="shrink-0"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(receipt.code);
+                          setCopied(true);
+                          setTimeout(() => setCopied(false), 2000);
+                        } catch {
+                          /* clipboard blocked (older browser / permissions) — the code stays visible above */
+                        }
+                      }}
+                    >
+                      {copied ? <><Check className="h-3.5 w-3.5" /> Copied</> : <><Copy className="h-3.5 w-3.5" /> Copy</>}
+                    </Button>
+                  </div>
+                  {receipt.subscriptionReference ? <p className="text-[10px] text-muted-foreground">Activation ref {receipt.subscriptionReference}</p> : null}
+                </div>
+                {browsingTarget ? (
+                  <>
+                    <Button className="w-full bg-emerald-600 hover:bg-emerald-700" onClick={() => { window.location.href = browsingTarget; }}>
+                      Start browsing <ArrowRight className="ml-1 h-4 w-4" />
+                    </Button>
+                    <p className="text-center text-xs text-muted-foreground">Handing you over to the network automatically…</p>
+                  </>
+                ) : null}
+              </CardContent>
+            </Card>
+          </div>
+        ) : null}
+
+        {/* plan board — what codes are sold for */}
+        <Card>
+          <CardContent className="space-y-3 pt-6">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold">Plans you can buy as codes</h2>
+              {!plans.loading && !plans.error && plans.data && plans.data.length > 0 ? (
+                <Badge variant="outline" className="text-muted-foreground">
+                  {boardQuery.trim() ? `${boardPlans.length} of ${plans.data.length}` : plans.data.length}
+                </Badge>
+              ) : null}
+            </div>
+            {plans.loading ? (
+              <div className="py-4 flex justify-center"><Spinner label="Loading plans…" /></div>
+            ) : plans.error ? (
+              <div className="space-y-2">
+                <ErrorNote message={`Could not load the plan board: ${plans.error}`} />
+                <Button size="sm" variant="outline" onClick={() => void loadPlans()}><RefreshCcw className="h-3.5 w-3.5" /> Retry</Button>
+              </div>
+            ) : !plans.data || plans.data.length === 0 ? (
+              <p className="py-2 text-sm text-muted-foreground">
+                No plans are currently sold as codes — ask a Heedfx agent about availability.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    aria-label="Search plans you can buy as codes"
+                    value={boardQuery}
+                    onChange={(e) => setBoardQuery(e.target.value)}
+                    placeholder="Search plans — name, speed, data, price…"
+                    className="h-10 pl-9"
+                    autoCorrect="off"
+                    spellCheck={false}
+                  />
+                </div>
+                {boardPlans.length === 0 ? (
+                  <p className="py-2 text-sm text-muted-foreground">
+                    No plan matches “{boardQuery.trim()}” — clear the search to see all {plans.data.length} plan{plans.data.length === 1 ? "" : "s"}.
+                  </p>
+                ) : (
+                  boardPlans.map((p) => (
+                    <div key={p.code} className="flex items-start justify-between gap-3 rounded-lg border p-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium truncate">{p.name}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {p.speedDownMbps ? `${p.speedDownMbps} Mbps ↓` : null}
+                          {p.speedUpMbps ? ` · ${p.speedUpMbps} Mbps ↑` : null}
+                          {p.dataGb ? ` · ${p.dataGb} GB` : " · no fixed cap"}
+                          {` · ${p.validityLabel}`}
+                        </p>
+                      </div>
+                      <Badge className="shrink-0 bg-sky-600 hover:bg-sky-700">{naira(p.priceNaira)}</Badge>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* footer */}
+        <p className="pb-4 text-center text-[11px] leading-relaxed text-muted-foreground">
+          <ShieldCheck className="mr-1 inline h-3.5 w-3.5" />
+          Access is authorised over RADIUS for the exact validity of your plan. Need help? Visit the agent shop where you bought your code.
+        </p>
+      </div>
+    </div>
+  );
+}

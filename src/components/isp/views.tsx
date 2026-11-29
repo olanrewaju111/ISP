@@ -1,0 +1,17 @@
+"use client";
+export { DashboardView } from "./dashboard-view";
+export { CustomersView } from "./customers-view";
+export { SubscriptionsView } from "./subscriptions-view";
+export { ProductsView } from "./products-view";
+export { AgentsView } from "./agents-view";
+export { VouchersView } from "./vouchers-view";
+export { FinanceView } from "./finance-view";
+export { PromotionsView } from "./promotions-view";
+export { FupView } from "./fup-view";
+export { NetworkView } from "./network-view";
+export { SupportView } from "./support-view";
+export { AdvertisingView } from "./advertising-view";
+export { ReportsView } from "./reports-view";
+export { AuditView } from "./audit-view";
+export { SettingsView } from "./settings-view";
+export { AgentPortalView } from "./agent-portal-view";

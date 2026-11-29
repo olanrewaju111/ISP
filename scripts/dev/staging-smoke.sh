@@ -1,0 +1,95 @@
+#!/bin/bash
+# Staging smoke — post-bring-up proof for the production compose stack
+# (infra/production/docker-compose.yml). Read-only + auth-focused: it proves
+# the STACK (env wiring, Postgres/Redis reachability through the app, authz
+# walls live, OTP echo off, RADIUS secret pair) without mutating business
+# state. Business flows are covered by the dev suites; do not fund wallets
+# on staging just to smoke it.
+#
+# Usage:
+#   BASE=http://127.0.0.1:3000 bash scripts/dev/staging-smoke.sh
+# Env knobs:
+#   BASE             app origin (default http://127.0.0.1:3000)
+#   EXPECT_OTP_ECHO  1 = dev profile (register MAY echo devVerificationCode,
+#                    default 0 = production/staging: echo MUST be absent)
+#   RUN_RADIUS       1 = prove the RADIUS secret pair over host UDP 1812
+#                    (default 1 when a freeradius container/NAS is expected)
+#   STAFF_EMAIL/STAFF_PASS   super-admin credentials (seeded defaults)
+#   CUSTOMER_EMAIL/CUSTOMER_PASS customer credentials (seeded defaults)
+#   AGENT_EMAIL/AGENT_PASS   agent credentials (seeded defaults)
+set -u
+BASE="${BASE:-http://127.0.0.1:3000}"
+H='Content-Type: application/json'
+PASS=0; FAIL=0
+say() { printf '%s\n' "$*"; }
+chk() { # chk <name> <ok> <evidence>
+  if [ "$2" = "1" ]; then PASS=$((PASS+1)); say "PASS  $1 — $3"; else FAIL=$((FAIL+1)); say "FAIL  $1 — $3"; fi
+}
+jget() { python3 -c "import json,sys;d=json.load(sys.stdin);print(eval(sys.argv[1]))" "$1" 2>/dev/null; }
+
+STAFF_EMAIL="${STAFF_EMAIL:-adebayo.ogundimu@heedfx.ng}"
+STAFF_PASS="${STAFF_PASS:-demo123}"
+CUSTOMER_EMAIL="${CUSTOMER_EMAIL:-demo.customer@heedfx.test}"
+CUSTOMER_PASS="${CUSTOMER_PASS:-demo-pass-2026}"
+AGENT_EMAIL="${AGENT_EMAIL:-agent.freedomnet@heedfx.ng}"
+AGENT_PASS="${AGENT_PASS:-demo123}"
+
+say "STAGING SMOKE against $BASE (EXPECT_OTP_ECHO=${EXPECT_OTP_ECHO:-0}, RUN_RADIUS=${RUN_RADIUS:-1})"
+
+# 1. App up (any well-formed API answer — the route is auth-walled) + config shape
+UP=$(curl -s -o /dev/null -w "%{http_code}" --max-time 8 "$BASE/api/payments/config")
+chk "app reachable (well-formed API answer)" "$([ "$UP" != "000" ] && echo 1 || echo 0)" "HTTP $UP"
+
+# 2. Staff auth + Postgres reachability through the app
+SC=$(curl -s --max-time 8 -X POST "$BASE/api/auth/login" -H "$H" -d "{\"email\":\"$STAFF_EMAIL\",\"password\":\"$STAFF_PASS\"}" -D - -o /tmp/sm-staff.json | rg -i "set-cookie" | head -1 | cut -d' ' -f2- | tr -d '\r')
+chk "staff login" "$([ -n "$SC" ] && echo 1 || echo 0)" "cookie ${SC:0:24}…"
+CFG=$(curl -s --max-time 8 -H "Cookie: $SC" "$BASE/api/payments/config")
+FLW=$(echo "$CFG" | python3 -c "import json,sys;d=json.load(sys.stdin);p=[x for x in d['data']['providers'] if x['code']=='FLUTTERWAVE'][0];print(p['real'])" 2>/dev/null)
+chk "payments config ok:true + Flutterwave adapter real" \
+  "$([ "$(echo "$CFG" | jget "d['ok']")" = "True" ] && [ "$FLW" = "True" ] && echo 1 || echo 0)" \
+  "providers payload carries the real FLUTTERWAVE entry"
+DASH=$(curl -s --max-time 8 -H "Cookie: $SC" "$BASE/api/dashboard")
+chk "dashboard 200 (Postgres reachable through app)" \
+  "$([ "$(echo "$DASH" | jget "d['ok']")" = "True" ] && echo 1 || echo 0)" \
+  "$(echo "$DASH" | head -c 100)…"
+
+# 3. Customer auth (mobile surface) + catalogue
+CT=$(curl -s --max-time 8 -X POST "$BASE/api/mobile/auth/login" -H "$H" -d "{\"email\":\"$CUSTOMER_EMAIL\",\"password\":\"$CUSTOMER_PASS\"}" | jget "d['data']['token']")
+chk "customer mobile login" "$([ -n "$CT" ] && echo 1 || echo 0)" "token ${CT:0:16}…"
+PRODS=$(curl -s --max-time 8 -H "Authorization: Bearer $CT" "$BASE/api/mobile/products")
+NP=$(echo "$PRODS" | jget "len(d['data']['products'])")
+chk "mobile catalogue served" "$([ "${NP:-0}" -gt 0 ] 2>/dev/null && echo 1 || echo 0)" "$NP product(s)"
+
+# 4. Authz walls live (role isolation survives deployment)
+AT=$(curl -s --max-time 8 -X POST "$BASE/api/auth/login" -H "$H" -d "{\"email\":\"$AGENT_EMAIL\",\"password\":\"$AGENT_PASS\"}" -D - -o /dev/null | rg -i "set-cookie" | head -1 | cut -d' ' -f2- | tr -d '\r')
+W1=$(curl -s -o /dev/null -w "%{http_code}" --max-time 8 -H "Cookie: $AT" "$BASE/api/advertising/billing")
+chk "AGENT blocked from advertiser billing (FR-ADV-005 wall)" "$([ "$W1" = "403" ] && echo 1 || echo 0)" "HTTP $W1"
+W2=$(curl -s -o /dev/null -w "%{http_code}" --max-time 8 -X POST "$BASE/api/advertising" -H "$H" -d '{"action":"CREATE_ADVERTISER","name":"smoke probe"}')
+chk "unauthenticated advertising write rejected" "$([ "$W2" = "401" ] && echo 1 || echo 0)" "HTTP $W2"
+
+# 5. OTP echo gate matches the profile (BR-042-adjacent: production secrecy)
+REG=$(curl -s --max-time 8 -X POST "$BASE/api/mobile/auth/register" -H "$H" \
+  -d "{\"name\":\"Staging Smoke\",\"email\":\"smoke.$(date +%s)@heedfx.test\",\"password\":\"smoke-pass-2026\",\"type\":\"RESIDENTIAL\"}")
+if [ "${EXPECT_OTP_ECHO:-0}" = "1" ]; then
+  HAS=$(echo "$REG" | rg -c "devVerificationCode" || true)
+  chk "OTP echo present on the DEV profile" "$([ -n "$HAS" ] && echo 1 || echo 0)" "dev profile echoes the code"
+else
+  HAS=$(echo "$REG" | rg -c "devVerificationCode" || true)
+  chk "OTP echo ABSENT on the staging profile" "$([ -z "$HAS" ] && echo 1 || echo 0)" \
+    "register response carries no devVerificationCode"
+fi
+
+# 6. RADIUS wire proof through the stack (secret pair injected at boot)
+if [ "${RUN_RADIUS:-1}" = "1" ] && [ -x "$(command -v python3)" ] && [ -f scripts/dev/radius_lab_client.py ]; then
+  RA=$(timeout 12 python3 scripts/dev/radius_lab_client.py auth abayoj.lek1 labpass123 2>&1 | rg -c "Access-Accept" || true)
+  chk "RADIUS auth over the stack (secret pair agrees)" "$([ -n "$RA" ] && echo 1 || echo 0)" \
+    "Access-Accept for valid credentials"
+  RR=$(timeout 12 python3 scripts/dev/radius_lab_client.py auth abayoj.lek1 wrongpass 2>&1 | rg -c "Access-Reject" || true)
+  chk "RADIUS rejects wrong password" "$([ -n "$RR" ] && echo 1 || echo 0)" "Access-Reject"
+else
+  say "SKIP  RADIUS wire proof (RUN_RADIUS=0 or client unavailable)"
+fi
+
+say ""
+say "SMOKE COMPLETE: $PASS PASS / $FAIL FAIL"
+[ "$FAIL" = "0" ]
