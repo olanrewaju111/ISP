@@ -1,0 +1,196 @@
+# Heedfx ISP — unified bring-up stack: one command, every app.
+#
+#   docker compose up -d --build
+#
+# Services (boot order enforced by the healthcheck chain):
+#   postgres  PostgreSQL 16 — authoritative business records (TRD §16.4)
+#   redis     Redis 7       — rate-limit counters / cache, never financial truth
+#   migrate   ONE-SHOT      — `prisma migrate deploy` (prisma/migrations), app waits for it
+#   app       Next.js standalone — the Heedfx platform (portal, agent, customer APIs, ads)
+#   caddy     Caddy 2       — edge reverse proxy (infra/production/Caddyfile) → app:3000
+#   freeradius FreeRADIUS 3.2 — AAA (PAP auth + accounting via REST against the app)
+#
+# Optional tooling (not started by default):
+#   docker compose --profile tools up -d     # adds Adminer (DB inspection, :8081)
+#
+# This file is the FULL stack view. infra/production/docker-compose.yml stays
+# the audited minimal core (postgres/redis/app/freeradius). Both projects are
+# named `heedfx` on purpose so a mixed bring-up of the two files is refused —
+# pick one file per host and stick to it.
+#
+# Prerequisites (first boot on a host with Docker):
+#   bun scripts/dev/build-postgres-schema.ts --check   # variant fresh? (regenerates if not)
+#   .env must carry POSTGRES_PASSWORD (openssl rand -hex 16) and
+#   RADIUS_REST_SECRET (openssl rand -hex 24) — both are :?-gated below, so
+#   compose refuses to boot without them. Optional provider keys pass through
+#   the app service; unset simply means "provider not configured".
+#
+# Post-boot proof:
+#   BASE=http://127.0.0.1:${HFX_APP_PORT:-3000} bash scripts/dev/staging-smoke.sh
+name: heedfx
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: heedfx
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: heedfx
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U heedfx -d heedfx"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    # noeviction: a rate-limit counter silently vanishing under memory pressure
+    # would silently widen auth limits; Redis here is small and counters expire.
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # One-shot schema migration. `docker compose up` starts it as soon as
+  # postgres is healthy and holds the app until it exits 0, so a from-scratch
+  # bring-up needs no manual migrate step. Re-runs are no-ops (deploy skips
+  # applied migrations). Keep prisma/migrations as the ONLY schema path here —
+  # `db push` against a live deployment causes drift the next deploy trips on.
+  migrate:
+    build:
+      context: .
+      dockerfile: infra/production/Dockerfile
+      target: migrate
+    environment:
+      DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  app:
+    build:
+      context: .
+      dockerfile: infra/production/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+      REDIS_URL: redis://redis:6379
+      NODE_ENV: production
+      HFX_EXPOSE_OTP_IN_RESPONSE: ""   # OTP echo auto-off in production — keep it off
+      # AAA REST shared secret — REQUIRED. Must equal the FreeRADIUS REST module
+      # header (injected there at boot). Generate per deployment:
+      #   openssl rand -hex 24 > .env   # RADIUS_REST_SECRET=...
+      RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
+      # Distinct salt for the advertising viewer pseudonym (BR-042) — reusing
+      # the RADIUS secret across subsystems widens blast radius on rotation.
+      # Unset falls back to RADIUS_REST_SECRET (documented behavior).
+      AD_VIEWER_SALT: ${AD_VIEWER_SALT:-}
+      # Optional provider passthroughs — unset simply means "provider not
+      # configured" and the platform degrades exactly as in dev (payments
+      # 503 PROVIDER_NOT_CONFIGURED, notifications in-app only).
+      FLUTTERWAVE_SECRET_KEY: ${FLUTTERWAVE_SECRET_KEY:-}
+      FLUTTERWAVE_SECRET_HASH: ${FLUTTERWAVE_SECRET_HASH:-}
+      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY:-}
+      TERMII_API_KEY: ${TERMII_API_KEY:-}
+      TERMII_SENDER_ID: ${TERMII_SENDER_ID:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      NOTIFICATIONS_FROM_EMAIL: ${NOTIFICATIONS_FROM_EMAIL:-}
+      COMMTUNNEL_API_KEY: ${COMMTUNNEL_API_KEY:-}
+      COMMTUNNEL_API_BASE: ${COMMTUNNEL_API_BASE:-}
+      COMMTUNNEL_WHATSAPP_SENDER: ${COMMTUNNEL_WHATSAPP_SENDER:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:3000/api/payments/config >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    ports:
+      - "${HFX_APP_PORT:-3000}:3000"
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    volumes:
+      - ./infra/production/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "${HFX_HTTP_PORT:-80}:80"
+    restart: unless-stopped
+    # TLS: point the domain's A record at this host, then in
+    # infra/production/Caddyfile replace the `:80` site address with the
+    # domain (Caddy obtains/renews ACME certificates automatically) and add
+    # `- "${HFX_HTTPS_PORT:-443}:443"` here. HTTP on 80 keeps first bring-up
+    # working without a domain.
+
+  freeradius:
+    image: freeradius/freeradius-server:3.2
+    # The mounted raddb tree carries the committed LAB secret and the LAB
+    # (host-network) REST upstream — production injects the per-deployment
+    # shared secret AND the bridge-mode upstream into the mounted tree at boot
+    # so neither the secret nor a 127.0.0.1 dead-end ever reaches this network.
+    # The secret must equal the app's RADIUS_REST_SECRET above; rotate both
+    # together (scripts/dev/rotate-radius-secret.sh wraps the whole window).
+    environment:
+      RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
+    entrypoint:
+      - /bin/sh
+      - -c
+      # Literal block scalar: `[^\"]*` inside a plain YAML scalar would parse
+      # as an alias ("]*" adjacency); in a block scalar every char is literal.
+      # Secret swap matches THROUGH the closing quote and restores exactly
+      # one: a replacement that adds a quote after a quote-preserving match
+      # DOUBLES it (`value""`) and a real radiusd refuses to boot on the
+      # stray token — the mirror image of the original Unterminated-string
+      # bug (G2). The second sed repairs already-corrupted quote-less lines.
+      # The URI sed uses | delimiters because the replacement contains /.
+      # All seds are idempotent: re-running `up` rewrites the same values.
+      - |
+        sed -i -e "s/X-RADIUS-SECRET: [^\"]*\"/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" -e "s/X-RADIUS-SECRET: [^\"]*$/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" /etc/raddb/sites-enabled/heedfx
+        sed -i "s|connect_uri = \"[^\"]*\"|connect_uri = \"http://app:3000\"|" /etc/raddb/mods-enabled/rest
+        exec freeradius -f
+    volumes:
+      - ./infra/freeradius/etc:/etc/raddb
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "${HFX_RADIUS_AUTH_PORT:-1812}:1812/udp"
+      - "${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"
+    restart: unless-stopped
+
+  adminer:
+    image: adminer:4
+    profiles: ["tools"]
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${HFX_ADMINER_PORT:-8081}:8080"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  caddydata:
+  caddyconfig:
