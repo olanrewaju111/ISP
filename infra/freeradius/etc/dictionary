@@ -1,0 +1,10 @@
+# Local dictionary — loaded after the vendor dictionaries.
+# The Heedfx VSA below is informational (returned in Access-Accept for telemetry);
+# adjust the vendor ID before production if a registered PEN is obtained.
+$INCLUDE /usr/share/freeradius/dictionary
+
+VENDOR Heedfx 59216
+BEGIN-VENDOR Heedfx
+ATTRIBUTE Heedfx-Data-Allowance-Mb      1       integer
+ATTRIBUTE Heedfx-Rollover-Mb    2       integer
+END-VENDOR Heedfx
