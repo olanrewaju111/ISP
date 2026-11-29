@@ -1,0 +1,126 @@
+# infra/production — production data layer + edge (review item 15)
+
+Per TRD §16: PostgreSQL stores the authoritative business records, Redis is the
+cache/rate-limit broker (never financial truth), FreeRADIUS serves AAA, Caddy
+serves as the edge proxy. The dev sandbox keeps SQLite + in-process rate
+limits; this directory carries the production path.
+
+| File | Purpose |
+| --- | --- |
+| `docker-compose.yml` | Minimal core stack: `postgres:16` + `redis:7` + app (Next.js standalone) + FreeRADIUS (lab config tree mounted, secret + upstream injected at boot) |
+| `Dockerfile` | Multi-stage build → `.next/standalone`; a `migrate` target (Prisma CLI + migrations) for the one-shot migration service; non-root runtime user |
+| `Caddyfile` | Edge reverse proxy config for the unified stack (HTTP :80 → `app:3000`, baseline security headers; TLS variant documented inline) |
+| `../../docker-compose.yml` | **Unified full stack** — the same core 4 + one-shot `migrate` + Caddy edge + optional Adminer (tools profile). Prefer this for bring-up. |
+
+## Two stacks, one project name
+
+Both compose files declare `name: heedfx`, so a mixed bring-up of the two is
+refused by Compose — pick one file per host:
+
+- **Unified (root `docker-compose.yml`)** — full platform: database →
+  migration → app → AAA + edge, chained by healthchecks. One command.
+- **Core (`infra/production/docker-compose.yml`)** — the audited minimal
+  four-service core when the edge/migration services are managed elsewhere
+  (external LB, externally run migrations). Requires the manual migrate step
+  below.
+
+## Bring-up sequence (unified stack)
+
+1. **Refresh the PostgreSQL schema variant** (regenerate after every canonical
+   schema change):
+   ```bash
+   bun scripts/dev/build-postgres-schema.ts          # writes prisma/schema.postgres.prisma
+   bun scripts/dev/build-postgres-schema.ts --check  # CI-style staleness gate
+   ```
+2. **Set secrets** in the project-root `.env`: `POSTGRES_PASSWORD` and
+   `RADIUS_REST_SECRET` (both are `:?`-gated — compose refuses to boot
+   without them; generate with `openssl rand -hex 24`). `REDIS_URL` is wired
+   to `redis://redis:6379` automatically. Optional provider keys
+   (Flutterwave/Paystack/Termii/Resend, `AD_VIEWER_SALT`) pass through the
+   `app` service; unset simply means the provider is not configured.
+3. **Bring up everything** (schema migration is automatic):
+   ```bash
+   docker compose up -d --build
+   ```
+   The one-shot `migrate` service runs `prisma migrate deploy` against
+   `prisma/migrations/` as soon as postgres is healthy; the app waits for it
+   to exit 0 (`service_completed_successfully`), so first boot needs no
+   manual migrate step and later `up`s are no-ops. Caddy and FreeRADIUS wait
+   on the app healthcheck.
+4. **Smoke it**: `BASE=http://127.0.0.1:3000 bash scripts/dev/staging-smoke.sh`
+   — 11 read-only/auth checks (reachability, staff+customer logins,
+   catalogue, authz walls, OTP-echo gate, RADIUS wire pair). Set
+   `EXPECT_OTP_ECHO=0` (default) on staging: the register response must NOT
+   echo the verification code.
+
+Optional DB inspection: `docker compose --profile tools up -d` adds Adminer on
+`http://127.0.0.1:8081` (engine: PostgreSQL, server: `postgres`, user/pass
+from your `.env`). Host port overrides live in `.env` (`HFX_APP_PORT`,
+`HFX_HTTP_PORT`, `HFX_RADIUS_AUTH_PORT`, `HFX_RADIUS_ACCT_PORT`,
+`HFX_ADMINER_PORT`).
+
+## Bring-up sequence (core stack — manual migration)
+
+```bash
+docker compose -f infra/production/docker-compose.yml up -d postgres redis
+DATABASE_URL="postgresql://heedfx:$POSTGRES_PASSWORD@localhost:5432/heedfx" \
+  bunx prisma migrate deploy --schema prisma/schema.postgres.prisma
+docker compose -f infra/production/docker-compose.yml up -d --build
+```
+
+(`migrate deploy` is the audited path — `prisma/migrations/` now carries the
+generated init migration, one table per model. `prisma db push` is the
+dev-style clone and must NOT be used against a deployment that later runs
+`deploy`, or drift accumulates.)
+
+## Boot-time injection in the FreeRADIUS container
+
+The mounted raddb tree (`infra/freeradius/etc`) is the LAB tree: it carries
+the lab secret and the host-network REST upstream `127.0.0.1:3000`. In a
+bridge network that upstream dead-ends on the container itself, so the
+container entrypoint injects BOTH values at boot (idempotent, proven by
+`tests/compose-entrypoint-proof.sh`):
+
+- `X-RADIUS-SECRET` header lines ← `$RADIUS_REST_SECRET` — the swap matches
+  **through** the closing quote and restores exactly one. A replacement that
+  adds a quote after a quote-preserving match doubles it (`value""`) and a
+  real `radiusd` refuses to boot on the stray token — the mirror image of the
+  original Unterminated-string bug (G2). The rotation script also carries a
+  doubled-quote tripwire that aborts before sync.
+- `connect_uri` ← `http://app:3000` (bridge service name). The lab compose
+  pins `127.0.0.1:3000` back on every lab boot, so switching stacks never
+  leaves a dead upstream in the shared tree.
+
+**Secret rotation (Runbook §14 gate).** The REST shared secret must rotate on
+BOTH sides in the same change window — the app's `.env` copy and the
+FreeRADIUS `sites-enabled/heedfx` header — with BOTH processes restarted
+(the secret is read at process start; a one-sided edit produces the
+documented `401 BAD_SHARED_SECRET` signature). The lab procedure is
+scripted: `bash scripts/dev/rotate-radius-secret.sh` (generate → both sides →
+restart both → wire proof). Flutterwave live keys rotate in the Flutterwave
+dashboard; the platform picks them up from `.env` at restart.
+
+## What Redis changes (and what it does not)
+
+- Login/register/reset rate limits (`src/lib/rate-limit.ts`) move from
+  per-process memory to Redis fixed-window counters (`hfx:rl:*`), so limits
+  hold across instances and survive restarts. A Redis outage degrades to the
+  in-process store (logged once) rather than locking users out.
+- Sessions, wallets, subscriptions — everything financial and lifecycle-related —
+  stay in PostgreSQL. Redis holds nothing authoritative (TRD §14.1).
+
+## Verification gates
+
+```bash
+python3 scripts/dev/validate-production-stack.py                    # 40 static checks, both stacks
+bash tests/compose-entrypoint-proof.sh                              # 6 boot-time sed proofs
+DATABASE_URL="postgresql://u:p@h:5432/db" bunx prisma validate --schema prisma/schema.postgres.prisma
+bun test scripts/dev/unit/                                          # 88 unit checks
+bash scripts/dev/verify-all.sh                                      # full integration re-baseline (lab profile)
+```
+
+Build-context hygiene: `.dockerignore` keeps `.env`, `db/`, `node_modules`
+and the other non-build trees out of the build context (the final image only
+copies `.next/standalone` + `prisma`, but the CONTEXT would otherwise carry
+secrets into daemon cache). The Dockerfile itself is force-included —
+excluding it from its own context breaks `docker build` outright.
