@@ -1,0 +1,9 @@
+# Derive a stable per-SESSION identity (TAD §10.5 session correlation).
+# Intentionally EXCLUDES Acct-Status-Type so Start/Interim/Stop all map to the
+# same platform session; event-level idempotency (FR-RAD-008) is enforced by the
+# platform on counters, not on the packet hash.
+acct_unique {
+        update request {
+                &Acct-Unique-Session-Id := "%{md5:%{User-Name},%{Acct-Session-ID},%{%{NAS-IPv6-Address}:-%{NAS-IP-Address}},%{NAS-Identifier}}"
+        }
+}
