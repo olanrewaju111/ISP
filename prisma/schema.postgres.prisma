@@ -1,0 +1,1027 @@
+// GENERATED from prisma/schema.prisma by scripts/dev/build-postgres-schema.ts — DO NOT EDIT.
+// Regenerate after every change to the canonical schema.
+// Production data layer (TRD §16.4): PostgreSQL stores the authoritative
+// business records; Redis fronts rate-limit counters (REDIS_URL) and is never
+// the source of financial truth. Money stays integer kobo; state fields stay
+// validated strings (the app-layer enums are unchanged on PostgreSQL).
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// 1. Identity & Access Management (FR-IAM)
+// ============================================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String
+  passwordHash  String
+  roleCode      String // SUPER_ADMIN | ISP_ADMIN | FINANCE_MANAGER | NETWORK_ADMIN | MARKETING_MANAGER | SUPPORT_MANAGER | SUPPORT_AGENT | AGENT_MANAGER | AGENT | AUDITOR
+  agentId       String? // for role AGENT
+  status        String    @default("ACTIVE") // ACTIVE | SUSPENDED | DEACTIVATED
+  phone         String?
+  lastLoginAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  role            Role?             @relation(fields: [roleCode], references: [code])
+  agent           Agent?            @relation(fields: [agentId], references: [id])
+  sessions        UserSession[]
+  assignedTickets SupportTicket[]   @relation("TicketAssignee")
+  auditLogs       AuditLog[]
+  notifications   Notification[]
+}
+
+model Role {
+  code          String  @id // e.g. SUPER_ADMIN
+  name          String
+  description   String?
+  isSystem      Boolean @default(true)
+
+  permissions  RolePermission[]
+  users        User[]
+}
+
+model Permission {
+  id         String @id @default(cuid())
+  code       String @unique // e.g. customers.write, finance.adjust_wallet
+  module     String // IAM, CUSTOMERS, SUBSCRIPTIONS, FINANCE, AGENTS, VOUCHERS, NETWORK, SUPPORT, MARKETING, REPORTS, SYSTEM
+  action     String // read | write | approve | admin
+  description String?
+
+  roles RolePermission[]
+}
+
+model RolePermission {
+  roleCode     String
+  permissionId String
+
+  role       Role       @relation(fields: [roleCode], references: [code])
+  permission Permission @relation(fields: [permissionId], references: [id])
+
+  @@id([roleCode, permissionId])
+}
+
+model UserSession {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  revokedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+}
+
+// ============================================================
+// 2. Customer domain (FR-CUS, FR-SVC) — TAD 6.4 hierarchy
+// ============================================================
+
+model Customer {
+  id           String    @id @default(cuid())
+  code         String    @unique // HFX-C-0001
+  name         String
+  type         String    @default("RESIDENTIAL") // RESIDENTIAL | SME | ENTERPRISE | COMMUNITY
+  email        String?
+  phone        String?
+  address      String?
+  area         String? // Lagos area: Lekki, Ikeja, Surulere...
+  verifiedPhone Boolean  @default(false)
+  verifiedEmail Boolean  @default(false)
+  status       String    @default("ACTIVE") // ACTIVE | SUSPENDED | DEACTIVATED
+  notes        String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  account       CustomerAccount?
+  duplicates    CustomerDuplicate[] @relation("PrimaryCustomer")
+  duplicateOf   CustomerDuplicate[] @relation("DuplicateCustomer")
+
+  @@index([name])
+  @@index([status])
+}
+
+model CustomerAccount {
+  id            String   @id @default(cuid())
+  accountNumber String   @unique // HFX-A-0001
+  customerId    String   @unique
+  status        String   @default("ACTIVE")
+  billingMode   String   @default("PREPAID") // PREPAID | POSTPAID (open decision D-14)
+  adConsent     Boolean  @default(false) // BR-042: CUSTOMER_APP ads serve only with explicit consent
+  adConsentAt   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  customer       Customer              @relation(fields: [customerId], references: [id])
+  wallet         Wallet?
+  portalUser     CustomerPortalUser?
+  services       Service[]
+  subscriptions  Subscription[]
+  payments       Payment[]
+  entitlements   PromotionalEntitlement[]
+  tickets        SupportTicket[]
+  notifications  Notification[]
+  invoices       Invoice[]
+}
+
+// FR-CUS-008 duplicate detection
+model CustomerDuplicate {
+  id            String   @id @default(cuid())
+  primaryId     String
+  duplicateId   String
+  matchRule     String // PHONE_EXACT | EMAIL_EXACT | NAME_PHONE_FUZZY
+  status        String   @default("OPEN") // OPEN | CONFIRMED_DUPLICATE | DISMISSED
+  detectedAt    DateTime @default(now())
+  resolvedAt    DateTime?
+
+  primary  Customer @relation("PrimaryCustomer", fields: [primaryId], references: [id])
+  duplicate Customer @relation("DuplicateCustomer", fields: [duplicateId], references: [id])
+}
+
+model Service {
+  id             String    @id @default(cuid())
+  code           String    @unique // HFX-S-0001
+  customerAccountId String
+  type           String    @default("PPPOE") // PPPOE | STARLINK_KIT | HOTSPOT | DEDICATED
+  name           String
+  locationText   String
+  nasDeviceId    String?
+  networkIdentity String   @unique // PPPoE username / MAC
+  radiusSecret   String? // PPPoE/hotspot password verified by the RADIUS authorize path (FR-RAD-002)
+  // BR-043 one-device rule (PPPoE): Calling-Station-Id (CPE MAC) that first
+  // authenticated these credentials, canonical AA:BB:CC:DD:EE:FF. Null until the
+  // first MAC-shaped authorize; a different device is rejected on the wire.
+  boundDeviceIdentity String?
+  boundDeviceAt  DateTime?
+  status         String    @default("PENDING_INSTALL") // PENDING_INSTALL | ACTIVE | SUSPENDED | TERMINATED
+  installedAt    DateTime?
+  notes          String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  account       CustomerAccount   @relation(fields: [customerAccountId], references: [id])
+  nasDevice     NASDevice?        @relation(fields: [nasDeviceId], references: [id])
+  subscriptions Subscription[]
+  radiusSessions RadiusSession[]
+
+  @@index([customerAccountId])
+  @@index([status])
+}
+
+// ============================================================
+// 3. Product catalogue (FR-PRD) — versioned terms
+// ============================================================
+
+model Product {
+  id               String    @id @default(cuid())
+  code             String    @unique // PRD-HOME-LITE
+  name             String
+  category         String // FIXED_DATA | UNLIMITED | SPEED_RATED | HYBRID | TIME_BASED | PROMOTIONAL | COMPLIMENTARY
+  description      String?
+  currency         String    @default("NGN")
+  retailPrice      Int // kobo
+  wholesalePrice   Int? // kobo, for agent channel
+  minRetailPrice   Int? // kobo — Stage 3 A2: agent retail price floor, server-enforced at sale (review theme A decision 2)
+  maxRetailPrice   Int? // kobo — Stage 3 A2: agent retail price ceiling, server-enforced at sale
+  validityDays     Int?
+  validityHours    Int? // for time-based products
+  downloadKbps     Int?
+  uploadKbps       Int?
+  dataAllowanceMb  Int? // null = unlimited (subject to FUP)
+  // Data rollover (unused-data carry-over). Hard exclusions are enforced in the engine:
+  // free, promotional, unlimited, bonus, complimentary, reward plans, bundles and
+  // allocations never roll over regardless of this flag.
+  billingCycle     String? // DAILY | WEEKLY | MONTHLY — null = derived from validity
+  rolloverEnabled  Boolean @default(false)
+  rolloverMaxMb    Int? // cap on freshly banked rollover per cycle; null = bank all unused
+  fupPolicyId      String?
+  serviceCategories String   @default("[]") // JSON array of allowed customer types
+  allowedLocations  String   @default("[]") // JSON array of areas, empty = all
+  status           String    @default("ACTIVE") // ACTIVE | INACTIVE
+  currentVersion   Int       @default(1)
+  effectiveFrom    DateTime  @default(now())
+  effectiveTo      DateTime?
+  terms            String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  fupPolicy       FUPPolicy?       @relation(fields: [fupPolicyId], references: [id])
+  versions        ProductVersion[]
+  subscriptions   Subscription[]
+  batches         VoucherBatch[]
+  vouchers        Voucher[]
+  agentInventory  AgentInventory[]
+
+  @@index([status])
+}
+
+model ProductVersion {
+  id        String   @id @default(cuid())
+  productId String
+  version   Int
+  snapshot  String // JSON snapshot of commercial terms
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id])
+
+  @@unique([productId, version])
+}
+
+// ============================================================
+// 4. Subscription domain (FR-SUB, FR-REN) — SRS 6.1 lifecycle
+// status: DRAFT | PENDING_PAYMENT | SCHEDULED | ACTIVE | EXPIRED | SUSPENDED | CANCELLED | FAILED
+// ============================================================
+
+model Subscription {
+  id              String    @id @default(cuid())
+  reference       String    @unique // HFX-SUB-000001
+  customerAccountId String
+  serviceId       String
+  productId       String
+  status          String    @default("DRAFT")
+  source          String    @default("WALLET") // WALLET | PAYMENT | VOUCHER | PROMOTION | COMPLIMENTARY | ADMIN_GRANT
+  purchaseTime    DateTime  @default(now()) // FR-SUB-016 distinct from activation
+  scheduledActivationTime DateTime?
+  activationTime  DateTime?
+  expiryTime      DateTime?
+  autoRenew       Boolean   @default(false) // BR-009
+  renewalAttempts Int       @default(0)
+  maxRenewalAttempts Int    @default(3)
+  lastRenewalAt   DateTime?
+  // FR-REN-010/011: retry schedule after an insufficient-funds failure + grace window
+  nextRenewalAttemptAt DateTime?
+  graceUntilAt    DateTime?
+  // FR-SUB-012 / TAD 6.4: per-subscription usage + FUP state
+  dataAllowanceMb Int? // null = unlimited subject to FUP
+  dataUsedMb      Float     @default(0)
+  downloadUsedMb  Float     @default(0)
+  uploadUsedMb    Float     @default(0)
+  fupPolicyId     String?
+  fupState        String    @default("NOT_APPLICABLE") // SRS 6.4: NOT_APPLICABLE | NORMAL | APPROACHING | THRESHOLD_REACHED | ENFORCEMENT_PENDING | RESTRICTED | RESTORED | EXCEPTION_APPLIED
+  promoDataMb     Float     @default(0) // BR-008/BR-017 separate from paid allowance
+  promoDataUsedMb Float     @default(0)
+  // Data rollover pool (banked unused paid data). Usage draws the pool first
+  // (rolloverUsedMb) before the paid allowance (dataUsedMb); unused pool data
+  // forfeits when rolloverExpiresAt (cycle boundary + configurable grace) passes.
+  rolloverMb        Float     @default(0)
+  rolloverUsedMb    Float     @default(0)
+  rolloverExpiresAt DateTime?
+  rolloverBankedCycleExpiry DateTime? // expiryTime of the cycle whose unused data was already banked (double-bank guard)
+  // commercial snapshot at purchase (FR-PRD-008)
+  priceAtPurchase Int
+  currency        String    @default("NGN")
+  speedSnapshotDl Int?
+  speedSnapshotUl Int?
+  voucherId       String? @unique // BR-015: a voucher redeems at most once
+  promotionId     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  account      CustomerAccount @relation(fields: [customerAccountId], references: [id])
+  service      Service         @relation(fields: [serviceId], references: [id])
+  product      Product         @relation(fields: [productId], references: [id])
+  fupPolicy    FUPPolicy?      @relation(fields: [fupPolicyId], references: [id])
+  voucher      Voucher?        @relation("VoucherSubscription", fields: [voucherId], references: [id])
+  promotion    Promotion?      @relation(fields: [promotionId], references: [id])
+  events       SubscriptionEvent[]
+  fupCounters  FUPCounter[]
+  radiusSessions RadiusSession[]
+  entitlements PromotionalEntitlement[]
+
+  @@index([customerAccountId])
+  @@index([serviceId])
+  @@index([status])
+  @@index([expiryTime])
+}
+
+model SubscriptionEvent {
+  id             String   @id @default(cuid())
+  subscriptionId String
+  event          String // PURCHASED | SCHEDULED | ACTIVATED | RENEWAL_SUCCESS | RENEWAL_FAILED | SUSPENDED | REACTIVATED | EXPIRED | CANCELLED | FUP_ENFORCED | FUP_RESTORED | PROVISIONED
+  fromStatus     String?
+  toStatus       String?
+  actor          String
+  note           String?
+  correlationId  String?
+  createdAt      DateTime @default(now())
+
+  subscription Subscription @relation(fields: [subscriptionId], references: [id])
+
+  @@index([subscriptionId])
+}
+
+// ============================================================
+// 5. Wallet & payments (FR-WAL, FR-PAY) — TAD §8
+// ============================================================
+
+model Wallet {
+  id               String   @id @default(cuid())
+  customerAccountId String?  @unique // customer-owned wallet (null for agent prepaid wallets)
+  agentId          String?  @unique // Stage 3 A1: agent prepaid balance — same append-only ledger pattern as the customer wallet (review theme A decision 1; no credit terms in v1)
+  balance          Int      @default(0) // kobo
+  currency         String   @default("NGN")
+  status           String   @default("ACTIVE")
+  totalFunded      Int      @default(0)
+  totalSpent       Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  account  CustomerAccount? @relation(fields: [customerAccountId], references: [id])
+  agent    Agent?           @relation(fields: [agentId], references: [id])
+  ledger   WalletLedger[]
+  payments Payment[]
+
+  @@index([customerAccountId])
+  @@index([agentId])
+}
+
+// FR-WAL-003: every credit/debit in an append-only ledger (§12: never silently overwritten)
+model WalletLedger {
+  id           String   @id @default(cuid())
+  walletId     String
+  direction    String // CREDIT | DEBIT
+  amount       Int // kobo
+  balanceAfter Int
+  type         String // FUNDING | PURCHASE | RENEWAL | ADJUSTMENT | REFUND | REVERSAL | VOUCHER_SALE | AGENT_FUNDING | AGENT_STOCK
+  reference    String   @unique // WLT-000001 / dedupe key
+  status       String   @default("COMMITTED") // COMMITTED | REVERSED
+  note         String?
+  createdAt    DateTime @default(now())
+
+  wallet Wallet @relation(fields: [walletId], references: [id])
+
+  @@index([walletId])
+  @@index([type])
+}
+
+model Payment {
+  id               String    @id @default(cuid())
+  reference        String    @unique // PAY-000001
+  provider         String // PAYSTACK | FLUTTERWAVE | BANK_TRANSFER | WALLET
+  providerRef      String?
+  checkoutUrl      String? // hosted checkout link returned by the provider adapter (FR-PAY-001)
+  customerAccountId String
+  walletId         String?
+  amount           Int // kobo
+  currency         String    @default("NGN")
+  purpose          String    @default("WALLET_FUNDING") // WALLET_FUNDING | SUBSCRIPTION | VOUCHER_PURCHASE
+  status           String    @default("INITIATED") // SRS 6.3: INITIATED | PENDING | SUCCESSFUL | FAILED | EXPIRED | REVERSED | REFUNDED
+  idempotencyKey   String?   @unique // FR-PAY-004
+  failureReason    String?
+  initiatedAt      DateTime  @default(now())
+  confirmedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  account CustomerAccount @relation(fields: [customerAccountId], references: [id])
+  wallet  Wallet?         @relation(fields: [walletId], references: [id])
+
+  @@index([status])
+  @@index([customerAccountId])
+}
+
+// ============================================================
+// 6. Agent & wholesale voucher channel (FR-AGT, FR-VCH) — SRS 6.2 lifecycle
+// voucher status: GENERATED | AVAILABLE | RESERVED | PURCHASED | ASSIGNED | SOLD | REDEEMED | EXPIRED | CANCELLED | REVOKED
+// ============================================================
+
+model Agent {
+  id             String   @id @default(cuid())
+  code           String   @unique // AG-001
+  businessName   String
+  contactName    String
+  phone          String
+  email          String?
+  region         String
+  status         String   @default("PENDING") // PENDING | ACTIVE | SUSPENDED | TERMINATED (FR-AGT-003)
+  commissionRate Float    @default(0.1)
+  purchaseLimitKobo Int   @default(500000000) // FR-AGT-007 configurable limits (₦5,000,000)
+  monthlySpendKobo  Int   @default(0)
+  spendMonth        String? // YYYY-MM — monthly spend window; purchase resets the counter when it rolls over
+  notes          String?
+  joinedAt       DateTime @default(now())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  users       User[]
+  inventory   AgentInventory[]
+  vouchers    Voucher[]
+  voucherTxns VoucherTransaction[]
+  notifications Notification[]
+  payouts     AgentPayout[]
+  wallet      Wallet?
+
+  @@index([status])
+}
+
+model AgentInventory {
+  id                    String   @id @default(cuid())
+  agentId               String
+  productId             String
+  quantity              Int      @default(0)
+  quantitySold          Int      @default(0)
+  wholesaleCostSnapshot Int // kobo per unit at acquisition (FR-VCH-008)
+  updatedAt             DateTime @updatedAt
+
+  agent   Agent   @relation(fields: [agentId], references: [id])
+  product Product @relation(fields: [productId], references: [id])
+
+  @@unique([agentId, productId])
+}
+
+model VoucherBatch {
+  id          String   @id @default(cuid())
+  batchCode   String   @unique // VB-2026-001
+  productId   String
+  quantity    Int
+  note        String?
+  createdBy   String
+  createdAt   DateTime @default(now())
+
+  product  Product   @relation(fields: [productId], references: [id])
+  vouchers Voucher[]
+
+  @@index([productId])
+}
+
+model Voucher {
+  id            String    @id @default(cuid())
+  code          String    @unique // HFXV-XXXX-XXXX-XXXX unpredictable (§9)
+  batchId       String
+  productId     String
+  status        String    @default("AVAILABLE") // SRS 6.2 lifecycle
+  ownerAgentId  String? // central inventory when null
+  wholesaleCost Int // kobo snapshot (FR-VCH-008)
+  retailPrice   Int // kobo snapshot at generation
+  soldAt        DateTime?
+  soldToAccount String? // customer account buying from agent (FR-VCH-009)
+  redeemedAt    DateTime?
+  expiresAt     DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  batch       VoucherBatch @relation(fields: [batchId], references: [id])
+  product     Product      @relation(fields: [productId], references: [id])
+  ownerAgent  Agent?       @relation(fields: [ownerAgentId], references: [id])
+  transaction VoucherTransaction[]
+  subscription Subscription? @relation("VoucherSubscription")
+
+  @@index([status])
+  @@index([ownerAgentId])
+  @@index([batchId])
+}
+
+model VoucherTransaction {
+  id        String   @id @default(cuid())
+  voucherId String
+  type      String // GENERATED | PURCHASED_BY_AGENT | SOLD_TO_CUSTOMER | REDEEMED | REVOKED | EXPIRED | RETURNED
+  actor     String
+  agentId   String?
+  note      String?
+  createdAt DateTime @default(now())
+
+  voucher Voucher @relation(fields: [voucherId], references: [id])
+  agent   Agent?  @relation(fields: [agentId], references: [id])
+
+  @@index([voucherId])
+}
+
+// ============================================================
+// 7. Promotions (FR-PRO) — separate from wallet (BR-017)
+// ============================================================
+
+model Promotion {
+  id               String   @id @default(cuid())
+  code             String   @unique // PROMO-NOV-WELCOME
+  name             String
+  description      String?
+  status           String   @default("DRAFT") // DRAFT | ACTIVE | PAUSED | ENDED
+  eligibilityJson  String   @default("{}") // JSON: customerTypes[], areas[], minTenureDays
+  entitlementType  String // TIME | SPEED | DATA | COMBINED (FR-PRO-003/004)
+  entitlementJson  String   @default("{}") // JSON: dataMb, speedKbps, hours, validityDays
+  startsAt         DateTime
+  endsAt           DateTime
+  maxRedemptions   Int? // FR-PRO-006
+  allocatedCount   Int      @default(0)
+  budgetKobo       Int? // allocation budget
+  approvalRequired Boolean  @default(false) // FR-PRO-008
+  createdBy        String
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  subscriptions Subscription[]
+  entitlements  PromotionalEntitlement[]
+
+  @@index([status])
+}
+
+model PromotionalEntitlement {
+  id               String   @id @default(cuid())
+  promotionId      String?
+  customerAccountId String
+  subscriptionId   String?
+  entitlementType  String // DATA | SPEED | TIME
+  dataMbGranted    Float    @default(0)
+  dataMbUsed       Float    @default(0)
+  status           String   @default("ALLOCATED") // ALLOCATED | ACTIVE | CONSUMED | EXPIRED | REVOKED
+  grantedBy        String // AUTO | staff user
+  grantedAt        DateTime @default(now())
+  expiresAt        DateTime?
+
+  promotion Promotion?      @relation(fields: [promotionId], references: [id])
+  account   CustomerAccount @relation(fields: [customerAccountId], references: [id])
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id])
+
+  @@index([customerAccountId])
+  @@index([status])
+}
+
+// ============================================================
+// 8. FUP (FR-FUP) — SRS 6.4 lifecycle, BR-026..038
+// ============================================================
+
+model FUPPolicy {
+  id                     String   @id @default(cuid())
+  code                   String   @unique // FUP-HOME-FAIR
+  name                   String
+  measure                String   @default("COMBINED") // DOWNLOAD | UPLOAD | COMBINED (BR-028)
+  period                 String   @default("MONTHLY") // DAILY | WEEKLY | MONTHLY | CYCLE
+  thresholdMb            Int // e.g. 1048576 = 1TB
+  postSpeedKbps          Int? // BR-032 reduced speed default for unlimited
+  postAction             String   @default("THROTTLE") // THROTTLE | BLOCK | NONE (BR-029)
+  notifyThresholds       String   @default("[50,75,90,100]") // JSON (BR-036)
+  applicableLocations    String   @default("[]")
+  applicableCategories   String   @default("[]")
+  shared                 Boolean  @default(false) // BR-034
+  promoDataCountsTowardFup Boolean @default(false) // FR-FUP-015/BR-035: promo usage counts only when the policy explicitly includes it
+  version                Int      @default(1) // FR-FUP-001 versioned
+  status                 String   @default("ACTIVE")
+  effectiveFrom          DateTime @default(now())
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  products      Product[]
+  subscriptions Subscription[]
+  counters      FUPCounter[]
+  fupEvents     FupEvent[]
+}
+
+model FUPCounter {
+  id               String   @id @default(cuid())
+  subscriptionId   String
+  fupPolicyId      String
+  periodKey        String // e.g. 2026-11 for MONTHLY
+  usedMb           Float    @default(0)
+  state            String   @default("NORMAL") // SRS 6.4
+  notifiedLevels   String   @default("[]") // JSON array of % notified (FR-NTF-006 dedupe)
+  lastEvaluatedAt  DateTime?
+  exceptionApplied Boolean  @default(false)
+
+  subscription Subscription @relation(fields: [subscriptionId], references: [id])
+  policy       FUPPolicy    @relation(fields: [fupPolicyId], references: [id])
+
+  @@unique([subscriptionId, periodKey])
+  @@index([state])
+}
+
+model FupEvent {
+  id          String   @id @default(cuid())
+  policyId    String?
+  subscriptionId String?
+  type        String // THRESHOLD_NOTIFIED | ENFORCEMENT_REQUESTED | ENFORCEMENT_APPLIED | ENFORCEMENT_FAILED | RESTORED | EXCEPTION (BR-037)
+  detail      String?
+  createdAt   DateTime @default(now())
+
+  policy FUPPolicy? @relation(fields: [policyId], references: [id])
+
+  @@index([type])
+}
+
+// ============================================================
+// 9. Network & AAA (FR-RAD, FR-GW) — BR-020..025
+// ============================================================
+
+model NASDevice {
+  id               String   @id @default(cuid())
+  code             String   @unique // NAS-LKK-01
+  name             String
+  vendor           String // MIKROTIK | OPNSENSE | CISCO | OTHER
+  model            String?
+  softwareVersion  String?
+  ipAddress        String
+  site             String
+  status           String   @default("ONLINE") // ONLINE | OFFLINE | MAINTENANCE
+  capabilitiesJson String   @default("{}") // JSON: coa, disconnect, api, strictQuota (TAD §11.3 capability registry)
+  interimIntervalSec Int    @default(300) // BR-021
+  // BR-025 gateway adapter configuration — credentials are write-only (never returned by any API)
+  apiBaseUri       String? // RouterOS 7 REST base, e.g. https://10.10.0.1
+  apiUsername      String?
+  apiSecret        String?
+  coaPort          Int      @default(3799) // RADIUS CoA UDP port
+  coaSecret        String? // shared secret for CoA-Request/ACK with this NAS
+  lastSeenAt       DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  services Service[]
+  sessions RadiusSession[]
+  gatewayPolicies GatewayPolicy[]
+}
+
+model GatewayPolicy {
+  id            String   @id @default(cuid())
+  name          String
+  nasDeviceId   String?
+  productCode   String?
+  downloadKbps  Int
+  uploadKbps    Int
+  priority      Int      @default(0)
+  profileJson   String   @default("{}")
+  status        String   @default("ACTIVE")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  nasDevice NASDevice? @relation(fields: [nasDeviceId], references: [id])
+}
+
+model RadiusSession {
+  id             String    @id @default(cuid())
+  sessionKey     String    @unique // acct-unique-id from NAS
+  subscriptionId String?
+  serviceId      String
+  username       String // network identity
+  nasDeviceId    String
+  framedIp       String?
+  status         String    @default("ACTIVE") // ACTIVE | STOPPED | STALE
+  startedAt      DateTime  @default(now())
+  lastUpdateAt   DateTime?
+  stoppedAt      DateTime?
+  sessionTimeSec Int       @default(0)
+  inputOctetsMb  Float     @default(0)
+  outputOctetsMb Float     @default(0)
+
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id])
+  service      Service      @relation(fields: [serviceId], references: [id])
+  nasDevice    NASDevice    @relation(fields: [nasDeviceId], references: [id])
+  accounting   RadiusAccounting[]
+
+  @@index([status])
+  @@index([subscriptionId])
+  // §27 follow-up: the customer detail endpoint + daily usage rollup filter by
+  // serviceId — without this index every portal history expand was a table scan.
+  @@index([serviceId])
+}
+
+// FR-RAD-008/009: idempotent, out-of-order tolerant accounting
+model RadiusAccounting {
+  id            String   @id @default(cuid())
+  sessionId     String
+  eventType     String // START | INTERIM | STOP
+  acctUniqueId  String
+  inputOctetsMb Float    @default(0)
+  outputOctetsMb Float   @default(0)
+  sessionTimeSec Int     @default(0)
+  reportedAt    DateTime
+  processed     Boolean  @default(true)
+  anomaly       String? // OUT_OF_ORDER | MISSING_STOP | COUNTER_RESET
+  createdAt     DateTime @default(now())
+
+  session RadiusSession @relation(fields: [sessionId], references: [id])
+
+  @@unique([acctUniqueId, eventType, reportedAt])
+  @@index([sessionId])
+}
+
+// FR-GW-006: record enforcement requests and outcomes
+model EnforcementLog {
+  id             String   @id @default(cuid())
+  subscriptionId String?
+  nasDeviceId    String?
+  operation      String // PROVISION | COA_SPEED_CHANGE | DISCONNECT | QUOTA_APPLY
+  status         String   @default("PENDING") // PENDING | SUCCESS | FAILED | RETRYING | ESCALATED
+  adapter        String // MIKROTIK_API | OPNSENSE_API | RADIUS_COA (BR-025)
+  detail         String?
+  attempts       Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([status])
+}
+
+// ============================================================
+// 10. Support (FR-SUP)
+// ============================================================
+
+model SupportTicket {
+  id               String    @id @default(cuid())
+  reference        String    @unique // TKT-0001
+  customerAccountId String?
+  subject          String
+  category         String // CONNECTIVITY | BILLING | ACCOUNT | INSTALLATION | COMPLAINT | OTHER
+  priority         String    @default("MEDIUM") // LOW | MEDIUM | HIGH | URGENT
+  status           String    @default("OPEN") // OPEN | IN_PROGRESS | ESCALATED | RESOLVED | CLOSED (FR-SUP-006 escalation)
+  assignedToId     String?
+  slaDueAt         DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  resolvedAt       DateTime?
+
+  account    CustomerAccount? @relation(fields: [customerAccountId], references: [id])
+  assignedTo User?            @relation("TicketAssignee", fields: [assignedToId], references: [id])
+  messages   TicketMessage[]
+
+  @@index([status])
+  @@index([priority])
+}
+
+model TicketMessage {
+  id         String   @id @default(cuid())
+  ticketId   String
+  authorType String // CUSTOMER | STAFF | SYSTEM
+  authorName String
+  body       String
+  internal   Boolean  @default(false) // FR-SUP-005 internal notes
+  createdAt  DateTime @default(now())
+
+  ticket SupportTicket @relation(fields: [ticketId], references: [id])
+
+  @@index([ticketId])
+}
+
+// ============================================================
+// 11. Notifications (FR-NTF)
+// ============================================================
+
+model NotificationTemplate {
+  id        String   @id @default(cuid())
+  code      String   @unique // WALLET_FUNDED, RENEWAL_FAILED, FUP_75...
+  channel   String @default("IN_APP") // IN_APP | SMS | EMAIL | PUSH
+  subject   String
+  body      String
+  variables String   @default("[]")
+  updatedAt DateTime @updatedAt
+}
+
+model Notification {
+  id               String    @id @default(cuid())
+  audienceType     String // CUSTOMER | AGENT | STAFF
+  customerAccountId String?
+  agentId          String?
+  userId           String?
+  channel          String    @default("IN_APP") // IN_APP | SMS | EMAIL | PUSH
+  template         String?
+  title            String
+  body             String
+  status           String    @default("SENT") // PENDING | SENT | FAILED | READ
+  dedupeKey        String?   @unique // FR-NTF-006 duplicate control
+  relatedType      String? // SUBSCRIPTION | PAYMENT | TICKET | VOUCHER | PROMOTION
+  relatedId        String?
+  createdAt        DateTime  @default(now())
+  readAt           DateTime?
+
+  account CustomerAccount? @relation(fields: [customerAccountId], references: [id])
+  agent   Agent?           @relation(fields: [agentId], references: [id])
+  user    User?            @relation(fields: [userId], references: [id])
+
+  @@index([status])
+  @@index([customerAccountId])
+}
+
+// ============================================================
+// 12. Audit (§12) — actor, action, timestamp, target, before/after
+// ============================================================
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  actorType     String // STAFF | AGENT | CUSTOMER | SYSTEM
+  actorId       String?
+  actorName     String
+  action        String // CUSTOMER_CREATE, WALLET_ADJUST, SUBSCRIPTION_ACTIVATE...
+  entityType    String
+  entityId      String
+  beforeJson    String?
+  afterJson     String?
+  source        String   @default("admin_console")
+  correlationId String?
+  createdAt     DateTime @default(now())
+
+  user User? @relation(fields: [actorId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+// ============================================================
+// 13. Advertising (FR-ADV) — isolated domain (FR-ADV-005)
+// BR-042 Stage-8 closure: campaigns carry pricing (CPM/CPC) + targeting + a
+// created-by actor for four-eyes approval; serving is gated by effective
+// window, budget and (on the customer app) explicit per-account consent.
+// AdImpression/AdClickEvent are the TRD §6.2 tracking entities — they store
+// ONLY an anonymised, daily-rotating viewer hash (never account/customer IDs
+// or raw IPs), so ad analytics cannot be linked back to subscribers.
+// ============================================================
+
+model Advertiser {
+  id            String   @id @default(cuid())
+  name          String
+  contactEmail  String?
+  status        String   @default("PROSPECT") // PROSPECT | ACTIVE | PAUSED | TERMINATED
+  notes         String?
+  createdAt     DateTime @default(now())
+  campaigns     AdvertisingCampaign[]
+}
+
+model AdvertisingCampaign {
+  id            String    @id @default(cuid())
+  advertiserId  String
+  name          String
+  status        String    @default("PENDING_APPROVAL") // PENDING_APPROVAL | APPROVED | LIVE | PAUSED | REJECTED | ENDED (FR-ADV-003)
+  startsAt      DateTime?
+  endsAt        DateTime?
+  budgetKobo    Int?
+  pricingModel  String    @default("CPM") // CPM (per 1000 impressions) | CPC (per click)
+  cpmKobo       Int?
+  cpcKobo       Int?
+  targetingJson String?   // validated { customerTypes?: string[], productCategories?: string[] } — empty/null = all
+  createdBy     String    @default("system") // staff userId — four-eyes: the creator can never approve (BR-042); legacy rows = "system"
+  notes         String?
+  createdAt     DateTime  @default(now())
+
+  advertiser Advertiser          @relation(fields: [advertiserId], references: [id])
+  placements AdvertisementPlacement[]
+  impressions  AdImpression[]
+  clicks       AdClickEvent[]
+}
+
+model AdvertisementPlacement {
+  id             String   @id @default(cuid())
+  campaignId     String
+  surface        String // CAPTIVE_PORTAL | CUSTOMER_APP | SMS_FOOTER (FR-ADV-002)
+  name           String
+  status         String   @default("ACTIVE")
+  targetUrl      String? // where a click redirects (FR-ADV-004 tracking)
+  creativeTitle  String?
+  creativeBody   String?
+  creativeImageUrl String? // guarded public URL (same check as targetUrl)
+  weight         Int      @default(1) // rotation weight among servable placements
+  note           String?
+  impressions    Int      @default(0) // fast aggregate counter (FR-ADV-004)
+  clicks         Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  campaign  AdvertisingCampaign @relation(fields: [campaignId], references: [id])
+  impressionsList AdImpression[]
+  clicksList      AdClickEvent[]
+}
+
+// TRD §6.2 tracking entity — anonymised viewer hash only (BR-042 privacy):
+// sha256(ip + daily-rotating non-persisted salt), truncated; unlinkable across
+// days and never joined to customer/account identifiers.
+model AdImpression {
+  id          String   @id @default(cuid())
+  placementId String
+  campaignId  String
+  surface     String
+  viewerHash  String   @default("")
+  createdAt   DateTime @default(now())
+
+  placement AdvertisementPlacement @relation(fields: [placementId], references: [id])
+  campaign  AdvertisingCampaign    @relation(fields: [campaignId], references: [id])
+
+  @@index([placementId, createdAt])
+  @@index([campaignId, createdAt])
+}
+
+model AdClickEvent {
+  id          String   @id @default(cuid())
+  placementId String
+  campaignId  String
+  viewerHash  String   @default("")
+  revenueKobo Int      @default(0) // CPC accrual recorded per click (billing trail)
+  createdAt   DateTime @default(now())
+
+  placement AdvertisementPlacement @relation(fields: [placementId], references: [id])
+  campaign  AdvertisingCampaign    @relation(fields: [campaignId], references: [id])
+
+  @@index([placementId, createdAt])
+  @@index([campaignId, createdAt])
+}
+
+// ============================================================
+// 16. Invoicing (FR-WAL/FR-PAY commercial documents) + agent payouts
+// ============================================================
+
+model Invoice {
+  id                String    @id @default(cuid())
+  reference         String    @unique // INV-000001
+  customerAccountId String
+  subscriptionId    String?
+  amount            Int // kobo
+  currency          String    @default("NGN")
+  status            String    @default("ISSUED") // ISSUED | PAID | VOID
+  description       String?
+  issuedAt          DateTime  @default(now())
+  dueAt             DateTime?
+  paidAt            DateTime?
+  settledBy         String? // WALLET | EXTERNAL — how it was settled
+  settlementRef     String?   // wallet ledger reference when settled from the wallet
+  createdBy         String
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  account CustomerAccount @relation(fields: [customerAccountId], references: [id])
+
+  @@index([customerAccountId])
+  @@index([status])
+}
+
+// FR-AGT commission accrual payouts — accrual per report spec §4.4, settlement recorded here
+model AgentPayout {
+  id         String    @id @default(cuid())
+  reference  String    @unique // PAY-AG-000001
+  agentId    String
+  amount     Int // kobo
+  kind       String    @default("COMMISSION") // COMMISSION | WHOLESALE_SETTLEMENT
+  periodKey  String? // YYYY-MM the accrual belongs to
+  status     String    @default("RECORDED") // RECORDED | PAID | CANCELLED
+  note       String?
+  recordedBy String
+  paidAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  agent Agent @relation(fields: [agentId], references: [id])
+
+  @@index([agentId])
+  @@index([periodKey])
+}
+
+// HFX-ISP-RPT-001 §7.3: materialised report snapshots (league, finance integrity)
+model ReportSnapshot {
+  id        String   @id @default(cuid())
+  key       String // AGENTS_LEAGUE | FINANCE_INTEGRITY | MARKETING_ROLLUP
+  payload   String // JSON snapshot
+  createdBy String
+  createdAt DateTime @default(now())
+
+  @@index([key, createdAt])
+}
+
+// ============================================================
+// 14. System settings (FR-IAM-008/010, BR-021 configurable)
+// ============================================================
+
+model SystemSetting {
+  key        String   @id // session_timeout_min, interim_interval_sec, renewal_retry_minutes...
+  value      String
+  category   String   @default("GENERAL")
+  label      String?
+  updatedBy  String?
+  updatedAt  DateTime @updatedAt
+}
+
+// ============================================================
+// 15. Customer self-service application (Phase 4, UI-UX §6)
+// Customers authenticate through dedicated portal identities — a credential
+// space fully separate from staff users (FR-IAM, FR-CUS-010).
+// ============================================================
+
+model CustomerPortalUser {
+  id                String    @id @default(cuid())
+  email             String    @unique
+  phone             String?
+  passwordHash      String
+  customerAccountId String    @unique
+  status            String    @default("ACTIVE") // ACTIVE | LOCKED | DISABLED
+  contactVerified   Boolean   @default(false) // FR-CUS-004 verification gate
+  lastLoginAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  account  CustomerAccount   @relation(fields: [customerAccountId], references: [id])
+  sessions CustomerSession[]
+}
+
+model CustomerSession {
+  id           String    @id @default(cuid())
+  token        String    @unique
+  portalUserId String
+  deviceLabel  String? // e.g. "Heedfx customer app (Android)"
+  ipAddress    String?
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+
+  portalUser CustomerPortalUser @relation(fields: [portalUserId], references: [id])
+
+  @@index([portalUserId])
+}
