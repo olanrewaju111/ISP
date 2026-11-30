@@ -477,6 +477,7 @@ export function SettingsView({ me }: ViewProps) {
               <li>· Finance: wallet funding/confirmation isolated to FINANCE_MANAGER + admins</li>
               <li>· Subscriptions: lifecycle transitions validated by the subscription service (SRS 6.1)</li>
               <li>· Vouchers: generation, wholesale purchase and redemption each carry distinct permissions</li>
+              <li>· Advertising: SUPER_ADMIN + MARKETING_MANAGER hold advertising.write; four-eyes applies — a creator can never approve their own campaign or creative</li>
               <li>· Agents cannot see subscriber financial records beyond their own inventory</li>
             </ul>
           </div>

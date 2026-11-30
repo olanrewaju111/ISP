@@ -289,7 +289,8 @@ export function AdvertisingView({ me }: ViewProps) {
                       <div className="flex flex-wrap justify-end gap-1">
                         {adv.status === "PROSPECT" ? (
                           <Button size="sm" variant="outline" className="h-6 border-emerald-200 px-2 text-[10px] text-emerald-700 hover:bg-emerald-50"
-                            onClick={() => setAdvertiserStatus(adv.id, "ACTIVE")}>Activate</Button>
+                            title="Approve advertiser (PROSPECT → ACTIVE) — activation is the audited advertiser approval step"
+                            onClick={() => setAdvertiserStatus(adv.id, "ACTIVE")}>Approve &amp; activate</Button>
                         ) : null}
                         {adv.status === "ACTIVE" ? (
                           <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => setAdvertiserStatus(adv.id, "PAUSED")}>Pause</Button>
@@ -372,7 +373,10 @@ export function AdvertisingView({ me }: ViewProps) {
                                         <span className="text-[10px] text-muted-foreground">your creative — a second reviewer must approve it</span>
                                       ) : (
                                         <>
-                                          <Button size="sm" variant="outline" className="h-6 border-emerald-200 px-2 text-[10px] text-emerald-700 hover:bg-emerald-50" onClick={() => setPlacementStatus(p.id, "ACTIVE")}>Approve</Button>
+                                          <Button size="sm" variant="outline" className="h-6 border-emerald-200 px-2 text-[10px] text-emerald-700 hover:bg-emerald-50"
+                                            disabled={!(p.creativeTitle || p.creativeBody)}
+                                            title={p.creativeTitle || p.creativeBody ? "Approve creative (PENDING_APPROVAL → ACTIVE)" : "Blocked: add creative text first — an empty creative would serve nothing"}
+                                            onClick={() => setPlacementStatus(p.id, "ACTIVE")}>Approve</Button>
                                           <Button size="sm" variant="outline" className="h-6 border-red-200 px-2 text-[10px] text-red-600 hover:bg-red-50" onClick={() => setPlacementStatus(p.id, "REJECTED")}>Reject</Button>
                                         </>
                                       )
@@ -396,6 +400,15 @@ export function AdvertisingView({ me }: ViewProps) {
                           <div className="mt-2 flex flex-wrap gap-2">
                             {(() => {
                               const ownSubmission = c.createdBy !== "system" && c.createdBy === me.id;
+                              // Creative-readiness pre-check (FR-ADV-003 honesty gate): the API
+                              // refuses to approve a campaign whose placements carry no creative
+                              // text — surface the blocker before the click instead of erroring.
+                              const creativeReady = c.placements.some((p) => p.creativeTitle || p.creativeBody);
+                              const noCreativeHint = (
+                                <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-800">
+                                  add creative text to at least one placement before approving — a campaign with no creative would serve nothing
+                                </span>
+                              );
                               const fourEyesHint = (
                                 <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-800">
                                   your submission — a second reviewer (e.g. MARKETING_MANAGER) must approve this step
@@ -406,8 +419,12 @@ export function AdvertisingView({ me }: ViewProps) {
                                   {c.status === "PENDING_APPROVAL" ? (
                                     ownSubmission ? fourEyesHint : (
                                       <>
-                                        <Button size="sm" variant="outline" className="h-7 border-emerald-200 text-emerald-700 hover:bg-emerald-50" onClick={() => setStatus(c.id, "APPROVED")}>Approve</Button>
+                                        <Button size="sm" variant="outline" className="h-7 border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+                                          disabled={!creativeReady}
+                                          title={creativeReady ? "Approve campaign (PENDING_APPROVAL → APPROVED)" : "Blocked: no placement carries creative text yet"}
+                                          onClick={() => setStatus(c.id, "APPROVED")}>Approve</Button>
                                         <Button size="sm" variant="outline" className="h-7 border-red-200 text-red-600 hover:bg-red-50" onClick={() => setRejectFor({ id: c.id, name: c.name })}>Reject</Button>
+                                        {!creativeReady ? noCreativeHint : null}
                                       </>
                                     )
                                   ) : null}

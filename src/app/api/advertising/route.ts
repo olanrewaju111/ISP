@@ -315,7 +315,7 @@ export async function POST(req: NextRequest) {
       // approval-grade — the creative's author can never approve their own
       // placement (legacy "system" rows are exempt, same as campaigns).
       if (isApprovalGradePlacementTransition(existing.status, status) && existing.createdBy && existing.createdBy !== "system" && existing.createdBy === user.userId) {
-        throw new ApiError("CONFLICT", "SELF_APPROVAL_FORBIDDEN — the placement author cannot approve their own creative (four-eyes)", 409);
+        throw new ApiError("CONFLICT", "SELF_APPROVAL_FORBIDDEN — the placement author cannot approve their own creative (four-eyes). Have a second advertising reviewer (e.g. a MARKETING_MANAGER) approve it, or sign in as one.", 409);
       }
       // Serving honesty: a placement with no surviving creative text can
       // never serve — approving one would just flip a dead row to ACTIVE.
@@ -396,7 +396,7 @@ export async function POST(req: NextRequest) {
       // FOUR-EYES (BR-042): approval-grade transitions (-> APPROVED, -> LIVE)
       // must come from a different staff member than the campaign creator.
       if (isApprovalGradeTransition(status) && existing.createdBy && existing.createdBy !== "system" && existing.createdBy === user.userId) {
-        throw new ApiError("CONFLICT", "SELF_APPROVAL_FORBIDDEN — the campaign creator cannot approve or go-live their own campaign (four-eyes)", 409);
+        throw new ApiError("CONFLICT", "SELF_APPROVAL_FORBIDDEN — the campaign creator cannot approve or go-live their own campaign (four-eyes). Have a second advertising reviewer (e.g. a MARKETING_MANAGER) approve it, or sign in as one.", 409);
       }
       if (status === "LIVE") {
         const spend = derivedSpendKobo(existing, await db.advertisementPlacement.findMany({ where: { campaignId: existing.id } }));
