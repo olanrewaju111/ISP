@@ -24,7 +24,7 @@ import { Spinner, ErrorNote } from "@/components/isp/shared";
 import {
   Wifi, Clock, Gauge, Database, CircleCheck, CircleAlert, RefreshCcw,
   ArrowRight, Store, ShieldCheck, Ticket, CreditCard, Hourglass, UserPlus,
-  Copy, Check, XCircle, Search, LogIn, Megaphone,
+  Copy, Check, XCircle, Search, LogIn, Megaphone, ChevronLeft, ChevronRight,
 } from "lucide-react";
 
 type PlanRow = {
@@ -169,6 +169,7 @@ function readPendingPurchase(): { reference: string; token: string; label: strin
 // as a broken portal.
 type CaptiveAd = {
   placementId: string;
+  campaignId: string;
   title: string;
   body: string | null;
   imageUrl: string | null;
@@ -176,50 +177,125 @@ type CaptiveAd = {
   clickUrl: string | null;
 };
 
-type CaptiveServe = { ad: CaptiveAd | null; reason: string };
+type CaptiveServe = { ads: CaptiveAd[]; reason: string };
 
-function CaptiveAdBanner() {
-  const [ad, setAd] = useState<CaptiveAd | null>(null);
-  const countedRef = useRef("");
+// Rotation cadence: slow enough to read a headline, fast enough that a
+// walk-in waiting to type a code sees more than one sponsor.
+const AD_ROTATE_MS = 6000;
+
+function CaptiveAdSlider() {
+  const [ads, setAds] = useState<CaptiveAd[]>([]);
+  const [idx, setIdx] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const countedRef = useRef<Set<string>>(new Set());
+  const touchX = useRef<number | null>(null);
 
   useEffect(() => {
     let dead = false;
     api<CaptiveServe>("/api/ads/captive")
-      .then((d) => { if (!dead && d.ad) setAd(d.ad); })
+      .then((d) => { if (!dead && Array.isArray(d.ads)) setAds(d.ads); })
       .catch(() => { /* silent — an ad outage must never break the portal */ });
     return () => { dead = true; };
   }, []);
 
-  // Impression counting: fetch the 1x1 pixel only when the banner is actually
-  // shown (and once per shown placement). The serve endpoint never counts by
-  // itself, so an ad that never renders is an ad that never bills.
+  const count = ads.length;
+  const go = useCallback((n: number) => {
+    if (count > 0) setIdx(((n % count) + count) % count);
+  }, [count]);
+
+  // Auto-advance — pauses while the visitor is actually interacting
+  // (hover / focus / touch), so reading a creative never loses the slide.
   useEffect(() => {
-    if (ad && ad.placementId !== countedRef.current) {
-      countedRef.current = ad.placementId;
+    if (paused || count < 2) return;
+    const t = setInterval(() => setIdx((i) => (i + 1) % count), AD_ROTATE_MS);
+    return () => clearInterval(t);
+  }, [paused, count]);
+
+  // Impression counting: fetch the 1x1 pixel once per placement actually
+  // shown (ad-blocked viewers never bill). The serve endpoint never counts
+  // by itself, so an ad that never renders is an ad that never bills.
+  useEffect(() => {
+    const ad = ads[idx];
+    if (ad && !countedRef.current.has(ad.placementId)) {
+      countedRef.current.add(ad.placementId);
       fetch(ad.impressionUrl, { cache: "no-store" }).catch(() => { });
     }
-  }, [ad]);
+  }, [ads, idx]);
 
-  if (!ad) return null;
+  if (!count) return null;
+  const ad = ads[idx];
   return (
-    <Card className="border-slate-200 bg-white/80">
-      <CardContent className="flex items-start gap-3 p-3">
+    <div
+      role="region"
+      aria-roledescription="carousel"
+      aria-label="Sponsored promotions"
+      className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-md shadow-sky-100"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onTouchStart={(e) => { touchX.current = e.touches[0].clientX; setPaused(true); }}
+      onTouchEnd={(e) => {
+        if (touchX.current !== null && count > 1) {
+          const dx = e.changedTouches[0].clientX - touchX.current;
+          if (Math.abs(dx) > 40) go(idx + (dx < 0 ? 1 : -1));
+        }
+        touchX.current = null;
+        setPaused(false);
+      }}
+    >
+      <div className="relative">
         {ad.imageUrl ? (
-          <img src={ad.imageUrl} alt="" referrerPolicy="no-referrer" className="h-12 w-20 shrink-0 rounded object-cover" />
+          <img src={ad.imageUrl} alt={ad.title} className="aspect-video w-full object-cover" />
+        ) : (
+          <div className="flex h-32 items-center justify-center bg-gradient-to-br from-sky-100 to-cyan-100 sm:h-36">
+            <Megaphone className="h-10 w-10 text-sky-400" />
+          </div>
+        )}
+        <Badge variant="outline" className="absolute left-3 top-3 z-10 border-white/40 bg-black/40 text-[10px] uppercase tracking-wide text-white backdrop-blur">
+          Sponsored
+        </Badge>
+        {count > 1 ? (
+          <>
+            <button type="button" aria-label="Previous ad" onClick={() => go(idx - 1)}
+              className="absolute left-2 top-1/2 z-10 -translate-y-1/2 rounded-full bg-white/75 p-1.5 text-slate-700 shadow transition-colors hover:bg-white">
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button type="button" aria-label="Next ad" onClick={() => go(idx + 1)}
+              className="absolute right-2 top-1/2 z-10 -translate-y-1/2 rounded-full bg-white/75 p-1.5 text-slate-700 shadow transition-colors hover:bg-white">
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </>
         ) : null}
-        <div className="min-w-0">
-          <Badge variant="outline" className="text-[10px] uppercase tracking-wide text-slate-500">Sponsored</Badge>
-          <p className="mt-1 text-sm font-medium text-slate-800">{ad.title}</p>
-          {ad.body ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{ad.body}</p> : null}
-          {ad.clickUrl ? (
-            <a href={ad.clickUrl} target="_blank" rel="noopener noreferrer sponsored"
-              className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-sky-700 underline underline-offset-2 hover:text-sky-800">
-              Learn more <Megaphone className="h-3 w-3" />
-            </a>
-          ) : null}
+      </div>
+      {/* Caption bar BELOW the image: banner creatives carry their own in-image
+          headline, so overlaying component text on top of it would collide —
+          the white bar keeps both readable for image and text-only ads. */}
+      <div className="space-y-1 px-3 py-2.5">
+        <p className="text-sm font-semibold text-slate-800">{ad.title}</p>
+        {ad.body ? <p className="line-clamp-2 text-xs text-muted-foreground">{ad.body}</p> : null}
+        {ad.clickUrl ? (
+          <a href={ad.clickUrl} target="_blank" rel="noopener noreferrer sponsored"
+            className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 underline underline-offset-2 hover:text-sky-800">
+            Learn more <Megaphone className="h-3 w-3" />
+          </a>
+        ) : null}
+      </div>
+      {count > 1 ? (
+        <div className="flex items-center justify-between border-t border-slate-100 px-3 py-2">
+          <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+            {idx + 1} / {count}
+          </span>
+          <div className="flex justify-center gap-1.5">
+            {ads.map((a, i) => (
+              <button key={a.placementId} type="button" aria-label={`Go to ad ${i + 1} of ${count}`}
+                onClick={() => go(i)}
+                className={`h-1.5 rounded-full transition-all ${
+                  i === idx ? "w-5 bg-sky-600" : "w-1.5 bg-slate-300 hover:bg-slate-400"
+                }`} />
+            ))}
+          </div>
         </div>
-      </CardContent>
-    </Card>
+      ) : null}
+    </div>
   );
 }
 
@@ -464,16 +540,35 @@ export default function CaptivePortalView() {
   }, [purchase?.reference, pollNonce]);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-sky-50 via-white to-indigo-50 flex flex-col items-center px-4 py-8">
-      <div className="w-full max-w-md space-y-4">
+    <div className="relative min-h-screen overflow-hidden bg-gradient-to-br from-sky-100 via-white to-cyan-50 flex flex-col items-center px-4 py-8">
+      {/* decorative background — pure presentational, never interactive */}
+      <div aria-hidden className="pointer-events-none absolute -left-24 -top-24 h-72 w-72 rounded-full bg-sky-300/20 blur-3xl" />
+      <div aria-hidden className="pointer-events-none absolute -bottom-28 -right-20 h-80 w-80 rounded-full bg-cyan-300/25 blur-3xl" />
+      <div className="relative z-10 w-full max-w-md space-y-4">
 
-        {/* brand header */}
-        <div className="flex flex-col items-center gap-1 pt-2 text-center">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-600 text-white shadow-lg shadow-sky-200">
-            <Wifi className="h-7 w-7" />
+        {/* brand hero */}
+        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-sky-600 via-sky-500 to-cyan-500 p-5 text-white shadow-xl shadow-sky-200/70">
+          <Wifi aria-hidden className="absolute -right-6 -top-6 h-32 w-32 text-white/10" />
+          <div className="relative flex items-center gap-3">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-white/15 backdrop-blur">
+              <Wifi className="h-6 w-6" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-xl font-bold tracking-tight">Heedfx WiFi</h1>
+              <p className="text-xs text-sky-100">Fast, secure internet — connect in seconds</p>
+            </div>
           </div>
-          <h1 className="text-xl font-semibold tracking-tight">Heedfx WiFi</h1>
-          <p className="text-sm text-muted-foreground">Public hotspot internet access</p>
+          <div className="relative mt-4 flex flex-wrap gap-2">
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-medium backdrop-blur">
+              <Gauge className="h-3 w-3" /> Up to 50 Mbps
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-medium backdrop-blur">
+              <ShieldCheck className="h-3 w-3" /> RADIUS-secured
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-medium backdrop-blur">
+              <Store className="h-3 w-3" /> Agent support
+            </span>
+          </div>
         </div>
 
         {/* device session status */}
@@ -509,8 +604,8 @@ export default function CaptivePortalView() {
           </Card>
         ) : null}
 
-        {/* sponsored banner (all tabs) — renders only when a servable creative exists */}
-        <CaptiveAdBanner />
+        {/* sponsored slider (all tabs) — renders only when servable creatives exist */}
+        <CaptiveAdSlider />
 
         {/* voucher login / online buy */}
         <Card>
@@ -931,10 +1026,15 @@ export default function CaptivePortalView() {
         </Card>
 
         {/* footer */}
-        <p className="pb-4 text-center text-[11px] leading-relaxed text-muted-foreground">
-          <ShieldCheck className="mr-1 inline h-3.5 w-3.5" />
-          Access is authorised over RADIUS for the exact validity of your plan. Need help? Visit the agent shop where you bought your code.
-        </p>
+        <div className="space-y-2 pb-4 pt-2 text-center">
+          <div className="flex items-center justify-center gap-4 text-[11px] font-medium text-slate-500">
+            <span className="inline-flex items-center gap-1"><ShieldCheck className="h-3.5 w-3.5 text-emerald-600" /> RADIUS-secured access</span>
+            <span className="inline-flex items-center gap-1"><Store className="h-3.5 w-3.5 text-sky-600" /> Agent shops nationwide</span>
+          </div>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            Access is authorised over RADIUS for the exact validity of your plan. Need help? Visit the agent shop where you bought your code.
+          </p>
+        </div>
       </div>
     </div>
   );

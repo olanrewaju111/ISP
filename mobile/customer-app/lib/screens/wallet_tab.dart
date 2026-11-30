@@ -195,7 +195,6 @@ class _FundSheetState extends State<FundSheet> {
             spacing: 8,
             children: [
               ChoiceChip(label: const Text('Flutterwave'), selected: provider == 'FLUTTERWAVE', onSelected: (_) => setState(() { provider = 'FLUTTERWAVE'; })),
-              ChoiceChip(label: const Text('Paystack (simulated)'), selected: provider == 'PAYSTACK', onSelected: (_) => setState(() { provider = 'PAYSTACK'; })),
               ChoiceChip(label: const Text('Bank transfer'), selected: provider == 'BANK_TRANSFER', onSelected: (_) => setState(() { provider = 'BANK_TRANSFER'; })),
             ],
           ),

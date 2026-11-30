@@ -53,6 +53,5 @@ class SimulatedAdapter implements PaymentProviderAdapter {
   }
 }
 
-export const paystackSimAdapter = new SimulatedAdapter("PAYSTACK", "Paystack (simulated)");
 export const bankTransferAdapter = new SimulatedAdapter("BANK_TRANSFER", "Bank transfer (manual)");
 export const mockAdapter = new SimulatedAdapter("MOCK", "Mock provider");

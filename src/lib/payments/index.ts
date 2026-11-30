@@ -1,16 +1,12 @@
 // Adapter factory + registry — the only place route code touches providers (FR-PAY-001).
+// Flutterwave is the platform's sole card processor (the Paystack integration was
+// removed 2026-11-30); BANK_TRANSFER / MOCK remain the labelled simulation rails.
 import type { PaymentProviderAdapter } from "./types";
 import { flutterwaveAdapter } from "./flutterwave";
-import { paystackAdapter } from "./paystack";
-import { bankTransferAdapter, mockAdapter, paystackSimAdapter } from "./simulated";
-
-// Paystack uses the REAL adapter when credentials are configured, falling back to
-// the labelled simulation otherwise — same pattern as Flutterwave's live/test modes.
-const paystackEffective: PaymentProviderAdapter = paystackAdapter.isConfigured() ? paystackAdapter : paystackSimAdapter;
+import { bankTransferAdapter, mockAdapter } from "./simulated";
 
 const adapters: Record<string, PaymentProviderAdapter> = {
   FLUTTERWAVE: flutterwaveAdapter,
-  PAYSTACK: paystackEffective,
   BANK_TRANSFER: bankTransferAdapter,
   MOCK: mockAdapter,
 };

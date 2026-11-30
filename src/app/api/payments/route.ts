@@ -59,7 +59,7 @@ export async function POST(req: NextRequest) {
     if (!acct) throw new ApiError("NOT_FOUND", "Customer account not found", 404);
     if (!acct.wallet) throw new ApiError("NO_WALLET", "Account has no wallet");
 
-    const providerCode = String(body.provider ?? "PAYSTACK").toUpperCase();
+    const providerCode = String(body.provider ?? "FLUTTERWAVE").toUpperCase();
     const adapter = getAdapter(providerCode);
     if (!adapter.isConfigured()) {
       throw new ApiError(

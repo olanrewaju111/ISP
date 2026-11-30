@@ -478,7 +478,7 @@ export type PortalPurchaseStatus =
 
 /** Provider mode projection for the poll — LIVE/TEST for real rails, SIMULATED otherwise. */
 function modeOf(provider: string): string {
-  return provider === "FLUTTERWAVE" || provider === "PAYSTACK" ? "LIVE" : "SIMULATED";
+  return provider === "FLUTTERWAVE" ? "LIVE" : "SIMULATED";
 }
 
 /**

@@ -824,7 +824,7 @@ function InitiatePaymentDialog({ open, onClose, onDone, providers }: { open: boo
   const [accounts, setAccounts] = useState<{ id: string; label: string }[]>([]);
   const [accountId, setAccountId] = useState("");
   const [amount, setAmount] = useState("");
-  const [provider, setProvider] = useState("PAYSTACK");
+  const [provider, setProvider] = useState("FLUTTERWAVE");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
@@ -921,7 +921,6 @@ function InitiatePaymentDialog({ open, onClose, onDone, providers }: { open: boo
               <Select value={provider} onValueChange={setProvider}>
                 <SelectTrigger id="payment-provider"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="PAYSTACK">Paystack (simulated)</SelectItem>
                   <SelectItem value="FLUTTERWAVE" disabled={flw ? !flw.configured : false}>
                     Flutterwave{flw && !flw.configured ? " — no key" : ""}
                   </SelectItem>

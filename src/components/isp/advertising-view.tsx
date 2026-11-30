@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, post } from "@/lib/client";
 import { naira, fmtDate } from "@/lib/format";
 import { StatusBadge, Spinner, EmptyState, ErrorNote, StatCard } from "@/components/isp/shared";
@@ -289,8 +289,7 @@ export function AdvertisingView({ me }: ViewProps) {
                       <div className="flex flex-wrap justify-end gap-1">
                         {adv.status === "PROSPECT" ? (
                           <Button size="sm" variant="outline" className="h-6 border-emerald-200 px-2 text-[10px] text-emerald-700 hover:bg-emerald-50"
-                            title="Approve advertiser (PROSPECT → ACTIVE) — activation is the audited advertiser approval step"
-                            onClick={() => setAdvertiserStatus(adv.id, "ACTIVE")}>Approve &amp; activate</Button>
+                            onClick={() => setAdvertiserStatus(adv.id, "ACTIVE")}>Activate</Button>
                         ) : null}
                         {adv.status === "ACTIVE" ? (
                           <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => setAdvertiserStatus(adv.id, "PAUSED")}>Pause</Button>
@@ -373,10 +372,7 @@ export function AdvertisingView({ me }: ViewProps) {
                                         <span className="text-[10px] text-muted-foreground">your creative — a second reviewer must approve it</span>
                                       ) : (
                                         <>
-                                          <Button size="sm" variant="outline" className="h-6 border-emerald-200 px-2 text-[10px] text-emerald-700 hover:bg-emerald-50"
-                                            disabled={!(p.creativeTitle || p.creativeBody)}
-                                            title={p.creativeTitle || p.creativeBody ? "Approve creative (PENDING_APPROVAL → ACTIVE)" : "Blocked: add creative text first — an empty creative would serve nothing"}
-                                            onClick={() => setPlacementStatus(p.id, "ACTIVE")}>Approve</Button>
+                                          <Button size="sm" variant="outline" className="h-6 border-emerald-200 px-2 text-[10px] text-emerald-700 hover:bg-emerald-50" onClick={() => setPlacementStatus(p.id, "ACTIVE")}>Approve</Button>
                                           <Button size="sm" variant="outline" className="h-6 border-red-200 px-2 text-[10px] text-red-600 hover:bg-red-50" onClick={() => setPlacementStatus(p.id, "REJECTED")}>Reject</Button>
                                         </>
                                       )
@@ -400,15 +396,6 @@ export function AdvertisingView({ me }: ViewProps) {
                           <div className="mt-2 flex flex-wrap gap-2">
                             {(() => {
                               const ownSubmission = c.createdBy !== "system" && c.createdBy === me.id;
-                              // Creative-readiness pre-check (FR-ADV-003 honesty gate): the API
-                              // refuses to approve a campaign whose placements carry no creative
-                              // text — surface the blocker before the click instead of erroring.
-                              const creativeReady = c.placements.some((p) => p.creativeTitle || p.creativeBody);
-                              const noCreativeHint = (
-                                <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-800">
-                                  add creative text to at least one placement before approving — a campaign with no creative would serve nothing
-                                </span>
-                              );
                               const fourEyesHint = (
                                 <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-800">
                                   your submission — a second reviewer (e.g. MARKETING_MANAGER) must approve this step
@@ -419,12 +406,8 @@ export function AdvertisingView({ me }: ViewProps) {
                                   {c.status === "PENDING_APPROVAL" ? (
                                     ownSubmission ? fourEyesHint : (
                                       <>
-                                        <Button size="sm" variant="outline" className="h-7 border-emerald-200 text-emerald-700 hover:bg-emerald-50"
-                                          disabled={!creativeReady}
-                                          title={creativeReady ? "Approve campaign (PENDING_APPROVAL → APPROVED)" : "Blocked: no placement carries creative text yet"}
-                                          onClick={() => setStatus(c.id, "APPROVED")}>Approve</Button>
+                                        <Button size="sm" variant="outline" className="h-7 border-emerald-200 text-emerald-700 hover:bg-emerald-50" onClick={() => setStatus(c.id, "APPROVED")}>Approve</Button>
                                         <Button size="sm" variant="outline" className="h-7 border-red-200 text-red-600 hover:bg-red-50" onClick={() => setRejectFor({ id: c.id, name: c.name })}>Reject</Button>
-                                        {!creativeReady ? noCreativeHint : null}
                                       </>
                                     )
                                   ) : null}
@@ -520,6 +503,30 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement }: {
   const [creativeTitle, setCreativeTitle] = useState(ep?.creativeTitle ?? "");
   const [creativeBody, setCreativeBody] = useState(ep?.creativeBody ?? "");
   const [creativeImageUrl, setCreativeImageUrl] = useState(ep?.creativeImageUrl ?? "");
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  // Upload rail: the creative rule is "uploaded, not external" — banner images
+  // are stored on the platform (public/uploads/ads/) and the placement carries
+  // the returned same-origin path, never a third-party URL.
+  const uploadCreative = async (f: File | null) => {
+    if (!f) return;
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", f);
+      const res = await fetch("/api/ads/upload", { method: "POST", body: fd });
+      const data = await res.json().catch(() => null);
+      const url = data?.data?.url as string | undefined;
+      if (!res.ok || !url) throw new Error((data?.message as string) ?? "Upload failed");
+      setCreativeImageUrl(url);
+      toast.success("Banner uploaded to the platform — image path attached");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Upload failed");
+    } finally {
+      setUploading(false);
+    }
+  };
   const [weight, setWeight] = useState(String(ep?.weight ?? 1));
   const [busy, setBusy] = useState(false);
 
@@ -667,7 +674,20 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement }: {
               </div>
               <div><Label>Creative title</Label><Input value={creativeTitle} onChange={(e) => setCreativeTitle(e.target.value)} maxLength={120} placeholder="Double your weekend speed" /></div>
               <div><Label>Creative body</Label><Input value={creativeBody} onChange={(e) => setCreativeBody(e.target.value)} maxLength={280} placeholder="Upgrade today and stream without limits." /></div>
-              <div><Label>Creative image URL (public http(s))</Label><Input value={creativeImageUrl} onChange={(e) => setCreativeImageUrl(e.target.value)} placeholder="https://cdn.example/banner.png" /></div>
+              <div className="space-y-1.5">
+                <Label>Creative banner image (platform-uploaded)</Label>
+                <div className="flex items-center gap-2">
+                  <Input value={creativeImageUrl} onChange={(e) => setCreativeImageUrl(e.target.value)} placeholder="/uploads/ads/banner.png" className="flex-1 font-mono text-xs" />
+                  <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => { void uploadCreative(e.target.files?.[0] ?? null); e.target.value = ""; }} />
+                  <Button type="button" size="sm" variant="outline" disabled={uploading} onClick={() => fileRef.current?.click()}>
+                    {uploading ? "Uploading…" : "Upload"}
+                  </Button>
+                </div>
+                <p className="text-[11px] text-muted-foreground">PNG / JPEG / WebP up to 2 MB — stored on the platform, never an external URL.</p>
+                {creativeImageUrl ? (
+                  <img src={creativeImageUrl} alt="Creative banner preview" className="h-20 rounded-md border object-cover" />
+                ) : null}
+              </div>
               <div><Label>Click target URL (enables the click tracker)</Label><Input value={targetUrl} onChange={(e) => setTargetUrl(e.target.value)} placeholder="https://advertiser.example/offer" /></div>
               <p className="rounded bg-slate-50 px-2.5 py-1.5 text-[11px] text-muted-foreground">{mode === "edit-placement" ? "Unchanged fields are left untouched; the serve pixel stays /api/ads/<id>." : "New placements start as PENDING_APPROVAL and serve only after a second reviewer approves them. The serve pixel GET /api/ads/<id> counts impressions; GET /api/ads/<id>/click redirects and counts clicks. Both are rate-limited, window/budget-gated, and record anonymised viewer hashes only. URLs are re-checked against the public-host guard at dispatch time."}</p>
             </>

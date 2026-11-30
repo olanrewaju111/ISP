@@ -126,18 +126,38 @@ export type CaptiveAd = {
   targetUrl: string | null;
 };
 
-/** Write-time URL validation exists (assertPublicHttpUrl) but rows written
- *  before the guard could carry javascript:/data: or arbitrary schemes —
- *  strip anything that is not a plain absolute http(s) URL so a poisoned
- *  creative can never become a browser-side fetch or an open redirect from
- *  the public portal. Shared by the captive + CUSTOMER_APP serve paths. */
+/**
+ * Creative URL sanitizer shared by the captive + CUSTOMER_APP serve paths.
+ * Two shapes are allowed:
+ *   1. platform-hosted uploads — POST /api/ads/upload stores staff-provided
+ *      images under public/uploads/ads/ with a fixed name shape; those
+ *      same-origin paths are safe by construction (no external host, no
+ *      third-party tracking pixels on the portal) and are REQUIRED for the
+ *      "uploaded, not external URL" creative rule;
+ *   2. plain absolute http(s) URLs (legacy externals) — kept rendering for
+ *      rows that predate the upload rail, but nothing else passes: a row
+ *      written before the guard could carry javascript:/data:/arbitrary
+ *      schemes, and those must never become a browser-side fetch or an open
+ *      redirect from the public portal.
+ */
 export function publicHttpUrlOrNull(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const v = raw.trim().slice(0, 512);
+  if (/^\/uploads\/ads\/[A-Za-z0-9._-]+$/.test(v)) return v;
   return /^https?:\/\//i.test(v) ? v : null;
 }
 
 export async function pickCaptivePlacement(now: Date): Promise<CaptiveAd | null> {
+  const picks = await pickCaptivePlacements(now, 1);
+  return picks[0] ?? null;
+}
+
+/** Weighted rotation WITHOUT replacement: sample up to `limit` servable
+ *  placements, each draw proportional to weight, so the slider shuffles the
+ *  pool on every load while heavy placements still appear first more often.
+ *  Same gates as every other surface — placement ACTIVE · campaign LIVE ·
+ *  advertiser ACTIVE · effective window · budget headroom · creative text. */
+export async function pickCaptivePlacements(now: Date, limit = 6): Promise<CaptiveAd[]> {
   const placements = await db.advertisementPlacement.findMany({
     where: { surface: "CAPTIVE_PORTAL", status: "ACTIVE" },
     include: {
@@ -146,7 +166,7 @@ export async function pickCaptivePlacement(now: Date): Promise<CaptiveAd | null>
       },
     },
   });
-  const candidates = placements.filter((p) => {
+  const pool = placements.filter((p) => {
     const c = p.campaign;
     if (c.status !== "LIVE") return false;
     if (c.advertiser.status !== "ACTIVE") return false;
@@ -161,23 +181,24 @@ export async function pickCaptivePlacement(now: Date): Promise<CaptiveAd | null>
     if (!hasCreativeText(p.creativeTitle, p.creativeBody)) return false;
     return true;
   });
-  if (!candidates.length) return null;
-  // Weighted rotation among servable placements (same semantics as the
-  // SMS_FOOTER and CUSTOMER_APP slots).
-  const totalWeight = candidates.reduce((s, p) => s + Math.max(1, Math.min(100, p.weight)), 0);
-  let roll = Math.random() * totalWeight;
-  let chosen = candidates[candidates.length - 1];
-  for (const p of candidates) {
-    roll -= Math.max(1, Math.min(100, p.weight));
-    if (roll <= 0) { chosen = p; break; }
+  const weightOf = (p: (typeof pool)[number]) => Math.max(1, Math.min(100, p.weight));
+  const picks: (typeof pool) = [];
+  while (picks.length < limit && pool.length > 0) {
+    const totalWeight = pool.reduce((s, p) => s + weightOf(p), 0);
+    let roll = Math.random() * totalWeight;
+    let idx = pool.length - 1;
+    for (let i = 0; i < pool.length; i++) {
+      roll -= weightOf(pool[i]);
+      if (roll <= 0) { idx = i; break; }
+    }
+    picks.push(pool.splice(idx, 1)[0]);
   }
-  const title = sanitizeCreativeText(chosen.creativeTitle, 120) ?? chosen.name;
-  return {
+  return picks.map((chosen) => ({
     placementId: chosen.id,
     campaignId: chosen.campaignId,
-    title,
+    title: sanitizeCreativeText(chosen.creativeTitle, 120) ?? chosen.name,
     body: sanitizeCreativeText(chosen.creativeBody, 240),
     imageUrl: publicHttpUrlOrNull(chosen.creativeImageUrl),
     targetUrl: publicHttpUrlOrNull(chosen.targetUrl),
-  };
+  }));
 }

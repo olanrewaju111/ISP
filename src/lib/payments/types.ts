@@ -1,5 +1,5 @@
 // Payment provider adapter interface — FR-PAY-001/002/003/006, TAD §9 provider abstraction.
-// Every real provider (Flutterwave today, Paystack/others later) implements this contract;
+// Every real provider (Flutterwave — the platform's sole card processor) implements this contract;
 // the platform only ever settles money through adapter.verified results (FR-PAY-003).
 
 export type ProviderMode = "LIVE" | "TEST" | "SIMULATED";
@@ -45,7 +45,7 @@ export type RefundResult = {
 };
 
 export interface PaymentProviderAdapter {
-  readonly code: string; // FLUTTERWAVE | PAYSTACK | BANK_TRANSFER | MOCK
+  readonly code: string; // FLUTTERWAVE | BANK_TRANSFER | MOCK
   readonly label: string;
   readonly real: boolean; // true when the adapter talks to the provider API
   isConfigured(): boolean;

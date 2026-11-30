@@ -1,6 +1,6 @@
 // POST /api/payments/refund — FR-PAY-008 refunds & reversals (permission: finance.refund).
 // Credits the wallet with a REFUND ledger row and attempts the provider refund
-// rail afterwards (real Flutterwave / Paystack; simulated providers record
+// rail afterwards (real Flutterwave; simulated providers record
 // locally). Append-only — the original ledger row is never rewritten (§12).
 //
 // Adversarial redesign (sweep round 3 — the previous single-refund design had
