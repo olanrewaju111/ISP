@@ -64,7 +64,6 @@ services:
       # 503 PROVIDER_NOT_CONFIGURED, notifications in-app only).
       FLUTTERWAVE_SECRET_KEY: ${FLUTTERWAVE_SECRET_KEY:-}
       FLUTTERWAVE_SECRET_HASH: ${FLUTTERWAVE_SECRET_HASH:-}
-      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY:-}
       TERMII_API_KEY: ${TERMII_API_KEY:-}
       TERMII_SENDER_ID: ${TERMII_SENDER_ID:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
@@ -88,7 +87,7 @@ services:
     restart: unless-stopped
 
   freeradius:
-    image: freeradius/freeradius-server:3.2
+    image: freeradius/freeradius-server:3.2.11
     # The mounted raddb tree carries the committed LAB secret AND the LAB
     # (host-network) REST upstream 127.0.0.1:3000 — in a bridge network that
     # upstream points at the FreeRADIUS container itself and every REST auth

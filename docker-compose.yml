@@ -141,7 +141,7 @@ services:
     # working without a domain.
 
   freeradius:
-    image: freeradius/freeradius-server:3.2
+    image: freeradius/freeradius-server:3.2.11
     # The mounted raddb tree carries the committed LAB secret and the LAB
     # (host-network) REST upstream — production injects the per-deployment
     # shared secret AND the bridge-mode upstream into the mounted tree at boot

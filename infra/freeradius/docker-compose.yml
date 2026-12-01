@@ -11,7 +11,7 @@
 #   3. set clients.conf client addresses to the container/NAS subnets
 services:
   freeradius-lab:
-    image: freeradius/freeradius-server:3.2
+    image: freeradius/freeradius-server:3.2.11
     container_name: heedfx-freeradius-lab
     network_mode: host
     # ports:

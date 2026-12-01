@@ -481,6 +481,92 @@ export function AdvertisingView({ me }: ViewProps) {
   );
 }
 
+/** AdSlot preview — renders the creative exactly as its SELECTED surface renders
+ *  it live, fed straight from the upload control's state, so the operator sees
+ *  the platform-hosted banner in the real slot shape BEFORE the campaign spends.
+ *  Surface replicas carried 1:1 from the real renderers: CUSTOMER_APP = the
+ *  /portal sponsored card (portal AdSlot), CAPTIVE_PORTAL = the /hotspot
+ *  slider slide, SMS_FOOTER = the sponsored SMS tail. Same honesty rules as
+ *  the serve path: no creative text → nothing would render (amber note here);
+ *  an image path that publicHttpUrlOrNull would strip (anything but
+ *  /uploads/ads/<file> or plain http(s)) is flagged here instead of failing
+ *  silently at serve time. Title fallback matches serve: placement name. */
+function AdSlotPreview({ surface, name, creativeTitle, creativeBody, creativeImageUrl, targetUrl }: { surface: string; name: string; creativeTitle: string; creativeBody: string; creativeImageUrl: string; targetUrl: string }) {
+  const hasText = Boolean(creativeTitle.trim() || creativeBody.trim());
+  const imgPath = creativeImageUrl.trim();
+  const imgOk = !imgPath || /^\/uploads\/ads\/[A-Za-z0-9._-]+$/.test(imgPath) || /^https?:\/\//i.test(imgPath);
+  const title = creativeTitle.trim() || name;
+  const body = creativeBody.trim();
+  if (!hasText) {
+    return (
+      <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Will not serve yet — a placement with no creative text is blocked by the honesty gate (a walk-in would see only an internal label).</p>
+    );
+  }
+  const imgWarn = imgPath && !imgOk ? (
+    <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">This image path would be stripped at serve time — use a platform upload (/uploads/ads/…) or a plain https URL.</p>
+  ) : null;
+  if (surface === "CAPTIVE_PORTAL") {
+    return (
+      <>
+        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+          <div className="relative">
+            {imgPath && imgOk ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={imgPath} alt={title} className="aspect-video w-full object-cover" />
+            ) : (
+              <div className="flex h-32 items-center justify-center bg-gradient-to-br from-sky-100 to-cyan-100 sm:h-36">
+                <Megaphone className="h-10 w-10 text-sky-400" />
+              </div>
+            )}
+            <Badge variant="outline" className="absolute left-3 top-3 z-10 border-white/40 bg-black/40 text-[10px] uppercase tracking-wide text-white backdrop-blur">Sponsored</Badge>
+          </div>
+          <div className="border-t border-slate-100 px-3 py-2">
+            <p className="text-sm font-semibold text-slate-800">{title}</p>
+            {body ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{body}</p> : null}
+          </div>
+        </div>
+        {imgWarn}
+      </>
+    );
+  }
+  if (surface === "SMS_FOOTER") {
+    const tail = [creativeTitle.trim(), creativeBody.trim()].filter(Boolean).join(" — ").slice(0, 90);
+    return (
+      <>
+        <div className="rounded-lg border border-slate-200 bg-white p-3">
+          <p className="text-xs text-slate-600">Heedfx: Your data plan renews tomorrow — dial *323# to manage it. <span className="font-medium text-slate-800">Sponsored: {tail}</span></p>
+        </div>
+        <p className="text-[10px] text-muted-foreground">Footer tail is capped at 90 characters (~1 extra SMS segment) at dispatch.</p>
+        {imgWarn}
+      </>
+    );
+  }
+  // CUSTOMER_APP — the /portal AdSlot sponsored card.
+  return (
+    <>
+      <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-4">
+        <div className="flex items-center justify-between">
+          <Badge variant="outline" className="bg-white text-[10px] uppercase tracking-wide text-slate-500">Sponsored</Badge>
+        </div>
+        <div className="mt-2 flex items-start gap-3">
+          {imgPath && imgOk ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={imgPath} alt="" referrerPolicy="no-referrer" className="h-14 w-24 shrink-0 rounded object-cover" />
+          ) : null}
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-800">{title}</p>
+            {body ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{body}</p> : null}
+          </div>
+        </div>
+        {targetUrl.trim() ? (
+          <p className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-emerald-700 underline-offset-2">Learn more <Megaphone className="h-3 w-3" /></p>
+        ) : null}
+      </div>
+      {imgWarn}
+    </>
+  );
+}
+
 /** Advertiser/campaign/placement creation + placement editing — Stage-8 scope:
  *  pricing, dates, targeting, creatives. Edit mode (edit-placement) pre-fills
  *  from the selected row and only sends changed fields, so a weight-only tweak
@@ -689,6 +775,11 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement }: {
                 ) : null}
               </div>
               <div><Label>Click target URL (enables the click tracker)</Label><Input value={targetUrl} onChange={(e) => setTargetUrl(e.target.value)} placeholder="https://advertiser.example/offer" /></div>
+              <div className="space-y-1.5">
+                <Label>Portal AdSlot preview — the creative as its surface renders it</Label>
+                <AdSlotPreview surface={surface} name={name} creativeTitle={creativeTitle} creativeBody={creativeBody} creativeImageUrl={creativeImageUrl} targetUrl={targetUrl} />
+                <p className="text-[11px] text-muted-foreground">Live replica of the serving slot — updates as you upload the banner or edit the creative; the real impression/click trackers only run after approval.</p>
+              </div>
               <p className="rounded bg-slate-50 px-2.5 py-1.5 text-[11px] text-muted-foreground">{mode === "edit-placement" ? "Unchanged fields are left untouched; the serve pixel stays /api/ads/<id>." : "New placements start as PENDING_APPROVAL and serve only after a second reviewer approves them. The serve pixel GET /api/ads/<id> counts impressions; GET /api/ads/<id>/click redirects and counts clicks. Both are rate-limited, window/budget-gated, and record anonymised viewer hashes only. URLs are re-checked against the public-host guard at dispatch time."}</p>
             </>
           ) : null}

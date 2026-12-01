@@ -15,7 +15,7 @@ the running dev stack on 2026-11-17; results are in
 - `src/lib/payments/flutterwave.ts` — the real provider adapter
   (FR-PAY-001/002/003/006/007). Credentials are read from the environment
   **only** — never hardcoded, never logged, never returned by any API.
-- `src/lib/payments/index.ts` — adapter registry (`FLUTTERWAVE`, `PAYSTACK`,
+- `src/lib/payments/index.ts` — adapter registry (`FLUTTERWAVE`,
   `BANK_TRANSFER`, `MOCK`). All route code goes through `getAdapter()`.
 - `src/app/api/payments/flutterwave/webhook/route.ts` — the provider callback:
   `verif-hash` signature check → payment match → server-to-server transaction
@@ -49,7 +49,7 @@ the running dev stack on 2026-11-17; results are in
 | No key in `.env`, initiate payment | `503 PROVIDER_NOT_CONFIGURED`, clean message, no payment row |
 | Live request path with placeholder key | reached `api.flutterwave.com`; provider replied "Invalid authorization key"; adapter mapped to `PROVIDER_REJECTED` |
 | Webhook without / with forged `verif-hash` | `401 SIGNATURE_INVALID` + audit row `PAYMENT_WEBHOOK_REJECTED` |
-| Simulated provider (Paystack) initiate → confirm → duplicate confirm | one credit of exactly ₦7,500; second confirm `deduplicated: true` |
+| Simulated rail (BANK_TRANSFER/MOCK) initiate → confirm → duplicate confirm | one credit of exactly ₦7,500; second confirm `deduplicated: true` |
 
 ---
 
@@ -145,7 +145,7 @@ Attach portal identity to a seeded account: `bun scripts/dev/mobile-attach-demo.
 ### Journey verification (against the live API)
 
 Login → home dashboard → services/products → wallet → fund (Flutterwave
-guard 503 when the key is absent; Paystack sim → PENDING) → buy NOW → buy
+guard 503 when the key is absent; simulated rail → PENDING) → buy NOW → buy
 SCHEDULED → paid Day Pass purchase debiting exactly ₦500 → auto-renew
 on/off with explanation → service detail usage/FUP payload (rendered by
 `usage_screen.dart`) → payments history → promotions → notifications →
@@ -663,7 +663,7 @@ No Docker daemon exists in this sandbox, so the bring-up itself stays a
 host task; everything around it is now executable and validated here:
 
 - **Compose hardened**: optional provider passthroughs
-  (Flutterwave/Paystack/Termii/Resend) + dedicated `AD_VIEWER_SALT` (BR-042
+  (Flutterwave/Termii/Resend) + dedicated `AD_VIEWER_SALT` (BR-042
   hash salt no longer reuses the RADIUS secret) + app healthcheck
   (`wget` against `/api/payments/config`) + FreeRADIUS now waits on
   `app: condition: service_healthy`.
