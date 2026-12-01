@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { purchaseSubscription } from "@/lib/subscription";
 import { debitWalletInTx, WalletError } from "@/lib/wallet";
 import { getNumberSetting } from "@/lib/settings";
+import { lagosMonthKey } from "@/lib/usage-monthly";
 import type { SessionUser } from "@/lib/auth";
 
 export class VoucherError extends Error {
@@ -141,8 +142,13 @@ export async function agentPurchase(opts: {
       throw new VoucherError("INVALID_QUANTITY", "Quantity must be a whole number between 1 and 1000");
     }
 
-    // FR-AGT-007 monthly window: the spend counter resets when the calendar month rolls over
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    // FR-AGT-007 monthly window: the spend counter resets when the month rolls
+    // over. The window is a LAGOS month (fixed UTC+1 — lagosMonthKey), the same
+    // key every agent report, the finance §6.6 reconciliation and the payout
+    // periodKey default use, so the boundary can never disagree between the
+    // purchase guard that WRITES spendMonth and the readers that judge it
+    // (the old UTC key put a 00:30 Lagos purchase on the wrong month's window).
+    const currentMonth = lagosMonthKey(new Date());
     const effectiveSpend = agent.spendMonth === currentMonth ? agent.monthlySpendKobo : 0;
 
     const totalCost = product.wholesalePrice * opts.quantity;

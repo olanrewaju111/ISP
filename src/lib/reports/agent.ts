@@ -32,6 +32,7 @@ import { ApiError } from "@/lib/api";
 import { maskVoucherCode } from "@/lib/format";
 import { ageingBucket } from "./csv";
 import { lagosPeriodKeyOf, orderStockRiskFirst, STOCK_ROW_CAP, type AgentGroupBy } from "@/lib/agent-params";
+import { lagosMonthKey } from "@/lib/usage-monthly";
 
 export type AgentReport = Awaited<ReturnType<typeof buildAgentReport>>;
 
@@ -211,7 +212,10 @@ export async function buildAgentReport(agentId: string, from: Date, to: Date, gr
     actor: t.actor, note: t.note,
   }));
 
-  const currentMonth = new Date().toISOString().slice(0, 7);
+  // Same Lagos month key the purchase guard writes into spendMonth (voucher.ts
+  // agentPurchase) — a UTC key here made the self-report's remaining limit
+  // disagree with what the next purchase would actually enforce at the boundary.
+  const currentMonth = lagosMonthKey(new Date());
   const effectiveSpend = agent.spendMonth === currentMonth ? agent.monthlySpendKobo : 0;
 
   return {
