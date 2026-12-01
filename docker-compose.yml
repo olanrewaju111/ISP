@@ -6,8 +6,9 @@
 #   postgres  PostgreSQL 16 — authoritative business records (TRD §16.4)
 #   redis     Redis 7       — rate-limit counters / cache, never financial truth
 #   migrate   ONE-SHOT      — `prisma migrate deploy` (prisma/migrations), app waits for it
-#   app       Next.js standalone — the Heedfx platform (portal, agent, customer APIs, ads)
-#   caddy     Caddy 2       — edge reverse proxy (infra/production/Caddyfile) → app:3000
+#   app       Next.js standalone — the Heedfx platform (portal, agent, customer APIs, ads);
+#               direct HTTP entrypoint on ${HFX_APP_PORT:-3000} — TLS termination is an
+#               external concern (reverse proxy / cloud LB in front of the app)
 #   freeradius FreeRADIUS 3.2 — AAA (PAP auth + accounting via REST against the app)
 #
 # Optional tooling (not started by default):
@@ -122,24 +123,6 @@ services:
       - "${HFX_APP_PORT:-3000}:3000"
     restart: unless-stopped
 
-  caddy:
-    image: caddy:2-alpine
-    volumes:
-      - ./infra/production/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddydata:/data
-      - caddyconfig:/config
-    depends_on:
-      app:
-        condition: service_healthy
-    ports:
-      - "${HFX_HTTP_PORT:-80}:80"
-    restart: unless-stopped
-    # TLS: point the domain's A record at this host, then in
-    # infra/production/Caddyfile replace the `:80` site address with the
-    # domain (Caddy obtains/renews ACME certificates automatically) and add
-    # `- "${HFX_HTTPS_PORT:-443}:443"` here. HTTP on 80 keeps first bring-up
-    # working without a domain.
-
   freeradius:
     image: freeradius/freeradius-server:3.2.11
     # The mounted raddb tree carries the committed LAB secret and the LAB
@@ -191,5 +174,3 @@ services:
 volumes:
   pgdata:
   redisdata:
-  caddydata:
-  caddyconfig:

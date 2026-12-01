@@ -29,7 +29,7 @@ check("(core) services exactly postgres/redis/app/freeradius", set(svcs) == {"po
 app_env = svcs["app"]["environment"]
 core = ["DATABASE_URL", "REDIS_URL", "NODE_ENV", "RADIUS_REST_SECRET"]
 check("(core) env wired into app", all(k in app_env for k in core), ", ".join(core))
-providers = ["FLUTTERWAVE_SECRET_KEY", "FLUTTERWAVE_SECRET_HASH", "PAYSTACK_SECRET_KEY",
+providers = ["FLUTTERWAVE_SECRET_KEY", "FLUTTERWAVE_SECRET_HASH",
              "TERMII_API_KEY", "TERMII_SENDER_ID", "RESEND_API_KEY", "NOTIFICATIONS_FROM_EMAIL",
              "AD_VIEWER_SALT"]
 check("(core) optional provider/salt passthroughs declared", all(k in app_env for k in providers))
@@ -60,8 +60,8 @@ check("(core) named volumes pgdata/redisdata", sorted(d["volumes"]) == ["pgdata"
 r = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
 rs = r["services"]
 
-check("(unified) services = core 4 + migrate/caddy + adminer(tools)",
-      set(rs) == {"postgres", "redis", "migrate", "app", "caddy", "freeradius", "adminer"}
+check("(unified) services = core 4 + migrate + adminer(tools)",
+      set(rs) == {"postgres", "redis", "migrate", "app", "freeradius", "adminer"}
       and rs["adminer"].get("profiles") == ["tools"], f"{sorted(rs)}")
 renv = rs["app"]["environment"]
 check("(unified) app env covers core + providers + OTP gate",
@@ -85,24 +85,17 @@ check("(unified) app waits for migrate service_completed_successfully + pg/redis
       and rs["app"]["depends_on"]["redis"]["condition"] == "service_healthy")
 check("(unified) app healthcheck present (wget /api/payments/config)",
       "wget" in rs["app"]["healthcheck"]["test"][1] and "/api/payments/config" in rs["app"]["healthcheck"]["test"][1])
-check("(unified) caddy proxies app:3000 via the production Caddyfile, waits for app",
-      any("/etc/caddy/Caddyfile:ro" in v for v in rs["caddy"]["volumes"])
-      and rs["caddy"]["depends_on"]["app"]["condition"] == "service_healthy"
-      and rs["caddy"]["volumes"][0].startswith("./infra/production/Caddyfile"))
-check("(unified) caddy publishes HTTP only by default (TLS documented, not bound)",
-      rs["caddy"]["ports"] == ["${HFX_HTTP_PORT:-80}:80"], "443 stays unbound until a domain exists")
 check("(unified) freeradius entrypoint: quote-safe secret swap + bridge URI sed then exec -f",
       'X-RADIUS-SECRET: [^\\"]*\\"' in rs["freeradius"]["entrypoint"][2]
       and 'X-RADIUS-SECRET: [^\\"]*$' in rs["freeradius"]["entrypoint"][2]
       and r'connect_uri = \"http://app:3000\"' in rs["freeradius"]["entrypoint"][2]
       and rs["freeradius"]["entrypoint"][2].rstrip().endswith("exec freeradius -f"))
-check("(unified) parameterized host ports (app/http/radius/adminer)",
+check("(unified) parameterized host ports (app/radius/adminer)",
       rs["app"]["ports"] == ["${HFX_APP_PORT:-3000}:3000"]
       and rs["freeradius"]["ports"] == ["${HFX_RADIUS_AUTH_PORT:-1812}:1812/udp", "${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"]
       and rs["adminer"]["ports"] == ["${HFX_ADMINER_PORT:-8081}:8080"])
-check("(unified) named volumes pgdata/redisdata/caddydata/caddyconfig",
-      sorted(r["volumes"]) == ["caddyconfig", "caddydata", "pgdata", "redisdata"] or
-      sorted(r["volumes"]) == ["caddydata", "caddyconfig", "pgdata", "redisdata"])
+check("(unified) named volumes pgdata/redisdata",
+      sorted(r["volumes"]) == ["pgdata", "redisdata"])
 check("(unified) project name heedfx shared with core stack (mixed bring-up refused)",
       d.get("name") == "heedfx" and r.get("name") == "heedfx")
 
@@ -132,15 +125,23 @@ check("(lab) entrypoint pins the lab REST upstream (self-heals after bridge runs
       r'connect_uri = \"http://127.0.0.1:3000\"' in lab["entrypoint"][2]
       and lab["entrypoint"][2].rstrip().endswith("exec freeradius -X"))
 
-# ── E. migration readiness + build-context hygiene + edge config
+# ── E. migration readiness + build-context hygiene
 lock = (ROOT / "prisma/migrations/migration_lock.toml").read_text()
 migs = sorted((ROOT / "prisma/migrations").glob("*/migration.sql"))
-sql = migs[-1].read_text() if migs else ""
+sql_all = "\n".join(m.read_text() for m in migs) if migs else ""
 models = len(re.findall(r"^model ", (ROOT / "prisma/schema.postgres.prisma").read_text(), re.M))
 check("(migrate) migration_lock.toml = postgresql", 'provider = "postgresql"' in lock)
-check("(migrate) init migration exists and creates one table per model",
-      len(migs) >= 1 and sql.count("CREATE TABLE") == models and models > 0,
-      f"{len(migs)} file(s), {sql.count('CREATE TABLE')} tables vs {models} models")
+check("(migrate) migration chain creates one table per model",
+      len(migs) >= 1 and sql_all.count("CREATE TABLE") == models and models > 0,
+      f"{len(migs)} file(s), {sql_all.count('CREATE TABLE')} tables vs {models} models")
+norm_sql = re.sub(r"\s+", " ", sql_all)   # Prisma pads ADD COLUMN with 5 spaces
+check("(migrate) four-eyes approval stamps present in the chain (§45 parity)",
+      norm_sql.count('ADD COLUMN "approvedBy"') == 2
+      and norm_sql.count('ADD COLUMN "approvedAt"') == 2
+      and "SET DEFAULT 'PENDING_APPROVAL'" in norm_sql
+      and norm_sql.count("\"createdBy\" TEXT NOT NULL DEFAULT 'system'") == 2,
+      "Docker migrate deploy must produce the §45 approval schema, "
+      "not the pre-approval shape (stale init migration)")
 fresh = __import__("subprocess").run(
     ["bun", "scripts/dev/build-postgres-schema.ts", "--check"], cwd=ROOT, capture_output=True, text=True)
 check("(migrate) schema.postgres.prisma fresh vs canonical", fresh.returncode == 0, fresh.stdout.strip() or fresh.stderr.strip())
@@ -151,10 +152,6 @@ check("(hygiene) .dockerignore keeps secrets/data/deps out of the build context"
       ".env" in dign and ".env.*" in dign and "node_modules" in dign and "db" in dign)
 check("(hygiene) .dockerignore force-includes the Dockerfile (own build context)",
       "!infra/production/Dockerfile" in dign, "excluding it breaks `docker build` outright")
-caddy = (ROOT / "infra/production/Caddyfile").read_text()
-check("(edge) Caddyfile proxies app:3000 with baseline headers",
-      "reverse_proxy app:3000" in caddy and ":80 {" in caddy
-      and "X-Content-Type-Options" in caddy and "X-Frame-Options" in caddy)
 
 # ── F. app env reads vs compose coverage (both stacks; optional vars degrade)
 src = ""
@@ -162,13 +159,13 @@ for p in (ROOT / "src").rglob("*.ts"):
     src += p.read_text()
 used = set(re.findall(r"process\.env\.([A-Z_]+)", src))
 missing_optional = {k for k in used
-                    if k not in app_env and k not in {"HFX_REDIS_URL", "TERMII_SENDER_ID", "PAYSTACK_BASE_URL",
+                    if k not in app_env and k not in {"HFX_REDIS_URL", "TERMII_SENDER_ID",
                                                       "FLUTTERWAVE_BASE_URL", "HFX_EXPOSE_OTP_IN_RESPONSE"}
                     and not k.startswith("NEXT_") and k not in {"NODE_ENV"}}
 check("(env) every app process.env read is wired or a documented optional (core stack)",
       not missing_optional, f"unwired: {sorted(missing_optional) or 'none'}")
 missing_unified = {k for k in used if k not in renv
-                   and k not in {"HFX_REDIS_URL", "TERMII_SENDER_ID", "PAYSTACK_BASE_URL",
+                   and k not in {"HFX_REDIS_URL", "TERMII_SENDER_ID",
                                  "FLUTTERWAVE_BASE_URL", "HFX_EXPOSE_OTP_IN_RESPONSE"}
                    and not k.startswith("NEXT_") and k not in {"NODE_ENV"}}
 check("(env) every app process.env read is wired or a documented optional (unified stack)",

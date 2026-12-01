@@ -3972,3 +3972,87 @@ scripts/dev/adhoc/verify-approval-flow.py     # 22/22 live-API checks:
   until restart).
 - QA rows created during verification were removed from the DB afterwards;
   audit-log lines remain (append-only by design).
+
+---
+
+### §46 Caddy edge removed from the Docker stack + migrate-gate repair (2026-12-01) — "Remove caddy"
+
+Operator directive. The unified compose no longer ships an edge reverse
+proxy: the app is the direct HTTP entrypoint on `${HFX_APP_PORT:-3000}` and
+TLS termination becomes an external concern (reverse proxy or cloud LB in
+front of the app).
+
+#### What changed
+
+- **`docker-compose.yml`** — `caddy` service deleted (the only consumer of
+  port 80), named volumes `caddydata`/`caddyconfig` deleted, header service
+  list updated with the direct-entrypoint note. Boot chain untouched:
+  postgres → redis → migrate → app → freeradius (+ adminer
+  `--profile tools`).
+- **`infra/production/Caddyfile` deleted** — it existed only to be mounted
+  by the `caddy` service.
+- **`scripts/dev/validate-production-stack.py`** — three edge checks removed
+  (caddy service-set membership + Caddyfile mount/depends, HTTP-only port
+  binding, Caddyfile content); expected named volumes are now
+  `pgdata`/`redisdata`; the migration gate now counts CREATE TABLE across
+  the WHOLE chain (it previously read only the newest file, which would
+  have broken with the new second migration) and a NEW check pins §45
+  parity (approvedBy/approvedAt on both tables, placement PENDING_APPROVAL
+  default, createdBy 'system' twice). Board: **38 checks**.
+- **Latent repair 1 — the validator has been broken since the Paystack
+  strip:** its `providers` list still demanded `PAYSTACK_SECRET_KEY`, so the
+  unified env-coverage check FAILED (the app env had stopped declaring it)
+  and the cross-stack consistency check CRASHED
+  (`KeyError: 'PAYSTACK_SECRET_KEY'`) — every validator run since the
+  adapter strip died at section C. Provider list + the inert
+  `PAYSTACK_BASE_URL` allowlist entries removed (src has zero Paystack env
+  reads; Flutterwave is the sole processor).
+- **Latent repair 2 — the Docker migration path was pre-§45.** The
+  staleness gate proved `prisma/schema.postgres.prisma` stale vs canonical:
+  the §45 approval round changed `schema.prisma` (reviewer stamps +
+  placement PENDING_APPROVAL default) but never regenerated the Postgres
+  variant, so a Docker build generated a client whose columns the
+  `migrate deploy` schema lacked — approval actions would 500 AND the
+  ACTIVE placement default would silently resurrect the approval-gate
+  bypass on Postgres. Fixed: `schema.postgres.prisma` regenerated (builder
+  proven deterministic — two runs byte-identical; `prisma validate` OK;
+  delta vs the committed variant is exactly the §45 columns) plus a NEW
+  incremental migration **`prisma/migrations/20261129000000_ad_approval_stamps`**
+  (the committed init migration predates §45: no approvedBy/approvedAt, no
+  placement createdBy, status default ACTIVE; SQL generated via
+  `prisma migrate diff --from-schema-datamodel … --to-schema-datamodel …
+  --script`). Rewriting the init migration was rejected on purpose: hosts
+  that already applied it would drift; an additive migration serves fresh
+  AND existing deployments.
+- **Docs** — README (infra row, Docker-stack section + TLS note),
+  `infra/production/README.md` (title, intro, file table, stack rationale,
+  bring-up, port-override list), `.env.example` (`HFX_HTTP_PORT` dropped —
+  no consumer left), `build-readiness-doc.js` (S3 row reworded: TLS
+  termination is now an external reverse proxy / cloud LB), websocket
+  example comments ("fronting reverse proxy"), and the two stale
+  "Paystack" provider-list mentions in the READMEs. §15's shipped-caddy
+  description above is history and stays as written.
+
+#### Verification
+
+```
+python3 scripts/dev/validate-production-stack.py   # 38 PASS / 0 FAIL (exit 0)
+bun scripts/dev/build-postgres-schema.ts --check   # variant up to date
+DATABASE_URL=… bunx prisma validate --schema prisma/schema.postgres.prisma
+#   "The schema at prisma/schema.postgres.prisma is valid"
+yaml.safe_load(docker-compose.yml)
+#   services = adminer/app/freeradius/migrate/postgres/redis; volumes = pgdata/redisdata
+rg -i "caddy|Caddyfile"                            # zero outside §15 journal history
+```
+
+#### Operator migration (existing hosts)
+
+```bash
+git pull && docker compose up -d --remove-orphans   # recreates without caddy;
+#   --remove-orphans retires the old heedfx-caddy-1 container
+docker volume rm heedfx_caddydata heedfx_caddyconfig   # optional cleanup of the
+#   abandoned edge store — NEVER `compose down -v` blindly (pgdata lives there)
+```
+
+Reach the platform on `http://<host>:${HFX_APP_PORT:-3000}` (default 3000);
+put TLS in front before exposing it beyond a private network.

@@ -1,16 +1,16 @@
-# infra/production — production data layer + edge (review item 15)
+# infra/production — production data layer (review item 15)
 
 Per TRD §16: PostgreSQL stores the authoritative business records, Redis is the
-cache/rate-limit broker (never financial truth), FreeRADIUS serves AAA, Caddy
-serves as the edge proxy. The dev sandbox keeps SQLite + in-process rate
-limits; this directory carries the production path.
+cache/rate-limit broker (never financial truth), FreeRADIUS serves AAA. TLS
+termination in front of the app is an external concern (reverse proxy or cloud
+LB). The dev sandbox keeps SQLite + in-process rate limits; this directory
+carries the production path.
 
 | File | Purpose |
 | --- | --- |
 | `docker-compose.yml` | Minimal core stack: `postgres:16` + `redis:7` + app (Next.js standalone) + FreeRADIUS (lab config tree mounted, secret + upstream injected at boot) |
 | `Dockerfile` | Multi-stage build → `.next/standalone`; a `migrate` target (Prisma CLI + migrations) for the one-shot migration service; non-root runtime user |
-| `Caddyfile` | Edge reverse proxy config for the unified stack (HTTP :80 → `app:3000`, baseline security headers; TLS variant documented inline) |
-| `../../docker-compose.yml` | **Unified full stack** — the same core 4 + one-shot `migrate` + Caddy edge + optional Adminer (tools profile). Prefer this for bring-up. |
+| `../../docker-compose.yml` | **Unified full stack** — the same core 4 + one-shot `migrate` + optional Adminer (tools profile). Prefer this for bring-up. |
 
 ## Two stacks, one project name
 
@@ -18,11 +18,11 @@ Both compose files declare `name: heedfx`, so a mixed bring-up of the two is
 refused by Compose — pick one file per host:
 
 - **Unified (root `docker-compose.yml`)** — full platform: database →
-  migration → app → AAA + edge, chained by healthchecks. One command.
+  migration → app → AAA, chained by healthchecks. One command.
 - **Core (`infra/production/docker-compose.yml`)** — the audited minimal
-  four-service core when the edge/migration services are managed elsewhere
-  (external LB, externally run migrations). Requires the manual migrate step
-  below.
+  four-service core when migrations are managed elsewhere (external
+  proxy/LB in front of the app, externally run migrations). Requires the
+  manual migrate step below.
 
 ## Bring-up sequence (unified stack)
 
@@ -36,7 +36,7 @@ refused by Compose — pick one file per host:
    `RADIUS_REST_SECRET` (both are `:?`-gated — compose refuses to boot
    without them; generate with `openssl rand -hex 24`). `REDIS_URL` is wired
    to `redis://redis:6379` automatically. Optional provider keys
-   (Flutterwave/Paystack/Termii/Resend, `AD_VIEWER_SALT`) pass through the
+   (Flutterwave/Termii/Resend, `AD_VIEWER_SALT`) pass through the
    `app` service; unset simply means the provider is not configured.
 3. **Bring up everything** (schema migration is automatic):
    ```bash
@@ -45,8 +45,8 @@ refused by Compose — pick one file per host:
    The one-shot `migrate` service runs `prisma migrate deploy` against
    `prisma/migrations/` as soon as postgres is healthy; the app waits for it
    to exit 0 (`service_completed_successfully`), so first boot needs no
-   manual migrate step and later `up`s are no-ops. Caddy and FreeRADIUS wait
-   on the app healthcheck.
+   manual migrate step and later `up`s are no-ops. FreeRADIUS waits on the
+   app healthcheck.
 4. **Smoke it**: `BASE=http://127.0.0.1:3000 bash scripts/dev/staging-smoke.sh`
    — 11 read-only/auth checks (reachability, staff+customer logins,
    catalogue, authz walls, OTP-echo gate, RADIUS wire pair). Set
@@ -56,8 +56,10 @@ refused by Compose — pick one file per host:
 Optional DB inspection: `docker compose --profile tools up -d` adds Adminer on
 `http://127.0.0.1:8081` (engine: PostgreSQL, server: `postgres`, user/pass
 from your `.env`). Host port overrides live in `.env` (`HFX_APP_PORT`,
-`HFX_HTTP_PORT`, `HFX_RADIUS_AUTH_PORT`, `HFX_RADIUS_ACCT_PORT`,
-`HFX_ADMINER_PORT`).
+`HFX_RADIUS_AUTH_PORT`, `HFX_RADIUS_ACCT_PORT`, `HFX_ADMINER_PORT`). The
+stack publishes plain HTTP on `${HFX_APP_PORT:-3000}` only — put TLS
+termination (reverse proxy or cloud LB) in front before exposing the
+platform beyond a private network.
 
 ## Bring-up sequence (core stack — manual migration)
 
@@ -112,7 +114,7 @@ dashboard; the platform picks them up from `.env` at restart.
 ## Verification gates
 
 ```bash
-python3 scripts/dev/validate-production-stack.py                    # 40 static checks, both stacks
+python3 scripts/dev/validate-production-stack.py                    # 38 static checks, both stacks
 bash tests/compose-entrypoint-proof.sh                              # 6 boot-time sed proofs
 DATABASE_URL="postgresql://u:p@h:5432/db" bunx prisma validate --schema prisma/schema.postgres.prisma
 bun test scripts/dev/unit/                                          # 88 unit checks

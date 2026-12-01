@@ -854,6 +854,8 @@ model AdvertisingCampaign {
   cpcKobo       Int?
   targetingJson String?   // validated { customerTypes?: string[], productCategories?: string[] } — empty/null = all
   createdBy     String    @default("system") // staff userId — four-eyes: the creator can never approve (BR-042); legacy rows = "system"
+  approvedBy    String?   // staff userId of the second reviewer who approved PENDING_APPROVAL → APPROVED (four-eyes stamp)
+  approvedAt    DateTime?
   notes         String?
   createdAt     DateTime  @default(now())
 
@@ -868,13 +870,16 @@ model AdvertisementPlacement {
   campaignId     String
   surface        String // CAPTIVE_PORTAL | CUSTOMER_APP | SMS_FOOTER (FR-ADV-002)
   name           String
-  status         String   @default("ACTIVE")
+  status         String   @default("PENDING_APPROVAL") // PENDING_APPROVAL | ACTIVE | PAUSED | REJECTED — only ACTIVE serves; approval is four-eyes (BR-042)
   targetUrl      String? // where a click redirects (FR-ADV-004 tracking)
   creativeTitle  String?
   creativeBody   String?
   creativeImageUrl String? // guarded public URL (same check as targetUrl)
   weight         Int      @default(1) // rotation weight among servable placements
   note           String?
+  createdBy      String   @default("system") // staff userId of the creative author — four-eyes: the author can never approve their own creative; legacy rows = "system"
+  approvedBy     String?  // staff userId of the second reviewer who approved PENDING_APPROVAL → ACTIVE
+  approvedAt     DateTime?
   impressions    Int      @default(0) // fast aggregate counter (FR-ADV-004)
   clicks         Int      @default(0)
   createdAt      DateTime @default(now())

@@ -19,7 +19,7 @@ lab harness.
 | `prisma/` | schema + full demo seed (staff, agents, customers, NAS, campaigns…) |
 | `scripts/dev/` | verify harnesses, unit tests (`scripts/dev/unit/`), adhoc fixtures |
 | `mobile/customer-app/` | Flutter customer app |
-| `infra/` | production compose + Caddy, FreeRADIUS lab config |
+| `infra/` | production compose, FreeRADIUS lab config |
 | `docs/RUNBOOK.md` | the engineering journal — every feature round versioned with gates & verification |
 
 ## Run (dev)
@@ -39,10 +39,12 @@ agent portal `/agent`, customer portal `/portal` self-registration or the
 ## Docker stack
 
 `docker-compose.yml` (same variables serve `infra/production/`): platform +
-Caddy edge + FreeRADIUS (1812/1813 UDP) + Adminer (tools profile). Required
-env: `POSTGRES_PASSWORD`, `RADIUS_REST_SECRET` — compose refuses to boot
-without them; provider keys (Flutterwave, Paystack, Termii, Resend,
-Commtunnel) are optional and degrade honestly.
+FreeRADIUS (1812/1813 UDP) + Adminer (tools profile). The app is reached
+directly on `${HFX_APP_PORT:-3000}` — put TLS termination (reverse proxy or
+cloud LB) in front before exposing the platform beyond a private network.
+Required env: `POSTGRES_PASSWORD`, `RADIUS_REST_SECRET` — compose refuses to
+boot without them; provider keys (Flutterwave, Termii, Resend, Commtunnel)
+are optional and degrade honestly.
 
 ## Repo hygiene
 
