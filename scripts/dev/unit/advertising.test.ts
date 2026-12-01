@@ -10,6 +10,8 @@ import {
   derivedSpendKobo, budgetAllowsNextEvent,
   daySalt, viewerHashOf,
   sanitizeCreativeText,
+  CAMPAIGN_EDITABLE_STATUSES, campaignEditReset,
+  advertiserDeleteBlockers, campaignDeleteBlockers, placementDeleteBlockers,
 } from "../../../src/lib/advertising";
 
 describe("campaign lifecycle", () => {
@@ -311,5 +313,40 @@ describe("campaign approval content-readiness blockers", () => {
     expect((PLACEMENT_EDITABLE_CAMPAIGN_STATUSES as readonly string[]).includes("ENDED")).toBe(false);
     expect((PLACEMENT_EDITABLE_CAMPAIGN_STATUSES as readonly string[]).includes("REJECTED")).toBe(false);
     expect((PLACEMENT_EDITABLE_CAMPAIGN_STATUSES as readonly string[]).includes("PAUSED")).toBe(true);
+  });
+});
+
+describe("campaign edit + delete guards (CRUD round)", () => {
+  test("campaign self-edit is allowed pre-LIVE — PAUSED included (pause-then-edit)", () => {
+    expect((CAMPAIGN_EDITABLE_STATUSES as readonly string[]).includes("PAUSED")).toBe(true);
+    expect((CAMPAIGN_EDITABLE_STATUSES as readonly string[]).includes("LIVE")).toBe(false);
+    expect((CAMPAIGN_EDITABLE_STATUSES as readonly string[]).includes("ENDED")).toBe(false);
+  });
+  test("a material edit on an APPROVED or PAUSED campaign re-enters review (four-eyes coherence)", () => {
+    expect(campaignEditReset("APPROVED", true)).toBe("PENDING_APPROVAL");
+    expect(campaignEditReset("PAUSED", true)).toBe("PENDING_APPROVAL");
+    // PENDING/REJECTED have no approval to invalidate; no reset.
+    expect(campaignEditReset("PENDING_APPROVAL", true)).toBe(null);
+    expect(campaignEditReset("REJECTED", true)).toBe(null);
+    // A no-op save never invalidates a review.
+    expect(campaignEditReset("APPROVED", false)).toBe(null);
+  });
+  test("advertiser delete is blocked while campaigns remain", () => {
+    expect(advertiserDeleteBlockers(0)).toEqual([]);
+    expect(advertiserDeleteBlockers(2).length).toBe(1);
+    expect(advertiserDeleteBlockers(2)[0]).toContain("2 campaign(s)");
+  });
+  test("campaign delete is blocked while LIVE or while placements remain", () => {
+    expect(campaignDeleteBlockers("APPROVED", 0)).toEqual([]);
+    expect(campaignDeleteBlockers("LIVE", 0).length).toBe(1);
+    expect(campaignDeleteBlockers("APPROVED", 3).length).toBe(1);
+    expect(campaignDeleteBlockers("LIVE", 3).length).toBe(2); // both blockers
+  });
+  test("placement delete is blocked by serving history (FR-ADV-004 billing trail) or a LIVE campaign", () => {
+    expect(placementDeleteBlockers("PENDING_APPROVAL", "APPROVED", 0, 0)).toEqual([]);
+    expect(placementDeleteBlockers("ACTIVE", "LIVE", 0, 0).length).toBe(1);
+    expect(placementDeleteBlockers("ACTIVE", "PAUSED", 12, 1).length).toBe(1);
+    expect(placementDeleteBlockers("ACTIVE", "LIVE", 12, 1).length).toBe(2); // both blockers
+    expect(placementDeleteBlockers("ACTIVE", "PAUSED", 12, 1)[0]).toContain("serving history");
   });
 });

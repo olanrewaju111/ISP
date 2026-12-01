@@ -4056,3 +4056,72 @@ docker volume rm heedfx_caddydata heedfx_caddyconfig   # optional cleanup of the
 
 Reach the platform on `http://<host>:${HFX_APP_PORT:-3000}` (default 3000);
 put TLS in front before exposing it beyond a private network.
+
+---
+
+### §47 Full CRUD on the advertising entities (2026-12-01) — "I can't edit, update and delete advertiser, campaign and placement"
+
+Operator report. §45 shipped the approval machinery but left the CRUD surface
+half-built: the console never called UPDATE_CAMPAIGN, advertisers had no edit
+dialog at all, and NO delete existed for any of the three entities (API or
+UI). This round completes create/read/update/delete for advertiser, campaign
+and placement, with the same state-machine + four-eyes + audit discipline as
+§45.
+
+#### What shipped
+
+- **API deletes** (`DELETE_ADVERTISER` / `DELETE_CAMPAIGN` /
+  `DELETE_PLACEMENT`) — hard delete behind referential guards, every refusal
+  naming the exact dependency:
+  - advertiser: blocked while campaigns remain (`advertiser still has N
+    campaign(s)` — delete them first);
+  - campaign: blocked while LIVE (`pause it first`) or while placements
+    remain;
+  - placement: blocked while its campaign is LIVE and **blocked forever once
+    it carries serving history** — FR-ADV-004 billing derives spend from the
+    impression/click counters (`derivedSpendKobo`), so deleting a served
+    placement would corrupt the billing trail; pause/reject is the offered
+    path. All three audit `*_DELETE` with a full `before` payload.
+- **Campaign edit un-dead-ended** — UPDATE_CAMPAIGN previously refused
+  PAUSED campaigns, so "pause it first" was a lie (the paused state was also
+  uneditable). PAUSED is now editable (`CAMPAIGN_EDITABLE_STATUSES`); LIVE
+  and ENDED stay closed. Also: `budgetNaira: null` now CLEARS the cap
+  (uncapped) — `Number(null)` is 0, and the old path would have silently
+  booked a zero budget that exhausts instantly.
+- **Four-eyes re-review on campaign edits** (`campaignEditReset`) — a
+  material change (name, budget, window, pricing, targeting) to an APPROVED
+  or PAUSED campaign resets it to PENDING_APPROVAL, exactly like §45's
+  placement content rule: an approver always reviews what WILL serve, not
+  what served yesterday. Serving stops immediately (serving requires LIVE).
+  PENDING/REJECTED campaigns have no approval to invalidate and don't reset.
+- **Console UI** — advertiser cards gained **Edit** (dialog: name, contact
+  email, internal notes) and **Delete**; campaign cards gained **Edit**
+  (prefilled dialog: name/budget/window/pricing/targeting, with the amber
+  re-review note) and **Delete**; placement rows gained **Delete** beside
+  Edit. One shared confirm dialog carries the dependency context ("N
+  campaign(s) attached — the delete will be refused") and the API re-checks
+  at execution time, so a stale confirm can never orphan anything. Edit
+  dialogs send only CHANGED fields — a no-op save cannot trigger a re-review.
+- **Unit tests** — 5 new tests (editability sets, re-review matrix, all
+  three delete-guard blockers). Board: **628 pass / 0 fail**.
+- **Live probe** — `scripts/dev/adhoc/verify-ad-crud.py`: **26 PASS / 0
+  FAIL** against the dev server (advertiser edit reflected on GET; delete
+  refused with 1 campaign; APPROVED edit → re-review reset + re-approval;
+  budget clear → uncapped; LIVE edit/delete refusals; PAUSED editability;
+  serving-history refusal on the REAL TechWave placement — 48,230 impr /
+  1,290 clicks; cleanup chain placement→campaign→advertiser with a 404 on
+  double-delete; dependency refusal on real TechWave Media).
+
+#### Verification
+
+```
+npx tsc --noEmit                              # clean
+npx eslint <4 changed files>                  # 0 errors (3 pre-existing warnings, HEAD debt)
+bun test scripts/dev/unit/                    # 628 pass / 0 fail (623 + 5)
+python3 scripts/dev/adhoc/verify-ad-crud.py   # 26 PASS / 0 FAIL (dev server)
+browser (agent-browser): sign-in → Advertising → golden path on a throwaway
+  row: create via dialog → Edit (prefilled) → "Advertiser updated" →
+  Delete → confirm → "Advertiser deleted"; zero page errors. The first
+  probe run crashed before cleanup and left one QA advertiser orphan —
+  removed through the new delete path itself (200), DB re-checked clean.
+```

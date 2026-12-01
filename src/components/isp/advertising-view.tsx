@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "sonner";
-import { RefreshCcw, Megaphone, Plus, Copy, ShieldCheck, Wallet, BarChart3, ReceiptText, Download } from "lucide-react";
+import { RefreshCcw, Megaphone, Plus, Copy, ShieldCheck, Wallet, BarChart3, ReceiptText, Download, Pencil, Trash2 } from "lucide-react";
 
 type Targeting = { customerTypes?: string[]; productCategories?: string[] };
 type Analytics = {
@@ -60,7 +60,12 @@ type Data = {
   }[];
 };
 type PlacementRow = Data["advertisers"][0]["campaigns"][0]["placements"][0];
+type CampaignRow = Data["advertisers"][0]["campaigns"][0];
+type AdvertiserRow = Data["advertisers"][0];
 type EditPlacementPayload = { p: PlacementRow; campaignName: string };
+type EditAdvertiserPayload = { a: AdvertiserRow };
+type EditCampaignPayload = { c: CampaignRow; advertiserName: string };
+type DeleteTarget = { kind: "advertiser" | "campaign" | "placement"; id: string; name: string; context?: string };
 
 const CUSTOMER_TYPES = ["RESIDENTIAL", "SME", "ENTERPRISE", "COMMUNITY", "HOTSPOT"];
 const PRODUCT_CATEGORIES = ["FIXED_DATA", "UNLIMITED", "SPEED_RATED", "HYBRID", "TIME_BASED", "PROMOTIONAL", "COMPLIMENTARY"];
@@ -74,6 +79,9 @@ export function AdvertisingView({ me }: ViewProps) {
   const [endFor, setEndFor] = useState<{ id: string; name: string } | null>(null);
   const [terminateFor, setTerminateFor] = useState<{ id: string; name: string } | null>(null);
   const [editFor, setEditFor] = useState<EditPlacementPayload | null>(null);
+  const [editAdvertiserFor, setEditAdvertiserFor] = useState<EditAdvertiserPayload | null>(null);
+  const [editCampaignFor, setEditCampaignFor] = useState<EditCampaignPayload | null>(null);
+  const [deleteFor, setDeleteFor] = useState<DeleteTarget | null>(null);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const [billing, setBilling] = useState<Billing | null>(null);
   const [days, setDays] = useState("30");
@@ -132,6 +140,23 @@ export function AdvertisingView({ me }: ViewProps) {
       await load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Failed");
+    }
+  };
+
+  // Entity edit/delete console — full CRUD over the three advertising entities.
+  // Edits prefill the same dialog used for creation and send only changed
+  // fields (a material change on a reviewed entity re-enters four-eyes review
+  // on the API); deletes are confirmed first and the API refuses any delete
+  // that would orphan dependencies or destroy serving/billing history.
+  const deleteEntity = async (target: DeleteTarget) => {
+    const action = target.kind === "advertiser" ? "DELETE_ADVERTISER" : target.kind === "campaign" ? "DELETE_CAMPAIGN" : "DELETE_PLACEMENT";
+    const idKey = target.kind === "advertiser" ? "advertiserId" : target.kind === "campaign" ? "campaignId" : "placementId";
+    try {
+      await post("/api/advertising", { action, [idKey]: target.id });
+      toast.success(`${target.kind === "advertiser" ? "Advertiser" : target.kind === "campaign" ? "Campaign" : "Placement"} deleted`);
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Delete failed");
     }
   };
 
@@ -302,6 +327,13 @@ export function AdvertisingView({ me }: ViewProps) {
                           <Button size="sm" variant="outline" className="h-6 border-red-200 px-2 text-[10px] text-red-600 hover:bg-red-50"
                             onClick={() => setTerminateFor({ id: adv.id, name: adv.name })}>Terminate</Button>
                         ) : null}
+                        <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" title="Edit name, contact and notes"
+                          onClick={() => setEditAdvertiserFor({ a: adv })}><Pencil className="h-2.5 w-2.5" /> Edit</Button>
+                        <Button size="sm" variant="outline" className="h-6 border-red-200 px-2 text-[10px] text-red-600 hover:bg-red-50"
+                          title={adv.campaigns.length ? `Blocked while ${adv.campaigns.length} campaign(s) remain` : "Delete this advertiser"}
+                          onClick={() => setDeleteFor({ kind: "advertiser", id: adv.id, name: adv.name, context: adv.campaigns.length ? `${adv.campaigns.length} campaign(s) attached — the delete will be refused` : "no campaigns attached" })}>
+                          <Trash2 className="h-2.5 w-2.5" /> Delete
+                        </Button>
                       </div>
                     ) : null}
                   </div>
@@ -386,6 +418,13 @@ export function AdvertisingView({ me }: ViewProps) {
                                     {placementEditable ? (
                                       <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => setEditFor({ p, campaignName: c.name })}>Edit</Button>
                                     ) : null}
+                                    {c.status !== "LIVE" ? (
+                                      <Button size="sm" variant="outline" className="h-6 border-red-200 px-2 text-[10px] text-red-600 hover:bg-red-50"
+                                        title={p.impressions || p.clicks ? "Has serving history — deletion is refused (billing trail)" : "Delete this placement"}
+                                        onClick={() => setDeleteFor({ kind: "placement", id: p.id, name: p.name, context: (p.impressions || p.clicks) ? `${p.impressions} impr / ${p.clicks} clicks of history — the delete will be refused` : "no serving history" })}>
+                                        <Trash2 className="h-2.5 w-2.5" /> Delete
+                                      </Button>
+                                    ) : null}
                                   </div>
                                 ) : null}
                               </div>
@@ -430,6 +469,16 @@ export function AdvertisingView({ me }: ViewProps) {
                                       </>
                                     )
                                   ) : null}
+                                  {["PENDING_APPROVAL", "APPROVED", "PAUSED", "REJECTED"].includes(c.status) ? (
+                                    <Button size="sm" variant="outline" className="h-7 px-2"
+                                      title={c.status === "PAUSED" ? "Edit — material changes send it back to PENDING_APPROVAL" : "Edit campaign"}
+                                      onClick={() => setEditCampaignFor({ c, advertiserName: adv.name })}><Pencil className="h-3 w-3" /> Edit</Button>
+                                  ) : null}
+                                  <Button size="sm" variant="outline" className="h-7 border-red-200 px-2 text-red-600 hover:bg-red-50"
+                                    title={c.status === "LIVE" ? "Blocked while LIVE — pause first" : c.placements.length ? "Blocked while placements exist" : "Delete this campaign"}
+                                    onClick={() => setDeleteFor({ kind: "campaign", id: c.id, name: c.name, context: c.status === "LIVE" ? "LIVE — pause it first" : c.placements.length ? `${c.placements.length} placement(s) attached — the delete will be refused` : "no placements attached" })}>
+                                    <Trash2 className="h-3 w-3" /> Delete
+                                  </Button>
                                 </>
                               );
                             })()}
@@ -445,7 +494,16 @@ export function AdvertisingView({ me }: ViewProps) {
         </div>
       )}
 
-      <AdCreateDialog key={editFor ? `edit-${editFor.p.id}` : createOpen ?? "none"} mode={editFor ? "edit-placement" : createOpen} editPlacement={editFor ?? undefined} onClose={() => { setCreateOpen(null); setEditFor(null); }} onDone={() => { setCreateOpen(null); setEditFor(null); load(); }} advertisers={data?.advertisers ?? []} />
+      <AdCreateDialog
+        key={editFor ? `edit-${editFor.p.id}` : editAdvertiserFor ? `edit-adv-${editAdvertiserFor.a.id}` : editCampaignFor ? `edit-camp-${editCampaignFor.c.id}` : createOpen ?? "none"}
+        mode={editFor ? "edit-placement" : editAdvertiserFor ? "edit-advertiser" : editCampaignFor ? "edit-campaign" : createOpen}
+        editPlacement={editFor ?? undefined}
+        editAdvertiser={editAdvertiserFor ?? undefined}
+        editCampaign={editCampaignFor ?? undefined}
+        onClose={() => { setCreateOpen(null); setEditFor(null); setEditAdvertiserFor(null); setEditCampaignFor(null); }}
+        onDone={() => { setCreateOpen(null); setEditFor(null); setEditAdvertiserFor(null); setEditCampaignFor(null); load(); }}
+        advertisers={data?.advertisers ?? []}
+      />
 
       {/* Campaign rejection (FR-ADV-003) — confirm first; the advertiser is notified */}
       <ConfirmActionDialog
@@ -476,6 +534,21 @@ export function AdvertisingView({ me }: ViewProps) {
         confirmLabel="Terminate advertiser"
         destructive
         onConfirm={() => { if (terminateFor) { setAdvertiserStatus(terminateFor.id, "TERMINATED"); setTerminateFor(null); } }}
+      />
+      {/* Delete confirmations — the API re-checks every dependency at execution
+          time, so even a stale confirm can never orphan campaigns/placements or
+          destroy serving history (FR-ADV-004 billing trail derives spend from
+          the impression/click counters). */}
+      <ConfirmActionDialog
+        open={!!deleteFor}
+        onOpenChange={(v) => { if (!v) setDeleteFor(null); }}
+        title={deleteFor ? `Delete ${deleteFor.kind} "${deleteFor.name}"?` : ""}
+        body={deleteFor
+          ? `This permanently removes the ${deleteFor.kind} after confirmation.${deleteFor.context ? ` Note: ${deleteFor.context}.` : " This cannot be undone."}`
+          : ""}
+        confirmLabel={deleteFor ? `Delete ${deleteFor.kind}` : "Delete"}
+        destructive
+        onConfirm={() => { if (deleteFor) { deleteEntity(deleteFor); setDeleteFor(null); } }}
       />
     </div>
   );
@@ -567,25 +640,28 @@ function AdSlotPreview({ surface, name, creativeTitle, creativeBody, creativeIma
   );
 }
 
-/** Advertiser/campaign/placement creation + placement editing — Stage-8 scope:
- *  pricing, dates, targeting, creatives. Edit mode (edit-placement) pre-fills
- *  from the selected row and only sends changed fields, so a weight-only tweak
- *  doesn't invalidate a prior approval. */
-function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement }: { mode: null | "advertiser" | "campaign" | "placement" | "edit-placement"; onClose: () => void; onDone: () => void; advertisers: Data["advertisers"]; editPlacement?: EditPlacementPayload }) {
+/** Advertiser/campaign/placement creation + editing — pricing, dates,
+ *  targeting, creatives. Edit modes (edit-advertiser / edit-campaign /
+ *  edit-placement) pre-fill from the selected row and only send changed
+ *  fields, so a no-op save can't invalidate a prior approval. */
+function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, editAdvertiser, editCampaign }: { mode: null | "advertiser" | "campaign" | "placement" | "edit-placement" | "edit-advertiser" | "edit-campaign"; onClose: () => void; onDone: () => void; advertisers: Data["advertisers"]; editPlacement?: EditPlacementPayload; editAdvertiser?: EditAdvertiserPayload; editCampaign?: EditCampaignPayload }) {
   const ep = mode === "edit-placement" ? editPlacement?.p : undefined;
-  const [name, setName] = useState(ep?.name ?? "");
-  const [email, setEmail] = useState("");
+  const ea = mode === "edit-advertiser" ? editAdvertiser?.a : undefined;
+  const ec = mode === "edit-campaign" ? editCampaign?.c : undefined;
+  const [name, setName] = useState(ep?.name ?? ea?.name ?? ec?.name ?? "");
+  const [email, setEmail] = useState(ea?.contactEmail ?? "");
+  const [advNotes, setAdvNotes] = useState(ea?.notes ?? "");
   const [advertiserId, setAdvertiserId] = useState("");
   const [campaignId, setCampaignId] = useState("");
   const [surface, setSurface] = useState(ep?.surface ?? "CAPTIVE_PORTAL");
   const [targetUrl, setTargetUrl] = useState(ep?.targetUrl ?? "");
-  const [budget, setBudget] = useState("");
-  const [pricingModel, setPricingModel] = useState("CPM");
-  const [rate, setRate] = useState("");
-  const [startsAt, setStartsAt] = useState("");
-  const [endsAt, setEndsAt] = useState("");
-  const [customerTypes, setCustomerTypes] = useState<string[]>([]);
-  const [productCategories, setProductCategories] = useState<string[]>([]);
+  const [budget, setBudget] = useState(ec?.budgetNaira != null ? String(ec.budgetNaira) : "");
+  const [pricingModel, setPricingModel] = useState(ec?.pricingModel ?? "CPM");
+  const [rate, setRate] = useState(ec ? String((ec.pricingModel === "CPC" ? ec.cpcNaira : ec.cpmNaira) ?? "") : "");
+  const [startsAt, setStartsAt] = useState(ec?.startsAt ? ec.startsAt.slice(0, 10) : "");
+  const [endsAt, setEndsAt] = useState(ec?.endsAt ? ec.endsAt.slice(0, 10) : "");
+  const [customerTypes, setCustomerTypes] = useState<string[]>(ec?.targeting.customerTypes ?? []);
+  const [productCategories, setProductCategories] = useState<string[]>(ec?.targeting.productCategories ?? []);
   const [creativeTitle, setCreativeTitle] = useState(ep?.creativeTitle ?? "");
   const [creativeBody, setCreativeBody] = useState(ep?.creativeBody ?? "");
   const [creativeImageUrl, setCreativeImageUrl] = useState(ep?.creativeImageUrl ?? "");
@@ -645,6 +721,31 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement }: {
         });
         toast.success(`Placement created — PENDING_APPROVAL; a second reviewer must approve before it serves`);
         navigator.clipboard?.writeText(`${window.location.origin}${res.serveUrl}`).catch(() => { });
+      } else if (mode === "edit-advertiser" && ea) {
+        // Only changed fields travel — the API updates exactly what moved.
+        const payload: Record<string, unknown> = { action: "UPDATE_ADVERTISER", advertiserId: ea.id };
+        if (name !== ea.name) payload.name = name;
+        if ((email || null) !== (ea.contactEmail ?? null)) payload.contactEmail = email || null;
+        if ((advNotes || null) !== (ea.notes ?? null)) payload.notes = advNotes || null;
+        if (Object.keys(payload).length === 2) { toast.error("No changes to save"); return; }
+        await post("/api/advertising", payload);
+        toast.success("Advertiser updated");
+      } else if (mode === "edit-campaign" && ec) {
+        // Only changed fields travel — any serving parameter (name, budget,
+        // window, pricing, targeting) that moves sends an APPROVED/PAUSED
+        // campaign back to PENDING_APPROVAL on the API (four-eyes re-review).
+        const payload: Record<string, unknown> = { action: "UPDATE_CAMPAIGN", campaignId: ec.id };
+        if (name !== ec.name) payload.name = name;
+        if ((budget ? Number(budget) : null) !== (ec.budgetNaira ?? null)) payload.budgetNaira = budget ? Number(budget) : null;
+        if (pricingModel !== ec.pricingModel) payload.pricingModel = pricingModel;
+        const existingRate = ec.pricingModel === "CPC" ? ec.cpcNaira : ec.cpmNaira;
+        if ((rate ? Number(rate) : null) !== (existingRate ?? null)) payload[pricingModel === "CPC" ? "cpcNaira" : "cpmNaira"] = rate ? Number(rate) : null;
+        if ((startsAt || null) !== (ec.startsAt ? ec.startsAt.slice(0, 10) : null)) payload.startsAt = startsAt || null;
+        if ((endsAt || null) !== (ec.endsAt ? ec.endsAt.slice(0, 10) : null)) payload.endsAt = endsAt || null;
+        if (JSON.stringify([customerTypes, productCategories]) !== JSON.stringify([ec.targeting.customerTypes ?? [], ec.targeting.productCategories ?? []])) payload.targeting = { customerTypes, productCategories };
+        if (Object.keys(payload).length === 2) { toast.error("No changes to save"); return; }
+        const res = await post<{ reReview?: boolean }>("/api/advertising", payload);
+        toast.success(res.reReview ? "Campaign updated — back to PENDING_APPROVAL for review" : "Campaign updated");
       } else if (mode === "edit-placement" && ep) {
         // Only send changed fields — an unchanged content field must not
         // trigger the re-review reset on the API.
@@ -670,23 +771,31 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement }: {
     <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
       <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{mode === "advertiser" ? "New advertiser" : mode === "campaign" ? "New campaign (PENDING_APPROVAL)" : mode === "edit-placement" ? `Edit placement — ${editPlacement?.campaignName ?? ""}` : "New placement with creatives + tracking"}</DialogTitle>
+          <DialogTitle>{mode === "advertiser" ? "New advertiser" : mode === "edit-advertiser" ? "Edit advertiser" : mode === "campaign" ? "New campaign (PENDING_APPROVAL)" : mode === "edit-campaign" ? `Edit campaign — ${editCampaign?.advertiserName ?? ""}` : mode === "edit-placement" ? `Edit placement — ${editPlacement?.campaignName ?? ""}` : "New placement with creatives + tracking"}</DialogTitle>
         </DialogHeader>
         <div className="space-y-3">
-          {mode === "advertiser" ? (
+          {mode === "advertiser" || mode === "edit-advertiser" ? (
             <>
               <div><Label>Name</Label><Input value={name} onChange={(e) => setName(e.target.value)} /></div>
               <div><Label>Contact email</Label><Input value={email} onChange={(e) => setEmail(e.target.value)} /></div>
+              {mode === "edit-advertiser" ? (
+                <div><Label>Notes (internal)</Label><Input value={advNotes} onChange={(e) => setAdvNotes(e.target.value)} placeholder="context for the next reviewer" /></div>
+              ) : null}
             </>
           ) : null}
-          {mode === "campaign" ? (
+          {mode === "campaign" || mode === "edit-campaign" ? (
             <>
-              <div><Label>Advertiser (must be ACTIVE)</Label>
-                <Select value={advertiserId} onValueChange={setAdvertiserId}>
-                  <SelectTrigger><SelectValue placeholder="Select advertiser" /></SelectTrigger>
-                  <SelectContent>{advertisers.map((a) => <SelectItem key={a.id} value={a.id}>{a.name}{a.status !== "ACTIVE" ? ` (${a.status})` : ""}</SelectItem>)}</SelectContent>
-                </Select>
-              </div>
+              {mode === "edit-campaign" ? (
+                <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Review guard: any change to the name, budget, window, pricing or targeting sends an APPROVED/PAUSED campaign back to PENDING_APPROVAL — a second reviewer must approve it again before it can go live.</p>
+              ) : null}
+              {mode === "campaign" ? (
+                <div><Label>Advertiser (must be ACTIVE)</Label>
+                  <Select value={advertiserId} onValueChange={setAdvertiserId}>
+                    <SelectTrigger><SelectValue placeholder="Select advertiser" /></SelectTrigger>
+                    <SelectContent>{advertisers.map((a) => <SelectItem key={a.id} value={a.id}>{a.name}{a.status !== "ACTIVE" ? ` (${a.status})` : ""}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+              ) : null}
               <div><Label>Campaign name</Label><Input value={name} onChange={(e) => setName(e.target.value)} /></div>
               <div className="grid grid-cols-3 gap-2">
                 <div><Label>Pricing</Label>
@@ -787,7 +896,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement }: {
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !name || (mode === "campaign" && (!advertiserId || !rate)) || (mode === "placement" && !campaignId)} onClick={submit}>
-            {busy ? "Saving..." : mode === "edit-placement" ? "Save changes" : "Create"}
+            {busy ? "Saving..." : mode === "edit-placement" || mode === "edit-advertiser" || mode === "edit-campaign" ? "Save changes" : "Create"}
           </Button>
         </DialogFooter>
       </DialogContent>

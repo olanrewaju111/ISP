@@ -20,6 +20,8 @@ import {
   CREATIVE_TITLE_MAX, CREATIVE_BODY_MAX, PRICING_MODELS, derivedSpendKobo, hasCreativeText,
   campaignContentBlockers, PLACEMENT_TRANSITIONS, isLegalPlacementTransition,
   isApprovalGradePlacementTransition, PLACEMENT_EDITABLE_CAMPAIGN_STATUSES,
+  CAMPAIGN_EDITABLE_STATUSES, campaignEditReset, advertiserDeleteBlockers,
+  campaignDeleteBlockers, placementDeleteBlockers,
 } from "@/lib/advertising";
 
 async function guardPublicUrl(raw: string, field: string): Promise<string> {
@@ -199,10 +201,16 @@ export async function POST(req: NextRequest) {
       if (!body.campaignId) throw new ApiError("VALIDATION", "campaignId is required");
       const existing = await db.advertisingCampaign.findUnique({ where: { id: String(body.campaignId) }, include: { placements: true } });
       if (!existing) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
-      // Edits are only allowed pre-LIVE (LIVE campaigns must be paused first) so
-      // an approver always reviews what will actually serve.
-      if (!["PENDING_APPROVAL", "APPROVED", "REJECTED"].includes(existing.status)) {
-        throw new ApiError("VALIDATION", `campaign in status ${existing.status} cannot be edited — pause or end it first`);
+      // Edits are only allowed pre-LIVE (LIVE campaigns must be paused first)
+      // so an approver always reviews what will actually serve. PAUSED is
+      // editable — pause-then-edit is the documented flow; ENDED is closed.
+      if (!(CAMPAIGN_EDITABLE_STATUSES as readonly string[]).includes(existing.status)) {
+        throw new ApiError(
+          "VALIDATION",
+          existing.status === "LIVE"
+            ? "campaign is LIVE — pause it first, then edit"
+            : `campaign in status ${existing.status} cannot be edited`,
+        );
       }
       const data: Record<string, unknown> = {};
       if (body.name !== undefined) {
@@ -211,9 +219,15 @@ export async function POST(req: NextRequest) {
         data.name = name;
       }
       if (body.budgetNaira !== undefined) {
-        const v = Number(body.budgetNaira);
-        if (!Number.isFinite(v) || v < 0) throw new ApiError("VALIDATION", "budgetNaira must be a non-negative number");
-        data.budgetKobo = Math.round(v * 100);
+        // Explicit null clears the cap (campaign becomes uncapped) — Number(null)
+        // is 0, which would silently book a zero budget that exhausts instantly.
+        if (body.budgetNaira === null) {
+          data.budgetKobo = null;
+        } else {
+          const v = Number(body.budgetNaira);
+          if (!Number.isFinite(v) || v < 0) throw new ApiError("VALIDATION", "budgetNaira must be a non-negative number");
+          data.budgetKobo = Math.round(v * 100);
+        }
       }
       if (body.startsAt !== undefined || body.endsAt !== undefined) {
         const startsAt = body.startsAt !== undefined ? (body.startsAt ? new Date(String(body.startsAt)) : null) : existing.startsAt;
@@ -244,9 +258,17 @@ export async function POST(req: NextRequest) {
         if (!targeting.ok) throw new ApiError("VALIDATION", targeting.error);
         data.targetingJson = Object.keys(targeting.value).length ? JSON.stringify(targeting.value) : null;
       }
+      if (!Object.keys(data).length) throw new ApiError("VALIDATION", "nothing to update");
+      // Four-eyes coherence: a material change to what will serve (every field
+      // this action accepts is material) on an APPROVED or PAUSED campaign
+      // invalidates the prior approval — back to PENDING_APPROVAL for a fresh
+      // review, exactly like a placement whose creative changed. Serving stops
+      // immediately (serving requires a LIVE campaign).
+      const reset = campaignEditReset(existing.status, true);
+      if (reset) data.status = reset;
       const camp = await db.advertisingCampaign.update({ where: { id: existing.id }, data });
-      await audit({ actor: user, action: "CAMPAIGN_UPDATE", entityType: "AdvertisingCampaign", entityId: camp.id, before: { status: existing.status }, after: { status: camp.status } });
-      return ok({ campaign: { id: camp.id, status: camp.status } });
+      await audit({ actor: user, action: "CAMPAIGN_UPDATE", entityType: "AdvertisingCampaign", entityId: camp.id, before: { status: existing.status }, after: { status: camp.status, fields: Object.keys(data) } });
+      return ok({ campaign: { id: camp.id, status: camp.status, reReview: reset === "PENDING_APPROVAL" } });
     }
 
     if (action === "CREATE_PLACEMENT") {
@@ -422,6 +444,51 @@ export async function POST(req: NextRequest) {
       const camp = await db.advertisingCampaign.update({ where: { id: existing.id }, data });
       await audit({ actor: user, action: "CAMPAIGN_STATUS", entityType: "AdvertisingCampaign", entityId: camp.id, before: { status: existing.status }, after: { status: camp.status } });
       return ok({ campaign: { id: camp.id, status: camp.status } });
+    }
+
+    if (action === "DELETE_ADVERTISER") {
+      const user = await requirePermission(req, "advertising.write");
+      if (!body.advertiserId) throw new ApiError("VALIDATION", "advertiserId is required");
+      const existing = await db.advertiser.findUnique({
+        where: { id: String(body.advertiserId) },
+        include: { campaigns: { select: { id: true } } },
+      });
+      if (!existing) throw new ApiError("NOT_FOUND", "Advertiser not found", 404);
+      const blockers = advertiserDeleteBlockers(existing.campaigns.length);
+      if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
+      await db.advertiser.delete({ where: { id: existing.id } });
+      await audit({ actor: user, action: "ADVERTISER_DELETE", entityType: "Advertiser", entityId: existing.id, before: { name: existing.name, status: existing.status, contactEmail: existing.contactEmail } });
+      return ok({ deleted: existing.id });
+    }
+
+    if (action === "DELETE_CAMPAIGN") {
+      const user = await requirePermission(req, "advertising.write");
+      if (!body.campaignId) throw new ApiError("VALIDATION", "campaignId is required");
+      const existing = await db.advertisingCampaign.findUnique({
+        where: { id: String(body.campaignId) },
+        include: { placements: { select: { id: true } } },
+      });
+      if (!existing) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+      const blockers = campaignDeleteBlockers(existing.status, existing.placements.length);
+      if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
+      await db.advertisingCampaign.delete({ where: { id: existing.id } });
+      await audit({ actor: user, action: "CAMPAIGN_DELETE", entityType: "AdvertisingCampaign", entityId: existing.id, before: { name: existing.name, status: existing.status, advertiserId: existing.advertiserId } });
+      return ok({ deleted: existing.id });
+    }
+
+    if (action === "DELETE_PLACEMENT") {
+      const user = await requirePermission(req, "advertising.write");
+      if (!body.placementId) throw new ApiError("VALIDATION", "placementId is required");
+      const existing = await db.advertisementPlacement.findUnique({
+        where: { id: String(body.placementId) },
+        include: { campaign: { select: { id: true, name: true, status: true } } },
+      });
+      if (!existing) throw new ApiError("NOT_FOUND", "Placement not found", 404);
+      const blockers = placementDeleteBlockers(existing.status, existing.campaign.status, existing.impressions, existing.clicks);
+      if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
+      await db.advertisementPlacement.delete({ where: { id: existing.id } });
+      await audit({ actor: user, action: "PLACEMENT_DELETE", entityType: "AdvertisementPlacement", entityId: existing.id, before: { name: existing.name, surface: existing.surface, campaign: existing.campaign.name, impressions: existing.impressions, clicks: existing.clicks } });
+      return ok({ deleted: existing.id });
     }
 
     throw new ApiError("VALIDATION", `Unknown action '${action}'`);

@@ -102,6 +102,49 @@ export function isLegalPlacementTransition(from: string, to: string): boolean {
  *  closed and never accept edits. */
 export const PLACEMENT_EDITABLE_CAMPAIGN_STATUSES = ["PENDING_APPROVAL", "APPROVED", "PAUSED"] as const;
 
+/** Campaign statuses under which the CAMPAIGN ITSELF may be edited. A LIVE
+ *  campaign must be paused first (an approver always reviews what will
+ *  actually serve); ENDED is closed. REJECTED stays editable for correction
+ *  even though its lifecycle is terminal. */
+export const CAMPAIGN_EDITABLE_STATUSES = ["PENDING_APPROVAL", "APPROVED", "PAUSED", "REJECTED"] as const;
+
+/** Re-review semantics for campaign edits (four-eyes coherence): a material
+ *  change to what will serve (name, budget, window, pricing, targeting) on an
+ *  already-approved or paused campaign invalidates the prior approval — the
+ *  campaign goes back to PENDING_APPROVAL exactly like a placement whose
+ *  creative changed. A changeless call (or a PENDING/REJECTED campaign) does
+ *  not re-enter review. Returns the status to apply, or null to keep. */
+export function campaignEditReset(existingStatus: string, materialChange: boolean): string | null {
+  if (!materialChange) return null;
+  return existingStatus === "APPROVED" || existingStatus === "PAUSED" ? "PENDING_APPROVAL" : null;
+}
+
+/** Delete guards (hard delete, referential safety). Every blocker explains the
+ *  exact dependency the operator must resolve first. */
+export function advertiserDeleteBlockers(campaignCount: number): string[] {
+  return campaignCount > 0
+    ? [`advertiser still has ${campaignCount} campaign(s) — delete them first (campaigns must be empty of placements)`]
+    : [];
+}
+
+export function campaignDeleteBlockers(status: string, placementCount: number): string[] {
+  const blockers: string[] = [];
+  if (status === "LIVE") blockers.push("campaign is LIVE — pause it first");
+  if (placementCount > 0) blockers.push(`campaign still has ${placementCount} placement(s) — delete them first`);
+  return blockers;
+}
+
+export function placementDeleteBlockers(status: string, campaignStatus: string, impressions: number, clicks: number): string[] {
+  const blockers: string[] = [];
+  if (campaignStatus === "LIVE") blockers.push("campaign is LIVE — pause it first");
+  if (impressions > 0 || clicks > 0) {
+    blockers.push(
+      `placement carries serving history (${impressions} impression(s), ${clicks} click(s)) — FR-ADV-004 billing derives spend from these counters, so they cannot be deleted; pause or reject the placement instead`,
+    );
+  }
+  return blockers;
+}
+
 /** Content-readiness blockers for approving a campaign (FR-ADV-003): an
  *  approved campaign with no creative placement would serve nothing — the
  *  honesty gate would filter every placement — so approval is refused until
