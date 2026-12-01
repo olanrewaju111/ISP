@@ -6,8 +6,9 @@
 // approval-grade transitions enforce FOUR-EYES (the creator/author can never
 // approve or go-live their own campaign or wave their own creative onto a
 // public surface); pricing/targeting/creatives are validated; every mutation
-// is audit-logged; target/image URLs re-run the public-host guard at write
-// time. Approval decisions are stamped (approvedBy/approvedAt) so the review
+// is audit-logged; target URLs re-run the public-host guard at write time and
+// image URLs accept a platform upload path (/uploads/ads/<file>) or a public
+// web address. Approval decisions are stamped (approvedBy/approvedAt) so the review
 // trail is data-backed, not just an audit-log line.
 import { NextRequest } from "next/server";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
@@ -36,6 +37,21 @@ async function guardPublicUrl(raw: string, field: string): Promise<string> {
   const verdict = await checkPublicHttpUrl(candidate);
   if (!verdict.allowed) throw new ApiError("VALIDATION", `${field} must be a public web address — ${verdict.reason ?? "rejected"}`);
   return candidate;
+}
+
+/** creativeImageUrl additionally accepts the upload rail's platform-hosted
+ *  shape: POST /api/ads/upload stores banners under public/uploads/ads/ and
+ *  returns their same-origin path (/uploads/ads/<file>), which the serve-time
+ *  sanitizer (publicHttpUrlOrNull) already whitelists. That path is not a web
+ *  address, so running it through guardPublicUrl mangles it into
+ *  https:///uploads/ads/x.png — the WHATWG parser then reads "uploads" as the
+ *  host and the SSRF guard rejects the write ("URL host must be a DNS name or
+ *  public IP"). Accept the exact same shape here so the upload flow round-
+ *  trips write→serve; anything else still has to be a public http(s) address. */
+async function guardCreativeImageUrl(raw: string): Promise<string> {
+  const trimmed = raw.trim();
+  if (/^\/uploads\/ads\/[A-Za-z0-9._-]+$/.test(trimmed)) return trimmed;
+  return guardPublicUrl(trimmed, "creativeImageUrl");
 }
 
 export async function GET(req: NextRequest) {
@@ -298,7 +314,7 @@ export async function POST(req: NextRequest) {
       let targetUrl: string | null = null;
       if (body.targetUrl) targetUrl = await guardPublicUrl(String(body.targetUrl).trim(), "targetUrl");
       let creativeImageUrl: string | null = null;
-      if (body.creativeImageUrl) creativeImageUrl = await guardPublicUrl(String(body.creativeImageUrl).trim(), "creativeImageUrl");
+      if (body.creativeImageUrl) creativeImageUrl = await guardCreativeImageUrl(String(body.creativeImageUrl));
       const creativeTitle = sanitizeCreativeText(body.creativeTitle == null ? null : String(body.creativeTitle), CREATIVE_TITLE_MAX);
       const creativeBody = sanitizeCreativeText(body.creativeBody == null ? null : String(body.creativeBody), CREATIVE_BODY_MAX);
       const placement = await db.advertisementPlacement.create({
@@ -384,7 +400,7 @@ export async function POST(req: NextRequest) {
       if (body.creativeTitle !== undefined) { data.creativeTitle = sanitizeCreativeText(body.creativeTitle == null ? null : String(body.creativeTitle), CREATIVE_TITLE_MAX); contentChanged = true; }
       if (body.creativeBody !== undefined) { data.creativeBody = sanitizeCreativeText(body.creativeBody == null ? null : String(body.creativeBody), CREATIVE_BODY_MAX); contentChanged = true; }
       if (body.creativeImageUrl !== undefined) {
-        data.creativeImageUrl = body.creativeImageUrl === null || body.creativeImageUrl === "" ? null : await guardPublicUrl(String(body.creativeImageUrl).trim(), "creativeImageUrl");
+        data.creativeImageUrl = body.creativeImageUrl === null || body.creativeImageUrl === "" ? null : await guardCreativeImageUrl(String(body.creativeImageUrl));
         contentChanged = true;
       }
       if (body.targetUrl !== undefined) {
