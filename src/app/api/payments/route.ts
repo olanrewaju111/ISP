@@ -64,7 +64,7 @@ export async function POST(req: NextRequest) {
     if (!adapter.isConfigured()) {
       throw new ApiError(
         "PROVIDER_NOT_CONFIGURED",
-        `${adapter.label} is not configured. Set the provider secret in .env (FLUTTERWAVE_SECRET_KEY) and restart, or pick a simulated provider.`,
+        `${adapter.label} is not configured. ${adapter.configSummary().hint ?? "Set the provider keys in .env and restart."} Or pick a simulated provider.`,
         503,
       );
     }

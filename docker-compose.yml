@@ -106,6 +106,16 @@ services:
       COMMTUNNEL_API_KEY: ${COMMTUNNEL_API_KEY:-}
       COMMTUNNEL_API_BASE: ${COMMTUNNEL_API_BASE:-}
       COMMTUNNEL_WHATSAPP_SENDER: ${COMMTUNNEL_WHATSAPP_SENDER:-}
+      # OPay cashier (app-to-app rail for the mobile app) — merchant dashboard keys.
+      OPAY_MERCHANT_ID: ${OPAY_MERCHANT_ID:-}
+      OPAY_PUBLIC_KEY: ${OPAY_PUBLIC_KEY:-}
+      OPAY_PRIVATE_KEY: ${OPAY_PRIVATE_KEY:-}
+      OPAY_BASE_URL: ${OPAY_BASE_URL:-}
+      OPAY_COUNTRY: ${OPAY_COUNTRY:-}
+      OPAY_PAY_METHOD: ${OPAY_PAY_METHOD:-}
+      OPAY_EVOKE_APP: ${OPAY_EVOKE_APP:-}
+      # Absolute platform origin — OPay requires an absolute returnUrl/callbackUrl.
+      HFX_PUBLIC_BASE_URL: ${HFX_PUBLIC_BASE_URL:-}
     depends_on:
       postgres:
         condition: service_healthy

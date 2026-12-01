@@ -151,6 +151,17 @@ class _FundSheetState extends State<FundSheet> {
   String? note;
   String? pendingRef;
 
+  bool get isOpay => provider == 'OPAY';
+
+  /// Opens the OPay cashier in the phone's browser. On a device with the OPay
+  /// app installed, the cashier (created with `evokeOpay`) hands the session to
+  /// the OPay app for authorization; the wallet is credited only after the
+  /// platform's verified OPay callback/settlement path (never on this tap).
+  Future<void> _openCheckout() async {
+    if (checkoutUrl == null) return;
+    await launchUrl(Uri.parse(checkoutUrl!), mode: LaunchMode.externalApplication);
+  }
+
   Future<void> _submit() async {
     setState(() { busy = true; note = null; });
     try {
@@ -195,9 +206,21 @@ class _FundSheetState extends State<FundSheet> {
             spacing: 8,
             children: [
               ChoiceChip(label: const Text('Flutterwave'), selected: provider == 'FLUTTERWAVE', onSelected: (_) => setState(() { provider = 'FLUTTERWAVE'; })),
+              ChoiceChip(
+                label: const Text('OPay app'),
+                selected: isOpay,
+                avatar: const Icon(Icons.phone_iphone, size: 16),
+                onSelected: (_) => setState(() { provider = 'OPAY'; }),
+              ),
               ChoiceChip(label: const Text('Bank transfer'), selected: provider == 'BANK_TRANSFER', onSelected: (_) => setState(() { provider = 'BANK_TRANSFER'; })),
             ],
           ),
+          if (isOpay && checkoutUrl == null)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('You will authorize in your OPay app — tap pay, approve the request there, then come back.',
+                  style: TextStyle(fontSize: 11, color: Color(0xFF92400E))),
+            ),
           const SizedBox(height: 14),
           if (checkoutUrl != null) ...[
             Container(
@@ -209,10 +232,17 @@ class _FundSheetState extends State<FundSheet> {
               ]),
             ),
             const SizedBox(height: 10),
-            FilledButton(
-              onPressed: () => launchUrl(Uri.parse(checkoutUrl!), mode: LaunchMode.externalApplication),
-              child: const Text('Open checkout page'),
+            FilledButton.icon(
+              onPressed: _openCheckout,
+              icon: Icon(isOpay ? Icons.open_in_new : Icons.language),
+              label: Text(isOpay ? 'Open the OPay app to pay' : 'Open checkout page'),
             ),
+            if (isOpay)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('Approved the payment in your OPay app? Your wallet is credited automatically once OPay confirms — pull down to refresh.',
+                    style: TextStyle(fontSize: 11, color: Color(0xFF065F46))),
+              ),
           ] else ...[
             FilledButton(
               onPressed: busy ? null : _submit,
