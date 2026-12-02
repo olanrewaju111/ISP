@@ -4,6 +4,7 @@
 // Authenticated by the RADIUS_REST_SECRET shared secret (X-RADIUS-SECRET header).
 import { NextRequest, NextResponse } from "next/server";
 import { ingestAccounting, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure, type RadiusAccountingPayload } from "@/lib/aaa/radius";
+import { clientIp } from "@/lib/rate-limit";
 
 function n(v: unknown, max = 2147483647): number | undefined {
   if (v === undefined || v === null || v === "") return undefined;
@@ -21,7 +22,7 @@ function pick(body: Record<string, unknown>, ...keys: string[]): unknown {
 }
 
 export async function POST(req: NextRequest) {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim().slice(0, 64) ?? "local";
+  const ip = clientIp(req);
   // Brute-force gate BEFORE verification (see authorize route rationale).
   if (!radiusSecretGate(ip).allowed) {
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429 });

@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
     await enforceRateLimit(`login:portal-ip:${clientIp(req)}`, 30, 60_000);
     await enforceRateLimit(`login:portal:${clientIp(req)}:${email}`, 10);
     await enforceRateLimit(`login:portal-acct:${email}`, 10); // IP-independent cap (XFF is spoofable)
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+    const ip = clientIp(req);
     const session = await loginCustomer(String(body.email), String(body.password), body.deviceLabel ? String(body.deviceLabel) : undefined, ip);
     // BR-045 honesty: the response says which older device sessions the cap
     // signed out — a phone that "logged itself out" has an explanation in the

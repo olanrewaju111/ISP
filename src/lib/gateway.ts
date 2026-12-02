@@ -10,6 +10,7 @@
 // verification suites keep their previous, deterministic behaviour — and a real
 // deployment only needs to fill in the NAS credentials to gain live enforcement.
 import { db } from "@/lib/db";
+import { fetchPinnedPublicHttp } from "@/lib/pinned-http";
 
 export type EnforcementDispatch = {
   subscriptionId?: string;
@@ -144,11 +145,10 @@ async function mikrotikFetch(device: { apiBaseUri: string | null; apiUsername: s
   let lastErr: unknown;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const res = await fetch(url, {
+      const res = await fetchPinnedPublicHttp(url, {
         ...init,
         headers: { Authorization: `Basic ${auth}`, "Content-Type": "application/json", ...(init?.headers ?? {}) },
         signal: AbortSignal.timeout(8000),
-        cache: "no-store",
       });
       let body: unknown = null;
       try { body = await res.json(); } catch { /* empty body on some endpoints */ }

@@ -1,11 +1,13 @@
 /// App-wide state: customer session, home aggregate and the shared API client.
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../api/api_client.dart';
 import '../config.dart';
 
 class AppState extends ChangeNotifier {
   final ApiClient api = ApiClient(null);
+  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
 
   bool booting = true;
   bool loggedIn = false;
@@ -14,7 +16,15 @@ class AppState extends ChangeNotifier {
 
   Future<void> boot() async {
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString('customer_token');
+    var saved = await _secureStorage.read(key: 'customer_token');
+    // One-time migration from the old unencrypted preferences entry.
+    if (saved == null || saved.isEmpty) {
+      saved = prefs.getString('customer_token');
+      if (saved != null && saved.isNotEmpty) {
+        await _secureStorage.write(key: 'customer_token', value: saved);
+        await prefs.remove('customer_token');
+      }
+    }
     if (saved != null && saved.isNotEmpty) {
       api.token = saved;
       try {
@@ -43,8 +53,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _adopt(String token) async {
     api.token = token;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('customer_token', token);
+    await _secureStorage.write(key: 'customer_token', value: token);
     await refreshHome();
     loggedIn = true;
     notifyListeners();
@@ -56,8 +65,7 @@ class AppState extends ChangeNotifier {
     } catch (_) {/* session may already be gone */}
     api.token = null;
     home = null;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('customer_token');
+    await _secureStorage.delete(key: 'customer_token');
     loggedIn = false;
     notifyListeners();
   }

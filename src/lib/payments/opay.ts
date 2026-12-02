@@ -38,6 +38,7 @@ import type {
   VerificationResult,
   WebhookVerdict,
 } from "./types";
+import { resolvePlatformReturnUrl } from "@/lib/payment-return-url";
 
 const FALLBACK_BASE = "https://liveapi.opaycheckout.com/api/v1/international";
 
@@ -102,10 +103,8 @@ function timingSafeHexEqual(a: string, b: string): boolean {
  * mobile paths ("/") are only usable when the platform origin is configured.
  */
 export function resolveReturnUrl(redirectUrl: string | undefined, base: string): string | null {
-  const candidate = (redirectUrl ?? "").trim();
-  if (/^https?:\/\//i.test(candidate)) return candidate;
   if (!base) return null;
-  return `${base}${candidate.startsWith("/") ? candidate : `/${candidate}`}`;
+  return resolvePlatformReturnUrl(redirectUrl, base);
 }
 
 /** The cashier payload — exported pure so unit tests can assert the wire shape. */

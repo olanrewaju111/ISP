@@ -6,7 +6,10 @@ import { db } from "@/lib/db";
 import type { RoleCode } from "@/lib/rbac";
 import { hashSessionToken, isSessionDigest } from "@/lib/session-token";
 import { STAFF_SESSION_CAP, pickSessionEvictions } from "@/lib/session-policy";
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { hashPassword, isLegacyHash, verifyPassword } from "@/lib/password-hash.mjs";
+
+export { hashPassword, isLegacyHash, verifyPassword } from "@/lib/password-hash.mjs";
 
 export const SESSION_COOKIE = "hfx_session";
 const DEFAULT_SESSION_MIN = 30; // FR-IAM-008 configurable session expiry
@@ -19,42 +22,6 @@ export type SessionUser = {
   role: RoleCode;
   agentId: string | null;
 };
-
-/** v2 format: `hfx2:<salt-hex>:<scrypt-hex>` — salted, 32-byte derived key. */
-export function hashPassword(pw: string): string {
-  const salt = randomBytes(16).toString("hex");
-  const hash = scryptSync(pw, salt, 32).toString("hex");
-  return `hfx2:${salt}:${hash}`;
-}
-
-/**
- * Constant-time verification across hash generations:
- *  - `hfx2:` scrypt (current)
- *  - legacy: bare 64-hex sha256 digest of `hfx-demo:<pw>` (original demo scheme)
- * Callers upgrade on successful login via isLegacyHash().
- */
-export function verifyPassword(pw: string, stored: string): boolean {
-  try {
-    if (stored.startsWith("hfx2:")) {
-      const [, salt, hash] = stored.split(":");
-      if (!salt || !hash) return false;
-      const given = scryptSync(pw, salt, 32);
-      const expect = Buffer.from(hash, "hex");
-      return given.length === expect.length && timingSafeEqual(given, expect);
-    }
-    const given = createHash("sha256").update(`hfx-demo:${pw}`).digest("hex");
-    const a = Buffer.from(given);
-    const b = Buffer.from(stored);
-    return a.length === b.length && timingSafeEqual(a, b);
-  } catch {
-    return false;
-  }
-}
-
-/** Legacy = unsalted bare sha256 digest (64 hex chars) from the original scheme. */
-export function isLegacyHash(stored: string): boolean {
-  return /^[0-9a-f]{64}$/i.test(stored);
-}
 
 /** Mint a staff/agent session (BR-045: capped, oldest-wins — the trim runs in
  *  the same tick as the mint so the excess cannot pile up between logins).

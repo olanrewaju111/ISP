@@ -5,10 +5,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authorizeRadius, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure } from "@/lib/aaa/radius";
 import { audit, newCorrelationId } from "@/lib/audit";
+import { clientIp } from "@/lib/rate-limit";
 
 function callerIp(req: NextRequest): string {
-  const raw = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
-  return raw.slice(0, 64) || "local";
+  return clientIp(req);
 }
 
 export async function POST(req: NextRequest) {

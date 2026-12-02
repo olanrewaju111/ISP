@@ -2,14 +2,16 @@
 
 Per TRD §16: PostgreSQL stores the authoritative business records, Redis is the
 cache/rate-limit broker (never financial truth), FreeRADIUS serves AAA. TLS
-termination in front of the app is an external concern (reverse proxy or cloud
-LB). The dev sandbox keeps SQLite + in-process rate limits; this directory
-carries the production path.
+termination is provided by the host Nginx service. Both Compose stacks bind the
+app to host loopback only; do not publish port 3000 publicly. The dev sandbox
+keeps SQLite + in-process rate limits; this directory carries the production
+path.
 
 | File | Purpose |
 | --- | --- |
 | `docker-compose.yml` | Minimal core stack: `postgres:16` + `redis:7` + app (Next.js standalone) + FreeRADIUS (lab config tree mounted, secret + upstream injected at boot) |
 | `Dockerfile` | Multi-stage build → `.next/standalone`; a `migrate` target (Prisma CLI + migrations) for the one-shot migration service; non-root runtime user |
+| `nginx-site.conf` | Host Nginx HTTPS reverse-proxy example; replace the example hostname and certificate paths before enabling. |
 | `../../docker-compose.yml` | **Unified full stack** — the same core 4 + one-shot `migrate` + optional Adminer (tools profile). Prefer this for bring-up. |
 
 ## Two stacks, one project name
@@ -37,7 +39,9 @@ refused by Compose — pick one file per host:
    without them; generate with `openssl rand -hex 24`). `REDIS_URL` is wired
    to `redis://redis:6379` automatically. Optional provider keys
    (Flutterwave/Termii/Resend, `AD_VIEWER_SALT`) pass through the
-   `app` service; unset simply means the provider is not configured.
+  `app` service; unset simply means the provider is not configured. Set
+  `HFX_PUBLIC_BASE_URL` to the canonical HTTPS origin before enabling
+  Flutterwave or OPay; checkout return URLs are restricted to that origin.
 3. **Bring up everything** (schema migration is automatic):
    ```bash
    docker compose up -d --build
@@ -53,13 +57,46 @@ refused by Compose — pick one file per host:
    `EXPECT_OTP_ECHO=0` (default) on staging: the register response must NOT
    echo the verification code.
 
+### Create the initial production administrator
+
+The normal stack does not run the demo seed. After the unified stack is up,
+create the first administrator with the isolated, one-shot bootstrap service:
+
+```bash
+docker compose --profile bootstrap run --build --rm bootstrap-admin
+```
+
+Enter the administrator's name and email when prompted, then enter and confirm
+a unique password of at least 16 characters. Password input is hidden. The
+service connects to PostgreSQL over the private Compose network, takes a
+transaction-scoped lock on the SUPER_ADMIN role row, and refuses to proceed if an ACTIVE
+`SUPER_ADMIN` already exists. It creates the role row if necessary, stores the
+password using the same scrypt hash function as application login, and writes
+a `SUPER_ADMIN_BOOTSTRAP` system audit event without including the password.
+The bootstrap service is profile-gated and is not started by normal `up`.
+
+After successful creation, sign in through the HTTPS production URL and verify
+the account. If it reports an existing ACTIVE `SUPER_ADMIN`, use that
+administrator to provision additional staff through Settings instead. Never
+run `prisma/seed.ts` against production.
+
 Optional DB inspection: `docker compose --profile tools up -d` adds Adminer on
 `http://127.0.0.1:8081` (engine: PostgreSQL, server: `postgres`, user/pass
 from your `.env`). Host port overrides live in `.env` (`HFX_APP_PORT`,
-`HFX_RADIUS_AUTH_PORT`, `HFX_RADIUS_ACCT_PORT`, `HFX_ADMINER_PORT`). The
-stack publishes plain HTTP on `${HFX_APP_PORT:-3000}` only — put TLS
-termination (reverse proxy or cloud LB) in front before exposing the
-platform beyond a private network.
+`HFX_RADIUS_AUTH_PORT`, `HFX_RADIUS_ACCT_PORT`, `HFX_ADMINER_PORT`).
+
+### Host Nginx and firewall
+
+Install the provided [Nginx site example](nginx-site.conf), replace its
+hostname and certificate paths, validate it with `nginx -t`, then reload Nginx.
+The app listens on `127.0.0.1:3000`; Nginx overwrites `X-Real-IP` and
+`X-Forwarded-For`, and the app trusts only `X-Real-IP` from this loopback-only
+upstream. Expose TCP 80/443 as required for ACME/HTTPS; keep TCP 3000, Postgres,
+Redis, and Adminer unavailable from the public network. Restrict UDP 1812/1813
+to the configured NAS addresses at the host/cloud firewall. Do not install or
+enable the removed Caddy configuration. The staging smoke test no longer
+contains demo defaults: supply its six STAFF/CUSTOMER/AGENT email/password
+variables from a trusted secret source and use non-demo accounts on staging.
 
 ## Bring-up sequence (core stack — manual migration)
 

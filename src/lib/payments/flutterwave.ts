@@ -20,6 +20,7 @@ import type {
   VerificationResult,
   WebhookVerdict,
 } from "./types";
+import { resolvePlatformReturnUrl } from "@/lib/payment-return-url";
 
 const FALLBACK_BASE = "https://api.flutterwave.com";
 
@@ -33,6 +34,10 @@ function secretHash(): string {
 
 function baseUrl(): string {
   return (process.env.FLUTTERWAVE_BASE_URL ?? FALLBACK_BASE).trim() || FALLBACK_BASE;
+}
+
+function publicBase(): string {
+  return (process.env.HFX_PUBLIC_BASE_URL ?? "").trim().replace(/\/+$/, "");
 }
 
 /** Flutterwave test secret keys carry the "-X" suffix; treat everything else as live. */
@@ -90,11 +95,17 @@ class FlutterwaveAdapter implements PaymentProviderAdapter {
       e.code = "PROVIDER_NOT_CONFIGURED";
       throw e;
     }
+    const redirectUrl = resolvePlatformReturnUrl(ctx.redirectUrl, publicBase());
+    if (!redirectUrl) {
+      const e = new Error("A valid HTTPS HFX_PUBLIC_BASE_URL is required; payment returns must stay on the platform origin") as Error & { code?: string };
+      e.code = "RETURN_URL_NOT_CONFIGURED";
+      throw e;
+    }
     const payload = {
       tx_ref: ctx.reference,
       amount: ctx.amount / 100, // Flutterwave NGN amounts are in naira
       currency: ctx.currency,
-      redirect_url: ctx.redirectUrl ?? "/",
+      redirect_url: redirectUrl,
       payment_options: "card,banktransfer,ussd",
       customer: {
         name: ctx.customer.name,

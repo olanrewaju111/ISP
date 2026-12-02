@@ -7,6 +7,7 @@ import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { assertPublicHttpUrl } from "@/lib/url-guard";
+import { fetchPinnedPublicHttp } from "@/lib/pinned-http";
 
 /**
  * SSRF guard for the MikroTik REST base URI: the server fetches
@@ -219,11 +220,9 @@ export async function POST(req: NextRequest) {
           // device row may predate the guard, and DNS pinning changes over time).
           await validateAdapterBaseUri(device.apiBaseUri);
           const auth = Buffer.from(`${device.apiUsername}:${device.apiSecret}`).toString("base64");
-          const res = await fetch(`${device.apiBaseUri.replace(/\/$/, "")}/rest/system/resource`, {
+          const res = await fetchPinnedPublicHttp(`${device.apiBaseUri.replace(/\/$/, "")}/rest/system/resource`, {
             headers: { Authorization: `Basic ${auth}` },
             signal: AbortSignal.timeout(8000),
-            cache: "no-store",
-            redirect: "manual", // never follow a redirect that could pivot to an internal target
           });
           const info = res.ok ? (await res.json().catch(() => ({}))) as Record<string, unknown> : {};
           await audit({ actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id, after: { ok: res.ok, http: res.status } });

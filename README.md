@@ -39,9 +39,10 @@ agent portal `/agent`, customer portal `/portal` self-registration or the
 ## Docker stack
 
 `docker-compose.yml` (same variables serve `infra/production/`): platform +
-FreeRADIUS (1812/1813 UDP) + Adminer (tools profile). The app is reached
-directly on `${HFX_APP_PORT:-3000}` — put TLS termination (reverse proxy or
-cloud LB) in front before exposing the platform beyond a private network.
+FreeRADIUS (1812/1813 UDP) + Adminer (tools profile). The app binds to host
+loopback on `${HFX_APP_PORT:-3000}`; use the provided Nginx site example in
+`infra/production/nginx-site.conf` for public HTTPS. Only publish ports 80/443
+through the host firewall; allow RADIUS UDP ports only from authorized NASes.
 Required env: `POSTGRES_PASSWORD`, `RADIUS_REST_SECRET` — compose refuses to
 boot without them; provider keys (Flutterwave, Termii, Resend, Commtunnel)
 are optional and degrade honestly.

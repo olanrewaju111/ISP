@@ -6,9 +6,8 @@
 #   postgres  PostgreSQL 16 — authoritative business records (TRD §16.4)
 #   redis     Redis 7       — rate-limit counters / cache, never financial truth
 #   migrate   ONE-SHOT      — `prisma migrate deploy` (prisma/migrations), app waits for it
-#   app       Next.js standalone — the Heedfx platform (portal, agent, customer APIs, ads);
-#               direct HTTP entrypoint on ${HFX_APP_PORT:-3000} — TLS termination is an
-#               external concern (reverse proxy / cloud LB in front of the app)
+#   app       Next.js standalone — bound to host loopback only; host Nginx is
+#               the public TLS-terminating entrypoint
 #   freeradius FreeRADIUS 3.2 — AAA (PAP auth + accounting via REST against the app)
 #
 # Optional tooling (not started by default):
@@ -77,6 +76,27 @@ services:
         condition: service_healthy
     restart: "no"
 
+  # Operator-invoked first-admin bootstrap. This service is never started by
+  # the normal stack; it waits for PostgreSQL and schema migrations, then asks
+  # for the account identity and hidden password on an interactive TTY.
+  bootstrap-admin:
+    profiles: ["bootstrap"]
+    build:
+      context: .
+      dockerfile: infra/production/Dockerfile
+      target: bootstrap
+    environment:
+      DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+      NODE_ENV: production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    stdin_open: true
+    tty: true
+    restart: "no"
+
   app:
     build:
       context: .
@@ -130,7 +150,11 @@ services:
       retries: 6
       start_period: 30s
     ports:
-      - "${HFX_APP_PORT:-3000}:3000"
+      # Host Nginx is the only public HTTP(S) entrypoint; keep Next private.
+      - "127.0.0.1:${HFX_APP_PORT:-3000}:3000"
+    networks:
+      - default
+      - proxy
     restart: unless-stopped
 
   freeradius:
@@ -184,3 +208,8 @@ services:
 volumes:
   pgdata:
   redisdata:
+
+networks:
+  proxy:
+    external: true
+    name: myworldconnect-proxy

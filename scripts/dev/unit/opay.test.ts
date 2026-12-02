@@ -62,8 +62,9 @@ describe("OPay HMAC-SHA512", () => {
 });
 
 describe("OPay absolute returnUrl resolution", () => {
-  test("absolute URLs pass through untouched", () => {
-    expect(resolveReturnUrl("https://pay.heedfx.ng/portal", "https://other.example")).toBe("https://pay.heedfx.ng/portal");
+  test("same-origin absolute URLs are accepted but external origins are rejected", () => {
+    expect(resolveReturnUrl("https://pay.heedfx.ng/portal", "https://pay.heedfx.ng")).toBe("https://pay.heedfx.ng/portal");
+    expect(resolveReturnUrl("https://evil.example/portal", "https://pay.heedfx.ng")).toBeNull();
   });
   test("relative paths join the configured platform origin", () => {
     expect(resolveReturnUrl("/portal", "https://pay.heedfx.ng")).toBe("https://pay.heedfx.ng/portal");
@@ -71,6 +72,10 @@ describe("OPay absolute returnUrl resolution", () => {
   });
   test("relative path with no configured origin refuses honestly", () => {
     expect(resolveReturnUrl("/", "")).toBeNull();
+  });
+  test("protocol-relative and credential-bearing return URLs are rejected", () => {
+    expect(resolveReturnUrl("//evil.example/path", "https://pay.heedfx.ng")).toBeNull();
+    expect(resolveReturnUrl("https://user:pass@pay.heedfx.ng/path", "https://pay.heedfx.ng")).toBeNull();
   });
 });
 

@@ -116,11 +116,16 @@ export function rateLimit(key: string, limit: number, windowMs = 60_000): RateVe
   return memoryHit(key, limit, windowMs, Date.now());
 }
 
-/** Best-effort client IP (edge proxy may rewrite x-forwarded-for). */
+/**
+ * Client address supplied by the trusted host Nginx reverse proxy.
+ * Nginx must overwrite X-Real-IP with $remote_addr. The app port is bound to
+ * loopback in production Compose, so untrusted clients cannot inject this
+ * header directly; never trust X-Forwarded-For here.
+ */
 export function clientIp(req: NextRequest): string {
-  const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0].trim();
-  return req.headers.get("x-real-ip")?.trim() || "local";
+  const raw = req.headers.get("x-real-ip")?.trim() ?? "";
+  // Avoid attacker-controlled arbitrary strings becoming unbounded limiter keys.
+  return raw && raw.length <= 64 && /^[0-9a-fA-F:.]+$/.test(raw) ? raw : "local";
 }
 
 /** Throws 429 RATE_LIMITED when the bucket is exhausted. */

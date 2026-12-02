@@ -93,7 +93,8 @@ services:
       retries: 6
       start_period: 30s
     ports:
-      - "3000:3000"
+      # Host Nginx is the only public HTTP(S) entrypoint; keep Next private.
+      - "127.0.0.1:3000:3000"
     restart: unless-stopped
 
   freeradius:
