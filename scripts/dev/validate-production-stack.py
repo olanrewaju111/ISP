@@ -83,8 +83,8 @@ check("(unified) app waits for migrate service_completed_successfully + pg/redis
       rs["app"]["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
       and rs["app"]["depends_on"]["postgres"]["condition"] == "service_healthy"
       and rs["app"]["depends_on"]["redis"]["condition"] == "service_healthy")
-check("(unified) app healthcheck present (wget /api/payments/config)",
-      "wget" in rs["app"]["healthcheck"]["test"][1] and "/api/payments/config" in rs["app"]["healthcheck"]["test"][1])
+check("(unified) app healthcheck present (unauthenticated DB-backed /api/health)",
+      "wget" in rs["app"]["healthcheck"]["test"][1] and "/api/health" in rs["app"]["healthcheck"]["test"][1])
 check("(unified) freeradius entrypoint: quote-safe secret swap + bridge URI sed then exec -f",
       'X-RADIUS-SECRET: [^\\"]*\\"' in rs["freeradius"]["entrypoint"][2]
       and 'X-RADIUS-SECRET: [^\\"]*$' in rs["freeradius"]["entrypoint"][2]
