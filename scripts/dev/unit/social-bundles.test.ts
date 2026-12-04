@@ -88,7 +88,18 @@ describe("socialListName — deterministic naming", () => {
     const b = socialListName(["TIKTOK", "WHATSAPP"]);
     expect(a).toBe(b);
     expect(a.startsWith(SOCIAL_LIST_PREFIX)).toBe(true);
-    expect(a).toMatch(/^hfx-social-[0-9a-f]{8}$/);
+    // 48-bit name space (12 hex) — a collision would serve one scope's ruleset
+    // to another scope's subscribers, so the hash is widened past 32 bits.
+    expect(a).toMatch(/^hfx-social-[0-9a-f]{12}$/);
+  });
+  test("48-bit space: many scopes stay distinct", () => {
+    const names = new Set<string>();
+    const keys = SOCIAL_APP_KEYS;
+    for (const k of keys) names.add(socialListName([k]));
+    for (let i = 0; i < keys.length; i++) {
+      for (let j = i + 1; j < keys.length; j++) names.add(socialListName([keys[i], keys[j]]));
+    }
+    expect(names.size).toBe(keys.length + (keys.length * (keys.length - 1)) / 2);
   });
   test("different scopes get different lists", () => {
     expect(socialListName(["WHATSAPP"])).not.toBe(socialListName(["TIKTOK"]));

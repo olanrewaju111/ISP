@@ -100,16 +100,23 @@ export function validateSocialProduct(input: {
 }
 
 /** Deterministic RouterOS address-list name for one app set (stable across restarts).
- *  FNV-1a 32-bit is plenty: the hash only disambiguates list NAMES on the NAS,
- *  it carries no security property. */
+ *  48 bits (two decorrelated FNV-1a passes) — the hash only disambiguates list
+ *  NAMES on the NAS and carries no security property, but a collision would
+ *  serve one scope's ruleset to a DIFFERENT scope's subscribers (adversarial
+ *  sweep), so the space is widened far past any realistic catalogue size. */
 export function socialListName(appScope: SocialAppKey[]): string {
   const canonical = [...appScope].sort().join(",");
-  let h = 0x811c9dc5;
-  for (let i = 0; i < canonical.length; i++) {
-    h ^= canonical.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return `${SOCIAL_LIST_PREFIX}${h.toString(16).padStart(8, "0")}`;
+  const fnv = (seed: number, text: string): number => {
+    let h = seed;
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h >>> 0;
+  };
+  const hi = fnv(0x811c9dc5, canonical);
+  const lo = fnv(0xdeadbeef, canonical + "|social-v2") & 0xffff;
+  return SOCIAL_LIST_PREFIX + hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(4, "0");
 }
 
 /** Anchored SNI regex for one host — matches the apex and any subdomain. */

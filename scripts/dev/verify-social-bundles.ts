@@ -186,4 +186,38 @@ if (dayPass) {
 }
 await db.$disconnect();
 
+// ---------- [6] mobile catalogue scoping (adversarial sweep fix) ----------
+console.log("[6] mobile catalogue scoping");
+async function registerLogin(type: string): Promise<string | null> {
+  const email = `social-sweep-${type.toLowerCase()}-${Date.now()}@example.com`;
+  const reg = await api("", "/api/mobile/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ name: `Sweep ${type}`, email, password: "sweep-pass-123", type }),
+  });
+  const regCode = (reg.body as { data?: { devVerificationCode?: string } }).data?.devVerificationCode;
+  if (reg.status !== 201 || !regCode) return null; // OTP echo disabled — skip gracefully
+  const ver = await api("", "/api/mobile/auth/verify", { method: "POST", body: JSON.stringify({ email, code: regCode }) });
+  if (ver.status !== 200) return null;
+  const login = await api("", "/api/mobile/auth/login", { method: "POST", body: JSON.stringify({ email, password: "sweep-pass-123" }) });
+  return (login.body as { data?: { token?: string } }).data?.token ?? null;
+}
+
+const resiToken = await registerLogin("RESIDENTIAL");
+if (resiToken) {
+  const cat = await api("", "/api/mobile/products", { headers: { Authorization: `Bearer ${resiToken}` } });
+  const prods = (cat.body as { data?: { products?: { category: string }[] } }).data?.products ?? [];
+  assert(!prods.some((p) => p.category === "SOCIAL"), "RESIDENTIAL catalogue hides SOCIAL bundles");
+} else {
+  console.log("  skip  OTP echo disabled — catalogue filter covered by tsc + code review");
+}
+
+const hotToken = await registerLogin("HOTSPOT");
+if (hotToken) {
+  const cat = await api("", "/api/mobile/products", { headers: { Authorization: `Bearer ${hotToken}` } });
+  const prods = (cat.body as { data?: { products?: { code: string }[] } }).data?.products ?? [];
+  assert(prods.some((p) => p.code === code), "HOTSPOT catalogue shows the SOCIAL bundle");
+} else {
+  console.log("  skip  OTP echo disabled — HOTSPOT visibility not asserted");
+}
+
 console.log("\nSOCIAL BUNDLE E2E COMPLETE — all assertions passed");

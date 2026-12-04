@@ -16,6 +16,10 @@ import { buildSocialRuleset, type SocialAppKey } from "@/lib/social-bundles";
 
 const ENSURE_TTL_MS = 10 * 60_000; // ruleset re-check interval per device+list
 const ensureCache = new Map<string, number>(); // device:list -> last confirmed push
+// Concurrent auths for the same scope would each see an empty cache and race
+// their own GET+POST — RouterOS would end up with DUPLICATED managed rules
+// (adversarial sweep). Coalesce: everyone awaits one in-flight push.
+const ensureInFlight = new Map<string, Promise<void>>();
 
 export type SocialEnsureInput = {
   subscriptionId: string;
@@ -46,16 +50,24 @@ export async function ensureSocialRuleset(input: SocialEnsureInput): Promise<voi
   const last = ensureCache.get(cacheKey);
   if (last && Date.now() - last < ENSURE_TTL_MS) return; // recently confirmed in place
 
-  const outcome = await dispatchEnforcement({
+  const pending = ensureInFlight.get(cacheKey);
+  if (pending) return pending; // another caller is pushing this ruleset right now
+
+  const push = (async () => {
+    const outcome = await dispatchEnforcement({
     subscriptionId: input.subscriptionId,
     nasDeviceId: deviceId,
     operation: "SOCIAL_SCOPE_APPLY",
     adapter: "SOCIAL_RAIL",
     detail: `SOCIAL scope ${listName} — apps: ${apps.join("+")}`,
-    socialListName: listName,
-    socialApps: apps,
-  });
-  if (outcome.status === "SUCCESS") ensureCache.set(cacheKey, Date.now());
+      socialListName: listName,
+      socialApps: apps,
+    });
+    if (outcome.status === "SUCCESS") ensureCache.set(cacheKey, Date.now());
+  })();
+  ensureInFlight.set(cacheKey, push);
+  void push.finally(() => ensureInFlight.delete(cacheKey)).catch(() => { });
+  return push;
 }
 
 /** Staff/expiry path: remove a scope ruleset from every MikroTik NAS (or one device). */
