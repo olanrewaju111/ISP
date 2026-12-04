@@ -31,6 +31,14 @@ type PlanRow = {
   code: string; name: string; category: string; priceNaira: number;
   speedDownMbps: number | null; speedUpMbps: number | null; dataGb: number | null; validityLabel: string;
   isSocial?: boolean; apps?: string[];
+  /** Walk-in promo folded into this row by the server — the checkout will charge exactly priceNaira. */
+  promo?: { code: string; name: string; discountLabel: string; originalPriceNaira: number; priceNaira: number } | null;
+};
+
+/** Active walk-in promotion banner row (server-projected, buyer-safe). */
+type WalkinPromoBanner = {
+  code: string; name: string; description: string | null;
+  discountLabel: string | null; bonusGb: number | null; planCodes: string[];
 };
 
 type DeviceStatus = {
@@ -302,7 +310,7 @@ function CaptiveAdSlider() {
 
 export default function CaptivePortalView() {
   const [params, setParams] = useState<PortalParams | null>(null);
-  const [plans, setPlans] = useState<{ loading: boolean; error: string | null; data: PlanRow[] | null }>({ loading: true, error: null, data: null });
+  const [plans, setPlans] = useState<{ loading: boolean; error: string | null; data: PlanRow[] | null; promos: WalkinPromoBanner[] }>({ loading: true, error: null, data: null, promos: [] });
   const [status, setStatus] = useState<{ loading: boolean; data: DeviceStatus | null }>({ loading: false, data: null });
   const [mode, setMode] = useState<"code" | "buy" | "account">("code");
   const [code, setCode] = useState("");
@@ -321,6 +329,9 @@ export default function CaptivePortalView() {
   const [regResult, setRegResult] = useState<RegisterResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Optional walk-in promo code — cleared after a failed purchase attempt so
+  // the buyer can continue at the normal price without hunting the field.
+  const [promoInput, setPromoInput] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const receiptRef = useRef<HTMLDivElement | null>(null);
   // Online purchase: the active payment being watched (ref+token pair), the
@@ -356,12 +367,15 @@ export default function CaptivePortalView() {
   }, []);
 
   const loadPlans = useCallback(async () => {
-    setPlans({ loading: true, error: null, data: null });
+    setPlans({ loading: true, error: null, data: null, promos: [] });
     try {
-      const d = await api<{ plans: PlanRow[] }>("/api/hotspot/plans");
-      setPlans({ loading: false, error: null, data: d.plans });
+      // ?nas= lets the board show location-scoped walk-in promos — the same
+      // NAS context checkout evaluates, so banner and checkout always agree.
+      const nas = new URLSearchParams(window.location.search).get("nas");
+      const d = await api<{ plans: PlanRow[]; promos: WalkinPromoBanner[] }>(`/api/hotspot/plans${nas ? `?nas=${encodeURIComponent(nas)}` : ""}`);
+      setPlans({ loading: false, error: null, data: d.plans, promos: d.promos ?? [] });
     } catch (err) {
-      setPlans({ loading: false, error: err instanceof Error ? err.message : "Could not load plans", data: null });
+      setPlans({ loading: false, error: err instanceof Error ? err.message : "Could not load plans", data: null, promos: [] });
     }
   }, []);
 
@@ -440,6 +454,7 @@ export default function CaptivePortalView() {
       const d = await post<PurchaseStart>("/api/hotspot/purchase", {
         planCode: planSel,
         ...(params ?? {}),
+        ...(promoInput.trim() ? { promoCode: promoInput.trim() } : {}),
       });
       setPurchase({ reference: d.reference, token: d.token, label: d.plan.name });
       savePendingPurchase({ reference: d.reference, token: d.token, label: d.plan.name });
@@ -452,6 +467,7 @@ export default function CaptivePortalView() {
         window.location.href = d.checkoutUrl; // hosted checkout — return leg carries pay/ptok
       }
     } catch (err) {
+      setPromoInput(""); // a rejected code must not silently ride the next attempt
       setError(err instanceof Error ? err.message : "Could not start the payment — try again");
     } finally {
       setBusy(false);
@@ -736,9 +752,12 @@ export default function CaptivePortalView() {
                                     {p.isSocial ? (
                                       <span className="ml-1.5 inline-block rounded bg-purple-100 px-1 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wide text-purple-700">Social</span>
                                     ) : null}
+                                    {p.promo ? (
+                                      <span className="ml-1.5 inline-block rounded bg-emerald-100 px-1 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wide text-emerald-700">{p.promo.discountLabel}</span>
+                                    ) : null}
                                   </span>
-                                  <Badge className={`shrink-0 ${selected ? "bg-sky-600 hover:bg-sky-700" : "bg-slate-600 hover:bg-slate-700"}`}>
-                                    {naira(p.priceNaira)}
+                                  <Badge className={`shrink-0 ${selected ? "bg-sky-600 hover:bg-sky-700" : p.promo ? "bg-emerald-600 hover:bg-emerald-700" : "bg-slate-600 hover:bg-slate-700"}`}>
+                                    {naira(p.promo ? p.promo.priceNaira : p.priceNaira)}
                                   </Badge>
                                 </span>
                                 <span className="block text-xs text-muted-foreground">
@@ -747,6 +766,11 @@ export default function CaptivePortalView() {
                                   {p.dataGb ? ` · ${p.dataGb} GB` : " · no fixed cap"}
                                   {` · ${p.validityLabel}`}
                                 </span>
+                                {p.promo ? (
+                                  <span className="mt-1 block text-[11px] font-medium text-emerald-700">
+                                    {p.promo.name}: <s className="text-slate-400">{naira(p.promo.originalPriceNaira)}</s> {naira(p.promo.priceNaira)} at checkout
+                                  </span>
+                                ) : null}
                                 {p.isSocial && p.apps?.length ? (
                                   <span className="mt-1 block text-[11px] font-medium text-purple-700">
                                     Only {p.apps.join(", ")} get internet on this bundle
@@ -759,7 +783,10 @@ export default function CaptivePortalView() {
                       </div>
                       {selectedPlan ? (
                         <p className="text-xs text-muted-foreground">
-                          Selected: <b>{selectedPlan.name}</b> — {naira(selectedPlan.priceNaira)} · {selectedPlan.validityLabel}.
+                          Selected: <b>{selectedPlan.name}</b> — {naira(selectedPlan.promo ? selectedPlan.promo.priceNaira : selectedPlan.priceNaira)} · {selectedPlan.validityLabel}.
+                          {selectedPlan.promo
+                            ? ` ${selectedPlan.promo.discountLabel} applied automatically (${selectedPlan.promo.code}).`
+                            : ""}
                           {selectedPlan.isSocial && selectedPlan.apps?.length
                             ? ` App-scoped bundle: only ${selectedPlan.apps.join(", ")} get internet.` : ""}
                           {" "}Payment opens on the provider&apos;s secure checkout.
@@ -767,6 +794,27 @@ export default function CaptivePortalView() {
                       ) : (
                         <p className="text-xs text-muted-foreground">Tap a plan above to select it, then pay online below.</p>
                       )}
+                      {/* Optional walk-in promo code — the board already shows the
+                          auto-applied price; a code covers flyer/agent campaigns. */}
+                      <div className="relative">
+                        <Ticket className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                          id="promocode"
+                          value={promoInput}
+                          onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+                          placeholder="Promo code (optional)"
+                          className="h-10 pl-9"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          disabled={busy || !!purchase}
+                          maxLength={40}
+                        />
+                      </div>
+                      {promoInput.trim() ? (
+                        <p className="text-[11px] text-muted-foreground">
+                          Code <b>{promoInput.trim()}</b> is checked when you pay — an invalid or expired code stops the checkout, so you can clear it to continue at the normal price.
+                        </p>
+                      ) : null}
                     </div>
                   ) : (
                     <p className="text-sm text-muted-foreground">Plan board unavailable right now — try the code tab or an agent shop.</p>
@@ -978,6 +1026,28 @@ export default function CaptivePortalView() {
           </div>
         ) : null}
 
+        {/* walk-in promos banner — server-projected active promotions */}
+        {plans.promos.length > 0 ? (
+          <Card className="border-emerald-200 bg-emerald-50/60">
+            <CardContent className="space-y-2 pt-6">
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-emerald-800">
+                <Ticket className="h-4 w-4" /> Walk-in promos running now
+              </h2>
+              <ul className="space-y-1.5">
+                {plans.promos.map((pr) => (
+                  <li key={pr.code} className="text-xs text-emerald-900">
+                    <b>{pr.name}</b>
+                    {pr.discountLabel ? <> — {pr.discountLabel}</> : null}
+                    {pr.bonusGb ? <> — +{pr.bonusGb} GB bonus data</> : null}
+                    {pr.planCodes.length ? <span className="text-emerald-700"> (selected plans)</span> : null}
+                    {pr.description ? <span className="block text-[11px] text-emerald-700">{pr.description}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
+        ) : null}
+
         {/* plan board — what codes are sold for */}
         <Card>
           <CardContent className="space-y-3 pt-6">
@@ -1027,6 +1097,9 @@ export default function CaptivePortalView() {
                           {p.isSocial ? (
                             <span className="ml-1.5 inline-block rounded bg-purple-100 px-1 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wide text-purple-700">Social</span>
                           ) : null}
+                          {p.promo ? (
+                            <span className="ml-1.5 inline-block rounded bg-emerald-100 px-1 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wide text-emerald-700">{p.promo.discountLabel}</span>
+                          ) : null}
                         </p>
                         <p className="text-xs text-muted-foreground">
                           {p.speedDownMbps ? `${p.speedDownMbps} Mbps ↓` : null}
@@ -1034,11 +1107,16 @@ export default function CaptivePortalView() {
                           {p.dataGb ? ` · ${p.dataGb} GB` : " · no fixed cap"}
                           {` · ${p.validityLabel}`}
                         </p>
+                        {p.promo ? (
+                          <p className="mt-1 text-[11px] font-medium text-emerald-700">
+                            {p.promo.name}: <s className="text-slate-400">{naira(p.promo.originalPriceNaira)}</s> {naira(p.promo.priceNaira)} online
+                          </p>
+                        ) : null}
                         {p.isSocial && p.apps?.length ? (
                           <p className="mt-1 text-[11px] font-medium text-purple-700">Only {p.apps.join(", ")} work on this bundle</p>
                         ) : null}
                       </div>
-                      <Badge className="shrink-0 bg-sky-600 hover:bg-sky-700">{naira(p.priceNaira)}</Badge>
+                      <Badge className={`shrink-0 ${p.promo ? "bg-emerald-600 hover:bg-emerald-700" : "bg-sky-600 hover:bg-sky-700"}`}>{naira(p.promo ? p.promo.priceNaira : p.priceNaira)}</Badge>
                     </div>
                   ))
                 )}

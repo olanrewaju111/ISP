@@ -82,10 +82,13 @@ export async function settlePayment(opts: {
     }
     // Sweep round 3: a portal purchase that never settles releases its
     // initiation-time stock reservation — the RESERVED unit goes back to
-    // central stock so the next buyer can take it.
+    // central stock so the next buyer can take it. The walk-in promo
+    // redemption reserved at initiation frees up the same way (the cap
+    // counts against intent; an unpaid intent must not consume it).
     if (payment.purpose.startsWith("VOUCHER_PURCHASE")) {
-      const { releasePortalReservation } = await import("@/lib/hotspot-purchase");
+      const { releasePortalReservation, releaseWalkinReservation } = await import("@/lib/hotspot-purchase");
       await releasePortalReservation(payment.reference).catch(() => {});
+      await releaseWalkinReservation(payment.reference).catch(() => {});
     }
     await audit({
       actor: opts.actor ?? null,

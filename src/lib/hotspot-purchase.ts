@@ -26,9 +26,17 @@ import { flutterwaveAdapter } from "@/lib/payments/flutterwave";
 import { mockAdapter } from "@/lib/payments/simulated";
 import { maxNumericSuffix } from "@/lib/sequence";
 import type { PaymentProviderAdapter } from "@/lib/payments/types";
+import {
+  isWalkinPromo, walkinConfigOf, evaluateWalkinEligibility, bestWalkinPromo,
+  discountKoboFor, discountLabel, reserveWalkinRedemption, releaseWalkinRedemption,
+  confirmWalkinRedemption, PromoError,
+} from "@/lib/walkin-promos";
 
 export const PORTAL_PURCHASE_PREFIX = "VOUCHER_PURCHASE";
 export const PORTAL_TOKEN_PREFIX = "portal-";
+
+/** Walk-in promo reservation release — the failure/expire mirror of reserveWalkinRedemption (re-exported so callers release both reservations from one module). */
+export { releaseWalkinRedemption as releaseWalkinReservation } from "@/lib/walkin-promos";
 
 // --------------------------------------------------------------- pure helpers
 
@@ -146,7 +154,58 @@ export type PortalPurchaseInitiation = {
   amountNaira: number;
   plan: { code: string; name: string; validityLabel: string };
   device: string;
+  /** The walk-in promo applied to this charge (null = full retail price). */
+  promo: { code: string; name: string; discountLabel: string; originalNaira: number; priceNaira: number } | null;
 };
+
+/**
+ * Walk-in promo selection for ONE portal purchase (see src/lib/walkin-promos.ts).
+ * An explicit promoCode must match an ACTIVE walkin-channel promo eligible for
+ * this plan/NAS; with no code the best eligible auto-apply promo wins. The
+ * buyer never names a price — the SERVER computes the discounted charge.
+ */
+async function selectWalkinPromo(opts: {
+  promoCode: string | null;
+  planCode: string;
+  retailKobo: number;
+  nasCode: string | null;
+  deviceIdentity: string;
+}): Promise<
+  | { id: string; code: string; name: string; discountType: string | null; discountValue: number | null; entitlementType: string; entitlementJson: string; maxRedemptions: number | null; allocatedCount: number; budgetKobo: number | null; maxPerDevice: number | null }
+  | null
+> {
+  const now = new Date();
+  if (opts.promoCode) {
+    const promo = await db.promotion.findUnique({ where: { code: opts.promoCode } });
+    if (!promo || !isWalkinPromo(promo.channelsJson)) {
+      throw Object.assign(new Error("That promo code is not recognised — clear the field to continue at the normal price"), { code: "PROMO_INVALID", status: 422 });
+    }
+    const verdict = evaluateWalkinEligibility(
+      { status: promo.status, startsAt: promo.startsAt, endsAt: promo.endsAt, channelsJson: promo.channelsJson, config: walkinConfigOf(promo.eligibilityJson) },
+      { now, planCode: opts.planCode, nasCode: opts.nasCode, deviceIdentity: opts.deviceIdentity },
+    );
+    if (!verdict.ok) {
+      const copy: Record<string, string> = {
+        PROMO_INACTIVE: "That promotion is not running right now",
+        PROMO_WINDOW: "That promotion is outside its validity window",
+        PLAN_NOT_ELIGIBLE: "That promotion does not apply to this plan",
+        NAS_NOT_ELIGIBLE: "That promotion is only available at selected hotspot locations",
+        NOT_WALKIN_PROMO: "That promo code is not recognised",
+      };
+      throw Object.assign(new Error(copy[verdict.reason] ?? "That promotion cannot be applied here"), { code: verdict.reason, status: 422 });
+    }
+    return promo;
+  }
+  // Auto-apply: best eligible ACTIVE walk-in promo for this plan (window
+  // pre-filtered in the query; plan/NAS targeting re-checked per row).
+  const actives = await db.promotion.findMany({
+    where: { status: "ACTIVE", startsAt: { lte: now }, endsAt: { gte: now } },
+    take: 100,
+    orderBy: { createdAt: "desc" },
+  });
+  const walkin = actives.filter((p) => isWalkinPromo(p.channelsJson));
+  return bestWalkinPromo(walkin, opts.planCode, opts.retailKobo, now);
+}
 
 function portalAdapter(): PaymentProviderAdapter {
   // Real hosted checkout when Flutterwave carries keys; otherwise the clearly
@@ -157,8 +216,11 @@ function portalAdapter(): PaymentProviderAdapter {
 
 /**
  * Start an online plan purchase for a walk-in device: provision the walk-in
- * rows (idempotent), create the Payment at the SERVER retail price, initiate
- * the provider checkout. Idempotent per minted token (FR-PAY-004 unique key).
+ * rows (idempotent), select the best eligible walk-in promo (explicit code or
+ * auto-apply), create the Payment at the SERVER price (retail minus promo
+ * discount — the buyer never submits an amount), initiate the provider
+ * checkout and reserve the promo redemption. Idempotent per minted token
+ * (FR-PAY-004 unique key).
  */
 export async function initiatePortalPurchase(opts: {
   planCode: string;
@@ -166,6 +228,7 @@ export async function initiatePortalPurchase(opts: {
   ip?: string | null;
   nas?: string | null;
   redirectUrl?: string | null;
+  promoCode?: string | null;
 }): Promise<PortalPurchaseInitiation> {
   const correlation = newCorrelationId("hsp");
   const planCode = opts.planCode.trim().toUpperCase();
@@ -208,6 +271,22 @@ export async function initiatePortalPurchase(opts: {
   if (!wallet) {
     wallet = await db.wallet.create({ data: { customerAccountId: customer.account.id } });
   }
+
+  // Walk-in promo: explicit code (validated strictly) or the best eligible
+  // auto-apply promo. The discount is decided BEFORE any money moves — the
+  // payment is created at the discounted SERVER-authoritative amount and the
+  // redemption row is reserved (RESERVED) once the payment exists, mirroring
+  // the stock reservation lifecycle.
+  const promoCodeNorm = opts.promoCode?.trim().toUpperCase() || null;
+  const chosenPromo = await selectWalkinPromo({
+    promoCode: promoCodeNorm,
+    planCode: product.code,
+    retailKobo: product.retailPrice,
+    nasCode: nas?.code ?? null,
+    deviceIdentity: identity,
+  });
+  const promoDiscountKobo = chosenPromo ? discountKoboFor(chosenPromo, product.retailPrice) : 0;
+  const chargeKobo = product.retailPrice - promoDiscountKobo;
 
   // Reserve ONE unit of central stock for THIS payment before any money can
   // move (sweep round 3 TOCTOU fix). The old flow gated initiation on a
@@ -266,7 +345,7 @@ export async function initiatePortalPurchase(opts: {
           provider: adapter.code,
           customerAccountId: customer.account.id,
           walletId: wallet.id,
-          amount: product.retailPrice,
+          amount: chargeKobo,
           purpose: portalPurchasePurpose(product.code),
           status: "INITIATED",
           idempotencyKey: `${PORTAL_TOKEN_PREFIX}${token}`,
@@ -282,6 +361,33 @@ export async function initiatePortalPurchase(opts: {
   if (!payment) {
     await releaseReservationById(reservedVoucherId, `No payment reference could be allocated — unit returned to stock`).catch(() => {});
     throw Object.assign(new Error("Could not allocate a payment reference — try again"), { code: "REF_EXHAUSTED", status: 503 });
+  }
+  // Reserve the promo redemption NOW (payment id exists) — before the provider
+  // checkout opens. Caps count against intent; a lost cap race fails the
+  // payment and releases the stock unit, exactly like the pin failure below.
+  let reservedPromo: Awaited<ReturnType<typeof reserveWalkinRedemption>> | null = null;
+  if (chosenPromo) {
+    try {
+      reservedPromo = await reserveWalkinRedemption({
+        promo: chosenPromo,
+        paymentId: payment.id,
+        customerAccountId: customer.account.id,
+        deviceIdentity: identity,
+        retailKobo: product.retailPrice,
+        actor: "captive_portal",
+      });
+    } catch (err) {
+      const isPromoErr = err instanceof PromoError;
+      await db.payment.update({ where: { id: payment.id }, data: { status: "FAILED", failureReason: isPromoErr ? err.message.slice(0, 300) : "Promo reservation failed" } });
+      await releaseReservationById(reservedVoucherId, `Promo reservation failed for ${refGuard(reference)} — unit returned to stock`).catch(() => {});
+      await audit({
+        actor: null, action: "PORTAL_PURCHASE_INITIATE_FAILED", entityType: "Payment", entityId: payment.id,
+        after: { reference, reason: err instanceof Error ? err.message : "promo reserve failed", correlationId: correlation },
+        source: "captive_portal",
+      }).catch(() => {});
+      if (isPromoErr) throw err;
+      throw Object.assign(new Error("Could not apply the promotion — try again"), { code: "PROMO_RESERVE_FAILED", status: 503 });
+    }
   }
   // Pin the reserved unit to this payment (the #ref# guard keeps probe
   // matching collision-safe across sequential references). If the pin itself
@@ -314,7 +420,7 @@ export async function initiatePortalPurchase(opts: {
   try {
     initiation = await adapter.initiate({
       reference,
-      amount: product.retailPrice,
+      amount: chargeKobo,
       currency: "NGN",
       purpose: portalPurchasePurpose(product.code),
       customer: { name: `Hotspot walk-in ${identity}`, email: null, phone: null },
@@ -324,6 +430,7 @@ export async function initiatePortalPurchase(opts: {
     const e = err as Error & { code?: string };
     await db.payment.update({ where: { id: payment.id }, data: { status: "FAILED", failureReason: e.message.slice(0, 300) } });
     await releaseReservationById(reservedVoucherId, `Payment ${refGuard(reference)} failed at provider initiation — unit returned to stock`).catch(() => {}); // provider never took the money — the unit goes back to stock
+    if (reservedPromo) await releaseWalkinRedemption(reference).catch(() => {}); // the redemption frees up with the stock unit
     await audit({
       actor: null, action: "PORTAL_PURCHASE_INITIATE_FAILED", entityType: "Payment", entityId: payment.id,
       after: { reference, provider: adapter.code, reason: e.message }, source: "captive_portal", correlationId: correlation,
@@ -337,7 +444,7 @@ export async function initiatePortalPurchase(opts: {
   });
   await audit({
     actor: null, action: "PORTAL_PURCHASE_INITIATED", entityType: "Payment", entityId: payment.id,
-    after: { reference, plan: product.code, amount: product.retailPrice, provider: adapter.code, providerMode: initiation.mode, device: identity, correlationId: correlation },
+    after: { reference, plan: product.code, amount: chargeKobo, promo: chosenPromo?.code ?? null, provider: adapter.code, providerMode: initiation.mode, device: identity, correlationId: correlation },
     source: "captive_portal",
   });
 
@@ -347,13 +454,22 @@ export async function initiatePortalPurchase(opts: {
     provider: adapter.code,
     providerMode: initiation.mode,
     checkoutUrl: initiation.checkoutUrl ?? null,
-    amountNaira: product.retailPrice / 100,
+    amountNaira: chargeKobo / 100,
     plan: {
       code: product.code,
       name: product.name,
       validityLabel: product.validityHours ? `${product.validityHours}h access` : product.validityDays ? `${product.validityDays}-day plan` : "plan",
     },
     device: identity,
+    promo: chosenPromo
+      ? {
+          code: chosenPromo.code,
+          name: chosenPromo.name,
+          discountLabel: discountLabel(chosenPromo) ?? "discounted",
+          originalNaira: product.retailPrice / 100,
+          priceNaira: chargeKobo / 100,
+        }
+      : null,
   };
 }
 
@@ -444,6 +560,17 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
         actor: null, action: "PORTAL_VOUCHER_ACTIVATED", entityType: "Payment", entityId: payment.id,
         after: { reference, plan: product.code, voucher: `${sold.slice(0, 9)}${"-".repeat(Math.max(0, sold.length - 9))}`, amount: payment.amount, correlationId: correlation },
         source: "captive_portal",
+      });
+      // Walk-in promo redemption: the sale is the CONFIRM gate — the RESERVED
+      // redemption flips to CONFIRMED and any bonus data is granted here.
+      // Idempotent (state-guarded transition) and best-effort: a failure is
+      // audited but never blocks the buyer's code (the poll re-runs this).
+      await confirmWalkinRedemption(reference).catch((err) => {
+        audit({
+          actor: null, action: "PROMO_WALKIN_CONFIRM_FAILED", entityType: "Payment", entityId: payment.id,
+          after: { reference, reason: err instanceof Error ? err.message.slice(0, 300) : "confirm failed" },
+          source: "captive_portal",
+        }).catch(() => {});
       });
       return { activated: true, alreadyActivated: false, code: sold };
     } catch (err) {
