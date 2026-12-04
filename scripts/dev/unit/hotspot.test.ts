@@ -141,6 +141,8 @@ describe("planBoardRow — public projection", () => {
       code: "PRD-DAY-PASS", name: "Day Pass 24h", category: "TIME_BASED",
       priceNaira: 500, speedDownMbps: 10, speedUpMbps: 4,
       dataGb: null, validityLabel: "24h access",
+      // SOCIAL bundle disclosure fields — absent (non-social) on ordinary plans
+      isSocial: false, apps: [],
     });
   });
   test("day plans and cycle fallbacks label sensibly; allowance converts to GB", () => {

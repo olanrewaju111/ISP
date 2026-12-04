@@ -76,7 +76,13 @@ export async function checkEligibility(productId: string, serviceId: string): Pr
   if (product.effectiveTo && product.effectiveTo < new Date()) throw new SubError("PRODUCT_EXPIRED", "Product terms have expired");
   const cat = JSON.parse(product.serviceCategories || "[]") as string[];
   if (cat.length > 0 && !cat.includes(service.account.customer.type)) {
-    throw new SubError("CATEGORY_MISMATCH", `Product restricted to ${cat.join("/")} customers`);
+    // SOCIAL bundles are a hotspot-customer product (FR-PRD-SOCIAL): besides
+    // HOTSPOT-typed customers, the hotspot walk-in account (HFX-C-HOTSPOT,
+    // typed COMMUNITY by provisioning) is the hotspot population and passes.
+    const isWalkin = service.account.customer.code === "HFX-C-HOTSPOT";
+    if (!(product.category === "SOCIAL" && isWalkin)) {
+      throw new SubError("CATEGORY_MISMATCH", `Product restricted to ${cat.join("/")} customers`);
+    }
   }
   const locs = JSON.parse(product.allowedLocations || "[]") as string[];
   // Sweep round 3: a customer with NO area on file used to pass every

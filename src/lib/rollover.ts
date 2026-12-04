@@ -52,7 +52,7 @@ export async function rolloverGraceMs(cycle: BillingCycle): Promise<number> {
   return Math.max(0, n) * (cycle === "DAILY" ? 36e5 : 864e5);
 }
 
-const CATEGORY_EXCLUSIONS = new Set(["PROMOTIONAL", "COMPLIMENTARY", "UNLIMITED"]);
+const CATEGORY_EXCLUSIONS = new Set(["PROMOTIONAL", "COMPLIMENTARY", "UNLIMITED", "SOCIAL"]);
 const SOURCE_EXCLUSIONS = new Set(["PROMOTION", "COMPLIMENTARY", "ADMIN_GRANT"]);
 
 export type RolloverEligibilityInput = {

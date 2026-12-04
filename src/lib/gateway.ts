@@ -10,12 +10,13 @@
 // verification suites keep their previous, deterministic behaviour — and a real
 // deployment only needs to fill in the NAS credentials to gain live enforcement.
 import { db } from "@/lib/db";
+import { buildSocialRuleset, socialRuleComment } from "@/lib/social-bundles";
 import { fetchPinnedPublicHttp } from "@/lib/pinned-http";
 
 export type EnforcementDispatch = {
   subscriptionId?: string;
   nasDeviceId?: string | null;
-  operation: "PROVISION" | "COA_SPEED_CHANGE" | "DISCONNECT" | "QUOTA_APPLY";
+  operation: "PROVISION" | "COA_SPEED_CHANGE" | "DISCONNECT" | "QUOTA_APPLY" | "SOCIAL_SCOPE_APPLY" | "SOCIAL_SCOPE_REMOVE";
   adapter: string;
   detail?: string;
   /** Target speeds for COA_SPEED_CHANGE / PROVISION (kbps) — rendered into Mikrotik-Rate-Limit. */
@@ -25,6 +26,9 @@ export type EnforcementDispatch = {
   networkIdentity?: string | null;
   /** Acct-Session-Id when a live session must be addressed (CoA). */
   sessionKey?: string | null;
+  /** SOCIAL_SCOPE_*: the app-set-bound address list and its app keys. */
+  socialListName?: string;
+  socialApps?: string[];
 };
 
 // ---------------------------------------------------------------- RADIUS CoA (RFC 5176)
@@ -199,6 +203,65 @@ async function mikrotikDisconnect(device: Parameters<typeof mikrotikFetch>[0], i
   return `Disconnected ${rows.length} active session(s) of ${identity} via RouterOS REST`;
 }
 
+
+// ---------------------------------------------------------------- SOCIAL bundle rulesets
+// App-scoped social bundles enforce their app scope with a MANAGED firewall
+// ruleset per app-set-bound address list (src/lib/social-bundles.ts): DNS/NTP
+// accepted, QUIC dropped (SNI is only visible on TCP TLS), per-app tls-host
+// accepts, catch-all drop. Rules are tagged with a stable comment so the push
+// is value-idempotent (same rules → no writes) and removable in one sweep.
+function socialRuleSignature(r: { action: string; srcAddressList: string; protocol?: string; dstPort?: string; tlsHost?: string }): string {
+  return [r.action, r.srcAddressList, r.protocol ?? "", r.dstPort ?? "", r.tlsHost ?? ""].join("|");
+}
+
+async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFetch>[0], listName: string, appScope: string[]): Promise<string> {
+  const { rules } = buildSocialRuleset(appScope as never);
+  const comment = socialRuleComment(listName);
+  const found = await mikrotikFetch(device, `/rest/ip/firewall/filter?comment=${encodeURIComponent(comment)}`);
+  const rows = Array.isArray(found.body) ? (found.body as MikrotikRecord[]) : [];
+  const current = rows.map((r) => socialRuleSignature({
+    action: String(r.action ?? ""),
+    srcAddressList: String(r["src-address-list"] ?? ""),
+    protocol: r.protocol ? String(r.protocol).toLowerCase() : undefined,
+    dstPort: r["dst-port"] != null ? String(r["dst-port"]) : undefined,
+    tlsHost: r["tls-host"] != null ? String(r["tls-host"]) : undefined,
+  }));
+  const expected = rules.map((r) => socialRuleSignature(r));
+  if (rows.length === expected.length && expected.every((sig, i) => sig === current[i])) {
+    return `Social ruleset ${listName} already in place (${rules.length} rules) via RouterOS REST`;
+  }
+  // Rewrite the whole managed set: DELETE then POST keeps rule ORDER exact
+  // (accepts before the catch-all drop) without place-before bookkeeping.
+  for (const row of rows) {
+    await mikrotikFetch(device, `/rest/ip/firewall/filter/${row.id}`, { method: "DELETE" });
+  }
+  for (const r of rules) {
+    await mikrotikFetch(device, "/rest/ip/firewall/filter", {
+      method: "POST",
+      body: JSON.stringify({
+        chain: r.chain,
+        action: r.action,
+        "src-address-list": r.srcAddressList,
+        ...(r.protocol ? { protocol: r.protocol } : {}),
+        ...(r.dstPort ? { "dst-port": r.dstPort } : {}),
+        ...(r.tlsHost ? { "tls-host": r.tlsHost } : {}),
+        comment: r.comment,
+      }),
+    });
+  }
+  return `Social ruleset ${listName} written (${rules.length} rules, apps: ${appScope.join("+")}) via RouterOS REST`;
+}
+
+async function mikrotikRemoveSocialRuleset(device: Parameters<typeof mikrotikFetch>[0], listName: string): Promise<string> {
+  const comment = socialRuleComment(listName);
+  const found = await mikrotikFetch(device, `/rest/ip/firewall/filter?comment=${encodeURIComponent(comment)}`);
+  const rows = Array.isArray(found.body) ? (found.body as MikrotikRecord[]) : [];
+  for (const row of rows) {
+    await mikrotikFetch(device, `/rest/ip/firewall/filter/${row.id}`, { method: "DELETE" });
+  }
+  return `Social ruleset ${listName} removed (${rows.length} rules) via RouterOS REST`;
+}
+
 // ---------------------------------------------------------------- dispatch
 export type DispatchOutcome = { status: "SUCCESS" | "FAILED"; adapter: string; detail: string; attempts: number };
 
@@ -223,6 +286,12 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
         const dl = opts.downloadKbps ?? 0, ul = opts.uploadKbps ?? 0;
         if (!dl || !ul) throw new Error("Speed change requires target download/upload kbps");
         outcome.detail = await mikrotikApplySpeed(device, opts.networkIdentity ?? "", dl, ul);
+      } else if (opts.operation === "SOCIAL_SCOPE_APPLY") {
+        if (!opts.socialListName || !opts.socialApps?.length) throw new Error("SOCIAL_SCOPE_APPLY requires a list name and app scope");
+        outcome.detail = await mikrotikEnsureSocialRuleset(device, opts.socialListName, opts.socialApps);
+      } else if (opts.operation === "SOCIAL_SCOPE_REMOVE") {
+        if (!opts.socialListName) throw new Error("SOCIAL_SCOPE_REMOVE requires a list name");
+        outcome.detail = await mikrotikRemoveSocialRuleset(device, opts.socialListName);
       } else if (opts.operation === "DISCONNECT" || opts.operation === "PROVISION") {
         if (opts.operation === "PROVISION" && opts.downloadKbps && opts.networkIdentity) {
           outcome.detail = await mikrotikApplySpeed(device, opts.networkIdentity, opts.downloadKbps, opts.uploadKbps ?? 0);
@@ -232,7 +301,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
           outcome.detail = `${opts.detail ?? opts.operation} — device configured, no session identity supplied (logged)`;
         }
       }
-    } else if (device && device.coaSecret && opts.operation !== "PROVISION") {
+    } else if (device && device.coaSecret && opts.operation !== "PROVISION" && opts.operation !== "SOCIAL_SCOPE_APPLY" && opts.operation !== "SOCIAL_SCOPE_REMOVE") {
       // Real RADIUS CoA to the NAS (adapter RADIUS_COA)
       outcome.adapter = "RADIUS_COA";
       const attrs: { name: string; type: number; value: Buffer }[] = [];

@@ -186,7 +186,7 @@ model Product {
   id               String    @id @default(cuid())
   code             String    @unique // PRD-HOME-LITE
   name             String
-  category         String // FIXED_DATA | UNLIMITED | SPEED_RATED | HYBRID | TIME_BASED | PROMOTIONAL | COMPLIMENTARY
+  category         String // FIXED_DATA | UNLIMITED | SPEED_RATED | HYBRID | TIME_BASED | PROMOTIONAL | COMPLIMENTARY | SOCIAL
   description      String?
   currency         String    @default("NGN")
   retailPrice      Int // kobo
@@ -207,6 +207,7 @@ model Product {
   fupPolicyId      String?
   serviceCategories String   @default("[]") // JSON array of allowed customer types
   allowedLocations  String   @default("[]") // JSON array of areas, empty = all
+  appScopeJson      String? // SOCIAL bundles only: JSON array of app keys (WHATSAPP, TIKTOK…) — the allowance honours exactly these apps; null = whole-internet plan
   status           String    @default("ACTIVE") // ACTIVE | INACTIVE
   currentVersion   Int       @default(1)
   effectiveFrom    DateTime  @default(now())

@@ -30,6 +30,7 @@ import {
 type PlanRow = {
   code: string; name: string; category: string; priceNaira: number;
   speedDownMbps: number | null; speedUpMbps: number | null; dataGb: number | null; validityLabel: string;
+  isSocial?: boolean; apps?: string[];
 };
 
 type DeviceStatus = {
@@ -730,7 +731,12 @@ export default function CaptivePortalView() {
                                 }`}
                               >
                                 <span className="flex items-center justify-between gap-2">
-                                  <span className="min-w-0 truncate text-sm font-medium">{p.name}</span>
+                                  <span className="min-w-0 truncate text-sm font-medium">
+                                    {p.name}
+                                    {p.isSocial ? (
+                                      <span className="ml-1.5 inline-block rounded bg-purple-100 px-1 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wide text-purple-700">Social</span>
+                                    ) : null}
+                                  </span>
                                   <Badge className={`shrink-0 ${selected ? "bg-sky-600 hover:bg-sky-700" : "bg-slate-600 hover:bg-slate-700"}`}>
                                     {naira(p.priceNaira)}
                                   </Badge>
@@ -741,6 +747,11 @@ export default function CaptivePortalView() {
                                   {p.dataGb ? ` · ${p.dataGb} GB` : " · no fixed cap"}
                                   {` · ${p.validityLabel}`}
                                 </span>
+                                {p.isSocial && p.apps?.length ? (
+                                  <span className="mt-1 block text-[11px] font-medium text-purple-700">
+                                    Only {p.apps.join(", ")} get internet on this bundle
+                                  </span>
+                                ) : null}
                               </button>
                             );
                           })
@@ -748,7 +759,10 @@ export default function CaptivePortalView() {
                       </div>
                       {selectedPlan ? (
                         <p className="text-xs text-muted-foreground">
-                          Selected: <b>{selectedPlan.name}</b> — {naira(selectedPlan.priceNaira)} · {selectedPlan.validityLabel}. Payment opens on the provider&apos;s secure checkout.
+                          Selected: <b>{selectedPlan.name}</b> — {naira(selectedPlan.priceNaira)} · {selectedPlan.validityLabel}.
+                          {selectedPlan.isSocial && selectedPlan.apps?.length
+                            ? ` App-scoped bundle: only ${selectedPlan.apps.join(", ")} get internet.` : ""}
+                          {" "}Payment opens on the provider&apos;s secure checkout.
                         </p>
                       ) : (
                         <p className="text-xs text-muted-foreground">Tap a plan above to select it, then pay online below.</p>
@@ -1008,13 +1022,21 @@ export default function CaptivePortalView() {
                   boardPlans.map((p) => (
                     <div key={p.code} className="flex items-start justify-between gap-3 rounded-lg border p-3">
                       <div className="min-w-0">
-                        <p className="text-sm font-medium truncate">{p.name}</p>
+                        <p className="text-sm font-medium truncate">
+                          {p.name}
+                          {p.isSocial ? (
+                            <span className="ml-1.5 inline-block rounded bg-purple-100 px-1 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wide text-purple-700">Social</span>
+                          ) : null}
+                        </p>
                         <p className="text-xs text-muted-foreground">
                           {p.speedDownMbps ? `${p.speedDownMbps} Mbps ↓` : null}
                           {p.speedUpMbps ? ` · ${p.speedUpMbps} Mbps ↑` : null}
                           {p.dataGb ? ` · ${p.dataGb} GB` : " · no fixed cap"}
                           {` · ${p.validityLabel}`}
                         </p>
+                        {p.isSocial && p.apps?.length ? (
+                          <p className="mt-1 text-[11px] font-medium text-purple-700">Only {p.apps.join(", ")} work on this bundle</p>
+                        ) : null}
                       </div>
                       <Badge className="shrink-0 bg-sky-600 hover:bg-sky-700">{naira(p.priceNaira)}</Badge>
                     </div>

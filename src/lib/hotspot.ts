@@ -22,6 +22,7 @@ import { randomBytes } from "node:crypto";
 import { redeemVoucher } from "@/lib/voucher";
 import { isPrivateIpv4, isPrivateIpv6 } from "@/lib/url-guard";
 import { maxNumericSuffix } from "@/lib/sequence";
+import { SOCIAL_APPS, parseAppScope } from "@/lib/social-bundles";
 
 // --------------------------------------------------------------- pure helpers
 
@@ -388,6 +389,7 @@ export function planBoardRow(p: {
   code: string; name: string; category: string; retailPrice: number;
   downloadKbps: number | null; uploadKbps: number | null;
   dataAllowanceMb: number | null; validityDays: number | null; validityHours: number | null; billingCycle: string | null;
+  appScopeJson?: string | null;
 }) {
   const validityLabel = p.validityHours
     ? `${p.validityHours}h access`
@@ -405,6 +407,10 @@ export function planBoardRow(p: {
     speedUpMbps: p.uploadKbps ? Math.round(p.uploadKbps / 1024) : null,
     dataGb: p.dataAllowanceMb ? Math.round(p.dataAllowanceMb / 1024) : null,
     validityLabel,
+    // SOCIAL bundles disclose their app scope on the board (the walk-in must
+    // know the bundle only powers these apps BEFORE paying).
+    isSocial: p.category === "SOCIAL",
+    apps: parseAppScope(p.appScopeJson).map((k) => SOCIAL_APPS[k].label),
   };
 }
 

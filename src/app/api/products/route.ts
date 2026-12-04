@@ -4,8 +4,9 @@ import { Prisma } from "@prisma/client";
 import { requirePermission, requireUser, assertPermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
+import { SOCIAL_CATEGORY, normalizeAppScopeInput, parseAppScope, validateSocialProduct } from "@/lib/social-bundles";
 
-const CATEGORIES = ["FIXED_DATA", "UNLIMITED", "SPEED_RATED", "HYBRID", "TIME_BASED", "PROMOTIONAL", "COMPLIMENTARY"];
+const CATEGORIES = ["FIXED_DATA", "UNLIMITED", "SPEED_RATED", "HYBRID", "TIME_BASED", "PROMOTIONAL", "COMPLIMENTARY", "SOCIAL"];
 const BILLING_CYCLES = ["DAILY", "WEEKLY", "MONTHLY"];
 
 type CommercialUpdate = {
@@ -161,6 +162,7 @@ export async function GET(req: NextRequest) {
           allowanceGb: p.dataAllowanceMb ? +(p.dataAllowanceMb / 1024).toFixed(1) : null,
           fup: p.fupPolicy, serviceCategories: JSON.parse(p.serviceCategories || "[]"),
           allowedLocations: JSON.parse(p.allowedLocations || "[]"),
+          appScope: parseAppScope(p.appScopeJson),
           status: p.status, version: p.currentVersion, terms: p.terms,
           effectiveFrom: p.effectiveFrom, effectiveTo: p.effectiveTo,
           activeSubs: p._count.subscriptions, vouchersIssued: p._count.vouchers,
@@ -178,6 +180,15 @@ export async function POST(req: NextRequest) {
     if (body.category && !CATEGORIES.includes(String(body.category))) throw new ApiError("VALIDATION", "unknown product category");
     const dup = await db.product.findUnique({ where: { code: String(body.code) } });
     if (dup) throw new ApiError("CODE_TAKEN", "Product code already exists (FR-PRD-002)");
+    // SOCIAL bundles are app-scoped hotspot-customer plans (FR-PRD-SOCIAL):
+    // the scope must be a known app subset, only legal on SOCIAL, and the
+    // customer restriction must be exactly HOTSPOT — cross-field rules live in
+    // the shared validator so the editor cannot create an unsellable shape.
+    const createCategory = String(body.category ?? "FIXED_DATA");
+    const createScope = (() => { try { return normalizeAppScopeInput(body.appScope); } catch (e) { throw new ApiError("VALIDATION", e instanceof Error ? e.message : "invalid appScope"); } })();
+    const createServiceCategories = Array.isArray(body.serviceCategories) ? body.serviceCategories.map(String) : [];
+    const socialError = validateSocialProduct({ category: createCategory, appScope: createScope, serviceCategories: createServiceCategories });
+    if (socialError) throw new ApiError("VALIDATION", socialError);
     const commercial = commercialPatch({ retailNaira: body.retailNaira ?? 0, wholesaleNaira: body.wholesaleNaira ?? undefined, validityDays: body.validityDays ?? undefined, validityHours: body.validityHours ?? undefined, downloadKbps: body.downloadKbps ?? undefined, uploadKbps: body.uploadKbps ?? undefined, allowanceGb: body.allowanceGb ?? undefined, billingCycle: body.billingCycle ?? undefined, rolloverEnabled: body.rolloverEnabled ?? undefined, rolloverMaxGb: body.rolloverMaxGb ?? undefined });
     const product = await db.product.create({
       data: {
@@ -198,8 +209,9 @@ export async function POST(req: NextRequest) {
         uploadKbps: commercial.uploadKbps ?? null,
         dataAllowanceMb: commercial.dataAllowanceMb ?? null,
         fupPolicyId: body.fupPolicyId ?? null,
-        serviceCategories: JSON.stringify(body.serviceCategories ?? []),
+        serviceCategories: JSON.stringify(createServiceCategories),
         allowedLocations: JSON.stringify(body.allowedLocations ?? []),
+        appScopeJson: createScope.length ? JSON.stringify(createScope) : null,
         terms: body.terms ?? null,
       },
     });
@@ -223,6 +235,18 @@ export async function PATCH(req: NextRequest) {
     if (!existing) throw new ApiError("NOT_FOUND", "Product not found", 404);
     if (body.category !== undefined && !CATEGORIES.includes(String(body.category))) throw new ApiError("VALIDATION", "unknown product category");
     if (body.status !== undefined && !["ACTIVE", "INACTIVE"].includes(String(body.status))) throw new ApiError("VALIDATION", "status must be ACTIVE or INACTIVE");
+    // SOCIAL bundle cross-field validation on PATCH — the effective shape is
+    // the merge of the body onto the stored row, so a partial update cannot
+    // silently produce an illegal combination (e.g. category -> SOCIAL with
+    // no scope, or an appScope left behind after a category change away).
+    const patchCategory = body.category !== undefined ? String(body.category) : existing.category;
+    const patchServiceCategories = body.serviceCategories !== undefined ? (Array.isArray(body.serviceCategories) ? body.serviceCategories.map(String) : []) : (JSON.parse(existing.serviceCategories || "[]") as string[]);
+    const patchScope = (() => {
+      try { return body.appScope !== undefined ? normalizeAppScopeInput(body.appScope) : parseAppScope(existing.appScopeJson); }
+      catch (e) { throw new ApiError("VALIDATION", e instanceof Error ? e.message : "invalid appScope"); }
+    })();
+    const patchSocialError = validateSocialProduct({ category: patchCategory, appScope: patchScope, serviceCategories: patchServiceCategories });
+    if (patchSocialError) throw new ApiError("VALIDATION", patchSocialError);
 
     const commercial = commercialPatch(body);
     const data: Prisma.ProductUncheckedUpdateInput = { ...commercial };
@@ -236,16 +260,22 @@ export async function PATCH(req: NextRequest) {
     if (body.fupPolicyId !== undefined) data.fupPolicyId = body.fupPolicyId || null;
     if (body.serviceCategories !== undefined) data.serviceCategories = JSON.stringify(body.serviceCategories ?? []);
     if (body.allowedLocations !== undefined) data.allowedLocations = JSON.stringify(body.allowedLocations ?? []);
+    if (body.appScope !== undefined) data.appScopeJson = patchScope.length ? JSON.stringify(patchScope) : null;
+    else if (body.category !== undefined && patchCategory !== SOCIAL_CATEGORY) data.appScopeJson = null; // leaving SOCIAL clears the scope
     if (body.status !== undefined) data.status = String(body.status);
 
     // FR-PRD-007: versioned commercial terms — bump on material change only
     const existingRec = existing as unknown as Record<string, unknown>;
-    const materialKeys = ["retailPrice", "wholesalePrice", "minRetailPrice", "maxRetailPrice", "downloadKbps", "uploadKbps", "dataAllowanceMb", "validityDays", "validityHours", "billingCycle", "rolloverEnabled", "rolloverMaxMb"] as const;
+    const materialKeys = ["retailPrice", "wholesalePrice", "minRetailPrice", "maxRetailPrice", "downloadKbps", "uploadKbps", "dataAllowanceMb", "validityDays", "validityHours", "billingCycle", "rolloverEnabled", "rolloverMaxMb", "appScopeJson"] as const;
     // Sanity: floor cannot exceed ceiling when both land in the same update
     if (commercial.minRetailPrice != null && commercial.maxRetailPrice != null && commercial.minRetailPrice > commercial.maxRetailPrice) {
       throw new ApiError("VALIDATION", "retail floor cannot exceed the retail ceiling");
     }
-    const materialChange = materialKeys.some((k) => k in commercial && commercial[k] !== existingRec[k]);
+    const materialChange =
+      materialKeys.some((k) => k in commercial && commercial[k] !== existingRec[k]) ||
+      // appScope lands in `data`, not `commercial` — a scope change is just as
+      // material (it changes what the bundle actually serves) and bumps too.
+      (data.appScopeJson !== undefined && data.appScopeJson !== existing.appScopeJson);
     if (materialChange) {
       data.currentVersion = existing.currentVersion + 1;
     }
@@ -253,13 +283,13 @@ export async function PATCH(req: NextRequest) {
     const product = await db.product.update({ where: { id: existing.id }, data });
     if (materialChange) {
       await db.productVersion.create({
-        data: { productId: product.id, version: product.currentVersion, snapshot: JSON.stringify({ price: product.retailPrice, wholesale: product.wholesalePrice, dl: product.downloadKbps, ul: product.uploadKbps, allowance: product.dataAllowanceMb, validityDays: product.validityDays }) },
+        data: { productId: product.id, version: product.currentVersion, snapshot: JSON.stringify({ price: product.retailPrice, wholesale: product.wholesalePrice, dl: product.downloadKbps, ul: product.uploadKbps, allowance: product.dataAllowanceMb, validityDays: product.validityDays, apps: parseAppScope(product.appScopeJson) }) },
       });
     }
     await audit({
       actor: user, action: "PRODUCT_UPDATE", entityType: "Product", entityId: product.id,
       before: { code: existing.code, retail: existing.retailPrice, wholesale: existing.wholesalePrice, status: existing.status, version: existing.currentVersion },
-      after: { code: product.code, retail: product.retailPrice, wholesale: product.wholesalePrice, status: product.status, version: product.currentVersion },
+      after: { code: product.code, retail: product.retailPrice, wholesale: product.wholesalePrice, status: product.status, version: product.currentVersion, appScope: parseAppScope(product.appScopeJson) },
     });
     return ok({ product: { id: product.id, code: product.code, version: product.currentVersion, versionBumped: materialChange } });
   });

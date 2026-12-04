@@ -5,6 +5,7 @@ import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
 import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
+import { SOCIAL_APPS, parseAppScope } from "@/lib/social-bundles";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -31,6 +32,8 @@ export async function GET(req: NextRequest) {
         allowanceMb: p.dataAllowanceMb, // null = unlimited subject to FUP
         serviceCategories: JSON.parse(p.serviceCategories || "[]") as string[],
         allowedLocations: JSON.parse(p.allowedLocations || "[]") as string[],
+        isSocial: p.category === "SOCIAL",
+        appScope: parseAppScope(p.appScopeJson).map((k) => SOCIAL_APPS[k].label),
         fup: p.fupPolicy
           ? {
               name: p.fupPolicy.name,

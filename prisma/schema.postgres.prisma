@@ -207,6 +207,7 @@ model Product {
   fupPolicyId      String?
   serviceCategories String   @default("[]") // JSON array of allowed customer types
   allowedLocations  String   @default("[]") // JSON array of areas, empty = all
+  appScopeJson      String? // SOCIAL bundles only: JSON array of app keys (WHATSAPP, TIKTOK…) — the allowance honours exactly these apps; null = whole-internet plan
   status           String    @default("ACTIVE") // ACTIVE | INACTIVE
   currentVersion   Int       @default(1)
   effectiveFrom    DateTime  @default(now())

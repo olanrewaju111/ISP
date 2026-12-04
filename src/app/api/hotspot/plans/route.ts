@@ -24,6 +24,7 @@ export async function GET(req: NextRequest) {
         code: true, name: true, category: true, retailPrice: true,
         downloadKbps: true, uploadKbps: true, dataAllowanceMb: true,
         validityDays: true, validityHours: true, billingCycle: true,
+        appScopeJson: true,
       },
       orderBy: { retailPrice: "asc" },
       take: 100,
