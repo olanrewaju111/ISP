@@ -56,3 +56,6 @@ server.log
 .env
 .env.*
 !.env.example
+
+# ZCode Sites deploy stage
+.zcode-site/
