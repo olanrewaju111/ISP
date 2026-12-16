@@ -8,7 +8,7 @@
 # host networking (docker-compose default): the platform API is on 127.0.0.1:3000.
 # bridge networking: use http://host.docker.internal:3000 and enable extra_hosts.
 rest {
-	connect_uri = "http://127.0.0.1:3000"
+	connect_uri = "http://app:3000"
 	connect_timeout = 3.0
 
 	authorize {

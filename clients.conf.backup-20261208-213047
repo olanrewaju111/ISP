@@ -1,0 +1,37 @@
+# Heedfx ISP lab — RADIUS clients (NAS devices).
+# The "secret" here is the NAS<->FreeRADIUS shared secret (RADIUS protocol),
+# NOT the platform REST secret used by rlm_rest (see sites-enabled/heedfx).
+#
+# Replace the lab secrets before production and pin real NAS addresses.
+
+client lab-loopback {
+        ipaddr = 127.0.0.1
+        secret = hfx-lab-nas-secret-2026
+        shortname = lab-nas
+        nas_type = other
+        require_message_authenticator = no
+}
+
+# Bench gateway (MikroTik / OPNsense on the test bench)
+client lab-gateway {
+        ipaddr = 10.10.0.0/16
+        secret = hfx-lab-nas-secret-2026
+        shortname = lab-gateway
+        nas_type = other
+        require_message_authenticator = no
+}
+
+# ── Physical NAS pin (RUNBOOK §23 go-live step 2, pre-wired 2026-11-19) ─────
+# NAS-LKK-01 — the real MikroTik hotspot box. Carries its OWN rotated secret
+# (never the bench/lab one). Replace ipaddr with the box's actual address on
+# the stack-host LAN when the hardware lands; the /radius add line in the §23
+# bring-up pack prints this exact secret (NAS_RADIUS_SECRET).
+# A /32 client always wins over the 10.10.0.0/16 lab-gateway blanket, so the
+# box is isolated from bench secrets from day one.
+client nas-lkk-01 {
+        ipaddr = 10.10.4.1
+        secret = a8cbf119f63f3e64acddf9f70b0efcca07d16442ad8b546d
+        shortname = NAS-LKK-01
+        nas_type = other
+        require_message_authenticator = no
+}

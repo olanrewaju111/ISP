@@ -181,7 +181,6 @@ services:
       # All seds are idempotent: re-running `up` rewrites the same values.
       - |
         sed -i -e "s/X-RADIUS-SECRET: [^\"]*\"/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" -e "s/X-RADIUS-SECRET: [^\"]*$/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" /etc/raddb/sites-enabled/heedfx
-        sed -i "s|connect_uri = \"[^\"]*\"|connect_uri = \"http://app:3000\"|" /etc/raddb/mods-enabled/rest
         exec freeradius -f
     volumes:
       - ./infra/freeradius/etc:/etc/raddb
