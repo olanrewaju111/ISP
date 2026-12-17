@@ -100,14 +100,11 @@ services:
 
   freeradius:
     image: freeradius/freeradius-server:3.2.11
-    # The mounted raddb tree carries the committed LAB secret AND the LAB
-    # (host-network) REST upstream 127.0.0.1:3000 — in a bridge network that
-    # upstream points at the FreeRADIUS container itself and every REST auth
-    # would dead-end. Production injects BOTH the per-deployment secret and
-    # the bridge upstream into the tree at boot (idempotent on re-runs), so
-    # neither the secret nor a loopback dead-end ever reaches this network.
-    # The secret must equal the app's RADIUS_REST_SECRET above; rotate both
-    # together.
+    # The mounted raddb tree uses runtime placeholders for the REST and
+    # physical NAS secrets. The entrypoint injects both from .env and keeps
+    # connect_uri on the app service over the Compose bridge. The app and
+    # FreeRADIUS REST header must share RADIUS_REST_SECRET; the physical
+    # MikroTik must use NAS_RADIUS_SECRET.
     environment:
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
       NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
