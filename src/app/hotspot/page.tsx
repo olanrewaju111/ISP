@@ -6,7 +6,7 @@ import type { Metadata } from "next";
 import CaptivePortalView from "@/components/isp/captive-portal-view";
 
 export const metadata: Metadata = {
-  title: "Heedfx WiFi — Hotspot login",
+  title: "myWorldConnect — Hotspot login",
 };
 
 export default function HotspotPage() {
