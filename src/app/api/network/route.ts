@@ -6,7 +6,7 @@ import { NextRequest } from "next/server";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { assertPublicHttpUrl } from "@/lib/url-guard";
+import { assertPublicHttpUrl, isPrivateIpv4 } from "@/lib/url-guard";
 import { fetchPinnedPublicHttp } from "@/lib/pinned-http";
 
 /**
@@ -32,6 +32,19 @@ export function validateAdapterBaseUriShape(raw: string): string {
 /** Full validation: shape + resolved-IP public check (async — DNS resolution). */
 export async function validateAdapterBaseUri(raw: string): Promise<string> {
   return assertPublicHttpUrl(validateAdapterBaseUriShape(raw));
+}
+/** Client-facing RouterOS HotSpot address; unlike apiBaseUri this must be private. */
+export function validateHotspotAddress(raw: string): string {
+  const value = raw.trim();
+  const match = /^((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?$/.exec(value);
+  if (!match || !isPrivateIpv4(match[1])) {
+    throw new ApiError("VALIDATION", "hotspotAddress must be a private IPv4 address, optionally with a port");
+  }
+  const port = match[2] ? Number(match[2]) : 80;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new ApiError("VALIDATION", "hotspotAddress port must be between 1 and 65535");
+  }
+  return value;
 }
 
 export async function GET(req: NextRequest) {
@@ -116,7 +129,7 @@ export async function POST(req: NextRequest) {
           vendor: String(body.vendor ?? "MIKROTIK"),
           model: body.model ? String(body.model) : null,
           softwareVersion: body.softwareVersion ? String(body.softwareVersion) : null,
-          ipAddress: String(body.ipAddress), hotspotAddress: body.hotspotAddress ? String(body.hotspotAddress) : null, site: String(body.site),
+          ipAddress: String(body.ipAddress), hotspotAddress: body.hotspotAddress ? validateHotspotAddress(String(body.hotspotAddress)) : null, site: String(body.site),
           status: String(body.status ?? "ONLINE"),
           interimIntervalSec: Number(body.interimIntervalSec ?? 300),
           apiBaseUri: body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null,
@@ -139,6 +152,7 @@ export async function POST(req: NextRequest) {
         if (body[f] !== undefined) data[f === "softwareVersion" ? "softwareVersion" : f] = String(body[f]);
       }
       if (body.interimIntervalSec !== undefined) data.interimIntervalSec = Number(body.interimIntervalSec) || 300;
+      if (body.hotspotAddress !== undefined) data.hotspotAddress = body.hotspotAddress ? validateHotspotAddress(String(body.hotspotAddress)) : null;
       if (body.coaPort !== undefined) data.coaPort = Number(body.coaPort) || 3799;
       // Credentials: write-only — empty string clears, absent leaves untouched
       if (body.apiBaseUri !== undefined) data.apiBaseUri = body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null;
