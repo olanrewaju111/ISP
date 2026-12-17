@@ -1,0 +1,49 @@
+name: ISP validation
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "review/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  application:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install
+      - name: Unit tests
+        run: bun run test:unit
+      - name: TypeScript check
+        run: bunx tsc --noEmit
+
+  infrastructure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell syntax checks
+        run: |
+          bash -n scripts/dev/start-freeradius-lab.sh
+          bash -n scripts/dev/rotate-radius-secret.sh
+          bash -n infra/freeradius/radtest-lab.sh
+          bash -n tests/compose-entrypoint-proof.sh
+      - name: Runtime secret injection proof
+        run: bash tests/compose-entrypoint-proof.sh
+      - name: Validate FreeRADIUS 3.2.11 configuration
+        run: |
+          REST_SECRET="$(openssl rand -hex 24)"
+          NAS_SECRET="$(openssl rand -hex 32)"
+          mkdir -p "$RUNNER_TEMP/raddb"
+          cp -a infra/freeradius/etc/. "$RUNNER_TEMP/raddb/"
+          sed -i "s/__RADIUS_REST_SECRET__/$REST_SECRET/g" "$RUNNER_TEMP/raddb/sites-enabled/heedfx"
+          sed -i "s/__NAS_RADIUS_SECRET__/$NAS_SECRET/g" "$RUNNER_TEMP/raddb/clients.conf"
+          docker run --rm \
+            -v "$RUNNER_TEMP/raddb:/etc/raddb" \
+            freeradius/freeradius-server:3.2.11 freeradius -XC
