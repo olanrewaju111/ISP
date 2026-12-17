@@ -408,9 +408,9 @@ export default function CaptivePortalView() {
       setPurchase(null);
       setPayPhase(null);
       savePendingPurchase(null);
+      setReceipt(d);
       if (d.redirect.adapter === "MIKROTIK") {
         if (!params?.chapIdHex || !params.chapChallengeHex) {
-          setReceipt(d);
           setError("This MikroTik hotspot did not provide its CHAP challenge. Ask the network operator to install the myWorldConnect RouterOS login.html template.");
           return;
         }
@@ -1003,7 +1003,7 @@ export default function CaptivePortalView() {
                 <div className="flex items-center gap-3">
                   <CircleCheck className="h-8 w-8 shrink-0 text-emerald-600" />
                   <div>
-                    <p className="font-semibold text-emerald-800">{receipt.reconnected ? "Welcome back — you are online" : "You are online"}</p>
+                    <p className="font-semibold text-emerald-800">{receipt.redirect.adapter === "MIKROTIK" ? "Voucher activated — completing router login" : receipt.reconnected ? "Welcome back — you are online" : "You are online"}</p>
                     <p className="text-xs text-muted-foreground">{receipt.message}</p>
                   </div>
                 </div>
