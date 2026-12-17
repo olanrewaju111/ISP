@@ -6,7 +6,8 @@
 # real radiusd refuses `value""` and `value` alike).
 set -euo pipefail
 
-ETC=/home/z/my-project/infra/freeradius/etc
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ETC="$ROOT/infra/freeradius/etc"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 SECRET_TEST=$(openssl rand -hex 12)   # throwaway value, never the real secret
