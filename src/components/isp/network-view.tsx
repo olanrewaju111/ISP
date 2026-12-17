@@ -24,7 +24,7 @@ type Data = {
   interimIntervalSec: number;
   devices: {
     id: string; code: string; name: string; vendor: string; model?: string; softwareVersion?: string;
-    ipAddress: string; site: string; status: string; capabilities: any; interimIntervalSec: number;
+    ipAddress: string; hotspotAddress?: string | null; site: string; status: string; capabilities: any; interimIntervalSec: number;
     lastSeenAt?: string; services: number; activeSessions: number; policies: number;
   }[];
   policies: { id: string; name: string; nas?: string; productCode?: string; downloadKbps: number; uploadKbps: number; priority: number; status: string }[];
@@ -48,7 +48,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
   const [deviceOpen, setDeviceOpen] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [deviceForm, setDeviceForm] = useState({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaSecret: "" });
+  const [deviceForm, setDeviceForm] = useState({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaSecret: "" });
   const [policyForm, setPolicyForm] = useState({ name: "", productCode: "", downloadKbps: "", uploadKbps: "", priority: "0" });
 
   const canWrite = me.permissions.includes("*") || me.permissions.includes("network.write");
@@ -82,7 +82,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
       await post("/api/network", { action: "CREATE_DEVICE", ...deviceForm });
       toast.success(`NAS device ${deviceForm.code} registered (audited)`);
       setDeviceOpen(false);
-      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaSecret: "" });
+      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaSecret: "" });
       load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Create failed");
@@ -165,7 +165,8 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
                   </div>
                   <div className="mt-2 grid grid-cols-2 gap-1.5 text-xs">
                     <p><span className="text-muted-foreground">Vendor:</span> {d.vendor}</p>
-                    <p><span className="text-muted-foreground">IP:</span> {d.ipAddress}</p>
+                    <p><span className="text-muted-foreground">RADIUS IP:</span> {d.ipAddress}</p>
+                    <p><span className="text-muted-foreground">HotSpot:</span> {d.hotspotAddress ?? "Not configured"}</p>
                     <p><span className="text-muted-foreground">SW:</span> {d.softwareVersion ?? "—"}</p>
                     <p><span className="text-muted-foreground">Last seen:</span> {d.lastSeenAt ? fmtDateTime(d.lastSeenAt) : "—"}</p>
                   </div>
@@ -305,7 +306,8 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
               </Select>
             </div>
             <div><Label>Model</Label><Input value={deviceForm.model} onChange={(e) => setDeviceForm((f) => ({ ...f, model: e.target.value }))} /></div>
-            <div><Label>IP address</Label><Input value={deviceForm.ipAddress} onChange={(e) => setDeviceForm((f) => ({ ...f, ipAddress: e.target.value }))} placeholder="10.10.0.1" /></div>
+            <div><Label>RADIUS source IP</Label><Input value={deviceForm.ipAddress} onChange={(e) => setDeviceForm((f) => ({ ...f, ipAddress: e.target.value }))} placeholder="10.22.32.1" /></div>
+            <div><Label>HotSpot login address</Label><Input value={deviceForm.hotspotAddress} onChange={(e) => setDeviceForm((f) => ({ ...f, hotspotAddress: e.target.value }))} placeholder="10.32.0.1" /></div>
             <div><Label>Site</Label><Input value={deviceForm.site} onChange={(e) => setDeviceForm((f) => ({ ...f, site: e.target.value }))} placeholder="Lekki" /></div>
             <div className="col-span-2 rounded-lg border border-dashed p-3">
               <p className="text-xs font-medium text-slate-700">Gateway adapter credentials (write-only, real enforcement)</p>
