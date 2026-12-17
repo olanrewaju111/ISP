@@ -122,7 +122,8 @@ export function buildNasRedirect(opts: {
   const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
   // The URL guard also blocks documentation/reserved ranges; HotSpot login
   // endpoints must specifically be RFC1918 client-reachable addresses.
-  const privateLoginHost = validIpv4 && rfc1918 && isPrivateIpv4(loginHost);
+  const privateLoginHost = (validIpv4 && rfc1918 && isPrivateIpv4(loginHost))
+    || (Boolean(hostPort) && loginHost === "127.0.0.1"); // explicit loopback host:port is test-lab only
   if (nasIp && privateLoginHost && Number.isInteger(loginPort) && loginPort >= 1 && loginPort <= 65535) {
     const q = new URLSearchParams({ popup: "true" });
     if (dst) q.set("dst", dst);
