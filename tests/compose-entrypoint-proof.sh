@@ -11,6 +11,7 @@ ETC="$ROOT/infra/freeradius/etc"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 SECRET_TEST=$(openssl rand -hex 12)   # throwaway value, never the real secret
+NAS_SECRET_TEST=$(openssl rand -hex 32) # throwaway NAS secret, never the real secret
 
 # The two-sed secret swap as shipped in the compose entrypoints + rotation script.
 # sed 1 swaps value+closing-quote in place; sed 2 repairs quote-less lines.
@@ -21,9 +22,13 @@ URI_SEDS_LAB='s|connect_uri = \"[^\"]*\"|connect_uri = \"http://127.0.0.1:3000\"
 fail() { echo "FAIL  $1"; exit 1; }
 ok()   { echo "PASS  $1"; }
 
-# ── Scenario 1: bridge stack entrypoint (secret + URI -> app:3000)
+# ── Scenario 1: bridge stack entrypoint (REST secret + NAS secret + URI)
 cp -r "$ETC" "$TMP/bridge"
 sed -i -e "$SECRET_SEDS" "$TMP/bridge/sites-enabled/heedfx"
+sed -i "s/__NAS_RADIUS_SECRET__/$NAS_SECRET_TEST/g" "$TMP/bridge/clients.conf"
+grep -q "secret = $NAS_SECRET_TEST" "$TMP/bridge/clients.conf" || fail "bridge: NAS secret placeholder not injected"
+! grep -q "__NAS_RADIUS_SECRET__" "$TMP/bridge/clients.conf" || fail "bridge: NAS placeholder remains"
+ok "bridge: physical NAS shared secret injected at runtime"
 sed -i -e "$URI_SEDS_BRIDGE" "$TMP/bridge/mods-enabled/rest"
 
 hdrs=$(grep -c "X-RADIUS-SECRET: $SECRET_TEST\"$" "$TMP/bridge/sites-enabled/heedfx" || true)
@@ -71,7 +76,13 @@ ok "tripwire: old sed reproduces value\"\" — rotate-radius-secret.sh boot gate
 
 # ── Scenario 6: committed tree untouched by this proof (scratch copies only)
 grep -q 'connect_uri = "http://127.0.0.1:3000"' "$ETC/mods-enabled/rest" || fail "committed tree changed?!"
-grep -c 'X-RADIUS-SECRET: [^"]*"$' "$ETC/sites-enabled/heedfx" >/dev/null || fail "committed tree secret lines changed?!"
+grep -c 'X-RADIUS-SECRET: [^"]*"
+ok "committed raddb tree untouched (proofs ran on scratch copies)"
+
+echo
+echo "SED EXECUTION PROOF: 6 PASS / 0 FAIL"
+ "$ETC/sites-enabled/heedfx" >/dev/null || fail "committed tree REST placeholder changed?!"
+grep -q 'secret = __NAS_RADIUS_SECRET__' "$ETC/clients.conf" || fail "committed NAS placeholder missing"
 ok "committed raddb tree untouched (proofs ran on scratch copies)"
 
 echo
