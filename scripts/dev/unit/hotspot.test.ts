@@ -86,7 +86,9 @@ describe("buildNasRedirect", () => {
     const r = buildNasRedirect({ code, nasIpAddress: "127.0.0.1:8080", dst: "http://example.com/" });
     expect(r.adapter).toBe("MIKROTIK");
     expect(r.url.startsWith("http://127.0.0.1:8080/login?")).toBe(true);
-    expect(r.url).toContain(`username=${encodeURIComponent(code)}`);
+    expect(r.url).not.toContain("username=");
+    expect(r.url).not.toContain("password=");
+    expect(r.url).not.toContain(code);
   });
   test("a host:port row is still a MIKROTIK adapter — port stripping or adapter downgrade would strand the visitor", () => {
     const r = buildNasRedirect({ code, nasIpAddress: "192.168.88.1:64873" });
