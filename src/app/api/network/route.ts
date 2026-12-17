@@ -66,7 +66,7 @@ export async function GET(req: NextRequest) {
       interimIntervalSec: interimSetting ? parseInt(interimSetting.value, 10) : 300,
       devices: devices.map((d) => ({
         id: d.id, code: d.code, name: d.name, vendor: d.vendor, model: d.model,
-        softwareVersion: d.softwareVersion, ipAddress: d.ipAddress, site: d.site, status: d.status,
+        softwareVersion: d.softwareVersion, ipAddress: d.ipAddress, hotspotAddress: d.hotspotAddress, site: d.site, status: d.status,
         capabilities: JSON.parse(d.capabilitiesJson || "{}"),
         interimIntervalSec: d.interimIntervalSec, lastSeenAt: d.lastSeenAt,
         services: d._count.services, activeSessions: d._count.sessions, policies: d._count.gatewayPolicies,
@@ -116,7 +116,7 @@ export async function POST(req: NextRequest) {
           vendor: String(body.vendor ?? "MIKROTIK"),
           model: body.model ? String(body.model) : null,
           softwareVersion: body.softwareVersion ? String(body.softwareVersion) : null,
-          ipAddress: String(body.ipAddress), site: String(body.site),
+          ipAddress: String(body.ipAddress), hotspotAddress: body.hotspotAddress ? String(body.hotspotAddress) : null, site: String(body.site),
           status: String(body.status ?? "ONLINE"),
           interimIntervalSec: Number(body.interimIntervalSec ?? 300),
           apiBaseUri: body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null,
@@ -135,7 +135,7 @@ export async function POST(req: NextRequest) {
       const device = await db.nASDevice.findUnique({ where: { id: String(body.deviceId ?? "") } });
       if (!device) throw new ApiError("NOT_FOUND", "NAS device not found", 404);
       const data: Record<string, unknown> = {};
-      for (const f of ["name", "vendor", "model", "softwareVersion", "ipAddress", "site", "status"] as const) {
+      for (const f of ["name", "vendor", "model", "softwareVersion", "ipAddress", "hotspotAddress", "site", "status"] as const) {
         if (body[f] !== undefined) data[f === "softwareVersion" ? "softwareVersion" : f] = String(body[f]);
       }
       if (body.interimIntervalSec !== undefined) data.interimIntervalSec = Number(body.interimIntervalSec) || 300;
