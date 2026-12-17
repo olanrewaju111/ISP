@@ -120,3 +120,26 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* ── Heedfx portal login brand motion (namespaced hl-*) ──────────────────
+   Decorative animation used by the portal sign-in screen (UI-UX §3.1:
+   reliability, connectivity, security). Purely presentational; disabled
+   for users who prefer reduced motion. */
+@keyframes hl-ring {
+  0% { transform: scale(0.3); opacity: 0.6; }
+  70% { opacity: 0.14; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+@keyframes hl-float {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(10px, -18px, 0); }
+}
+.hl-ring { animation: hl-ring 5.2s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.hl-orb { animation: hl-float 9s ease-in-out infinite; }
+.hl-dotgrid {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.13) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hl-ring, .hl-orb { animation: none !important; }
+}

@@ -1,0 +1,29 @@
+# Heedfx ISP — edge reverse proxy for the unified Docker stack
+# (mounted by the `caddy` service in the root docker-compose.yml).
+#
+# HTTPS: with a domain pointed at this host, replace the `:80` site address
+# below with the domain (e.g. `isp.example.com`) — Caddy then obtains and
+# renews ACME certificates automatically (ports 80+443 must be published in
+# the compose file). Until a domain exists, plain HTTP keeps bring-up simple;
+# never terminate cardholder or OTP traffic over untrusted networks — put the
+# platform behind TLS before exposing it beyond a private network.
+
+:80 {
+	# Compression for JSON/HTML payloads.
+	encode zstd gzip
+
+	header {
+		# Baseline hardening for the portal + customer API surface.
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	reverse_proxy app:3000 {
+		header_up Host {host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+	}
+}

@@ -23,7 +23,7 @@ import { Badge } from "@/components/ui/badge";
 import { Spinner, EmptyState, StatusBadge, ErrorNote } from "@/components/isp/shared";
 import { ConfirmActionDialog } from "@/components/isp/confirm-action";
 import { toast } from "sonner";
-import { Home, Wifi, ShoppingCart, Wallet, LifeBuoy, LogIn, LogOut, RefreshCcw, Send, Megaphone, ShieldCheck, KeyRound, Copy, Eye, EyeOff, RotateCcw, Router, History, ReceiptText, ChevronDown, ChevronUp, CheckCheck, Download, FileText } from "lucide-react";
+import { Home, Wifi, ShoppingCart, Wallet, LifeBuoy, LogOut, RefreshCcw, Send, Megaphone, ShieldCheck, KeyRound, Copy, Eye, EyeOff, RotateCcw, Router, History, ReceiptText, ChevronDown, ChevronUp, CheckCheck, Download, FileText, Mail, Lock, AlertCircle, ArrowRight, Loader2, Zap, BadgeCheck } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 
@@ -94,23 +94,129 @@ export default function CustomerPortalPage() {
     setAuthed(false);
   };
 
-  if (authed === null) return <div className="flex min-h-screen items-center justify-center bg-slate-50"><Spinner label="Loading portal..." /></div>;
-
-  if (!authed) {
+  // Brand splash while the session check runs — matches the sign-in screen so
+  // there is no white flash between the two states.
+  if (authed === null) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-emerald-50 to-sky-50 px-4">
-        <div className="w-full max-w-sm">
-          <div className="mb-4 text-center">
-            <p className="text-2xl font-bold text-emerald-800">Heedfx ISP</p>
-            <p className="text-xs text-muted-foreground">Customer self-service portal</p>
-          </div>
-          <CustomerLoginCard onLogin={onLogin} />
-          {/* Sweep round 3: seeded demo credentials are a dev affordance — they
-              do not render in production builds. */}
-          {process.env.NODE_ENV !== "production" ? (
-            <p className="mt-4 text-center text-[11px] text-muted-foreground">Demo: demo.customer@heedfx.test / demo-pass-2026</p>
-          ) : null}
+      <div className="flex min-h-screen flex-col items-center justify-center gap-6 bg-gradient-to-br from-emerald-950 via-emerald-900 to-teal-950">
+        <div className="relative flex h-20 w-20 items-center justify-center" aria-hidden="true">
+          <span className="hl-ring absolute inset-0 rounded-full border border-emerald-300/30" />
+          <span className="hl-ring absolute inset-0 rounded-full border border-emerald-300/25 [animation-delay:1.8s]" />
+          <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/15 bg-white/10 shadow-lg shadow-emerald-950/40 backdrop-blur">
+            <Wifi className="h-7 w-7 text-emerald-300" />
+          </span>
         </div>
+        <p className="text-sm font-medium text-emerald-100/80">Loading your portal…</p>
+      </div>
+    );
+  }
+
+  // Sign-in screen — split layout: brand promise on the left (desktop), the
+  // secure form on the right. Decorative layers are aria-hidden and honour
+  // prefers-reduced-motion via the hl-* CSS.
+  if (!authed) {
+    const perks = [
+      { icon: Wifi, title: "Live usage & FUP visibility", sub: "See exactly where your data goes, in real time" },
+      { icon: ShoppingCart, title: "Buy & renew in seconds", sub: "Plans activate the moment your payment lands" },
+      { icon: Wallet, title: "Wallet with a full ledger", sub: "Top-ups, purchases and refunds — all traceable" },
+      { icon: LifeBuoy, title: "Support that responds", sub: "Raise and track tickets around the clock" },
+    ];
+    return (
+      <div className="grid min-h-screen bg-white lg:h-screen lg:grid-cols-[1.08fr_1fr]">
+        {/* ── Brand panel (desktop) ─────────────────────────────────────── */}
+        <aside className="relative hidden overflow-hidden bg-gradient-to-br from-emerald-950 via-emerald-900 to-teal-950 lg:flex lg:flex-col lg:justify-between" aria-hidden="true">
+          <div className="hl-dotgrid absolute inset-0 opacity-60" />
+          <div className="hl-orb absolute -top-24 -right-24 h-96 w-96 rounded-full bg-emerald-400/20 blur-3xl" />
+          <div className="hl-orb absolute bottom-16 -left-28 h-80 w-80 rounded-full bg-teal-400/15 blur-3xl [animation-delay:3s]" />
+          {/* Signal pulse motif */}
+          <div className="absolute bottom-10 right-10 h-56 w-56">
+            <span className="hl-ring absolute inset-0 rounded-full border border-emerald-300/40" />
+            <span className="hl-ring absolute inset-0 rounded-full border border-emerald-300/30 [animation-delay:1.7s]" />
+            <span className="hl-ring absolute inset-0 rounded-full border border-emerald-200/20 [animation-delay:3.4s]" />
+            <span className="absolute inset-[42%] flex items-center justify-center rounded-full border border-white/15 bg-white/10 backdrop-blur">
+              <Wifi className="h-6 w-6 text-emerald-200" />
+            </span>
+          </div>
+
+          <div className="relative z-10 flex items-center gap-3 p-10">
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/15 bg-white/10 backdrop-blur">
+              <Wifi className="h-6 w-6 text-emerald-300" />
+            </span>
+            <div>
+              <p className="text-lg font-bold tracking-tight text-white">Heedfx ISP</p>
+              <p className="text-xs text-emerald-200/70">Subscriber management platform</p>
+            </div>
+          </div>
+
+          <div className="relative z-10 max-w-lg px-10">
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-emerald-300/80">Customer portal</p>
+            <h1 className="mt-3 text-4xl font-bold leading-tight tracking-tight text-white">
+              Your connection,<br />beautifully under control.
+            </h1>
+            <p className="mt-3 text-sm leading-relaxed text-emerald-100/70">
+              One secure sign-in for every Heedfx service — usage, plans, wallet and support, all in one place.
+            </p>
+
+            <ul className="mt-9 space-y-4">
+              {perks.map((p) => (
+                <li key={p.title} className="flex items-start gap-3">
+                  <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/10">
+                    <p.icon className="h-4 w-4 text-emerald-300" />
+                  </span>
+                  <div>
+                    <p className="text-sm font-semibold text-white">{p.title}</p>
+                    <p className="text-xs text-emerald-100/60">{p.sub}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="relative z-10 flex flex-wrap items-center gap-x-5 gap-y-2 px-10 pb-8 text-[11px] font-medium text-emerald-100/60">
+            <span className="flex items-center gap-1.5"><ShieldCheck className="h-3.5 w-3.5 text-emerald-300" /> Device-scoped sessions</span>
+            <span className="flex items-center gap-1.5"><Zap className="h-3.5 w-3.5 text-emerald-300" /> Instant activation</span>
+            <span className="flex items-center gap-1.5"><BadgeCheck className="h-3.5 w-3.5 text-emerald-300" /> Transparent FUP terms</span>
+          </div>
+        </aside>
+
+        {/* ── Form panel ────────────────────────────────────────────────── */}
+        <main className="relative flex flex-col items-center justify-center px-4 py-10 sm:px-6">
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-emerald-50 to-transparent lg:hidden" aria-hidden="true" />
+
+          {/* Compact brand header (mobile / tablet) */}
+          <div className="relative mb-8 flex items-center gap-3 lg:hidden">
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-600 to-teal-600 shadow-lg shadow-emerald-600/30">
+              <Wifi className="h-6 w-6 text-white" />
+            </span>
+            <div>
+              <p className="text-lg font-bold tracking-tight text-slate-900">Heedfx ISP</p>
+              <p className="text-xs text-muted-foreground">Customer self-service portal</p>
+            </div>
+          </div>
+
+          <div className="w-full max-w-md">
+            <div className="mb-6">
+              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-emerald-600">Welcome back</p>
+              <h2 className="mt-1.5 text-2xl font-bold tracking-tight text-slate-900">Sign in to your portal</h2>
+              <p className="mt-1.5 text-sm text-muted-foreground">Manage services, usage, wallet and support — from any device.</p>
+            </div>
+
+            <CustomerLoginCard onLogin={onLogin} />
+
+            {/* Sweep round 3: seeded demo credentials are a dev affordance — they
+                do not render in production builds. */}
+            {process.env.NODE_ENV !== "production" ? (
+              <p className="mt-4 rounded-lg border border-dashed border-emerald-200 bg-emerald-50/60 px-3 py-2 text-center font-mono text-[11px] text-emerald-800/80">
+                demo · demo.customer@heedfx.test / demo-pass-2026
+              </p>
+            ) : null}
+
+            <p className="mt-6 flex items-center justify-center gap-1.5 text-center text-[11px] text-muted-foreground">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+              Sessions are device-scoped — review or revoke them anytime under Devices &amp; sign-in.
+            </p>
+          </div>
+        </main>
       </div>
     );
   }
@@ -162,6 +268,7 @@ export default function CustomerPortalPage() {
 function CustomerLoginCard({ onLogin }: { onLogin: () => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPwd, setShowPwd] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -183,15 +290,71 @@ function CustomerLoginCard({ onLogin }: { onLogin: () => void }) {
   };
 
   return (
-    <Card className="shadow-sm">
-      <CardContent className="space-y-3 p-5">
-        <div><Label htmlFor="portal-email">Email</Label><Input id="portal-email" value={email} onChange={(e) => setEmail(e.target.value)} type="email" placeholder="you@example.com" autoComplete="email" className="h-11" /></div>
-        <div><Label htmlFor="portal-password">Password</Label><Input id="portal-password" value={password} onChange={(e) => setPassword(e.target.value)} type="password" autoComplete="current-password" onKeyDown={(e) => { if (e.key === "Enter") submit(); }} className="h-11" /></div>
-        {error ? <p className="text-xs text-red-600">{error}</p> : null}
-        <Button className="h-11 w-full bg-emerald-600 hover:bg-emerald-700" disabled={busy || !email || !password} onClick={submit}>
-          <LogIn className="h-4 w-4" /> {busy ? "Signing in..." : "Sign in"}
+    <Card className="rounded-2xl border border-slate-200/80 bg-white/90 shadow-xl shadow-emerald-950/5 backdrop-blur">
+      <CardContent className="space-y-4 p-6 sm:p-8">
+        <div className="space-y-1.5">
+          <Label htmlFor="portal-email" className="text-[13px] font-medium text-slate-700">Email address</Label>
+          <div className="relative">
+            <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+            <Input
+              id="portal-email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              type="email"
+              inputMode="email"
+              placeholder="you@example.com"
+              autoComplete="email"
+              aria-invalid={error ? true : undefined}
+              className="h-12 rounded-xl border-slate-200 bg-slate-50/60 pl-10 text-[15px] transition-colors focus-visible:border-emerald-500 focus-visible:bg-white focus-visible:ring-emerald-500/20"
+            />
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="portal-password" className="text-[13px] font-medium text-slate-700">Password</Label>
+          <div className="relative">
+            <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+            <Input
+              id="portal-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              type={showPwd ? "text" : "password"}
+              autoComplete="current-password"
+              aria-invalid={error ? true : undefined}
+              onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
+              className="h-12 rounded-xl border-slate-200 bg-slate-50/60 pl-10 pr-11 text-[15px] transition-colors focus-visible:border-emerald-500 focus-visible:bg-white focus-visible:ring-emerald-500/20"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPwd((v) => !v)}
+              aria-label={showPwd ? "Hide password" : "Show password"}
+              aria-pressed={showPwd}
+              className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+            >
+              {showPwd ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+            </button>
+          </div>
+        </div>
+        {error ? (
+          <div role="alert" aria-live="polite" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-[13px] leading-snug text-red-700">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        ) : null}
+        <Button
+          type="button"
+          className="h-12 w-full rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-[15px] font-semibold text-white shadow-lg shadow-emerald-600/25 transition-all hover:from-emerald-500 hover:to-teal-500 hover:shadow-emerald-600/35"
+          disabled={busy || !email || !password}
+          onClick={submit}
+        >
+          {busy ? (
+            <><Loader2 className="h-4 w-4 animate-spin" /> Signing in…</>
+          ) : (
+            <>Sign in <ArrowRight className="h-4 w-4" aria-hidden="true" /></>
+          )}
         </Button>
-        <p className="text-center text-[11px] text-muted-foreground">No account? Register from the Heedfx mobile app — or the Account tab of any Heedfx hotspot portal — then sign in here.</p>
+        <p className="text-center text-[13px] leading-relaxed text-muted-foreground">
+          No account? Register from the Heedfx mobile app — or the Account tab of any Heedfx hotspot portal — then sign in here.
+        </p>
       </CardContent>
     </Card>
   );
