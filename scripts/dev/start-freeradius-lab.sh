@@ -39,12 +39,7 @@ cp "$ROOT/infra/freeradius/etc/clients.conf" "$ROOT/.freeradius-lab/raddb/client
 sed -i "s/__NAS_RADIUS_SECRET__/$NAS_RADIUS_SECRET/g" "$ROOT/.freeradius-lab/raddb/clients.conf"
 echo "synced clients.conf and injected runtime NAS secret"
 
-# Same guard for the client list (NAS pins) — the §23 physical-NAS stanza lives
-# in the committed tree and must reach the runtime copy on every (re)start.
-if ! diff -q "$ROOT/infra/freeradius/etc/clients.conf" "$ROOT/.freeradius-lab/raddb/clients.conf" > /dev/null 2>&1; then
-  cp "$ROOT/infra/freeradius/etc/clients.conf" "$ROOT/.freeradius-lab/raddb/clients.conf"
-  echo "synced clients.conf from infra (NAS pin guard)"
-fi
+# clients.conf was copied and secret-injected above; do not overwrite that runtime copy.
 
 LD_LIBRARY_PATH=$ROOT/.freeradius-lab/root/usr/lib/freeradius:$ROOT/.freeradius-lab/root/usr/lib/x86_64-linux-gnu:$ROOT/.freeradius-lab/root/lib/x86_64-linux-gnu \
   setsid $ROOT/.freeradius-lab/root/usr/sbin/freeradius -X -d $ROOT/.freeradius-lab/raddb -D $ROOT/.freeradius-lab/root/usr/share/freeradius > /tmp/freeradius.log 2>&1 < /dev/null & disown
