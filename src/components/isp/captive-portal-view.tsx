@@ -57,7 +57,7 @@ type Receipt = {
   redirect: { adapter: "MIKROTIK" | "CHILLI" | "NONE"; url: string | null };
 };
 
-type PortalParams = { mac: string | null; ip: string | null; nas: string | null; dst: string | null; uamip: string | null; uamport: string | null };
+type PortalParams = { mac: string | null; ip: string | null; nas: string | null; dst: string | null; uamip: string | null; uamport: string | null; chapIdHex: string | null; chapChallengeHex: string | null };
 
 type PurchaseStart = {
   reference: string; token: string; provider: string;
@@ -125,7 +125,7 @@ function otpDestination(delivery?: { channel: string; to: string; sent: boolean 
 function parsePortalParams(): PortalParams {
   const sp = new URLSearchParams(window.location.search);
   const g = (k: string) => sp.get(k);
-  return { mac: g("mac"), ip: g("ip"), nas: g("nas"), dst: g("dst"), uamip: g("uamip"), uamport: g("uamport") };
+  return { mac: g("mac"), ip: g("ip"), nas: g("nas"), dst: g("dst"), uamip: g("uamip"), uamport: g("uamport"), chapIdHex: g("chapIdHex"), chapChallengeHex: g("chapChallengeHex") };
 }
 
 /** Buyer context left in the URL by the provider's return leg (pay=ref & ptok=token). */
@@ -405,10 +405,39 @@ export default function CaptivePortalView() {
         code: theCode,
         ...(params ?? {}),
       });
-      setReceipt(d);
       setPurchase(null);
       setPayPhase(null);
       savePendingPurchase(null);
+      if (d.redirect.adapter === "MIKROTIK") {
+        if (!params?.chapIdHex || !params.chapChallengeHex) {
+          setReceipt(d);
+          setError("This MikroTik hotspot did not provide its CHAP challenge. Ask the network operator to install the myWorldConnect RouterOS login.html template.");
+          return;
+        }
+        const handback = await post<{ actionUrl: string; username: string; password: string; dst: string; popup: string }>("/api/hotspot/mikrotik/handback", {
+          code: theCode,
+          mac: params.mac,
+          ip: params.ip,
+          nas: params.nas,
+          dst: params.dst,
+          chapIdHex: params.chapIdHex,
+          chapChallengeHex: params.chapChallengeHex,
+        });
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.action = handback.actionUrl;
+        for (const [name, value] of Object.entries({ username: handback.username, password: handback.password, dst: handback.dst, popup: handback.popup, login: "Connect" })) {
+          const field = document.createElement("input");
+          field.type = "hidden";
+          field.name = name;
+          field.value = value;
+          form.appendChild(field);
+        }
+        document.body.appendChild(form);
+        form.submit();
+        return;
+      }
+      setReceipt(d);
       setTimeout(() => receiptRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not connect — try again");
@@ -421,7 +450,7 @@ export default function CaptivePortalView() {
   // the visitor lands online without a second tap; the button stays as fallback.
   useEffect(() => {
     const url = receipt?.redirect.url;
-    if (!url) return;
+    if (!url || receipt?.redirect.adapter === "MIKROTIK") return;
     const t = setTimeout(() => { window.location.href = url; }, 2500);
     return () => clearTimeout(t);
   }, [receipt]);
@@ -431,7 +460,9 @@ export default function CaptivePortalView() {
   // (?dst=javascript:…) executed when the victim connected and tapped the
   // button. Both the receipt URL and the query fallback now pass the same
   // absolute-http(s)-only guard the server applies to NAS redirects.
-  const browsingTarget = safeBrowsingTarget(receipt?.redirect.url) ?? (receipt ? safeBrowsingTarget(params?.dst) : null);
+  const browsingTarget = receipt?.redirect.adapter === "MIKROTIK"
+    ? null
+    : safeBrowsingTarget(receipt?.redirect.url) ?? (receipt ? safeBrowsingTarget(params?.dst) : null);
 
   // Plan search results — one matcher, both surfaces (buy-tab picker + board).
   const buyPlans = (plans.data ?? []).filter((p) => planMatches(p, buyQuery));
@@ -571,7 +602,7 @@ export default function CaptivePortalView() {
               <Wifi className="h-6 w-6" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-xl font-bold tracking-tight">Heedfx WiFi</h1>
+              <h1 className="text-xl font-bold tracking-tight">myWorldConnect</h1>
               <p className="text-xs text-sky-100">Fast, secure internet — connect in seconds</p>
             </div>
           </div>
