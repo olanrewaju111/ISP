@@ -4,7 +4,8 @@
 # Optional observability (prometheus/grafana/minio/nginx) intentionally omitted —
 # add them per the Readiness Plan when the deployment warrants them.
 #
-# Prerequisites:
+# Prerequisites: set POSTGRES_PASSWORD, RADIUS_REST_SECRET and NAS_RADIUS_SECRET in .env.
+# Generate the two RADIUS values with scripts/dev/rotate-radius-secret.sh.
 #   bun scripts/dev/build-postgres-schema.ts   # refresh prisma/schema.postgres.prisma
 #   DATABASE_URL="postgresql://heedfx:…@postgres:5432/heedfx" bunx prisma migrate deploy \
 #     --schema prisma/schema.postgres.prisma   # first boot (or from the app container)
