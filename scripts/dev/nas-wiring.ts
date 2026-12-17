@@ -86,8 +86,6 @@ const nasRadiusSecret = process.env.NAS_RADIUS_SECRET ?? "hfx-lab-nas-secret-202
 const isBench = Boolean((JSON.parse(nas.capabilitiesJson || "{}") as Record<string, unknown>).benchSim);
 const production = !isBench && !nas.ipAddress.startsWith("127.");
 
-const hostPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/.exec(nas.ipAddress);
-const loginAuthority = nas.ipAddress; // the hand-back URL authority (host[:port] for bench rows)
 const portalHost = new URL(portal).host;
 const portalName = new URL(portal).hostname;
 const portalWildcard = /^[a-z-]+(\.[a-z-]+)+$/i.test(portalName)
