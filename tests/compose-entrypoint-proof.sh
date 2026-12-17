@@ -78,7 +78,18 @@ ok "tripwire: old sed reproduces value\"\" — rotate-radius-secret.sh boot gate
 grep -q 'connect_uri = "http://app:3000"' "$ETC/mods-enabled/rest" || fail "committed bridge URI changed?!"
 [ "$(grep -c 'X-RADIUS-SECRET' "$ETC/sites-enabled/heedfx")" = "2" ] || fail "committed REST placeholders changed?!"
 grep -q 'secret = __NAS_RADIUS_SECRET__' "$ETC/clients.conf" || fail "committed NAS placeholder missing"
+# ── Scenario 7: lab launcher must not overwrite its injected NAS secret.
+# The old post-injection diff guard copied the placeholder source back over
+# the runtime file, silently undoing secret injection before radiusd started.
+LAB_SCRIPT="$ROOT/scripts/dev/start-freeradius-lab.sh"
+grep -q 'sed -i "s/__NAS_RADIUS_SECRET__/$NAS_RADIUS_SECRET/g"' "$LAB_SCRIPT" \
+  || fail "lab: NAS secret injection missing"
+if grep -A4 'synced clients.conf and injected runtime NAS secret' "$LAB_SCRIPT" | grep -q 'cp .*infra/freeradius/etc/clients.conf'; then
+  fail "lab: destructive post-injection clients.conf copy remains"
+fi
+ok "lab: runtime NAS secret is not overwritten after injection"
+
 ok "committed raddb tree untouched (proofs ran on scratch copies)"
 
 echo
-echo "SED EXECUTION PROOF: 8 PASS / 0 FAIL"
+echo "SED EXECUTION PROOF: 9 PASS / 0 FAIL"
