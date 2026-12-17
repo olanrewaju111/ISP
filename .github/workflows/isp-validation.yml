@@ -34,6 +34,15 @@ jobs:
           bash -n scripts/dev/rotate-radius-secret.sh
           bash -n infra/freeradius/radtest-lab.sh
           bash -n tests/compose-entrypoint-proof.sh
+      - name: Validate Compose files
+        env:
+          POSTGRES_PASSWORD: test-postgres-password
+          RADIUS_REST_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
+          NAS_RADIUS_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        run: |
+          docker compose config --quiet
+          docker compose -f infra/production/docker-compose.yml config --quiet
+          docker compose -f infra/freeradius/docker-compose.yml config --quiet
       - name: Runtime secret injection proof
         run: bash tests/compose-entrypoint-proof.sh
       - name: Validate FreeRADIUS 3.2.11 configuration
