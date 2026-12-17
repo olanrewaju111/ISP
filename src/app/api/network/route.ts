@@ -37,8 +37,10 @@ export async function validateAdapterBaseUri(raw: string): Promise<string> {
 export function validateHotspotAddress(raw: string): string {
   const value = raw.trim();
   const match = /^((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?$/.exec(value);
-  if (!match || !isPrivateIpv4(match[1])) {
-    throw new ApiError("VALIDATION", "hotspotAddress must be a private IPv4 address, optionally with a port");
+  const octets = match?.[1].split(".") ?? [];
+  const validIpv4 = octets.length === 4 && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
+  if (!match || !validIpv4 || !isPrivateIpv4(match[1])) {
+    throw new ApiError("VALIDATION", "hotspotAddress must be a valid private IPv4 address, optionally with a port");
   }
   const port = match[2] ? Number(match[2]) : 80;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
