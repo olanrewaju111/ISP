@@ -18,13 +18,12 @@
     <input type="hidden" name="nas" value="$(identity)">
     <input type="hidden" name="mac" value="$(mac)">
     <input type="hidden" name="ip" value="$(ip)">
-    <input type="hidden" name="dst" value="$(link-orig-esc)">
+    <input type="hidden" name="dst" value="$(link-orig)">
     <input type="hidden" name="chapIdHex" id="mwc-chap-id">
     <input type="hidden" name="chapChallengeHex" id="mwc-chap-challenge">
   </form>
   <script>
     (function () {
-      "use strict";
       function bytesToHex(value) {
         var out = "";
         for (var i = 0; i < value.length; i++) {
