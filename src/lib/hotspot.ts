@@ -110,8 +110,11 @@ export function buildNasRedirect(opts: {
   // §23 wiring generator provisions one on 127.0.0.1:<port>); a physical
   // RouterOS box serves hotspot login on :80 and stores a bare address, so the
   // URL stays identical to the §21 pattern there.
-  const hostPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/.exec(nasIp);
-  if (nasIp && (/^[0-9a-fA-F.:]{3,45}$/.test(nasIp) || hostPort)) {
+  const hostPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(nasIp);
+  const loginHost = hostPort ? hostPort[1] : nasIp;
+  const loginPort = hostPort ? Number(hostPort[2]) : 80;
+  const privateLoginHost = isPrivateIpv4(loginHost) || isPrivateIpv6(loginHost);
+  if (nasIp && privateLoginHost && Number.isInteger(loginPort) && loginPort >= 1 && loginPort <= 65535) {
     const q = new URLSearchParams({ popup: "true" });
     if (dst) q.set("dst", dst);
     return { adapter: "MIKROTIK", url: `http://${hostPort ? hostPort[1] + ":" + hostPort[2] : nasIp}/login?${q.toString()}` };
