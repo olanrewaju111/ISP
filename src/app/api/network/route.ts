@@ -39,8 +39,10 @@ export function validateHotspotAddress(raw: string): string {
   const match = /^((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?$/.exec(value);
   const octets = match?.[1].split(".") ?? [];
   const validIpv4 = octets.length === 4 && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
-  if (!match || !validIpv4 || !isPrivateIpv4(match[1])) {
-    throw new ApiError("VALIDATION", "hotspotAddress must be a valid private IPv4 address, optionally with a port");
+  const [a, b] = octets.map(Number);
+  const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  if (!match || !validIpv4 || !rfc1918 || !isPrivateIpv4(match[1])) {
+    throw new ApiError("VALIDATION", "hotspotAddress must be a valid RFC1918 IPv4 address, optionally with a port");
   }
   const port = match[2] ? Number(match[2]) : 80;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
