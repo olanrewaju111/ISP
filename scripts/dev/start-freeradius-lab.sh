@@ -27,6 +27,18 @@ cp "$ROOT/infra/freeradius/etc/sites-enabled/heedfx" "$ROOT/.freeradius-lab/radd
 sed -i "s/__RADIUS_REST_SECRET__/$RADIUS_REST_SECRET/g" "$ROOT/.freeradius-lab/raddb/sites-enabled/heedfx"
 echo "synced sites-enabled/heedfx and injected runtime REST secret"
 
+if [[ -z "${NAS_RADIUS_SECRET:-}" && -f "$ROOT/.env" ]]; then
+  NAS_RADIUS_SECRET="$(sed -n 's/^NAS_RADIUS_SECRET=//p' "$ROOT/.env" | tail -n 1 | tr -d "\"'[:space:]")"
+fi
+if [[ ! "${NAS_RADIUS_SECRET:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+  echo "ERROR: Set NAS_RADIUS_SECRET to a 64-character hex value in .env or environment." >&2
+  exit 1
+fi
+export NAS_RADIUS_SECRET
+cp "$ROOT/infra/freeradius/etc/clients.conf" "$ROOT/.freeradius-lab/raddb/clients.conf"
+sed -i "s/__NAS_RADIUS_SECRET__/$NAS_RADIUS_SECRET/g" "$ROOT/.freeradius-lab/raddb/clients.conf"
+echo "synced clients.conf and injected runtime NAS secret"
+
 # Same guard for the client list (NAS pins) — the §23 physical-NAS stanza lives
 # in the committed tree and must reach the runtime copy on every (re)start.
 if ! diff -q "$ROOT/infra/freeradius/etc/clients.conf" "$ROOT/.freeradius-lab/raddb/clients.conf" > /dev/null 2>&1; then
