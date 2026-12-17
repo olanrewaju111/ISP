@@ -1,4 +1,4 @@
-# Heedfx ISP virtual server — PAP auth via the platform REST API + REST accounting.
+# myWorldConnect FreeRADIUS virtual server — PAP and CHAP auth + REST accounting.
 server heedfx {
 	listen {
 		type = auth
@@ -13,18 +13,35 @@ server heedfx {
 
 	authorize {
 		preprocess
+		# CHAP must be selected from the actual request attribute, not from
+		# caller-controlled JSON. rlm_chap sets Auth-Type; REST returns the
+		# subscriber's Cleartext-Password for local proof verification.
+		chap
+		if (&control:Auth-Type == CHAP) {
+			update control {
+				&Tmp-String-0 := "CHAP"
+			}
+		}
+		else {
+			update control {
+				&Tmp-String-0 := "PAP"
+			}
+		}
 		update control {
 			&REST-HTTP-Header := "X-RADIUS-SECRET: __RADIUS_REST_SECRET__"
 		}
 		rest
-		# On 200 the platform returns control:Cleartext-Password + reply attributes;
-		# pap performs the final local credential check (FR-PAY-003 equivalent for AAA:
-		# the platform decision alone is never accepted without a password match).
+		# pap verifies PAP locally; CHAP verifies the challenge response locally.
 		pap
 	}
 
 	authenticate {
-		pap
+		Auth-Type CHAP {
+			chap
+		}
+		Auth-Type PAP {
+			pap
+		}
 	}
 
 	preacct {
@@ -41,7 +58,7 @@ server heedfx {
 
 	post-auth {
 		update reply {
-			&Reply-Message := "Welcome to Heedfx ISP"
+			&Reply-Message := "Welcome to myWorldConnect"
 		}
 	}
 }
