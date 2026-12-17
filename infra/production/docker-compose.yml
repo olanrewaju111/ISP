@@ -55,6 +55,7 @@ services:
       # header below (injected there at boot). Generate per deployment:
       #   openssl rand -hex 24 > .env   # RADIUS_REST_SECRET=...
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
+      NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
       # Distinct salt for the advertising viewer pseudonym (BR-042) — reusing
       # the RADIUS secret across subsystems widens blast radius on rotation.
       # Unset falls back to RADIUS_REST_SECRET (documented behavior).
@@ -124,6 +125,7 @@ services:
       # contains /. All seds are idempotent on re-runs.
       - |
         sed -i -e "s/X-RADIUS-SECRET: [^\"]*\"/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" -e "s/X-RADIUS-SECRET: [^\"]*$/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" /etc/raddb/sites-enabled/heedfx
+        sed -i "s/__NAS_RADIUS_SECRET__/$${NAS_RADIUS_SECRET}/g" /etc/raddb/clients.conf
         sed -i "s|connect_uri = \"[^\"]*\"|connect_uri = \"http://app:3000\"|" /etc/raddb/mods-enabled/rest
         exec freeradius -f
     volumes:
