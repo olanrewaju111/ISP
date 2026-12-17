@@ -85,9 +85,9 @@ export function chilliHandbackTrusted(uamip: string | null | undefined, knownNas
 }
 
 /**
- * Build the hand-back URL that logs the client in on the NAS. The NAS performs
- * its own RADIUS Access-Request with the code as username AND password — the
- * platform never opens access directly (authorisation stays with FreeRADIUS).
+ * Build the trusted RouterOS login endpoint. Credentials are deliberately NOT
+ * placed in the URL: the portal calculates a challenge-bound CHAP response and
+ * submits it by POST. The NAS still performs the authoritative RADIUS request.
  */
 export function buildNasRedirect(opts: {
   code: string;
@@ -112,7 +112,7 @@ export function buildNasRedirect(opts: {
   // URL stays identical to the §21 pattern there.
   const hostPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/.exec(nasIp);
   if (nasIp && (/^[0-9a-fA-F.:]{3,45}$/.test(nasIp) || hostPort)) {
-    const q = new URLSearchParams({ username: opts.code, password: opts.code, popup: "true" });
+    const q = new URLSearchParams({ popup: "true" });
     if (dst) q.set("dst", dst);
     return { adapter: "MIKROTIK", url: `http://${hostPort ? hostPort[1] + ":" + hostPort[2] : nasIp}/login?${q.toString()}` };
   }
