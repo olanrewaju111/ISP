@@ -113,11 +113,17 @@ export function buildNasRedirect(opts: {
   const hostPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(nasIp);
   const loginHost = hostPort ? hostPort[1] : nasIp;
   const loginPort = hostPort ? Number(hostPort[2]) : 80;
-  const privateLoginHost = isPrivateIpv4(loginHost) || isPrivateIpv6(loginHost);
+  const octets = loginHost.split(".");
+  const validIpv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(loginHost)
+    && octets.length === 4
+    && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
+  // isPrivateIpv4 intentionally fails closed for security callers; validate
+  // the literal first so malformed strings cannot become trusted NAS targets.
+  const privateLoginHost = validIpv4 && isPrivateIpv4(loginHost);
   if (nasIp && privateLoginHost && Number.isInteger(loginPort) && loginPort >= 1 && loginPort <= 65535) {
     const q = new URLSearchParams({ popup: "true" });
     if (dst) q.set("dst", dst);
-    return { adapter: "MIKROTIK", url: `http://${hostPort ? hostPort[1] + ":" + hostPort[2] : nasIp}/login?${q.toString()}` };
+    return { adapter: "MIKROTIK", url: `http://${loginHost}${hostPort ? ":" + loginPort : ""}/login?${q.toString()}` };
   }
   return { adapter: "NONE", url: null }; // lab / direct visit — the receipt stands alone
 }
