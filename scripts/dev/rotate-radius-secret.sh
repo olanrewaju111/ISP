@@ -1,40 +1,39 @@
 #!/usr/bin/env bash
-# Rotate the RADIUS REST shared secret without writing it into tracked files.
-# Docker Compose and the lab launcher inject the value into FreeRADIUS at runtime.
+# Rotate the RADIUS REST shared secret and physical NAS<->FreeRADIUS secret.
+# Values are stored only in local .env; tracked config uses runtime placeholders.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 ENVF="$ROOT/.env"
 SITES="$ROOT/infra/freeradius/etc/sites-enabled/heedfx"
+CLIENTS="$ROOT/infra/freeradius/etc/clients.conf"
 
-if [[ ! -f "$ENVF" ]]; then
-  echo "ERROR: $ENVF is missing; refusing to create an incomplete environment." >&2
-  exit 1
-fi
-if ! grep -q '__RADIUS_REST_SECRET__' "$SITES"; then
-  echo "ERROR: FreeRADIUS config template lacks the runtime secret placeholder." >&2
-  exit 1
-fi
+[[ -f "$ENVF" ]] || { echo "ERROR: $ENVF is missing; refusing to create an incomplete environment." >&2; exit 1; }
+grep -q '__RADIUS_REST_SECRET__' "$SITES" || { echo "ERROR: REST placeholder missing." >&2; exit 1; }
+grep -q '__NAS_RADIUS_SECRET__' "$CLIENTS" || { echo "ERROR: NAS placeholder missing." >&2; exit 1; }
 
-NEW_SECRET="$(openssl rand -hex 24)"
+REST_SECRET="$(openssl rand -hex 24)"
+NAS_SECRET="$(openssl rand -hex 32)"
 TMP="$(mktemp "${ENVF}.XXXXXX")"
-trap 'rm -f "$TMP"' EXIT
-awk -v secret="$NEW_SECRET" '
-  BEGIN { replaced=0 }
-  /^RADIUS_REST_SECRET=/ {
-    if (!replaced) print "RADIUS_REST_SECRET=" secret
-    replaced=1
-    next
-  }
+trap 'rm -f "$TMP"; unset REST_SECRET NAS_SECRET' EXIT
+
+awk -v rest="$REST_SECRET" -v nas="$NAS_SECRET" '
+  BEGIN { r=0; n=0 }
+  /^RADIUS_REST_SECRET=/ { if (!r) print "RADIUS_REST_SECRET=" rest; r=1; next }
+  /^NAS_RADIUS_SECRET=/ { if (!n) print "NAS_RADIUS_SECRET=" nas; n=1; next }
   { print }
-  END { if (!replaced) print "RADIUS_REST_SECRET=" secret }
+  END {
+    if (!r) print "RADIUS_REST_SECRET=" rest
+    if (!n) print "NAS_RADIUS_SECRET=" nas
+  }
 ' "$ENVF" > "$TMP"
 chmod --reference="$ENVF" "$TMP"
 mv "$TMP" "$ENVF"
 trap - EXIT
-unset NEW_SECRET
+unset REST_SECRET NAS_SECRET
 
-echo "RADIUS_REST_SECRET rotated in .env. Secret value was not printed or written to tracked files."
-echo "Maintenance window required: docker compose up -d --force-recreate app freeradius"
+echo "RADIUS_REST_SECRET and NAS_RADIUS_SECRET rotated in .env. Values were not printed or written to tracked files."
+echo "Update the MikroTik /radius client secret to match NAS_RADIUS_SECRET before restarting FreeRADIUS."
+echo "Then recreate: docker compose up -d --force-recreate app freeradius"
 echo "For the lab, restart with: bash scripts/dev/start-freeradius-lab.sh"
