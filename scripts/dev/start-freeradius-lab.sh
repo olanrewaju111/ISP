@@ -2,9 +2,19 @@
 # Start (or reuse) the FreeRADIUS 3.2 lab — same lifecycle discipline as
 # load/boot.sh: reuse a live process, otherwise start one detached with
 # setsid so it survives the calling tool session.
-set -u
-cd /home/z/my-project
-ROOT=/home/z/my-project
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+# Resolve the deployment secret from the environment or .env; never log it.
+if [[ -z "${RADIUS_REST_SECRET:-}" && -f "$ROOT/.env" ]]; then
+  RADIUS_REST_SECRET="$(sed -n 's/^RADIUS_REST_SECRET=//p' "$ROOT/.env" | tail -n 1 | tr -d "\"'[:space:]")"
+fi
+if [[ ! "${RADIUS_REST_SECRET:-}" =~ ^[0-9a-fA-F]{48}$ ]]; then
+  echo "ERROR: Set RADIUS_REST_SECRET to a 48-character hex value in .env or environment." >&2
+  exit 1
+fi
+export RADIUS_REST_SECRET
 
 if pgrep -x freeradius > /dev/null; then
   echo "freeradius already up"
@@ -13,10 +23,9 @@ fi
 
 # Deployed lab config must carry the rotated platform REST secret (Runbook §9):
 # the source of truth is infra/freeradius/etc; the runtime copy is .freeradius-lab/raddb.
-if ! diff -q "$ROOT/infra/freeradius/etc/sites-enabled/heedfx" "$ROOT/.freeradius-lab/raddb/sites-enabled/heedfx" > /dev/null 2>&1; then
-  cp "$ROOT/infra/freeradius/etc/sites-enabled/heedfx" "$ROOT/.freeradius-lab/raddb/sites-enabled/heedfx"
-  echo "synced sites-enabled/heedfx from infra (platform REST secret rotation guard)"
-fi
+cp "$ROOT/infra/freeradius/etc/sites-enabled/heedfx" "$ROOT/.freeradius-lab/raddb/sites-enabled/heedfx"
+sed -i "s/__RADIUS_REST_SECRET__/$RADIUS_REST_SECRET/g" "$ROOT/.freeradius-lab/raddb/sites-enabled/heedfx"
+echo "synced sites-enabled/heedfx and injected runtime REST secret"
 
 # Same guard for the client list (NAS pins) — the §23 physical-NAS stanza lives
 # in the committed tree and must reach the runtime copy on every (re)start.
