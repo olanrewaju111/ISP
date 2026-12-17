@@ -96,6 +96,9 @@ describe("buildNasRedirect", () => {
   test("lab / direct visit without NAS params: no redirect, the receipt stands alone", () => {
     expect(buildNasRedirect({ code }).adapter).toBe("NONE");
     expect(buildNasRedirect({ code, nasIpAddress: "not-an-ip" }).adapter).toBe("NONE");
+  });  test("public NAS login targets are rejected to prevent browser hand-back to internet hosts", () => {
+    expect(buildNasRedirect({ code, nasIpAddress: "203.0.113.8" }).adapter).toBe("NONE");
+    expect(buildNasRedirect({ code, nasIpAddress: "10.999.1.1" }).adapter).toBe("NONE");
   });
 });
 
