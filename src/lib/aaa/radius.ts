@@ -89,7 +89,8 @@ export function noteRadiusSecretFailure(ip: string): void {
 
 export type RadiusAuthorizeRequest = {
   userName: string;
-  password: string;
+  password?: string;
+  authMethod?: "PAP" | "CHAP";
   nasIdentifier: string;
   calledStationId?: string;
   callingStationId?: string; // subscriber CPE MAC — hotspot flows AND the BR-043 PPPoE device binding
@@ -234,7 +235,10 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     // password through and still returned control.Cleartext-Password (the code itself),
     // so any client holding the REST shared secret could mint an accept-with-secret
     // for any redeemed voucher (L5 sweep finding).
-    if (!req.password || req.password !== voucher.code) {
+    if (
+      req.authMethod !== "CHAP" &&
+      (!req.password || !timingSafeStrEq(req.password, voucher.code))
+    ) {
       return { accept: false, reason: "BAD_PASSWORD" };
     }
     // BR-016 device binding on the wire: a redeemed code may only come up on
@@ -305,7 +309,10 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
 
   // FR-RAD-002: validate credentials — pap compares against Cleartext-Password we return.
   if (!service.radiusSecret) return { accept: false, reason: "NO_RADIUS_SECRET_PROVISIONED" };
-  if (!timingSafeStrEq(req.password, service.radiusSecret)) {
+  if (
+    req.authMethod !== "CHAP" &&
+    (!req.password || !timingSafeStrEq(req.password, service.radiusSecret))
+  ) {
     await audit({
       actor: null,
       action: "RADIUS_AUTH_REJECT",

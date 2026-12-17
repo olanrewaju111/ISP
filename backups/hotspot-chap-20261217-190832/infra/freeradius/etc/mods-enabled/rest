@@ -1,0 +1,28 @@
+# rlm_rest -> Heedfx platform AAA REST API (FR-RAD-001, TAD §10).
+# The platform owns subscriber state; this module forwards auth/accounting events.
+#
+# Endpoint auth: shared secret sent as X-RADIUS-SECRET (set in sites-enabled/heedfx
+# via control:REST-HTTP-Header). Keep it in sync with RADIUS_REST_SECRET in the
+# platform's .env.
+#
+# host networking (docker-compose default): the platform API is on 127.0.0.1:3000.
+# bridge networking: use http://host.docker.internal:3000 and enable extra_hosts.
+rest {
+	connect_uri = "http://app:3000"
+	connect_timeout = 3.0
+
+	authorize {
+		uri = "${..connect_uri}/api/aaa/radius/authorize"
+		method = 'post'
+		body = 'json'
+		data = '{"userName":"%{User-Name}","password":"%{User-Password}","nasIdentifier":"%{NAS-Identifier}","calledStationId":"%{Called-Station-Id}","callingStationId":"%{Calling-Station-Id}"}'
+	}
+	# preacct is used to derive Acct-Unique-Session-Id context server-side; we rely
+	# on the acct_unique policy instead (see policy.d/acct_unique).
+	accounting {
+		uri = "${..connect_uri}/api/aaa/radius/accounting"
+		method = 'post'
+		body = 'json'
+		data = '{"statusType":"%{Acct-Status-Type}","sessionKey":"%{Acct-Unique-Session-Id}","userName":"%{User-Name}","nasIdentifier":"%{NAS-Identifier}","nasIp":"%{NAS-IP-Address}","framedIp":"%{Framed-IP-Address}","inputOctets":"%{Acct-Input-Octets}","inputGigawords":"%{Acct-Input-Gigawords}","outputOctets":"%{Acct-Output-Octets}","outputGigawords":"%{Acct-Output-Gigawords}","sessionTimeSec":"%{Acct-Session-Time}","calledStationId":"%{Called-Station-Id}","callingStationId":"%{Calling-Station-Id}"}'
+	}
+}

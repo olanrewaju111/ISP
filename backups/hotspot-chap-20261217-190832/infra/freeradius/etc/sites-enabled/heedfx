@@ -1,0 +1,47 @@
+# Heedfx ISP virtual server — PAP auth via the platform REST API + REST accounting.
+server heedfx {
+	listen {
+		type = auth
+		ipaddr = *
+		port = 1812
+	}
+	listen {
+		type = acct
+		ipaddr = *
+		port = 1813
+	}
+
+	authorize {
+		preprocess
+		update control {
+			&REST-HTTP-Header := "X-RADIUS-SECRET: 95c1bdd11acf0030a79f0c462ffbe224490650fd0f5a84ad"
+		}
+		rest
+		# On 200 the platform returns control:Cleartext-Password + reply attributes;
+		# pap performs the final local credential check (FR-PAY-003 equivalent for AAA:
+		# the platform decision alone is never accepted without a password match).
+		pap
+	}
+
+	authenticate {
+		pap
+	}
+
+	preacct {
+		preprocess
+		acct_unique
+	}
+
+	accounting {
+		update control {
+			&REST-HTTP-Header := "X-RADIUS-SECRET: 95c1bdd11acf0030a79f0c462ffbe224490650fd0f5a84ad"
+		}
+		rest
+	}
+
+	post-auth {
+		update reply {
+			&Reply-Message := "Welcome to Heedfx ISP"
+		}
+	}
+}

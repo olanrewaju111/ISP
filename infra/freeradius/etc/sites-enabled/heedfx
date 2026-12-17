@@ -14,7 +14,7 @@ server heedfx {
 	authorize {
 		preprocess
 		update control {
-			&REST-HTTP-Header := "X-RADIUS-SECRET: 1efd6953b799a18c900dc49db4907df0da34fd1e2445ce2e"
+			&REST-HTTP-Header := "X-RADIUS-SECRET: 95c1bdd11acf0030a79f0c462ffbe224490650fd0f5a84ad"
 		}
 		rest
 		# On 200 the platform returns control:Cleartext-Password + reply attributes;
@@ -34,7 +34,7 @@ server heedfx {
 
 	accounting {
 		update control {
-			&REST-HTTP-Header := "X-RADIUS-SECRET: 1efd6953b799a18c900dc49db4907df0da34fd1e2445ce2e"
+			&REST-HTTP-Header := "X-RADIUS-SECRET: 95c1bdd11acf0030a79f0c462ffbe224490650fd0f5a84ad"
 		}
 		rest
 	}
