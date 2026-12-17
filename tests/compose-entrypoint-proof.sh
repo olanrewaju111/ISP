@@ -75,10 +75,10 @@ grep -q 'X-RADIUS-SECRET: [^"]*""' "$TMP/oldbug/sites-enabled/heedfx" \
 ok "tripwire: old sed reproduces value\"\" — rotate-radius-secret.sh boot gate would abort on it"
 
 # ── Scenario 6: committed tree untouched by this proof (scratch copies only)
-grep -q 'connect_uri = "http://127.0.0.1:3000"' "$ETC/mods-enabled/rest" || fail "committed tree changed?!"
+grep -q 'connect_uri = "http://app:3000"' "$ETC/mods-enabled/rest" || fail "committed bridge URI changed?!"
 [ "$(grep -c 'X-RADIUS-SECRET' "$ETC/sites-enabled/heedfx")" = "2" ] || fail "committed REST placeholders changed?!"
 grep -q 'secret = __NAS_RADIUS_SECRET__' "$ETC/clients.conf" || fail "committed NAS placeholder missing"
 ok "committed raddb tree untouched (proofs ran on scratch copies)"
 
 echo
-echo "SED EXECUTION PROOF: 7 PASS / 0 FAIL"
+echo "SED EXECUTION PROOF: 8 PASS / 0 FAIL"
