@@ -4,6 +4,7 @@
 # platform dev server directly at 127.0.0.1:3000.
 #   docker compose up
 #   ./radtest-lab.sh <username> <password>
+# Required .env values: RADIUS_REST_SECRET (48 hex chars), NAS_RADIUS_SECRET (64 hex chars).
 #
 # Bridge mode alternative (e.g. on macOS/Windows or segregated lab VLAN):
 #   1. comment out network_mode, uncomment ports + extra_hosts
