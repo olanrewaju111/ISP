@@ -525,7 +525,7 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
   const redirect = buildNasRedirect({
     code,
     dst: opts.dst ?? null,
-    nasIpAddress: nas?.ipAddress ?? null,
+    nasIpAddress: nas?.hotspotAddress ?? null,
     uamip: uamipTrusted ? opts.uamip : null,
     uamport: uamipTrusted ? opts.uamport : null,
   });
