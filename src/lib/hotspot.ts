@@ -87,7 +87,8 @@ export function chilliHandbackTrusted(uamip: string | null | undefined, knownNas
 /**
  * Build the trusted RouterOS login endpoint. Credentials are deliberately NOT
  * placed in the URL: the portal calculates a challenge-bound CHAP response and
- * submits it by POST. The NAS still performs the authoritative RADIUS request.
+ * submits it by POST. `hotspotAddress` is the client-facing login IP; `ipAddress`
+ * remains the RADIUS source IP. The NAS performs the authoritative RADIUS request.
  */
 export function buildNasRedirect(opts: {
   code: string;
