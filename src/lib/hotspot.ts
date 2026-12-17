@@ -11,8 +11,9 @@
 //      customer/account/HOTSPOT service for the device MAC (first visit only),
 //      and redeems the code against that service via redeemVoucher() — the
 //      same single-redemption path as staff redemption (BR-015).
-//   4. The portal hands the client back to the NAS with the code as
-//      credentials (MikroTik GET /login, chilli /logon). The NAS then does a
+//   4. RouterOS HTTP-CHAP: the portal computes a challenge-bound response
+//      and POSTs it to the registered NAS /login endpoint. CoovaChilli retains
+//      its separate legacy /logon adapter. The NAS then does a
 //      REAL RADIUS Access-Request → FreeRADIUS → /api/aaa/radius/authorize →
 //      voucher accept with Session-Timeout / bandwidth VSAs (TAD §10.3).
 //   5. Accounting flows through the existing RADIUS path (FR-RAD-004..012).
