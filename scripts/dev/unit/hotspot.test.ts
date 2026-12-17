@@ -67,12 +67,13 @@ describe("buildNasRedirect", () => {
     expect(r.adapter).toBe("CHILLI");
     expect(r.url).toBe(`http://10.5.50.1:3990/logon?username=${encodeURIComponent(code)}&password=${encodeURIComponent(code)}`);
   });
-  test("MikroTik: GET login on the NAS IP with the code as username AND password, dst preserved + popup", () => {
+  test("MikroTik: trusted login endpoint contains no voucher credentials, dst preserved + popup", () => {
     const r = buildNasRedirect({ code, nasIpAddress: "10.10.4.1", dst: "http://example.com/a b?c=1&d=2" });
     expect(r.adapter).toBe("MIKROTIK");
     expect(r.url).toContain("http://10.10.4.1/login?");
-    expect(r.url).toContain(`username=${encodeURIComponent(code)}`);
-    expect(r.url).toContain(`password=${encodeURIComponent(code)}`);
+    expect(r.url).not.toContain("username=");
+    expect(r.url).not.toContain("password=");
+    expect(r.url).not.toContain(code);
     expect(r.url).toContain(`dst=${new URLSearchParams({ dst: "http://example.com/a b?c=1&d=2" }).toString().slice(4)}`);
     expect(r.url).toContain("popup=true");
   });
