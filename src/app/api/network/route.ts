@@ -120,6 +120,8 @@ export async function POST(req: NextRequest) {
     if (action === "CREATE_DEVICE") {
       if (!body.code || !body.name || !body.ipAddress || !body.site) {
         throw new ApiError("VALIDATION", "code, name, ipAddress and site are required");
+      }      if (String(body.vendor ?? "MIKROTIK").toUpperCase() === "MIKROTIK" && !body.hotspotAddress) {
+        throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
       }
       const exists = await db.nASDevice.findUnique({ where: { code: String(body.code) } });
       if (exists) throw new ApiError("CODE_TAKEN", `Device code ${body.code} already exists`);
