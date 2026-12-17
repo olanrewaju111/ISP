@@ -322,7 +322,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeviceOpen(false)}>Cancel</Button>
-            <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !deviceForm.code || !deviceForm.name || !deviceForm.ipAddress || !deviceForm.site} onClick={createDevice}>Register</Button>
+            <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !deviceForm.code || !deviceForm.name || !deviceForm.ipAddress || !deviceForm.site || (deviceForm.vendor === "MIKROTIK" && !deviceForm.hotspotAddress)} onClick={createDevice}>Register</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
