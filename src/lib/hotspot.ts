@@ -118,9 +118,11 @@ export function buildNasRedirect(opts: {
   const validIpv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(loginHost)
     && octets.length === 4
     && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
-  // isPrivateIpv4 intentionally fails closed for security callers; validate
-  // the literal first so malformed strings cannot become trusted NAS targets.
-  const privateLoginHost = validIpv4 && isPrivateIpv4(loginHost);
+  const [a, b] = octets.map(Number);
+  const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  // The URL guard also blocks documentation/reserved ranges; HotSpot login
+  // endpoints must specifically be RFC1918 client-reachable addresses.
+  const privateLoginHost = validIpv4 && rfc1918 && isPrivateIpv4(loginHost);
   if (nasIp && privateLoginHost && Number.isInteger(loginPort) && loginPort >= 1 && loginPort <= 65535) {
     const q = new URLSearchParams({ popup: "true" });
     if (dst) q.set("dst", dst);
