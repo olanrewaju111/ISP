@@ -8,7 +8,7 @@
 #   migrate   ONE-SHOT      — `prisma migrate deploy` (prisma/migrations), app waits for it
 #   app       Next.js standalone — bound to host loopback only; host Nginx is
 #               the public TLS-terminating entrypoint
-#   freeradius FreeRADIUS 3.2 — AAA (PAP auth + accounting via REST against the app)
+#   freeradius FreeRADIUS 3.2 — AAA (PAP/CHAP auth + accounting via REST against the app)
 #
 # Optional tooling (not started by default):
 #   docker compose --profile tools up -d     # adds Adminer (DB inspection, :8081)
