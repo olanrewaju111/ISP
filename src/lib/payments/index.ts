@@ -1,16 +1,15 @@
 // Adapter factory + registry — the only place route code touches providers (FR-PAY-001).
+// Real rails: Flutterwave (hosted checkout) and OPay (hosted cashier with the
+// app-to-app handoff for the mobile customer app — the Paystack integration was
+// removed 2026-11-30). BANK_TRANSFER / MOCK remain the labelled simulation rails.
 import type { PaymentProviderAdapter } from "./types";
 import { flutterwaveAdapter } from "./flutterwave";
-import { paystackAdapter } from "./paystack";
-import { bankTransferAdapter, mockAdapter, paystackSimAdapter } from "./simulated";
-
-// Paystack uses the REAL adapter when credentials are configured, falling back to
-// the labelled simulation otherwise — same pattern as Flutterwave's live/test modes.
-const paystackEffective: PaymentProviderAdapter = paystackAdapter.isConfigured() ? paystackAdapter : paystackSimAdapter;
+import { opayAdapter } from "./opay";
+import { bankTransferAdapter, mockAdapter } from "./simulated";
 
 const adapters: Record<string, PaymentProviderAdapter> = {
   FLUTTERWAVE: flutterwaveAdapter,
-  PAYSTACK: paystackEffective,
+  OPAY: opayAdapter,
   BANK_TRANSFER: bankTransferAdapter,
   MOCK: mockAdapter,
 };

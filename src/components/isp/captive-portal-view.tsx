@@ -24,12 +24,21 @@ import { Spinner, ErrorNote } from "@/components/isp/shared";
 import {
   Wifi, Clock, Gauge, Database, CircleCheck, CircleAlert, RefreshCcw,
   ArrowRight, Store, ShieldCheck, Ticket, CreditCard, Hourglass, UserPlus,
-  Copy, Check, XCircle, Search, LogIn, Megaphone,
+  Copy, Check, XCircle, Search, LogIn, Megaphone, ChevronLeft, ChevronRight,
 } from "lucide-react";
 
 type PlanRow = {
   code: string; name: string; category: string; priceNaira: number;
   speedDownMbps: number | null; speedUpMbps: number | null; dataGb: number | null; validityLabel: string;
+  isSocial?: boolean; apps?: string[];
+  /** Walk-in promo folded into this row by the server — the checkout will charge exactly priceNaira. */
+  promo?: { code: string; name: string; discountLabel: string; originalPriceNaira: number; priceNaira: number } | null;
+};
+
+/** Active walk-in promotion banner row (server-projected, buyer-safe). */
+type WalkinPromoBanner = {
+  code: string; name: string; description: string | null;
+  discountLabel: string | null; bonusGb: number | null; planCodes: string[];
 };
 
 type DeviceStatus = {
@@ -48,7 +57,7 @@ type Receipt = {
   redirect: { adapter: "MIKROTIK" | "CHILLI" | "NONE"; url: string | null };
 };
 
-type PortalParams = { mac: string | null; ip: string | null; nas: string | null; dst: string | null; uamip: string | null; uamport: string | null };
+type PortalParams = { mac: string | null; ip: string | null; nas: string | null; dst: string | null; uamip: string | null; uamport: string | null; chapIdHex: string | null; chapChallengeHex: string | null };
 
 type PurchaseStart = {
   reference: string; token: string; provider: string;
@@ -116,7 +125,7 @@ function otpDestination(delivery?: { channel: string; to: string; sent: boolean 
 function parsePortalParams(): PortalParams {
   const sp = new URLSearchParams(window.location.search);
   const g = (k: string) => sp.get(k);
-  return { mac: g("mac"), ip: g("ip"), nas: g("nas"), dst: g("dst"), uamip: g("uamip"), uamport: g("uamport") };
+  return { mac: g("mac"), ip: g("ip"), nas: g("nas"), dst: g("dst"), uamip: g("uamip"), uamport: g("uamport"), chapIdHex: g("chapIdHex"), chapChallengeHex: g("chapChallengeHex") };
 }
 
 /** Buyer context left in the URL by the provider's return leg (pay=ref & ptok=token). */
@@ -169,6 +178,7 @@ function readPendingPurchase(): { reference: string; token: string; label: strin
 // as a broken portal.
 type CaptiveAd = {
   placementId: string;
+  campaignId: string;
   title: string;
   body: string | null;
   imageUrl: string | null;
@@ -176,56 +186,131 @@ type CaptiveAd = {
   clickUrl: string | null;
 };
 
-type CaptiveServe = { ad: CaptiveAd | null; reason: string };
+type CaptiveServe = { ads: CaptiveAd[]; reason: string };
 
-function CaptiveAdBanner() {
-  const [ad, setAd] = useState<CaptiveAd | null>(null);
-  const countedRef = useRef("");
+// Rotation cadence: slow enough to read a headline, fast enough that a
+// walk-in waiting to type a code sees more than one sponsor.
+const AD_ROTATE_MS = 6000;
+
+function CaptiveAdSlider() {
+  const [ads, setAds] = useState<CaptiveAd[]>([]);
+  const [idx, setIdx] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const countedRef = useRef<Set<string>>(new Set());
+  const touchX = useRef<number | null>(null);
 
   useEffect(() => {
     let dead = false;
     api<CaptiveServe>("/api/ads/captive")
-      .then((d) => { if (!dead && d.ad) setAd(d.ad); })
+      .then((d) => { if (!dead && Array.isArray(d.ads)) setAds(d.ads); })
       .catch(() => { /* silent — an ad outage must never break the portal */ });
     return () => { dead = true; };
   }, []);
 
-  // Impression counting: fetch the 1x1 pixel only when the banner is actually
-  // shown (and once per shown placement). The serve endpoint never counts by
-  // itself, so an ad that never renders is an ad that never bills.
+  const count = ads.length;
+  const go = useCallback((n: number) => {
+    if (count > 0) setIdx(((n % count) + count) % count);
+  }, [count]);
+
+  // Auto-advance — pauses while the visitor is actually interacting
+  // (hover / focus / touch), so reading a creative never loses the slide.
   useEffect(() => {
-    if (ad && ad.placementId !== countedRef.current) {
-      countedRef.current = ad.placementId;
+    if (paused || count < 2) return;
+    const t = setInterval(() => setIdx((i) => (i + 1) % count), AD_ROTATE_MS);
+    return () => clearInterval(t);
+  }, [paused, count]);
+
+  // Impression counting: fetch the 1x1 pixel once per placement actually
+  // shown (ad-blocked viewers never bill). The serve endpoint never counts
+  // by itself, so an ad that never renders is an ad that never bills.
+  useEffect(() => {
+    const ad = ads[idx];
+    if (ad && !countedRef.current.has(ad.placementId)) {
+      countedRef.current.add(ad.placementId);
       fetch(ad.impressionUrl, { cache: "no-store" }).catch(() => { });
     }
-  }, [ad]);
+  }, [ads, idx]);
 
-  if (!ad) return null;
+  if (!count) return null;
+  const ad = ads[idx];
   return (
-    <Card className="border-slate-200 bg-white/80">
-      <CardContent className="flex items-start gap-3 p-3">
+    <div
+      role="region"
+      aria-roledescription="carousel"
+      aria-label="Sponsored promotions"
+      className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-md shadow-sky-100"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onTouchStart={(e) => { touchX.current = e.touches[0].clientX; setPaused(true); }}
+      onTouchEnd={(e) => {
+        if (touchX.current !== null && count > 1) {
+          const dx = e.changedTouches[0].clientX - touchX.current;
+          if (Math.abs(dx) > 40) go(idx + (dx < 0 ? 1 : -1));
+        }
+        touchX.current = null;
+        setPaused(false);
+      }}
+    >
+      <div className="relative">
         {ad.imageUrl ? (
-          <img src={ad.imageUrl} alt="" referrerPolicy="no-referrer" className="h-12 w-20 shrink-0 rounded object-cover" />
+          <img src={ad.imageUrl} alt={ad.title} className="aspect-video w-full object-cover" />
+        ) : (
+          <div className="flex h-32 items-center justify-center bg-gradient-to-br from-sky-100 to-cyan-100 sm:h-36">
+            <Megaphone className="h-10 w-10 text-sky-400" />
+          </div>
+        )}
+        <Badge variant="outline" className="absolute left-3 top-3 z-10 border-white/40 bg-black/40 text-[10px] uppercase tracking-wide text-white backdrop-blur">
+          Sponsored
+        </Badge>
+        {count > 1 ? (
+          <>
+            <button type="button" aria-label="Previous ad" onClick={() => go(idx - 1)}
+              className="absolute left-2 top-1/2 z-10 -translate-y-1/2 rounded-full bg-white/75 p-1.5 text-slate-700 shadow transition-colors hover:bg-white">
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button type="button" aria-label="Next ad" onClick={() => go(idx + 1)}
+              className="absolute right-2 top-1/2 z-10 -translate-y-1/2 rounded-full bg-white/75 p-1.5 text-slate-700 shadow transition-colors hover:bg-white">
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </>
         ) : null}
-        <div className="min-w-0">
-          <Badge variant="outline" className="text-[10px] uppercase tracking-wide text-slate-500">Sponsored</Badge>
-          <p className="mt-1 text-sm font-medium text-slate-800">{ad.title}</p>
-          {ad.body ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{ad.body}</p> : null}
-          {ad.clickUrl ? (
-            <a href={ad.clickUrl} target="_blank" rel="noopener noreferrer sponsored"
-              className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-sky-700 underline underline-offset-2 hover:text-sky-800">
-              Learn more <Megaphone className="h-3 w-3" />
-            </a>
-          ) : null}
+      </div>
+      {/* Caption bar BELOW the image: banner creatives carry their own in-image
+          headline, so overlaying component text on top of it would collide —
+          the white bar keeps both readable for image and text-only ads. */}
+      <div className="space-y-1 px-3 py-2.5">
+        <p className="text-sm font-semibold text-slate-800">{ad.title}</p>
+        {ad.body ? <p className="line-clamp-2 text-xs text-muted-foreground">{ad.body}</p> : null}
+        {ad.clickUrl ? (
+          <a href={ad.clickUrl} target="_blank" rel="noopener noreferrer sponsored"
+            className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 underline underline-offset-2 hover:text-sky-800">
+            Learn more <Megaphone className="h-3 w-3" />
+          </a>
+        ) : null}
+      </div>
+      {count > 1 ? (
+        <div className="flex items-center justify-between border-t border-slate-100 px-3 py-2">
+          <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+            {idx + 1} / {count}
+          </span>
+          <div className="flex justify-center gap-1.5">
+            {ads.map((a, i) => (
+              <button key={a.placementId} type="button" aria-label={`Go to ad ${i + 1} of ${count}`}
+                onClick={() => go(i)}
+                className={`h-1.5 rounded-full transition-all ${
+                  i === idx ? "w-5 bg-sky-600" : "w-1.5 bg-slate-300 hover:bg-slate-400"
+                }`} />
+            ))}
+          </div>
         </div>
-      </CardContent>
-    </Card>
+      ) : null}
+    </div>
   );
 }
 
 export default function CaptivePortalView() {
   const [params, setParams] = useState<PortalParams | null>(null);
-  const [plans, setPlans] = useState<{ loading: boolean; error: string | null; data: PlanRow[] | null }>({ loading: true, error: null, data: null });
+  const [plans, setPlans] = useState<{ loading: boolean; error: string | null; data: PlanRow[] | null; promos: WalkinPromoBanner[] }>({ loading: true, error: null, data: null, promos: [] });
   const [status, setStatus] = useState<{ loading: boolean; data: DeviceStatus | null }>({ loading: false, data: null });
   const [mode, setMode] = useState<"code" | "buy" | "account">("code");
   const [code, setCode] = useState("");
@@ -244,6 +329,9 @@ export default function CaptivePortalView() {
   const [regResult, setRegResult] = useState<RegisterResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Optional walk-in promo code — cleared after a failed purchase attempt so
+  // the buyer can continue at the normal price without hunting the field.
+  const [promoInput, setPromoInput] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const receiptRef = useRef<HTMLDivElement | null>(null);
   // Online purchase: the active payment being watched (ref+token pair), the
@@ -279,12 +367,15 @@ export default function CaptivePortalView() {
   }, []);
 
   const loadPlans = useCallback(async () => {
-    setPlans({ loading: true, error: null, data: null });
+    setPlans({ loading: true, error: null, data: null, promos: [] });
     try {
-      const d = await api<{ plans: PlanRow[] }>("/api/hotspot/plans");
-      setPlans({ loading: false, error: null, data: d.plans });
+      // ?nas= lets the board show location-scoped walk-in promos — the same
+      // NAS context checkout evaluates, so banner and checkout always agree.
+      const nas = new URLSearchParams(window.location.search).get("nas");
+      const d = await api<{ plans: PlanRow[]; promos: WalkinPromoBanner[] }>(`/api/hotspot/plans${nas ? `?nas=${encodeURIComponent(nas)}` : ""}`);
+      setPlans({ loading: false, error: null, data: d.plans, promos: d.promos ?? [] });
     } catch (err) {
-      setPlans({ loading: false, error: err instanceof Error ? err.message : "Could not load plans", data: null });
+      setPlans({ loading: false, error: err instanceof Error ? err.message : "Could not load plans", data: null, promos: [] });
     }
   }, []);
 
@@ -314,10 +405,39 @@ export default function CaptivePortalView() {
         code: theCode,
         ...(params ?? {}),
       });
-      setReceipt(d);
       setPurchase(null);
       setPayPhase(null);
       savePendingPurchase(null);
+      setReceipt(d);
+      if (d.redirect.adapter === "MIKROTIK") {
+        if (!params?.chapIdHex || !params.chapChallengeHex) {
+          setError("This MikroTik hotspot did not provide its CHAP challenge. Ask the network operator to install the myWorldConnect RouterOS login.html template.");
+          return;
+        }
+        const handback = await post<{ actionUrl: string; username: string; password: string; dst: string; popup: string }>("/api/hotspot/mikrotik/handback", {
+          code: theCode,
+          mac: params.mac,
+          ip: params.ip,
+          nas: params.nas,
+          dst: params.dst,
+          chapIdHex: params.chapIdHex,
+          chapChallengeHex: params.chapChallengeHex,
+        });
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.action = handback.actionUrl;
+        for (const [name, value] of Object.entries({ username: handback.username, password: handback.password, dst: handback.dst, popup: handback.popup, login: "Connect" })) {
+          const field = document.createElement("input");
+          field.type = "hidden";
+          field.name = name;
+          field.value = value;
+          form.appendChild(field);
+        }
+        document.body.appendChild(form);
+        form.submit();
+        return;
+      }
+      setReceipt(d);
       setTimeout(() => receiptRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not connect — try again");
@@ -330,7 +450,7 @@ export default function CaptivePortalView() {
   // the visitor lands online without a second tap; the button stays as fallback.
   useEffect(() => {
     const url = receipt?.redirect.url;
-    if (!url) return;
+    if (!url || receipt?.redirect.adapter === "MIKROTIK") return;
     const t = setTimeout(() => { window.location.href = url; }, 2500);
     return () => clearTimeout(t);
   }, [receipt]);
@@ -340,7 +460,9 @@ export default function CaptivePortalView() {
   // (?dst=javascript:…) executed when the victim connected and tapped the
   // button. Both the receipt URL and the query fallback now pass the same
   // absolute-http(s)-only guard the server applies to NAS redirects.
-  const browsingTarget = safeBrowsingTarget(receipt?.redirect.url) ?? (receipt ? safeBrowsingTarget(params?.dst) : null);
+  const browsingTarget = receipt?.redirect.adapter === "MIKROTIK"
+    ? null
+    : safeBrowsingTarget(receipt?.redirect.url) ?? (receipt ? safeBrowsingTarget(params?.dst) : null);
 
   // Plan search results — one matcher, both surfaces (buy-tab picker + board).
   const buyPlans = (plans.data ?? []).filter((p) => planMatches(p, buyQuery));
@@ -363,6 +485,7 @@ export default function CaptivePortalView() {
       const d = await post<PurchaseStart>("/api/hotspot/purchase", {
         planCode: planSel,
         ...(params ?? {}),
+        ...(promoInput.trim() ? { promoCode: promoInput.trim() } : {}),
       });
       setPurchase({ reference: d.reference, token: d.token, label: d.plan.name });
       savePendingPurchase({ reference: d.reference, token: d.token, label: d.plan.name });
@@ -375,6 +498,7 @@ export default function CaptivePortalView() {
         window.location.href = d.checkoutUrl; // hosted checkout — return leg carries pay/ptok
       }
     } catch (err) {
+      setPromoInput(""); // a rejected code must not silently ride the next attempt
       setError(err instanceof Error ? err.message : "Could not start the payment — try again");
     } finally {
       setBusy(false);
@@ -464,16 +588,35 @@ export default function CaptivePortalView() {
   }, [purchase?.reference, pollNonce]);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-sky-50 via-white to-indigo-50 flex flex-col items-center px-4 py-8">
-      <div className="w-full max-w-md space-y-4">
+    <div className="relative min-h-screen overflow-hidden bg-gradient-to-br from-sky-100 via-white to-cyan-50 flex flex-col items-center px-4 py-8">
+      {/* decorative background — pure presentational, never interactive */}
+      <div aria-hidden className="pointer-events-none absolute -left-24 -top-24 h-72 w-72 rounded-full bg-sky-300/20 blur-3xl" />
+      <div aria-hidden className="pointer-events-none absolute -bottom-28 -right-20 h-80 w-80 rounded-full bg-cyan-300/25 blur-3xl" />
+      <div className="relative z-10 w-full max-w-md space-y-4">
 
-        {/* brand header */}
-        <div className="flex flex-col items-center gap-1 pt-2 text-center">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-600 text-white shadow-lg shadow-sky-200">
-            <Wifi className="h-7 w-7" />
+        {/* brand hero */}
+        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-sky-600 via-sky-500 to-cyan-500 p-5 text-white shadow-xl shadow-sky-200/70">
+          <Wifi aria-hidden className="absolute -right-6 -top-6 h-32 w-32 text-white/10" />
+          <div className="relative flex items-center gap-3">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-white/15 backdrop-blur">
+              <Wifi className="h-6 w-6" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-xl font-bold tracking-tight">myWorldConnect</h1>
+              <p className="text-xs text-sky-100">Fast, secure internet — connect in seconds</p>
+            </div>
           </div>
-          <h1 className="text-xl font-semibold tracking-tight">Heedfx WiFi</h1>
-          <p className="text-sm text-muted-foreground">Public hotspot internet access</p>
+          <div className="relative mt-4 flex flex-wrap gap-2">
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-medium backdrop-blur">
+              <Gauge className="h-3 w-3" /> Up to 50 Mbps
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-medium backdrop-blur">
+              <ShieldCheck className="h-3 w-3" /> RADIUS-secured
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-medium backdrop-blur">
+              <Store className="h-3 w-3" /> Agent support
+            </span>
+          </div>
         </div>
 
         {/* device session status */}
@@ -509,8 +652,8 @@ export default function CaptivePortalView() {
           </Card>
         ) : null}
 
-        {/* sponsored banner (all tabs) — renders only when a servable creative exists */}
-        <CaptiveAdBanner />
+        {/* sponsored slider (all tabs) — renders only when servable creatives exist */}
+        <CaptiveAdSlider />
 
         {/* voucher login / online buy */}
         <Card>
@@ -635,9 +778,17 @@ export default function CaptivePortalView() {
                                 }`}
                               >
                                 <span className="flex items-center justify-between gap-2">
-                                  <span className="min-w-0 truncate text-sm font-medium">{p.name}</span>
-                                  <Badge className={`shrink-0 ${selected ? "bg-sky-600 hover:bg-sky-700" : "bg-slate-600 hover:bg-slate-700"}`}>
-                                    {naira(p.priceNaira)}
+                                  <span className="min-w-0 truncate text-sm font-medium">
+                                    {p.name}
+                                    {p.isSocial ? (
+                                      <span className="ml-1.5 inline-block rounded bg-purple-100 px-1 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wide text-purple-700">Social</span>
+                                    ) : null}
+                                    {p.promo ? (
+                                      <span className="ml-1.5 inline-block rounded bg-emerald-100 px-1 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wide text-emerald-700">{p.promo.discountLabel}</span>
+                                    ) : null}
+                                  </span>
+                                  <Badge className={`shrink-0 ${selected ? "bg-sky-600 hover:bg-sky-700" : p.promo ? "bg-emerald-600 hover:bg-emerald-700" : "bg-slate-600 hover:bg-slate-700"}`}>
+                                    {naira(p.promo ? p.promo.priceNaira : p.priceNaira)}
                                   </Badge>
                                 </span>
                                 <span className="block text-xs text-muted-foreground">
@@ -646,6 +797,16 @@ export default function CaptivePortalView() {
                                   {p.dataGb ? ` · ${p.dataGb} GB` : " · no fixed cap"}
                                   {` · ${p.validityLabel}`}
                                 </span>
+                                {p.promo ? (
+                                  <span className="mt-1 block text-[11px] font-medium text-emerald-700">
+                                    {p.promo.name}: <s className="text-slate-400">{naira(p.promo.originalPriceNaira)}</s> {naira(p.promo.priceNaira)} at checkout
+                                  </span>
+                                ) : null}
+                                {p.isSocial && p.apps?.length ? (
+                                  <span className="mt-1 block text-[11px] font-medium text-purple-700">
+                                    Only {p.apps.join(", ")} get internet on this bundle
+                                  </span>
+                                ) : null}
                               </button>
                             );
                           })
@@ -653,11 +814,38 @@ export default function CaptivePortalView() {
                       </div>
                       {selectedPlan ? (
                         <p className="text-xs text-muted-foreground">
-                          Selected: <b>{selectedPlan.name}</b> — {naira(selectedPlan.priceNaira)} · {selectedPlan.validityLabel}. Payment opens on the provider&apos;s secure checkout.
+                          Selected: <b>{selectedPlan.name}</b> — {naira(selectedPlan.promo ? selectedPlan.promo.priceNaira : selectedPlan.priceNaira)} · {selectedPlan.validityLabel}.
+                          {selectedPlan.promo
+                            ? ` ${selectedPlan.promo.discountLabel} applied automatically (${selectedPlan.promo.code}).`
+                            : ""}
+                          {selectedPlan.isSocial && selectedPlan.apps?.length
+                            ? ` App-scoped bundle: only ${selectedPlan.apps.join(", ")} get internet.` : ""}
+                          {" "}Payment opens on the provider&apos;s secure checkout.
                         </p>
                       ) : (
                         <p className="text-xs text-muted-foreground">Tap a plan above to select it, then pay online below.</p>
                       )}
+                      {/* Optional walk-in promo code — the board already shows the
+                          auto-applied price; a code covers flyer/agent campaigns. */}
+                      <div className="relative">
+                        <Ticket className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                          id="promocode"
+                          value={promoInput}
+                          onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+                          placeholder="Promo code (optional)"
+                          className="h-10 pl-9"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          disabled={busy || !!purchase}
+                          maxLength={40}
+                        />
+                      </div>
+                      {promoInput.trim() ? (
+                        <p className="text-[11px] text-muted-foreground">
+                          Code <b>{promoInput.trim()}</b> is checked when you pay — an invalid or expired code stops the checkout, so you can clear it to continue at the normal price.
+                        </p>
+                      ) : null}
                     </div>
                   ) : (
                     <p className="text-sm text-muted-foreground">Plan board unavailable right now — try the code tab or an agent shop.</p>
@@ -815,7 +1003,7 @@ export default function CaptivePortalView() {
                 <div className="flex items-center gap-3">
                   <CircleCheck className="h-8 w-8 shrink-0 text-emerald-600" />
                   <div>
-                    <p className="font-semibold text-emerald-800">{receipt.reconnected ? "Welcome back — you are online" : "You are online"}</p>
+                    <p className="font-semibold text-emerald-800">{receipt.redirect.adapter === "MIKROTIK" ? "Voucher activated — completing router login" : receipt.reconnected ? "Welcome back — you are online" : "You are online"}</p>
                     <p className="text-xs text-muted-foreground">{receipt.message}</p>
                   </div>
                 </div>
@@ -869,6 +1057,28 @@ export default function CaptivePortalView() {
           </div>
         ) : null}
 
+        {/* walk-in promos banner — server-projected active promotions */}
+        {plans.promos.length > 0 ? (
+          <Card className="border-emerald-200 bg-emerald-50/60">
+            <CardContent className="space-y-2 pt-6">
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-emerald-800">
+                <Ticket className="h-4 w-4" /> Walk-in promos running now
+              </h2>
+              <ul className="space-y-1.5">
+                {plans.promos.map((pr) => (
+                  <li key={pr.code} className="text-xs text-emerald-900">
+                    <b>{pr.name}</b>
+                    {pr.discountLabel ? <> — {pr.discountLabel}</> : null}
+                    {pr.bonusGb ? <> — +{pr.bonusGb} GB bonus data</> : null}
+                    {pr.planCodes.length ? <span className="text-emerald-700"> (selected plans)</span> : null}
+                    {pr.description ? <span className="block text-[11px] text-emerald-700">{pr.description}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
+        ) : null}
+
         {/* plan board — what codes are sold for */}
         <Card>
           <CardContent className="space-y-3 pt-6">
@@ -913,15 +1123,31 @@ export default function CaptivePortalView() {
                   boardPlans.map((p) => (
                     <div key={p.code} className="flex items-start justify-between gap-3 rounded-lg border p-3">
                       <div className="min-w-0">
-                        <p className="text-sm font-medium truncate">{p.name}</p>
+                        <p className="text-sm font-medium truncate">
+                          {p.name}
+                          {p.isSocial ? (
+                            <span className="ml-1.5 inline-block rounded bg-purple-100 px-1 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wide text-purple-700">Social</span>
+                          ) : null}
+                          {p.promo ? (
+                            <span className="ml-1.5 inline-block rounded bg-emerald-100 px-1 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wide text-emerald-700">{p.promo.discountLabel}</span>
+                          ) : null}
+                        </p>
                         <p className="text-xs text-muted-foreground">
                           {p.speedDownMbps ? `${p.speedDownMbps} Mbps ↓` : null}
                           {p.speedUpMbps ? ` · ${p.speedUpMbps} Mbps ↑` : null}
                           {p.dataGb ? ` · ${p.dataGb} GB` : " · no fixed cap"}
                           {` · ${p.validityLabel}`}
                         </p>
+                        {p.promo ? (
+                          <p className="mt-1 text-[11px] font-medium text-emerald-700">
+                            {p.promo.name}: <s className="text-slate-400">{naira(p.promo.originalPriceNaira)}</s> {naira(p.promo.priceNaira)} online
+                          </p>
+                        ) : null}
+                        {p.isSocial && p.apps?.length ? (
+                          <p className="mt-1 text-[11px] font-medium text-purple-700">Only {p.apps.join(", ")} work on this bundle</p>
+                        ) : null}
                       </div>
-                      <Badge className="shrink-0 bg-sky-600 hover:bg-sky-700">{naira(p.priceNaira)}</Badge>
+                      <Badge className={`shrink-0 ${p.promo ? "bg-emerald-600 hover:bg-emerald-700" : "bg-sky-600 hover:bg-sky-700"}`}>{naira(p.promo ? p.promo.priceNaira : p.priceNaira)}</Badge>
                     </div>
                   ))
                 )}
@@ -931,10 +1157,15 @@ export default function CaptivePortalView() {
         </Card>
 
         {/* footer */}
-        <p className="pb-4 text-center text-[11px] leading-relaxed text-muted-foreground">
-          <ShieldCheck className="mr-1 inline h-3.5 w-3.5" />
-          Access is authorised over RADIUS for the exact validity of your plan. Need help? Visit the agent shop where you bought your code.
-        </p>
+        <div className="space-y-2 pb-4 pt-2 text-center">
+          <div className="flex items-center justify-center gap-4 text-[11px] font-medium text-slate-500">
+            <span className="inline-flex items-center gap-1"><ShieldCheck className="h-3.5 w-3.5 text-emerald-600" /> RADIUS-secured access</span>
+            <span className="inline-flex items-center gap-1"><Store className="h-3.5 w-3.5 text-sky-600" /> Agent shops nationwide</span>
+          </div>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            Access is authorised over RADIUS for the exact validity of your plan. Need help? Visit the agent shop where you bought your code.
+          </p>
+        </div>
       </div>
     </div>
   );

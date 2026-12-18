@@ -6,9 +6,9 @@
 #   postgres  PostgreSQL 16 — authoritative business records (TRD §16.4)
 #   redis     Redis 7       — rate-limit counters / cache, never financial truth
 #   migrate   ONE-SHOT      — `prisma migrate deploy` (prisma/migrations), app waits for it
-#   app       Next.js standalone — the Heedfx platform (portal, agent, customer APIs, ads)
-#   caddy     Caddy 2       — edge reverse proxy (infra/production/Caddyfile) → app:3000
-#   freeradius FreeRADIUS 3.2 — AAA (PAP auth + accounting via REST against the app)
+#   app       Next.js standalone — bound to host loopback only; host Nginx is
+#               the public TLS-terminating entrypoint
+#   freeradius FreeRADIUS 3.2 — AAA (PAP/CHAP auth + accounting via REST against the app)
 #
 # Optional tooling (not started by default):
 #   docker compose --profile tools up -d     # adds Adminer (DB inspection, :8081)
@@ -76,6 +76,27 @@ services:
         condition: service_healthy
     restart: "no"
 
+  # Operator-invoked first-admin bootstrap. This service is never started by
+  # the normal stack; it waits for PostgreSQL and schema migrations, then asks
+  # for the account identity and hidden password on an interactive TTY.
+  bootstrap-admin:
+    profiles: ["bootstrap"]
+    build:
+      context: .
+      dockerfile: infra/production/Dockerfile
+      target: bootstrap
+    environment:
+      DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+      NODE_ENV: production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    stdin_open: true
+    tty: true
+    restart: "no"
+
   app:
     build:
       context: .
@@ -98,7 +119,6 @@ services:
       # 503 PROVIDER_NOT_CONFIGURED, notifications in-app only).
       FLUTTERWAVE_SECRET_KEY: ${FLUTTERWAVE_SECRET_KEY:-}
       FLUTTERWAVE_SECRET_HASH: ${FLUTTERWAVE_SECRET_HASH:-}
-      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY:-}
       TERMII_API_KEY: ${TERMII_API_KEY:-}
       TERMII_SENDER_ID: ${TERMII_SENDER_ID:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
@@ -106,6 +126,16 @@ services:
       COMMTUNNEL_API_KEY: ${COMMTUNNEL_API_KEY:-}
       COMMTUNNEL_API_BASE: ${COMMTUNNEL_API_BASE:-}
       COMMTUNNEL_WHATSAPP_SENDER: ${COMMTUNNEL_WHATSAPP_SENDER:-}
+      # OPay cashier (app-to-app rail for the mobile app) — merchant dashboard keys.
+      OPAY_MERCHANT_ID: ${OPAY_MERCHANT_ID:-}
+      OPAY_PUBLIC_KEY: ${OPAY_PUBLIC_KEY:-}
+      OPAY_PRIVATE_KEY: ${OPAY_PRIVATE_KEY:-}
+      OPAY_BASE_URL: ${OPAY_BASE_URL:-}
+      OPAY_COUNTRY: ${OPAY_COUNTRY:-}
+      OPAY_PAY_METHOD: ${OPAY_PAY_METHOD:-}
+      OPAY_EVOKE_APP: ${OPAY_EVOKE_APP:-}
+      # Absolute platform origin — OPay requires an absolute returnUrl/callbackUrl.
+      HFX_PUBLIC_BASE_URL: ${HFX_PUBLIC_BASE_URL:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -114,43 +144,29 @@ services:
       migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:3000/api/payments/config >/dev/null 2>&1 || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:3000/api/health >/dev/null 2>&1 || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 6
       start_period: 30s
     ports:
-      - "${HFX_APP_PORT:-3000}:3000"
+      # Host Nginx is the only public HTTP(S) entrypoint; keep Next private.
+      - "127.0.0.1:${HFX_APP_PORT:-3000}:3000"
+    networks:
+      - default
+      - proxy
     restart: unless-stopped
-
-  caddy:
-    image: caddy:2-alpine
-    volumes:
-      - ./infra/production/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddydata:/data
-      - caddyconfig:/config
-    depends_on:
-      app:
-        condition: service_healthy
-    ports:
-      - "${HFX_HTTP_PORT:-80}:80"
-    restart: unless-stopped
-    # TLS: point the domain's A record at this host, then in
-    # infra/production/Caddyfile replace the `:80` site address with the
-    # domain (Caddy obtains/renews ACME certificates automatically) and add
-    # `- "${HFX_HTTPS_PORT:-443}:443"` here. HTTP on 80 keeps first bring-up
-    # working without a domain.
 
   freeradius:
-    image: freeradius/freeradius-server:3.2
-    # The mounted raddb tree carries the committed LAB secret and the LAB
-    # (host-network) REST upstream — production injects the per-deployment
-    # shared secret AND the bridge-mode upstream into the mounted tree at boot
-    # so neither the secret nor a 127.0.0.1 dead-end ever reaches this network.
-    # The secret must equal the app's RADIUS_REST_SECRET above; rotate both
-    # together (scripts/dev/rotate-radius-secret.sh wraps the whole window).
+    image: freeradius/freeradius-server:3.2.11
+    # The mounted raddb tree contains runtime placeholders for the REST and
+    # physical NAS secrets. Both are injected from .env at container startup.
+    # The app and FreeRADIUS REST header must share RADIUS_REST_SECRET; the
+    # physical MikroTik must use NAS_RADIUS_SECRET. Rotate both together with
+    # scripts/dev/rotate-radius-secret.sh, then update the router before restart.
     environment:
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
+      NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
     entrypoint:
       - /bin/sh
       - -c
@@ -164,8 +180,10 @@ services:
       # The URI sed uses | delimiters because the replacement contains /.
       # All seds are idempotent: re-running `up` rewrites the same values.
       - |
+        printf '%s' "$${RADIUS_REST_SECRET}" | grep -Eq '^[0-9a-fA-F]{48}$' || { echo "Invalid RADIUS_REST_SECRET (expected 48 hex chars)" >&2; exit 1; }
+        printf '%s' "$${NAS_RADIUS_SECRET}" | grep -Eq '^[0-9a-fA-F]{64}$' || { echo "Invalid NAS_RADIUS_SECRET (expected 64 hex chars)" >&2; exit 1; }
         sed -i -e "s/X-RADIUS-SECRET: [^\"]*\"/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" -e "s/X-RADIUS-SECRET: [^\"]*$/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" /etc/raddb/sites-enabled/heedfx
-        sed -i "s|connect_uri = \"[^\"]*\"|connect_uri = \"http://app:3000\"|" /etc/raddb/mods-enabled/rest
+        sed -i "s/__NAS_RADIUS_SECRET__/$${NAS_RADIUS_SECRET}/g" /etc/raddb/clients.conf
         exec freeradius -f
     volumes:
       - ./infra/freeradius/etc:/etc/raddb
@@ -192,5 +210,8 @@ services:
 volumes:
   pgdata:
   redisdata:
-  caddydata:
-  caddyconfig:
+
+networks:
+  proxy:
+    external: true
+    name: myworldconnect-proxy

@@ -7,11 +7,11 @@ proven end to end before the hardware lands).
 
 What a physical MikroTik hotspot NAS does on the wire, this does too:
 
-  1. Hotspot web server: an unauthenticated client GET / → 302 to the captive
-     portal (`/hotspot?nas=…&mac=…&ip=…`, the §21 stock-login.html pattern).
-     The portal answers with the hand-back GET
-     `/login?username=<code>&password=<code>&popup=true&dst=…` (MIKROTIK
-     adapter) — and the NAS performs the RADIUS round trip ITSELF.
+  1. This simulator models the RADIUS/CoA/REST NAS side for lab acceptance.
+     Its legacy HTTP login shim is not the RouterOS HTTP-CHAP browser flow.
+     Physical RouterOS portal hand-back is implemented by
+     infra/mikrotik/hotspot/login.html and /api/hotspot/mikrotik/handback;
+     validate that separately on a real RouterOS device.
   2. RADIUS Access-Request (UDP 1812, RFC 2865): PAP User-Password, the full
      MikroTik hotspot attribute set (NAS-IP-Address, NAS-Port, Service-Type
      Framed-User, Called/Calling-Station-Id, NAS-Identifier,

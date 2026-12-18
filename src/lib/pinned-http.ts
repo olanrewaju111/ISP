@@ -1,0 +1,91 @@
+import { lookup } from "node:dns/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
+import { isPrivateIpv4 } from "@/lib/url-guard";
+
+/**
+ * HTTP request to an operator-configured public URL with the DNS result pinned
+ * to the socket. This closes the validate-then-resolve DNS rebinding window.
+ * Redirects are deliberately not followed; callers must validate any new URL.
+ */
+export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {}): Promise<Response> {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("Target must be an absolute URL");
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) {
+    throw new Error("Target must be an http(s) URL without embedded credentials");
+  }
+
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const family = isIP(host);
+  if (family === 6) throw new Error("IPv6 NAS adapter targets are not supported by the pinned public-IPv4 transport");
+  const addresses = family ? [{ address: host, family }] : await lookup(host, { all: true, verbatim: true });
+  const ipv4Addresses = addresses.filter((address) => address.family === 4);
+  if (!ipv4Addresses.length) throw new Error("Target host has no IPv4 address supported by the pinned transport");
+  if (ipv4Addresses.some((address) => isPrivateIpv4(address.address))) {
+    throw new Error("Target host resolved to a non-public IPv4 address");
+  }
+
+  // Ignore AAAA answers because the actual socket is explicitly pinned to a
+  // checked A record; an untrusted IPv6 answer can never influence routing.
+  const selected = ipv4Addresses[0];
+  const headers = Object.fromEntries(new Headers(init.headers).entries());
+  const method = init.method ?? "GET";
+  const body = init.body;
+  if (body !== undefined && body !== null && typeof body !== "string" && !(body instanceof Uint8Array)) {
+    throw new Error("Pinned HTTP only supports string or byte request bodies");
+  }
+  const request = url.protocol === "https:" ? httpsRequest : httpRequest;
+
+  return new Promise<Response>((resolve, reject) => {
+    const req = request(url, {
+      method,
+      headers,
+      // Keep the original hostname for Host and TLS SNI while pinning DNS to
+      // the address that passed the public-range checks above.
+      lookup: (_hostname, options, callback) => {
+        if (typeof options === "object" && options.all) {
+          callback(null, [{ address: selected.address, family: selected.family }]);
+        } else {
+          callback(null, selected.address, selected.family);
+        }
+      },
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on("data", (chunk: Buffer | string) => {
+        const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        size += part.length;
+        if (size > 1024 * 1024) {
+          req.destroy(new Error("Target response exceeded 1 MiB"));
+          return;
+        }
+        chunks.push(part);
+      });
+      res.on("end", () => {
+        resolve(new Response(Buffer.concat(chunks), {
+          status: res.statusCode ?? 502,
+          statusText: res.statusMessage,
+          headers: res.headers as HeadersInit,
+        }));
+      });
+      res.on("error", reject);
+    });
+
+    const timeoutMs = 8000;
+    req.setTimeout(timeoutMs, () => req.destroy(new Error("Target request timed out")));
+    const signal = init.signal;
+    if (signal?.aborted) {
+      req.destroy(new Error("Target request aborted"));
+      return;
+    }
+    signal?.addEventListener("abort", () => req.destroy(new Error("Target request aborted")), { once: true });
+    req.on("error", reject);
+    if (body !== undefined && body !== null) req.write(body);
+    req.end();
+  });
+}

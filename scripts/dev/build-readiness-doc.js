@@ -274,7 +274,7 @@ bodyChildren.push(makeTable(
   [
     ["S1", "Secrets injected via environment only", "Verified in build: adapter reads env vars; no key material in code or logs", "Done"],
     ["S2", "Server-side RBAC on privileged routes", "Verified in build: permission checks plus audit() on privileged operations", "Done"],
-    ["S3", "HTTPS/TLS termination at the edge (Caddy)", "Production host serves only HTTPS; HTTP redirects; certificate auto-renewal active", "Open"],
+    ["S3", "HTTPS/TLS termination in front of the app (external reverse proxy / cloud LB)", "Production host serves only HTTPS; HTTP redirects; certificate auto-renewal active", "Open"],
     ["S4", "Rate limiting on public endpoints (auth, webhook, registration)", "Burst limits configured; login brute-force and webhook replay throttled", "Open"],
     ["S5", "Security assessment pass over the deployed stack", "TRD Stage 7 security assessment completed and findings triaged", "Open"],
   ]

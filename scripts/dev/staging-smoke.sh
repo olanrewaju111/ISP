@@ -14,9 +14,9 @@
 #                    default 0 = production/staging: echo MUST be absent)
 #   RUN_RADIUS       1 = prove the RADIUS secret pair over host UDP 1812
 #                    (default 1 when a freeradius container/NAS is expected)
-#   STAFF_EMAIL/STAFF_PASS   super-admin credentials (seeded defaults)
-#   CUSTOMER_EMAIL/CUSTOMER_PASS customer credentials (seeded defaults)
-#   AGENT_EMAIL/AGENT_PASS   agent credentials (seeded defaults)
+#   STAFF_EMAIL/STAFF_PASS   super-admin credentials (required)
+#   CUSTOMER_EMAIL/CUSTOMER_PASS customer credentials (required)
+#   AGENT_EMAIL/AGENT_PASS   agent credentials (required)
 set -u
 BASE="${BASE:-http://127.0.0.1:3000}"
 H='Content-Type: application/json'
@@ -27,12 +27,12 @@ chk() { # chk <name> <ok> <evidence>
 }
 jget() { python3 -c "import json,sys;d=json.load(sys.stdin);print(eval(sys.argv[1]))" "$1" 2>/dev/null; }
 
-STAFF_EMAIL="${STAFF_EMAIL:-adebayo.ogundimu@heedfx.ng}"
-STAFF_PASS="${STAFF_PASS:-demo123}"
-CUSTOMER_EMAIL="${CUSTOMER_EMAIL:-demo.customer@heedfx.test}"
-CUSTOMER_PASS="${CUSTOMER_PASS:-demo-pass-2026}"
-AGENT_EMAIL="${AGENT_EMAIL:-agent.freedomnet@heedfx.ng}"
-AGENT_PASS="${AGENT_PASS:-demo123}"
+: "${STAFF_EMAIL:?set STAFF_EMAIL from a trusted secret source}"
+: "${STAFF_PASS:?set STAFF_PASS from a trusted secret source}"
+: "${CUSTOMER_EMAIL:?set CUSTOMER_EMAIL from a trusted secret source}"
+: "${CUSTOMER_PASS:?set CUSTOMER_PASS from a trusted secret source}"
+: "${AGENT_EMAIL:?set AGENT_EMAIL from a trusted secret source}"
+: "${AGENT_PASS:?set AGENT_PASS from a trusted secret source}"
 
 say "STAGING SMOKE against $BASE (EXPECT_OTP_ECHO=${EXPECT_OTP_ECHO:-0}, RUN_RADIUS=${RUN_RADIUS:-1})"
 

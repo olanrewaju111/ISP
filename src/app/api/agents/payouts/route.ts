@@ -33,6 +33,7 @@ import { requireUser, requirePermission, handle, ok, ApiError } from "@/lib/api"
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { parsePeriodKey, payoutKoboFromNaira, payoutRefFromSeq, commissionAccrualKobo } from "@/lib/agent-params";
+import { lagosMonthKey } from "@/lib/usage-monthly";
 import { maxNumericSuffix } from "@/lib/sequence";
 
 const PAYOUT_WINDOW = 200;
@@ -135,7 +136,9 @@ export async function POST(req: NextRequest) {
           data: {
             reference,
             agentId: agent.id, amount: amount.value, kind,
-            periodKey: period.value ?? new Date().toISOString().slice(0, 7),
+            // Lagos-anchored default — the payout periodKey is judged against the
+            // Lagos month keys the reports use (§4.4), not the UTC month.
+            periodKey: period.value ?? lagosMonthKey(new Date()),
             note,
             recordedBy: user.name,
             status: "RECORDED",

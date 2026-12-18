@@ -44,6 +44,9 @@ export async function POST(req: NextRequest) {
       ip: str(body.ip, 45),
       nas: str(body.nas, 60),
       redirectUrl,
+      // Optional walk-in promo code — validated server-side; when omitted the
+      // best eligible auto-apply promotion is chosen by the server.
+      promoCode: str(body.promoCode, 40),
     });
     return ok(result, 201);
   });

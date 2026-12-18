@@ -4,6 +4,7 @@
 # platform dev server directly at 127.0.0.1:3000.
 #   docker compose up
 #   ./radtest-lab.sh <username> <password>
+# Required .env values: RADIUS_REST_SECRET (48 hex chars), NAS_RADIUS_SECRET (64 hex chars).
 #
 # Bridge mode alternative (e.g. on macOS/Windows or segregated lab VLAN):
 #   1. comment out network_mode, uncomment ports + extra_hosts
@@ -11,7 +12,7 @@
 #   3. set clients.conf client addresses to the container/NAS subnets
 services:
   freeradius-lab:
-    image: freeradius/freeradius-server:3.2
+    image: freeradius/freeradius-server:3.2.11
     container_name: heedfx-freeradius-lab
     network_mode: host
     # ports:
@@ -19,6 +20,9 @@ services:
     #   - "1813:1813/udp"
     # extra_hosts:
     #   - "host.docker.internal:host-gateway"
+    environment:
+      RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
+      NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
     volumes:
       - ./etc:/etc/raddb
     # Pin the REST upstream to the dev server on the host. The committed tree
@@ -29,6 +33,8 @@ services:
       - /bin/sh
       - -c
       - |
+        sed -i "s/__RADIUS_REST_SECRET__/$${RADIUS_REST_SECRET}/g" /etc/raddb/sites-enabled/heedfx
+        sed -i "s/__NAS_RADIUS_SECRET__/$${NAS_RADIUS_SECRET}/g" /etc/raddb/clients.conf
         sed -i "s|connect_uri = \"[^\"]*\"|connect_uri = \"http://127.0.0.1:3000\"|" /etc/raddb/mods-enabled/rest
         exec freeradius -X
     restart: unless-stopped

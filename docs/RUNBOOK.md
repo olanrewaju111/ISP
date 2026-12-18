@@ -15,7 +15,7 @@ the running dev stack on 2026-11-17; results are in
 - `src/lib/payments/flutterwave.ts` — the real provider adapter
   (FR-PAY-001/002/003/006/007). Credentials are read from the environment
   **only** — never hardcoded, never logged, never returned by any API.
-- `src/lib/payments/index.ts` — adapter registry (`FLUTTERWAVE`, `PAYSTACK`,
+- `src/lib/payments/index.ts` — adapter registry (`FLUTTERWAVE`,
   `BANK_TRANSFER`, `MOCK`). All route code goes through `getAdapter()`.
 - `src/app/api/payments/flutterwave/webhook/route.ts` — the provider callback:
   `verif-hash` signature check → payment match → server-to-server transaction
@@ -49,7 +49,7 @@ the running dev stack on 2026-11-17; results are in
 | No key in `.env`, initiate payment | `503 PROVIDER_NOT_CONFIGURED`, clean message, no payment row |
 | Live request path with placeholder key | reached `api.flutterwave.com`; provider replied "Invalid authorization key"; adapter mapped to `PROVIDER_REJECTED` |
 | Webhook without / with forged `verif-hash` | `401 SIGNATURE_INVALID` + audit row `PAYMENT_WEBHOOK_REJECTED` |
-| Simulated provider (Paystack) initiate → confirm → duplicate confirm | one credit of exactly ₦7,500; second confirm `deduplicated: true` |
+| Simulated rail (BANK_TRANSFER/MOCK) initiate → confirm → duplicate confirm | one credit of exactly ₦7,500; second confirm `deduplicated: true` |
 
 ---
 
@@ -145,7 +145,7 @@ Attach portal identity to a seeded account: `bun scripts/dev/mobile-attach-demo.
 ### Journey verification (against the live API)
 
 Login → home dashboard → services/products → wallet → fund (Flutterwave
-guard 503 when the key is absent; Paystack sim → PENDING) → buy NOW → buy
+guard 503 when the key is absent; simulated rail → PENDING) → buy NOW → buy
 SCHEDULED → paid Day Pass purchase debiting exactly ₦500 → auto-renew
 on/off with explanation → service detail usage/FUP payload (rendered by
 `usage_screen.dart`) → payments history → promotions → notifications →
@@ -663,7 +663,7 @@ No Docker daemon exists in this sandbox, so the bring-up itself stays a
 host task; everything around it is now executable and validated here:
 
 - **Compose hardened**: optional provider passthroughs
-  (Flutterwave/Paystack/Termii/Resend) + dedicated `AD_VIEWER_SALT` (BR-042
+  (Flutterwave/Termii/Resend) + dedicated `AD_VIEWER_SALT` (BR-042
   hash salt no longer reuses the RADIUS secret) + app healthcheck
   (`wget` against `/api/payments/config`) + FreeRADIUS now waits on
   `app: condition: service_healthy`.
@@ -1060,26 +1060,21 @@ Subscriber-credential resolution is unchanged.
 
 ### Pointing a NAS at the portal (production wiring)
 
-**MikroTik hotspot** (RouterOS 7):
+**MikroTik HotSpot (RouterOS 7) — current HTTP-CHAP external portal path**
 
-```
-/ip hotspot profile set [find] html-directory=flash/hotspot \
-    login-by=http-chap,dst    # keep the stock login.html; the walled garden
-                              # + a login.html that 302s to the portal is the
-                              # standard "external portal" pattern
-/ip hotspot walled-garden add dst-host=portal.heedfx.ng
-/ip hotspot walled-garden add dst-host=checkout.flutterwave.com disabled=no
-/ip hotspot walled-garden add dst-host=api.flutterwave.com
-/ip hotspot ip-binding add mac=<any> disabled=no   # everyone starts blocked
-/ip hotspot user add name=x password=x             # NOT used: auth is RADIUS
-/radius add service=hotspot address=<freeradius-host> secret=<RADIUS secret>
-/radius incoming add accept=yes                    # CoA/Disconnect, port 3799
-```
+The older stock-`login.html` / GET-with-voucher-password flow described in earlier revisions is obsolete. Do not use it: voucher credentials must not be placed in a RouterOS login URL.
 
-The stock `login.html` redirects unauthenticated clients to
-`https://portal.heedfx.ng/hotspot?nas=$(identity)&mac=$(client-mac)&ip=$(client-ip)&dst=$(link-orig)`.
-The portal answers with a GET to `http://<nas-ip>/login?username=<code>&password=<code>&popup=true&dst=<orig>`
-(RouterOS accepts GET logins), and the NAS does the RADIUS round-trip itself.
+1. Keep the HotSpot profile on `login-by=http-chap` and `use-radius=yes`. Do not switch to PAP to work around a missing CHAP challenge.
+2. Deploy `infra/mikrotik/hotspot/login.html` after replacing `__MWC_PUBLIC_PORTAL_ORIGIN__` with the public HTTPS portal origin and `__MWC_NAS_CODE__` with the exact NAS code registered in myWorldConnect.
+3. Set the NAS record's `ipAddress` to its RADIUS source address and `hotspotAddress` to the client-reachable RFC1918 HotSpot gateway address. These are different interfaces/roles and must not be interchanged.
+4. Add the public portal hostname to the HotSpot walled garden and ensure unauthenticated clients can resolve it. Add payment-provider hostnames only if the portal checkout requires them.
+5. Ensure the portal origin is HTTPS and reachable from the hotspot client before authentication. Do not upload the template with either placeholder unchanged.
+6. Configure RADIUS auth/accounting to the FreeRADIUS host and its matching per-NAS secret. Verify the source address used by the router matches the registered FreeRADIUS client stanza.
+7. From a fresh client, trigger the captive portal, redeem a test voucher, and confirm the browser submits the challenge response by POST to the registered NAS `/login` endpoint. Confirm Access-Accept and the expected session attributes in FreeRADIUS logs.
+
+The RouterOS template passes the CHAP ID/challenge and client/NAS context to `/hotspot`. The portal revalidates the voucher and registered NAS, computes the HTTP-CHAP response server-side, then POSTs the response to the trusted HotSpot address. The voucher password is not included in the URL. The NAS remains responsible for the RADIUS Access-Request.
+
+**Important:** this deployment template has passed repository CI and FreeRADIUS config parsing, but the actual physical-router/browser hand-back still requires staging validation. Do not treat the runbook as evidence that a live router has already passed this test.
 
 **CoovaChilli**: `uamserver=https://portal.heedfx.ng/hotspot` — chilli appends
 `uamip`/`uamport`/`challenge`/`mac`/`ip`; the portal prefers those params over
@@ -1095,7 +1090,7 @@ image; FreeRADIUS (§2/§15) already carries the voucher credential path.
 | `tsc --noEmit` | clean |
 | Unit suite (`bun test scripts/dev/unit/`) | **113/113** (19 new hotspot tests: MAC dialects, device-identity fallbacks, lifecycle matrix incl. RECONNECT, hostile `dst` dropped, MikroTik/chilli hand-back URLs, retail-only plan projection) |
 | Plan board as the public API | exactly the 7 seed plans, retail fields only (`priceNaira`, speeds, data GB, validity label) |
-| Walk-in sale → connect `nas=NAS-LKK-01` | `REDEEM`, subscription **HFX-SUB-100685**, `redirect.adapter=MIKROTIK`, hand-back `http://10.10.4.1/login?username=HFXV-…&password=HFXV-…&popup=true&dst=…` |
+| RouterOS external portal hand-back | Current path uses `infra/mikrotik/hotspot/login.html`, HTTPS portal context, server-generated CHAP response and POST to the registered `hotspotAddress`; physical-router validation is pending. The earlier GET URL example is obsolete. |
 | RADIUS wire auth **as the voucher code** (real UDP → FreeRADIUS → rlm_rest) | **Access-Accept**, authenticator OK, Session-Timeout + Idle-Timeout + interim + WISPr VSAs + `Mikrotik-Rate-Limit 10240k/4096k` + "Welcome to Heedfx ISP" |
 | RADIUS accounting start/interim/stop | Accounting-Response each; DB `RadiusSession` STOPPED with counters, subscription `dataUsedMb` advanced, FUP evaluated |
 | Reconnect (same code + device) | `RECONNECT` idempotent — no second redemption (BR-015), same subscription reference |
@@ -1122,7 +1117,8 @@ reproduce block above is the exact sequence used.
 bash scripts/dev/boot-portal-lab.sh            # env self-heal + app + FreeRADIUS
 bun scripts/dev/hotspot-demo-setup.ts          # sells 2 Day Pass codes (agent rail), prints them
 open http://127.0.0.1:3000/hotspot?nas=NAS-LKK-01&mac=AA:BB:CC:DD:EE:12&ip=10.5.50.23
-#   enter a printed code → receipt → hand-back URL → the NAS RADIUS-auths the code
+#   Lab portal-only flow: enter a printed code → receipt. For RouterOS CHAP,
+#   use the installed login.html template and test on a client behind the NAS.
 python3 scripts/dev/radius_lab_client.py auth <code> <code>   # prove Access-Accept
 bun scripts/dev/verify-hotspot-state.ts AA:BB:CC:DD:EE:12 <code>
 ```
@@ -3972,3 +3968,156 @@ scripts/dev/adhoc/verify-approval-flow.py     # 22/22 live-API checks:
   until restart).
 - QA rows created during verification were removed from the DB afterwards;
   audit-log lines remain (append-only by design).
+
+---
+
+### §46 Caddy edge removed from the Docker stack + migrate-gate repair (2026-12-01) — "Remove caddy"
+
+Operator directive. The unified compose no longer ships an edge reverse
+proxy: the app is the direct HTTP entrypoint on `${HFX_APP_PORT:-3000}` and
+TLS termination becomes an external concern (reverse proxy or cloud LB in
+front of the app).
+
+#### What changed
+
+- **`docker-compose.yml`** — `caddy` service deleted (the only consumer of
+  port 80), named volumes `caddydata`/`caddyconfig` deleted, header service
+  list updated with the direct-entrypoint note. Boot chain untouched:
+  postgres → redis → migrate → app → freeradius (+ adminer
+  `--profile tools`).
+- **`infra/production/Caddyfile` deleted** — it existed only to be mounted
+  by the `caddy` service.
+- **`scripts/dev/validate-production-stack.py`** — three edge checks removed
+  (caddy service-set membership + Caddyfile mount/depends, HTTP-only port
+  binding, Caddyfile content); expected named volumes are now
+  `pgdata`/`redisdata`; the migration gate now counts CREATE TABLE across
+  the WHOLE chain (it previously read only the newest file, which would
+  have broken with the new second migration) and a NEW check pins §45
+  parity (approvedBy/approvedAt on both tables, placement PENDING_APPROVAL
+  default, createdBy 'system' twice). Board: **38 checks**.
+- **Latent repair 1 — the validator has been broken since the Paystack
+  strip:** its `providers` list still demanded `PAYSTACK_SECRET_KEY`, so the
+  unified env-coverage check FAILED (the app env had stopped declaring it)
+  and the cross-stack consistency check CRASHED
+  (`KeyError: 'PAYSTACK_SECRET_KEY'`) — every validator run since the
+  adapter strip died at section C. Provider list + the inert
+  `PAYSTACK_BASE_URL` allowlist entries removed (src has zero Paystack env
+  reads; Flutterwave is the sole processor).
+- **Latent repair 2 — the Docker migration path was pre-§45.** The
+  staleness gate proved `prisma/schema.postgres.prisma` stale vs canonical:
+  the §45 approval round changed `schema.prisma` (reviewer stamps +
+  placement PENDING_APPROVAL default) but never regenerated the Postgres
+  variant, so a Docker build generated a client whose columns the
+  `migrate deploy` schema lacked — approval actions would 500 AND the
+  ACTIVE placement default would silently resurrect the approval-gate
+  bypass on Postgres. Fixed: `schema.postgres.prisma` regenerated (builder
+  proven deterministic — two runs byte-identical; `prisma validate` OK;
+  delta vs the committed variant is exactly the §45 columns) plus a NEW
+  incremental migration **`prisma/migrations/20261129000000_ad_approval_stamps`**
+  (the committed init migration predates §45: no approvedBy/approvedAt, no
+  placement createdBy, status default ACTIVE; SQL generated via
+  `prisma migrate diff --from-schema-datamodel … --to-schema-datamodel …
+  --script`). Rewriting the init migration was rejected on purpose: hosts
+  that already applied it would drift; an additive migration serves fresh
+  AND existing deployments.
+- **Docs** — README (infra row, Docker-stack section + TLS note),
+  `infra/production/README.md` (title, intro, file table, stack rationale,
+  bring-up, port-override list), `.env.example` (`HFX_HTTP_PORT` dropped —
+  no consumer left), `build-readiness-doc.js` (S3 row reworded: TLS
+  termination is now an external reverse proxy / cloud LB), websocket
+  example comments ("fronting reverse proxy"), and the two stale
+  "Paystack" provider-list mentions in the READMEs. §15's shipped-caddy
+  description above is history and stays as written.
+
+#### Verification
+
+```
+python3 scripts/dev/validate-production-stack.py   # 38 PASS / 0 FAIL (exit 0)
+bun scripts/dev/build-postgres-schema.ts --check   # variant up to date
+DATABASE_URL=… bunx prisma validate --schema prisma/schema.postgres.prisma
+#   "The schema at prisma/schema.postgres.prisma is valid"
+yaml.safe_load(docker-compose.yml)
+#   services = adminer/app/freeradius/migrate/postgres/redis; volumes = pgdata/redisdata
+rg -i "caddy|Caddyfile"                            # zero outside §15 journal history
+```
+
+#### Operator migration (existing hosts)
+
+```bash
+git pull && docker compose up -d --remove-orphans   # recreates without caddy;
+#   --remove-orphans retires the old heedfx-caddy-1 container
+docker volume rm heedfx_caddydata heedfx_caddyconfig   # optional cleanup of the
+#   abandoned edge store — NEVER `compose down -v` blindly (pgdata lives there)
+```
+
+Reach the platform on `http://<host>:${HFX_APP_PORT:-3000}` (default 3000);
+put TLS in front before exposing it beyond a private network.
+
+---
+
+### §47 Full CRUD on the advertising entities (2026-12-01) — "I can't edit, update and delete advertiser, campaign and placement"
+
+Operator report. §45 shipped the approval machinery but left the CRUD surface
+half-built: the console never called UPDATE_CAMPAIGN, advertisers had no edit
+dialog at all, and NO delete existed for any of the three entities (API or
+UI). This round completes create/read/update/delete for advertiser, campaign
+and placement, with the same state-machine + four-eyes + audit discipline as
+§45.
+
+#### What shipped
+
+- **API deletes** (`DELETE_ADVERTISER` / `DELETE_CAMPAIGN` /
+  `DELETE_PLACEMENT`) — hard delete behind referential guards, every refusal
+  naming the exact dependency:
+  - advertiser: blocked while campaigns remain (`advertiser still has N
+    campaign(s)` — delete them first);
+  - campaign: blocked while LIVE (`pause it first`) or while placements
+    remain;
+  - placement: blocked while its campaign is LIVE and **blocked forever once
+    it carries serving history** — FR-ADV-004 billing derives spend from the
+    impression/click counters (`derivedSpendKobo`), so deleting a served
+    placement would corrupt the billing trail; pause/reject is the offered
+    path. All three audit `*_DELETE` with a full `before` payload.
+- **Campaign edit un-dead-ended** — UPDATE_CAMPAIGN previously refused
+  PAUSED campaigns, so "pause it first" was a lie (the paused state was also
+  uneditable). PAUSED is now editable (`CAMPAIGN_EDITABLE_STATUSES`); LIVE
+  and ENDED stay closed. Also: `budgetNaira: null` now CLEARS the cap
+  (uncapped) — `Number(null)` is 0, and the old path would have silently
+  booked a zero budget that exhausts instantly.
+- **Four-eyes re-review on campaign edits** (`campaignEditReset`) — a
+  material change (name, budget, window, pricing, targeting) to an APPROVED
+  or PAUSED campaign resets it to PENDING_APPROVAL, exactly like §45's
+  placement content rule: an approver always reviews what WILL serve, not
+  what served yesterday. Serving stops immediately (serving requires LIVE).
+  PENDING/REJECTED campaigns have no approval to invalidate and don't reset.
+- **Console UI** — advertiser cards gained **Edit** (dialog: name, contact
+  email, internal notes) and **Delete**; campaign cards gained **Edit**
+  (prefilled dialog: name/budget/window/pricing/targeting, with the amber
+  re-review note) and **Delete**; placement rows gained **Delete** beside
+  Edit. One shared confirm dialog carries the dependency context ("N
+  campaign(s) attached — the delete will be refused") and the API re-checks
+  at execution time, so a stale confirm can never orphan anything. Edit
+  dialogs send only CHANGED fields — a no-op save cannot trigger a re-review.
+- **Unit tests** — 5 new tests (editability sets, re-review matrix, all
+  three delete-guard blockers). Board: **628 pass / 0 fail**.
+- **Live probe** — `scripts/dev/adhoc/verify-ad-crud.py`: **26 PASS / 0
+  FAIL** against the dev server (advertiser edit reflected on GET; delete
+  refused with 1 campaign; APPROVED edit → re-review reset + re-approval;
+  budget clear → uncapped; LIVE edit/delete refusals; PAUSED editability;
+  serving-history refusal on the REAL TechWave placement — 48,230 impr /
+  1,290 clicks; cleanup chain placement→campaign→advertiser with a 404 on
+  double-delete; dependency refusal on real TechWave Media).
+
+#### Verification
+
+```
+npx tsc --noEmit                              # clean
+npx eslint <4 changed files>                  # 0 errors (3 pre-existing warnings, HEAD debt)
+bun test scripts/dev/unit/                    # 628 pass / 0 fail (623 + 5)
+python3 scripts/dev/adhoc/verify-ad-crud.py   # 26 PASS / 0 FAIL (dev server)
+browser (agent-browser): sign-in → Advertising → golden path on a throwaway
+  row: create via dialog → Edit (prefilled) → "Advertiser updated" →
+  Delete → confirm → "Advertiser deleted"; zero page errors. The first
+  probe run crashed before cleanup and left one QA advertiser orphan —
+  removed through the new delete path itself (200), DB re-checked clean.
+```

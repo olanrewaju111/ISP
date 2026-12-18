@@ -1,6 +1,7 @@
 // Subscription engine — FR-SUB-001..018, FR-REN-001..013, SRS 6.1 lifecycle
 // States: DRAFT → PENDING_PAYMENT → SCHEDULED → ACTIVE → EXPIRED | SUSPENDED | CANCELLED | FAILED
 import { db } from "@/lib/db";
+import { HOTSPOT_WALKIN_CUSTOMER_CODE } from "@/lib/social-bundles";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { debitWallet, debitWalletInTx, creditWallet, WalletError, notifyAccount } from "@/lib/wallet";
 import { recordEnforcement } from "@/lib/network";
@@ -76,7 +77,13 @@ export async function checkEligibility(productId: string, serviceId: string): Pr
   if (product.effectiveTo && product.effectiveTo < new Date()) throw new SubError("PRODUCT_EXPIRED", "Product terms have expired");
   const cat = JSON.parse(product.serviceCategories || "[]") as string[];
   if (cat.length > 0 && !cat.includes(service.account.customer.type)) {
-    throw new SubError("CATEGORY_MISMATCH", `Product restricted to ${cat.join("/")} customers`);
+    // SOCIAL bundles are a hotspot-customer product (FR-PRD-SOCIAL): besides
+    // HOTSPOT-typed customers, the hotspot walk-in account (HFX-C-HOTSPOT,
+    // typed COMMUNITY by provisioning) is the hotspot population and passes.
+    const isWalkin = service.account.customer.code === HOTSPOT_WALKIN_CUSTOMER_CODE;
+    if (!(product.category === "SOCIAL" && isWalkin)) {
+      throw new SubError("CATEGORY_MISMATCH", `Product restricted to ${cat.join("/")} customers`);
+    }
   }
   const locs = JSON.parse(product.allowedLocations || "[]") as string[];
   // Sweep round 3: a customer with NO area on file used to pass every

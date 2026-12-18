@@ -1,6 +1,6 @@
 // POST /api/payments/refund — FR-PAY-008 refunds & reversals (permission: finance.refund).
 // Credits the wallet with a REFUND ledger row and attempts the provider refund
-// rail afterwards (real Flutterwave / Paystack; simulated providers record
+// rail afterwards (real Flutterwave; simulated providers record
 // locally). Append-only — the original ledger row is never rewritten (§12).
 //
 // Adversarial redesign (sweep round 3 — the previous single-refund design had
@@ -25,7 +25,7 @@
 //   - The payment flips to REFUNDED only when Σ refunds reaches the original
 //     capture (guarded updateMany — never resurrects a concurrent REFUNDED).
 import { NextRequest } from "next/server";
-import { requirePermission, handle, ok, ApiError } from "@/lib/api";
+import { requirePermission, handle, ok, ApiError, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
@@ -63,11 +63,24 @@ export async function POST(req: NextRequest) {
     }
     if (!payment.account.wallet) throw new ApiError("NO_WALLET", "Payment account has no wallet to credit");
 
-    const amount = body.amountNaira !== undefined
-      ? Math.round(Number(body.amountNaira) * 100)
-      : payment.amount;
-    if (!Number.isFinite(amount) || amount <= 0 || amount > payment.amount) {
-      throw new ApiError("VALIDATION", "Refund amount must be positive and cannot exceed the payment amount");
+    // money2dp parity with the funding/payout rails (adversarial sweep follow-up):
+    // the old Math.round(Number*100) silently accepted 3-decimal input as a
+    // DIFFERENT amount than typed (10.999 → ₦10.99) and Number("1e999") flowed
+    // in as Infinity. The guard rejects non-finite, non-positive and >2-decimal
+    // entries outright; the capture cap below bounds the refund against what
+    // was actually captured. Omitted amount = full-capture refund (unchanged).
+    let amount: number;
+    if (body.amountNaira !== undefined) {
+      const parsed = money2dp(body.amountNaira);
+      if (parsed === null) {
+        throw new ApiError("VALIDATION", "Refund amount must be a positive number with at most 2 decimal places (kobo precision)");
+      }
+      amount = parsed;
+    } else {
+      amount = payment.amount;
+    }
+    if (amount > payment.amount) {
+      throw new ApiError("VALIDATION", "Refund amount cannot exceed the payment amount");
     }
 
     // Claim loop: the unique REF ledger row is the atomic claim. A concurrent

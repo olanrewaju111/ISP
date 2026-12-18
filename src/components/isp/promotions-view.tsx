@@ -33,13 +33,26 @@ type Promo = {
   eligibility: any; entitlementType: string; entitlement: any;
   startsAt: string; endsAt: string; maxRedemptions: number | null; allocatedCount: number;
   budgetNaira: number | null; approvalRequired: boolean; createdBy: string; entitlementCount: number;
+  channels: string[]; discountType: string | null; discountValue: number | null;
+  maxPerDevice: number | null; redemptionCount: number; isWalkin: boolean;
 };
 type EntitlementRow = {
   id: string; promotion?: string; code?: string; customer: string; customerCode: string;
   subscription?: string; type: string; grantedGb: number; usedGb: number; status: string;
   grantedBy: string; grantedAt: string; expiresAt?: string;
 };
-type Data = { promotions: Promo[]; entitlements: EntitlementRow[] };
+type RedemptionRow = {
+  id: string; promotion?: string; code?: string; payment: string | null; paymentStatus: string | null;
+  device: string | null; channel: string; discountNaira: number; bonusGb: number;
+  status: string; createdAt: string;
+};
+type Data = { promotions: Promo[]; entitlements: EntitlementRow[]; redemptions: RedemptionRow[] };
+
+function discountBadge(p: Promo): string | null {
+  if (p.discountType === "PERCENT" && p.discountValue) return `${p.discountValue}% off`;
+  if (p.discountType === "FIXED" && p.discountValue) return `₦${(p.discountValue / 100).toLocaleString("en-NG")} off`;
+  return null;
+}
 
 export function PromotionsView({ me }: ViewProps) {
   const [data, setData] = useState<Data | null>(null);
@@ -108,20 +121,25 @@ export function PromotionsView({ me }: ViewProps) {
                 </div>
                 <p className="mt-1.5 text-xs text-muted-foreground">{p.description}</p>
                 <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
+                  {p.isWalkin ? <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-emerald-700">walk-in auto-apply</span> : null}
+                  {discountBadge(p) ? <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700">{discountBadge(p)}</span> : null}
                   <span className="rounded border bg-slate-50 px-1.5 py-0.5">{p.entitlementType}</span>
                   {p.entitlement.dataMb ? <span className="rounded border bg-emerald-50 px-1.5 py-0.5 text-emerald-700">{(p.entitlement.dataMb / 1024).toFixed(1)} GB</span> : null}
                   {p.entitlement.speedKbps ? <span className="rounded border bg-slate-50 px-1.5 py-0.5">{p.entitlement.speedKbps} kbps boost</span> : null}
                   <span className="rounded border bg-slate-50 px-1.5 py-0.5">{p.entitlement.validityDays}d validity</span>
                   {p.eligibility.customerTypes?.length ? <span className="rounded border bg-slate-50 px-1.5 py-0.5">{p.eligibility.customerTypes.join("/")}</span> : null}
+                  {p.eligibility.planCodes?.length ? <span className="rounded border bg-slate-50 px-1.5 py-0.5">plans: {p.eligibility.planCodes.join(", ")}</span> : null}
+                  {p.eligibility.nasCodes?.length ? <span className="rounded border bg-slate-50 px-1.5 py-0.5">NAS: {p.eligibility.nasCodes.join(", ")}</span> : null}
+                  {p.maxPerDevice ? <span className="rounded border bg-slate-50 px-1.5 py-0.5">≤{p.maxPerDevice}/device</span> : null}
                   {p.approvalRequired ? <span className="rounded border bg-amber-50 px-1.5 py-0.5 text-amber-700">approval required</span> : null}
                 </div>
                 <div className="mt-2 flex items-center justify-between border-t pt-2 text-[11px] text-muted-foreground">
                   <span>{fmtDate(p.startsAt)} → {fmtDate(p.endsAt)}</span>
-                  <span>{p.allocatedCount}{p.maxRedemptions ? ` / ${p.maxRedemptions}` : ""} allocated</span>
+                  <span>{p.allocatedCount}{p.maxRedemptions ? ` / ${p.maxRedemptions}` : ""} allocated{p.isWalkin && p.redemptionCount ? ` · ${p.redemptionCount} walk-in` : ""}</span>
                 </div>
                 {canWrite ? (
                   <div className="mt-2 flex gap-2">
-                    {p.status === "ACTIVE" ? (
+                    {p.status === "ACTIVE" && !p.isWalkin ? (
                       <Button size="sm" variant="outline" className="h-7" onClick={() => setAllocFor(p)}>
                         <Gift className="h-3.5 w-3.5" /> Allocate
                       </Button>
@@ -186,6 +204,40 @@ export function PromotionsView({ me }: ViewProps) {
               </TableBody>
             </Table>
           </div>
+
+          <div className="rounded-xl border bg-white shadow-sm">
+            <div className="border-b px-4 py-3">
+              <SectionTitle>Walk-in redemptions (captive portal channel)</SectionTitle>
+            </div>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Promotion</TableHead>
+                  <TableHead>Payment</TableHead>
+                  <TableHead>Device</TableHead>
+                  <TableHead>Discount</TableHead>
+                  <TableHead>Bonus</TableHead>
+                  <TableHead>When</TableHead>
+                  <TableHead>Status</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {!data?.redemptions.length ? (
+                  <TableRow><TableCell colSpan={7}><EmptyState title="No walk-in redemptions yet" hint="Walk-in promos redeem automatically when a visitor buys on the portal" /></TableCell></TableRow>
+                ) : data.redemptions.map((r) => (
+                  <TableRow key={r.id}>
+                    <TableCell className="text-sm">{r.promotion}<p className="text-xs text-muted-foreground">{r.code}</p></TableCell>
+                    <TableCell className="text-xs">{r.payment ?? "—"}<p className="text-muted-foreground">{r.paymentStatus ?? ""}</p></TableCell>
+                    <TableCell className="max-w-36 truncate text-xs">{r.device ?? "—"}</TableCell>
+                    <TableCell className="text-sm tabular-nums">{r.discountNaira ? `₦${r.discountNaira.toLocaleString("en-NG")}` : "—"}</TableCell>
+                    <TableCell className="text-sm tabular-nums">{r.bonusGb ? `${r.bonusGb} GB` : "—"}</TableCell>
+                    <TableCell className="text-xs">{fmtDate(r.createdAt)}</TableCell>
+                    <TableCell><StatusBadge status={r.status} /></TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         </>
       )}
 
@@ -201,6 +253,8 @@ function CreatePromoDialog({ open, onClose, onCreated }: { open: boolean; onClos
     validityDays: "14", maxRedemptions: "50", budgetNaira: "",
     approvalRequired: false, custResidential: true, custSme: false, custEnterprise: false,
     status: "DRAFT",
+    walkin: false, discountType: "PERCENT", discountValue: "20", maxPerDevice: "1",
+    planTarget: "",
   });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -211,18 +265,28 @@ function CreatePromoDialog({ open, onClose, onCreated }: { open: boolean; onClos
     setError(null);
     try {
       const types = [form.custResidential && "RESIDENTIAL", form.custSme && "SME", form.custEnterprise && "ENTERPRISE"].filter(Boolean) as string[];
+      const walkin = form.walkin;
       await post("/api/promotions", {
         action: "CREATE",
         code: form.code, name: form.name, description: form.description || undefined,
         status: form.status,
-        eligibility: { customerTypes: types },
-        entitlementType: form.entitlementType,
+        eligibility: {
+          ...(walkin ? {} : { customerTypes: types }),
+          ...(walkin && form.planTarget.trim() ? { planCodes: form.planTarget.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+        },
+        entitlementType: walkin ? (Number(form.dataGb) > 0 ? "DATA" : "NONE") : form.entitlementType,
         entitlement: { dataMb: Number(form.dataGb) * 1024, validityDays: Number(form.validityDays) },
         maxRedemptions: Number(form.maxRedemptions),
         budgetNaira: form.budgetNaira ? Number(form.budgetNaira) : undefined,
-        approvalRequired: form.approvalRequired,
+        approvalRequired: walkin ? false : form.approvalRequired,
+        ...(walkin ? {
+          channels: ["WALKIN"],
+          discountType: form.discountType,
+          discountValue: Number(form.discountValue),
+          maxPerDevice: form.maxPerDevice ? Number(form.maxPerDevice) : undefined,
+        } : {}),
       });
-      toast.success("Promotion created (DRAFT until activated)");
+      toast.success(walkin ? "Walk-in promo created — it auto-applies on the portal once ACTIVE" : "Promotion created (DRAFT until activated)");
       onCreated();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Create failed");
@@ -239,33 +303,57 @@ function CreatePromoDialog({ open, onClose, onCreated }: { open: boolean; onClos
           <div className="space-y-1.5"><Label htmlFor="promo-code">Code</Label><Input id="promo-code" value={form.code} onChange={(e) => set("code", e.target.value)} placeholder="PROMO-DEC-BONUS" /></div>
           <div className="space-y-1.5"><Label htmlFor="promo-name">Name</Label><Input id="promo-name" value={form.name} onChange={(e) => set("name", e.target.value)} /></div>
           <div className="space-y-1.5 sm:col-span-2"><Label htmlFor="promo-description">Description</Label><Textarea id="promo-description" rows={2} value={form.description} onChange={(e) => set("description", e.target.value)} /></div>
-          <div className="space-y-1.5"><Label htmlFor="promo-entitlement-type">Entitlement type</Label>
-            <Select value={form.entitlementType} onValueChange={(v) => set("entitlementType", v)}>
-              <SelectTrigger id="promo-entitlement-type"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="DATA">Data bonus</SelectItem>
-                <SelectItem value="SPEED">Speed boost</SelectItem>
-                <SelectItem value="TIME">Extra time</SelectItem>
-                <SelectItem value="COMBINED">Combined</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1.5"><Label htmlFor="promo-data-gb">Data grant (GB)</Label><Input id="promo-data-gb" type="number" value={form.dataGb} onChange={(e) => set("dataGb", e.target.value)} /></div>
+          {!form.walkin ? (
+            <div className="space-y-1.5"><Label htmlFor="promo-entitlement-type">Entitlement type</Label>
+              <Select value={form.entitlementType} onValueChange={(v) => set("entitlementType", v)}>
+                <SelectTrigger id="promo-entitlement-type"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="DATA">Data bonus</SelectItem>
+                  <SelectItem value="SPEED">Speed boost</SelectItem>
+                  <SelectItem value="TIME">Extra time</SelectItem>
+                  <SelectItem value="COMBINED">Combined</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
+          <div className="space-y-1.5"><Label htmlFor="promo-data-gb">Data grant (GB, 0 = none)</Label><Input id="promo-data-gb" type="number" value={form.dataGb} onChange={(e) => set("dataGb", e.target.value)} /></div>
           <div className="space-y-1.5"><Label htmlFor="promo-validity-days">Validity (days)</Label><Input id="promo-validity-days" type="number" value={form.validityDays} onChange={(e) => set("validityDays", e.target.value)} /></div>
           <div className="space-y-1.5"><Label htmlFor="promo-max-redemptions">Max redemptions</Label><Input id="promo-max-redemptions" type="number" value={form.maxRedemptions} onChange={(e) => set("maxRedemptions", e.target.value)} /></div>
           <div className="space-y-1.5"><Label htmlFor="promo-budget">Budget (₦, optional)</Label><Input id="promo-budget" type="number" value={form.budgetNaira} onChange={(e) => set("budgetNaira", e.target.value)} /></div>
-          <div className="space-y-1.5">
-            <Label>Eligible customer types</Label>
-            <div className="space-y-1.5 rounded-lg border px-3 py-2">
-              <label className="flex items-center gap-2 text-xs"><Checkbox checked={form.custResidential} onCheckedChange={(v) => set("custResidential", !!v)} /> Residential</label>
-              <label className="flex items-center gap-2 text-xs"><Checkbox checked={form.custSme} onCheckedChange={(v) => set("custSme", !!v)} /> SME</label>
-              <label className="flex items-center gap-2 text-xs"><Checkbox checked={form.custEnterprise} onCheckedChange={(v) => set("custEnterprise", !!v)} /> Enterprise</label>
+          {form.walkin ? (
+            <>
+              <div className="space-y-1.5"><Label htmlFor="promo-discount-type">Price discount</Label>
+                <Select value={form.discountType} onValueChange={(v) => set("discountType", v)}>
+                  <SelectTrigger id="promo-discount-type"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="PERCENT">Percent off (%)</SelectItem>
+                    <SelectItem value="FIXED">Fixed amount off (kobo)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5"><Label htmlFor="promo-discount-value">Discount value ({form.discountType === "PERCENT" ? "% 1-99" : "kobo ≥ 100"})</Label><Input id="promo-discount-value" type="number" value={form.discountValue} onChange={(e) => set("discountValue", e.target.value)} /></div>
+              <div className="space-y-1.5"><Label htmlFor="promo-max-per-device">Max per device</Label><Input id="promo-max-per-device" type="number" value={form.maxPerDevice} onChange={(e) => set("maxPerDevice", e.target.value)} /></div>
+              <div className="space-y-1.5"><Label htmlFor="promo-plan-target">Plan codes (comma-separated, empty = all)</Label><Input id="promo-plan-target" value={form.planTarget ?? ""} onChange={(e) => set("planTarget", e.target.value)} placeholder="PRD-DAY-PASS, PRD-NIGHT-OWL" /></div>
+            </>
+          ) : (
+            <div className="space-y-1.5">
+              <Label>Eligible customer types</Label>
+              <div className="space-y-1.5 rounded-lg border px-3 py-2">
+                <label className="flex items-center gap-2 text-xs"><Checkbox checked={form.custResidential} onCheckedChange={(v) => set("custResidential", !!v)} /> Residential</label>
+                <label className="flex items-center gap-2 text-xs"><Checkbox checked={form.custSme} onCheckedChange={(v) => set("custSme", !!v)} /> SME</label>
+                <label className="flex items-center gap-2 text-xs"><Checkbox checked={form.custEnterprise} onCheckedChange={(v) => set("custEnterprise", !!v)} /> Enterprise</label>
+              </div>
             </div>
-          </div>
+          )}
           <div className="space-y-1.5">
             <Label>Governance</Label>
             <div className="space-y-1.5 rounded-lg border px-3 py-2">
-              <label className="flex items-center gap-2 text-xs"><Checkbox checked={form.approvalRequired} onCheckedChange={(v) => set("approvalRequired", !!v)} /> Approval required</label>
+              <label className="flex items-center gap-2 text-xs font-medium"><Checkbox checked={form.walkin} onCheckedChange={(v) => set("walkin", !!v)} /> Walk-in portal promo (auto-applied at checkout)</label>
+              {form.walkin ? (
+                <p className="text-[11px] text-muted-foreground">Applied automatically to portal purchases — no approval gate, customer-type criteria or allocation.</p>
+              ) : (
+                <label className="flex items-center gap-2 text-xs"><Checkbox checked={form.approvalRequired} onCheckedChange={(v) => set("approvalRequired", !!v)} /> Approval required</label>
+              )}
               <label className="flex items-center gap-2 text-xs"><Checkbox checked={form.status === "ACTIVE"} onCheckedChange={(v) => set("status", v ? "ACTIVE" : "DRAFT")} /> Activate immediately</label>
             </div>
           </div>

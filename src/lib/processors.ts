@@ -44,10 +44,12 @@ async function expireStalePayments(correlationId: string): Promise<{ expired: nu
     expired += done.count;
     // Sweep round 3: an expired portal purchase releases its initiation-time
     // stock reservation — otherwise a stale RESERVED unit quietly shrinks the
-    // sellable central stock until the voucher itself expires.
+    // sellable central stock until the voucher itself expires. The walk-in
+    // promo redemption reserved with it frees up the same way.
     if (done.count === 1 && p.purpose.startsWith("VOUCHER_PURCHASE")) {
-      const { releasePortalReservation } = await import("@/lib/hotspot-purchase");
+      const { releasePortalReservation, releaseWalkinReservation } = await import("@/lib/hotspot-purchase");
       await releasePortalReservation(p.reference).catch(() => {});
+      await releaseWalkinReservation(p.reference).catch(() => {});
     }
   }
   void correlationId;

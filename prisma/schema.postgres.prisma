@@ -186,7 +186,7 @@ model Product {
   id               String    @id @default(cuid())
   code             String    @unique // PRD-HOME-LITE
   name             String
-  category         String // FIXED_DATA | UNLIMITED | SPEED_RATED | HYBRID | TIME_BASED | PROMOTIONAL | COMPLIMENTARY
+  category         String // FIXED_DATA | UNLIMITED | SPEED_RATED | HYBRID | TIME_BASED | PROMOTIONAL | COMPLIMENTARY | SOCIAL
   description      String?
   currency         String    @default("NGN")
   retailPrice      Int // kobo
@@ -207,6 +207,7 @@ model Product {
   fupPolicyId      String?
   serviceCategories String   @default("[]") // JSON array of allowed customer types
   allowedLocations  String   @default("[]") // JSON array of areas, empty = all
+  appScopeJson      String? // SOCIAL bundles only: JSON array of app keys (WHATSAPP, TIKTOK…) — the allowance honours exactly these apps; null = whole-internet plan
   status           String    @default("ACTIVE") // ACTIVE | INACTIVE
   currentVersion   Int       @default(1)
   effectiveFrom    DateTime  @default(now())
@@ -385,6 +386,7 @@ model Payment {
 
   account CustomerAccount @relation(fields: [customerAccountId], references: [id])
   wallet  Wallet?         @relation(fields: [walletId], references: [id])
+  promoRedemptions PromoRedemption[]
 
   @@index([status])
   @@index([customerAccountId])
@@ -506,22 +508,54 @@ model Promotion {
   name             String
   description      String?
   status           String   @default("DRAFT") // DRAFT | ACTIVE | PAUSED | ENDED
-  eligibilityJson  String   @default("{}") // JSON: customerTypes[], areas[], minTenureDays
-  entitlementType  String // TIME | SPEED | DATA | COMBINED (FR-PRO-003/004)
+  eligibilityJson  String   @default("{}") // JSON: customerTypes[], areas[], minTenureDays, planCodes[], nasCodes[]
+  entitlementType  String // TIME | SPEED | DATA | COMBINED (FR-PRO-003/004); NONE for price-only promos
   entitlementJson  String   @default("{}") // JSON: dataMb, speedKbps, hours, validityDays
   startsAt         DateTime
   endsAt           DateTime
   maxRedemptions   Int? // FR-PRO-006
   allocatedCount   Int      @default(0)
   budgetKobo       Int? // allocation budget
-  approvalRequired Boolean  @default(false) // FR-PRO-008
+  approvalRequired Boolean  @default(false) // FR-PRO-008 — always false for WALKIN (auto-redemption has no approver)
+  channelsJson     String   @default("[]") // JSON array of sales channels; ["WALKIN"] = auto-applied on the captive portal buy board
+  discountType     String?  // walk-in price promos: PERCENT | FIXED — null = bonus/entitlement-only
+  discountValue    Int?     // PERCENT: 1..99; FIXED: kobo subtracted from retail (clamped so the buyer still pays >= 1 kobo... see walkin-promos.ts MIN charge)
+  maxPerDevice     Int?     // walk-in abuse cap: redemptions per device identity (MAC/IP); null = unlimited
   createdBy        String
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
   subscriptions Subscription[]
   entitlements  PromotionalEntitlement[]
+  redemptions   PromoRedemption[]
 
+  @@index([status])
+}
+
+// Walk-in promo redemption ledger — one row per (promotion, payment) portal
+// purchase that used the promo. RESERVED at initiation (caps are counted
+// against intent so a flash sale cannot oversell), CONFIRMED when the payment
+// settles and the voucher is sold (bonus data granted), RELEASED when the
+// payment fails/expires (the same lifecycle the stock reservation follows).
+model PromoRedemption {
+  id               String   @id @default(cuid())
+  promotionId      String
+  paymentId        String? // portal-purchase redemptions; null = staff/manual channel
+  customerAccountId String
+  deviceIdentity   String? // walk-in device (MAC / IP-… / PORTAL-…) — maxPerDevice key
+  channel          String   @default("WALKIN")
+  discountKobo     Int      @default(0) // price discount actually applied on the payment
+  bonusDataMb      Float    @default(0) // bonus data granted at settlement
+  status           String   @default("RESERVED") // RESERVED | CONFIRMED | RELEASED
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  promotion Promotion @relation(fields: [promotionId], references: [id])
+  payment   Payment?  @relation(fields: [paymentId], references: [id])
+
+  @@unique([promotionId, paymentId])
+  @@index([promotionId])
+  @@index([deviceIdentity])
   @@index([status])
 }
 
@@ -619,6 +653,7 @@ model NASDevice {
   model            String?
   softwareVersion  String?
   ipAddress        String
+  hotspotAddress   String? // client-facing RouterOS HotSpot login address, distinct from the RADIUS source IP
   site             String
   status           String   @default("ONLINE") // ONLINE | OFFLINE | MAINTENANCE
   capabilitiesJson String   @default("{}") // JSON: coa, disconnect, api, strictQuota (TAD §11.3 capability registry)
@@ -854,6 +889,8 @@ model AdvertisingCampaign {
   cpcKobo       Int?
   targetingJson String?   // validated { customerTypes?: string[], productCategories?: string[] } — empty/null = all
   createdBy     String    @default("system") // staff userId — four-eyes: the creator can never approve (BR-042); legacy rows = "system"
+  approvedBy    String?   // staff userId of the second reviewer who approved PENDING_APPROVAL → APPROVED (four-eyes stamp)
+  approvedAt    DateTime?
   notes         String?
   createdAt     DateTime  @default(now())
 
@@ -868,13 +905,16 @@ model AdvertisementPlacement {
   campaignId     String
   surface        String // CAPTIVE_PORTAL | CUSTOMER_APP | SMS_FOOTER (FR-ADV-002)
   name           String
-  status         String   @default("ACTIVE")
+  status         String   @default("PENDING_APPROVAL") // PENDING_APPROVAL | ACTIVE | PAUSED | REJECTED — only ACTIVE serves; approval is four-eyes (BR-042)
   targetUrl      String? // where a click redirects (FR-ADV-004 tracking)
   creativeTitle  String?
   creativeBody   String?
   creativeImageUrl String? // guarded public URL (same check as targetUrl)
   weight         Int      @default(1) // rotation weight among servable placements
   note           String?
+  createdBy      String   @default("system") // staff userId of the creative author — four-eyes: the author can never approve their own creative; legacy rows = "system"
+  approvedBy     String?  // staff userId of the second reviewer who approved PENDING_APPROVAL → ACTIVE
+  approvedAt     DateTime?
   impressions    Int      @default(0) // fast aggregate counter (FR-ADV-004)
   clicks         Int      @default(0)
   createdAt      DateTime @default(now())

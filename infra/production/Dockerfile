@@ -15,6 +15,16 @@ WORKDIR /app
 COPY prisma ./prisma
 CMD ["npx", "prisma", "migrate", "deploy", "--schema", "prisma/schema.postgres.prisma"]
 
+# Restricted one-shot first-admin utility. It is only exposed through the
+# Compose `bootstrap` profile and reuses the app's shared password hash module.
+FROM deps AS bootstrap
+WORKDIR /app
+COPY prisma ./prisma
+COPY scripts/production/bootstrap-super-admin.mjs ./scripts/production/
+COPY src/lib/password-hash.mjs ./src/lib/
+RUN npx prisma generate --schema prisma/schema.postgres.prisma
+CMD ["node", "scripts/production/bootstrap-super-admin.mjs"]
+
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules

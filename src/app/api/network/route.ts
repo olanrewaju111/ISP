@@ -6,7 +6,8 @@ import { NextRequest } from "next/server";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { assertPublicHttpUrl } from "@/lib/url-guard";
+import { assertPublicHttpUrl, isPrivateIpv4 } from "@/lib/url-guard";
+import { fetchPinnedPublicHttp } from "@/lib/pinned-http";
 
 /**
  * SSRF guard for the MikroTik REST base URI: the server fetches
@@ -31,6 +32,23 @@ export function validateAdapterBaseUriShape(raw: string): string {
 /** Full validation: shape + resolved-IP public check (async — DNS resolution). */
 export async function validateAdapterBaseUri(raw: string): Promise<string> {
   return assertPublicHttpUrl(validateAdapterBaseUriShape(raw));
+}
+/** Client-facing RouterOS HotSpot address; unlike apiBaseUri this must be private. */
+export function validateHotspotAddress(raw: string): string {
+  const value = raw.trim();
+  const match = /^((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?$/.exec(value);
+  const octets = match?.[1].split(".") ?? [];
+  const validIpv4 = octets.length === 4 && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
+  const [a, b] = octets.map(Number);
+  const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  if (!match || !validIpv4 || !rfc1918 || !isPrivateIpv4(match[1])) {
+    throw new ApiError("VALIDATION", "hotspotAddress must be a valid RFC1918 IPv4 address, optionally with a port");
+  }
+  const port = match[2] ? Number(match[2]) : 80;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new ApiError("VALIDATION", "hotspotAddress port must be between 1 and 65535");
+  }
+  return value;
 }
 
 export async function GET(req: NextRequest) {
@@ -65,7 +83,7 @@ export async function GET(req: NextRequest) {
       interimIntervalSec: interimSetting ? parseInt(interimSetting.value, 10) : 300,
       devices: devices.map((d) => ({
         id: d.id, code: d.code, name: d.name, vendor: d.vendor, model: d.model,
-        softwareVersion: d.softwareVersion, ipAddress: d.ipAddress, site: d.site, status: d.status,
+        softwareVersion: d.softwareVersion, ipAddress: d.ipAddress, hotspotAddress: d.hotspotAddress, site: d.site, status: d.status,
         capabilities: JSON.parse(d.capabilitiesJson || "{}"),
         interimIntervalSec: d.interimIntervalSec, lastSeenAt: d.lastSeenAt,
         services: d._count.services, activeSessions: d._count.sessions, policies: d._count.gatewayPolicies,
@@ -106,6 +124,8 @@ export async function POST(req: NextRequest) {
     if (action === "CREATE_DEVICE") {
       if (!body.code || !body.name || !body.ipAddress || !body.site) {
         throw new ApiError("VALIDATION", "code, name, ipAddress and site are required");
+      }      if (String(body.vendor ?? "MIKROTIK").toUpperCase() === "MIKROTIK" && !body.hotspotAddress) {
+        throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
       }
       const exists = await db.nASDevice.findUnique({ where: { code: String(body.code) } });
       if (exists) throw new ApiError("CODE_TAKEN", `Device code ${body.code} already exists`);
@@ -115,7 +135,7 @@ export async function POST(req: NextRequest) {
           vendor: String(body.vendor ?? "MIKROTIK"),
           model: body.model ? String(body.model) : null,
           softwareVersion: body.softwareVersion ? String(body.softwareVersion) : null,
-          ipAddress: String(body.ipAddress), site: String(body.site),
+          ipAddress: String(body.ipAddress), hotspotAddress: body.hotspotAddress ? validateHotspotAddress(String(body.hotspotAddress)) : null, site: String(body.site),
           status: String(body.status ?? "ONLINE"),
           interimIntervalSec: Number(body.interimIntervalSec ?? 300),
           apiBaseUri: body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null,
@@ -134,10 +154,11 @@ export async function POST(req: NextRequest) {
       const device = await db.nASDevice.findUnique({ where: { id: String(body.deviceId ?? "") } });
       if (!device) throw new ApiError("NOT_FOUND", "NAS device not found", 404);
       const data: Record<string, unknown> = {};
-      for (const f of ["name", "vendor", "model", "softwareVersion", "ipAddress", "site", "status"] as const) {
+      for (const f of ["name", "vendor", "model", "softwareVersion", "ipAddress", "hotspotAddress", "site", "status"] as const) {
         if (body[f] !== undefined) data[f === "softwareVersion" ? "softwareVersion" : f] = String(body[f]);
       }
       if (body.interimIntervalSec !== undefined) data.interimIntervalSec = Number(body.interimIntervalSec) || 300;
+      if (body.hotspotAddress !== undefined) data.hotspotAddress = body.hotspotAddress ? validateHotspotAddress(String(body.hotspotAddress)) : null;
       if (body.coaPort !== undefined) data.coaPort = Number(body.coaPort) || 3799;
       // Credentials: write-only — empty string clears, absent leaves untouched
       if (body.apiBaseUri !== undefined) data.apiBaseUri = body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null;
@@ -219,11 +240,9 @@ export async function POST(req: NextRequest) {
           // device row may predate the guard, and DNS pinning changes over time).
           await validateAdapterBaseUri(device.apiBaseUri);
           const auth = Buffer.from(`${device.apiUsername}:${device.apiSecret}`).toString("base64");
-          const res = await fetch(`${device.apiBaseUri.replace(/\/$/, "")}/rest/system/resource`, {
+          const res = await fetchPinnedPublicHttp(`${device.apiBaseUri.replace(/\/$/, "")}/rest/system/resource`, {
             headers: { Authorization: `Basic ${auth}` },
             signal: AbortSignal.timeout(8000),
-            cache: "no-store",
-            redirect: "manual", // never follow a redirect that could pivot to an internal target
           });
           const info = res.ok ? (await res.json().catch(() => ({}))) as Record<string, unknown> : {};
           await audit({ actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id, after: { ok: res.ok, http: res.status } });

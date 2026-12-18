@@ -1,6 +1,7 @@
 // Agent-manager league report builder — HFX-ISP-RPT-001 chapter 4.
 // League table with exact per-unit margins, three exception views, commission accrual.
 import { db } from "@/lib/db";
+import { lagosMonthKey } from "@/lib/usage-monthly";
 
 export type AgentsLeague = Awaited<ReturnType<typeof buildAgentsLeague>>;
 
@@ -36,7 +37,10 @@ export async function buildAgentsLeague(from: Date, to: Date, region?: string) {
   const windowMs = Math.max(1, to.getTime() - from.getTime());
   const prevFrom = new Date(from.getTime() - windowMs);
   const prevTo = from;
-  const currentMonth = new Date().toISOString().slice(0, 7);
+  // Same Lagos month key the purchase guard writes into spendMonth (voucher.ts
+  // agentPurchase) — a UTC key made the league's remainingLimitNaira disagree
+  // with the enforced limit at the month boundary.
+  const currentMonth = lagosMonthKey(new Date());
 
   const rows = agents.map((a) => {
     const mine = vouchers.filter((v) => v.ownerAgentId === a.id);

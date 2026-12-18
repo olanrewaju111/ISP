@@ -1,16 +1,18 @@
-# infra/production — production data layer + edge (review item 15)
+# infra/production — production data layer (review item 15)
 
 Per TRD §16: PostgreSQL stores the authoritative business records, Redis is the
-cache/rate-limit broker (never financial truth), FreeRADIUS serves AAA, Caddy
-serves as the edge proxy. The dev sandbox keeps SQLite + in-process rate
-limits; this directory carries the production path.
+cache/rate-limit broker (never financial truth), FreeRADIUS serves AAA. TLS
+termination is provided by the host Nginx service. Both Compose stacks bind the
+app to host loopback only; do not publish port 3000 publicly. The dev sandbox
+keeps SQLite + in-process rate limits; this directory carries the production
+path.
 
 | File | Purpose |
 | --- | --- |
 | `docker-compose.yml` | Minimal core stack: `postgres:16` + `redis:7` + app (Next.js standalone) + FreeRADIUS (lab config tree mounted, secret + upstream injected at boot) |
 | `Dockerfile` | Multi-stage build → `.next/standalone`; a `migrate` target (Prisma CLI + migrations) for the one-shot migration service; non-root runtime user |
-| `Caddyfile` | Edge reverse proxy config for the unified stack (HTTP :80 → `app:3000`, baseline security headers; TLS variant documented inline) |
-| `../../docker-compose.yml` | **Unified full stack** — the same core 4 + one-shot `migrate` + Caddy edge + optional Adminer (tools profile). Prefer this for bring-up. |
+| `nginx-site.conf` | Host Nginx HTTPS reverse-proxy example; replace the example hostname and certificate paths before enabling. |
+| `../../docker-compose.yml` | **Unified full stack** — the same core 4 + one-shot `migrate` + optional Adminer (tools profile). Prefer this for bring-up. |
 
 ## Two stacks, one project name
 
@@ -18,11 +20,11 @@ Both compose files declare `name: heedfx`, so a mixed bring-up of the two is
 refused by Compose — pick one file per host:
 
 - **Unified (root `docker-compose.yml`)** — full platform: database →
-  migration → app → AAA + edge, chained by healthchecks. One command.
+  migration → app → AAA, chained by healthchecks. One command.
 - **Core (`infra/production/docker-compose.yml`)** — the audited minimal
-  four-service core when the edge/migration services are managed elsewhere
-  (external LB, externally run migrations). Requires the manual migrate step
-  below.
+  four-service core when migrations are managed elsewhere (external
+  proxy/LB in front of the app, externally run migrations). Requires the
+  manual migrate step below.
 
 ## Bring-up sequence (unified stack)
 
@@ -32,12 +34,16 @@ refused by Compose — pick one file per host:
    bun scripts/dev/build-postgres-schema.ts          # writes prisma/schema.postgres.prisma
    bun scripts/dev/build-postgres-schema.ts --check  # CI-style staleness gate
    ```
-2. **Set secrets** in the project-root `.env`: `POSTGRES_PASSWORD` and
-   `RADIUS_REST_SECRET` (both are `:?`-gated — compose refuses to boot
-   without them; generate with `openssl rand -hex 24`). `REDIS_URL` is wired
+2. **Set secrets** in the project-root `.env`: `POSTGRES_PASSWORD`,
+   `RADIUS_REST_SECRET` (48 hex chars) and `NAS_RADIUS_SECRET` (64 hex chars).
+   All are `:?`-gated. Generate the RADIUS pair with
+   `bash scripts/dev/rotate-radius-secret.sh`; update the MikroTik `/radius`
+   client secret to the generated `NAS_RADIUS_SECRET` before restarting. `REDIS_URL` is wired
    to `redis://redis:6379` automatically. Optional provider keys
-   (Flutterwave/Paystack/Termii/Resend, `AD_VIEWER_SALT`) pass through the
-   `app` service; unset simply means the provider is not configured.
+   (Flutterwave/Termii/Resend, `AD_VIEWER_SALT`) pass through the
+  `app` service; unset simply means the provider is not configured. Set
+  `HFX_PUBLIC_BASE_URL` to the canonical HTTPS origin before enabling
+  Flutterwave or OPay; checkout return URLs are restricted to that origin.
 3. **Bring up everything** (schema migration is automatic):
    ```bash
    docker compose up -d --build
@@ -45,19 +51,54 @@ refused by Compose — pick one file per host:
    The one-shot `migrate` service runs `prisma migrate deploy` against
    `prisma/migrations/` as soon as postgres is healthy; the app waits for it
    to exit 0 (`service_completed_successfully`), so first boot needs no
-   manual migrate step and later `up`s are no-ops. Caddy and FreeRADIUS wait
-   on the app healthcheck.
+   manual migrate step and later `up`s are no-ops. FreeRADIUS waits on the
+   app healthcheck.
 4. **Smoke it**: `BASE=http://127.0.0.1:3000 bash scripts/dev/staging-smoke.sh`
    — 11 read-only/auth checks (reachability, staff+customer logins,
    catalogue, authz walls, OTP-echo gate, RADIUS wire pair). Set
    `EXPECT_OTP_ECHO=0` (default) on staging: the register response must NOT
    echo the verification code.
 
+### Create the initial production administrator
+
+The normal stack does not run the demo seed. After the unified stack is up,
+create the first administrator with the isolated, one-shot bootstrap service:
+
+```bash
+docker compose --profile bootstrap run --build --rm bootstrap-admin
+```
+
+Enter the administrator's name and email when prompted, then enter and confirm
+a unique password of at least 16 characters. Password input is hidden. The
+service connects to PostgreSQL over the private Compose network, takes a
+transaction-scoped lock on the SUPER_ADMIN role row, and refuses to proceed if an ACTIVE
+`SUPER_ADMIN` already exists. It creates the role row if necessary, stores the
+password using the same scrypt hash function as application login, and writes
+a `SUPER_ADMIN_BOOTSTRAP` system audit event without including the password.
+The bootstrap service is profile-gated and is not started by normal `up`.
+
+After successful creation, sign in through the HTTPS production URL and verify
+the account. If it reports an existing ACTIVE `SUPER_ADMIN`, use that
+administrator to provision additional staff through Settings instead. Never
+run `prisma/seed.ts` against production.
+
 Optional DB inspection: `docker compose --profile tools up -d` adds Adminer on
 `http://127.0.0.1:8081` (engine: PostgreSQL, server: `postgres`, user/pass
 from your `.env`). Host port overrides live in `.env` (`HFX_APP_PORT`,
-`HFX_HTTP_PORT`, `HFX_RADIUS_AUTH_PORT`, `HFX_RADIUS_ACCT_PORT`,
-`HFX_ADMINER_PORT`).
+`HFX_RADIUS_AUTH_PORT`, `HFX_RADIUS_ACCT_PORT`, `HFX_ADMINER_PORT`).
+
+### Host Nginx and firewall
+
+Install the provided [Nginx site example](nginx-site.conf), replace its
+hostname and certificate paths, validate it with `nginx -t`, then reload Nginx.
+The app listens on `127.0.0.1:3000`; Nginx overwrites `X-Real-IP` and
+`X-Forwarded-For`, and the app trusts only `X-Real-IP` from this loopback-only
+upstream. Expose TCP 80/443 as required for ACME/HTTPS; keep TCP 3000, Postgres,
+Redis, and Adminer unavailable from the public network. Restrict UDP 1812/1813
+to the configured NAS addresses at the host/cloud firewall. Do not install or
+enable the removed Caddy configuration. The staging smoke test no longer
+contains demo defaults: supply its six STAFF/CUSTOMER/AGENT email/password
+variables from a trusted secret source and use non-demo accounts on staging.
 
 ## Bring-up sequence (core stack — manual migration)
 
@@ -75,8 +116,9 @@ dev-style clone and must NOT be used against a deployment that later runs
 
 ## Boot-time injection in the FreeRADIUS container
 
-The mounted raddb tree (`infra/freeradius/etc`) is the LAB tree: it carries
-the lab secret and the host-network REST upstream `127.0.0.1:3000`. In a
+The mounted raddb tree (`infra/freeradius/etc`) is shared by the lab and
+production compose stacks. It carries placeholders for the REST and physical
+NAS secrets and the bridge-mode REST upstream `http://app:3000`. In a
 bridge network that upstream dead-ends on the container itself, so the
 container entrypoint injects BOTH values at boot (idempotent, proven by
 `tests/compose-entrypoint-proof.sh`):
@@ -87,13 +129,16 @@ container entrypoint injects BOTH values at boot (idempotent, proven by
   real `radiusd` refuses to boot on the stray token — the mirror image of the
   original Unterminated-string bug (G2). The rotation script also carries a
   doubled-quote tripwire that aborts before sync.
+- `clients.conf` physical `NAS-LKK-01` secret ← `$NAS_RADIUS_SECRET`.
 - `connect_uri` ← `http://app:3000` (bridge service name). The lab compose
   pins `127.0.0.1:3000` back on every lab boot, so switching stacks never
   leaves a dead upstream in the shared tree.
 
-**Secret rotation (Runbook §14 gate).** The REST shared secret must rotate on
-BOTH sides in the same change window — the app's `.env` copy and the
-FreeRADIUS `sites-enabled/heedfx` header — with BOTH processes restarted
+**Secret rotation (Runbook §14 gate).** The REST shared secret must rotate on BOTH sides in the same change window —
+the app's `.env` copy and the FreeRADIUS `sites-enabled/heedfx` header. The
+physical NAS secret must also be changed in the MikroTik `/radius` entry and
+FreeRADIUS `clients.conf`. Restart the app and FreeRADIUS only after both sides
+match
 (the secret is read at process start; a one-sided edit produces the
 documented `401 BAD_SHARED_SECRET` signature). The lab procedure is
 scripted: `bash scripts/dev/rotate-radius-secret.sh` (generate → both sides →
@@ -112,8 +157,8 @@ dashboard; the platform picks them up from `.env` at restart.
 ## Verification gates
 
 ```bash
-python3 scripts/dev/validate-production-stack.py                    # 40 static checks, both stacks
-bash tests/compose-entrypoint-proof.sh                              # 6 boot-time sed proofs
+python3 scripts/dev/validate-production-stack.py                    # 38 static checks, both stacks
+bash tests/compose-entrypoint-proof.sh                              # runtime secret/URI injection proofs
 DATABASE_URL="postgresql://u:p@h:5432/db" bunx prisma validate --schema prisma/schema.postgres.prisma
 bun test scripts/dev/unit/                                          # 88 unit checks
 bash scripts/dev/verify-all.sh                                      # full integration re-baseline (lab profile)

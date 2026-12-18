@@ -5,10 +5,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authorizeRadius, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure } from "@/lib/aaa/radius";
 import { audit, newCorrelationId } from "@/lib/audit";
+import { clientIp } from "@/lib/rate-limit";
 
 function callerIp(req: NextRequest): string {
-  const raw = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
-  return raw.slice(0, 64) || "local";
+  return clientIp(req);
 }
 
 export async function POST(req: NextRequest) {
@@ -36,6 +36,7 @@ export async function POST(req: NextRequest) {
   const decision = await authorizeRadius({
     userName: String(body.userName ?? body["User-Name"] ?? body["user-name"] ?? "").trim().slice(0, 128),
     password: String(body.password ?? body["Cleartext-Password"] ?? body["Password"] ?? "").slice(0, 128),
+    authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
     nasIdentifier: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60),
     calledStationId: body.calledStationId ? String(body.calledStationId).slice(0, 64) : undefined,
     callingStationId: body.callingStationId ? String(body.callingStationId).slice(0, 64) : undefined,

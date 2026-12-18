@@ -6,14 +6,14 @@
 # Usage:
 #   ./radtest-lab.sh <username> <password> [nas_ip]
 # Env:
-#   NAS_SECRET   NAS<->FreeRADIUS secret   (default hfx-lab-nas-secret-2026)
+#   NAS_SECRET   NAS<->FreeRADIUS secret (required; no production default)
 #   CONTAINER    freeradius container name (default heedfx-freeradius-lab)
 set -euo pipefail
 
 USER_NAME="${1:?usage: radtest-lab.sh <username> <password>}"
 USER_PASS="${2:?usage: radtest-lab.sh <username> <password>}"
 NAS_IP="${3:-127.0.0.1}"
-NAS_SECRET="${NAS_SECRET:-hfx-lab-nas-secret-2026}"
+NAS_SECRET="${NAS_SECRET:?set NAS_SECRET to the lab NAS shared secret}"
 CONTAINER="${CONTAINER:-heedfx-freeradius-lab}"
 SESSION_ID="hfx-lab-$(date +%s)"
 DICT="${DICT:-/usr/share/freeradius/dictionary}"

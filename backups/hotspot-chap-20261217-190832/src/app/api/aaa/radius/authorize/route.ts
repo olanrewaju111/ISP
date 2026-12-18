@@ -1,0 +1,66 @@
+// POST /api/aaa/radius/authorize — FreeRADIUS rlm_rest authorize call (FR-RAD-001/002/003).
+// Authenticated by the RADIUS_REST_SECRET shared secret (X-RADIUS-SECRET header).
+// 200 -> Access-Accept: JSON with control/reply attributes for rlm_rest to copy.
+// 401 -> Access-Reject with machine-readable reason.
+import { NextRequest, NextResponse } from "next/server";
+import { authorizeRadius, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure } from "@/lib/aaa/radius";
+import { audit, newCorrelationId } from "@/lib/audit";
+import { clientIp } from "@/lib/rate-limit";
+
+function callerIp(req: NextRequest): string {
+  return clientIp(req);
+}
+
+export async function POST(req: NextRequest) {
+  const ip = callerIp(req);
+  // Brute-force gate runs BEFORE verification — exhausted callers are refused
+  // without ever reaching the secret comparison (adversarial sweep: the old order
+  // let 401s hammer the endpoint unthrottled, and XFF rotation bypassed per-IP keys).
+  if (!radiusSecretGate(ip).allowed) {
+    return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429 });
+  }
+  if (!verifyRadiusSecret(req.headers.get("x-radius-secret"))) {
+    noteRadiusSecretFailure(ip);
+    return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401 });
+  }
+  if (!rateLimit(`auth:${ip}`)) {
+    return NextResponse.json({ error: "RATE_LIMITED", message: "Too many auth requests" }, { status: 429 });
+  }
+  let body: Record<string, unknown>;
+  try {
+    body = (await req.json()) as Record<string, unknown>;
+  } catch {
+    return NextResponse.json({ error: "BAD_JSON", message: "Body must be JSON" }, { status: 400 });
+  }
+
+  const decision = await authorizeRadius({
+    userName: String(body.userName ?? body["User-Name"] ?? body["user-name"] ?? "").trim().slice(0, 128),
+    password: String(body.password ?? body["Cleartext-Password"] ?? body["Password"] ?? "").slice(0, 128),
+    nasIdentifier: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60),
+    calledStationId: body.calledStationId ? String(body.calledStationId).slice(0, 64) : undefined,
+    callingStationId: body.callingStationId ? String(body.callingStationId).slice(0, 64) : undefined,
+  });
+
+  if (!decision.accept) {
+    // Full forensic detail goes to the audit trail; the HTTP body returns a
+    // GENERIC reject so the endpoint cannot be used as a subscriber/voucher
+    // status oracle (adversarial sweep: SERVICE_SUSPENDED vs UNKNOWN_USER etc.
+    // distinguished live accounts from dead ones, and verified voucher codes).
+    await audit({
+      actor: null,
+      action: "RADIUS_AUTH_REJECT",
+      entityType: "Radius",
+      entityId: decision.serviceId ?? decision.subscriptionId ?? "-",
+      after: { reason: decision.reason ?? "REJECT", nas: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60) },
+      source: "radius_rest",
+      correlationId: newCorrelationId("rad"),
+    });
+    return NextResponse.json({ error: "REJECT", message: "Access denied" }, { status: 401 });
+  }
+  // rlm_rest parses the 200 body as a flat attribute map; list-qualified names
+  // ("control:<attr>", "reply:<attr>") place each value in the right packet list.
+  const flat: Record<string, string | number> = {};
+  for (const [k, v] of Object.entries(decision.control ?? {})) flat[`control:${k}`] = v;
+  for (const [k, v] of Object.entries(decision.reply ?? {})) flat[`reply:${k}`] = v;
+  return NextResponse.json(flat);
+}

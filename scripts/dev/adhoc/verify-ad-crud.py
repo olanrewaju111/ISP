@@ -1,0 +1,142 @@
+# 2026-12-01 — advertising CRUD verification probe (edit / update / delete).
+# Exercises the round the operator asked for ("I can't edit, update and delete
+# advertiser, campaign and placement"): entity edits (name/email/notes,
+# budget/window/pricing/targeting), the four-eyes re-review reset, budget
+# clearing, and the guarded DELETE actions — including the refusal paths
+# (dependencies, LIVE, serving history). Creates one clearly-labelled QA chain
+# and removes it at the end (audit-log lines remain, by design).
+import json, urllib.request, http.cookiejar
+
+BASE = "http://localhost:3000"
+
+def mkopener():
+    cj = http.cookiejar.CookieJar()
+    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+
+def api(op, path, body=None):
+    req = urllib.request.Request(BASE + path,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Content-Type": "application/json"})
+    try:
+        with op.open(req) as r:
+            return json.loads(r.read()), r.status
+    except urllib.error.HTTPError as e:
+        return json.loads(e.read()), e.code
+
+def login(email):
+    op = mkopener()
+    d, s = api(op, "/api/auth/login", {"email": email, "password": "demo123"})
+    assert s == 200 and d.get("ok"), (email, s, d)
+    return op
+
+def err(d):
+    return (d.get("error") or {}).get("message", "")
+
+ADEBAYO = "adebayo.ogundimu@heedfx.ng"   # SUPER_ADMIN, advertising.write
+AMAKA = "amaka.eze@heedfx.ng"            # MARKETING_MANAGER, second reviewer
+results = []
+def check(label, cond, detail=""):
+    results.append((label, bool(cond), detail))
+    print(("PASS " if cond else "FAIL ") + label + ("  | " + str(detail)[:130] if detail else ""))
+
+admin = login(ADEBAYO)
+reviewer = login(AMAKA)
+
+# ---- 1. advertiser edit + guarded delete ------------------------------------
+d, s = api(admin, "/api/advertising", {"action": "CREATE_ADVERTISER", "name": "QA CRUD Probe", "contactEmail": "crud.probe@example.com"})
+adv_id = d["data"]["advertiser"]["id"]
+check("QA advertiser created", s == 201, adv_id)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_ADVERTISER", "advertiserId": adv_id,
+    "name": "QA CRUD Probe Renamed", "contactEmail": "renamed.probe@example.com", "notes": "CRUD round QA row"})
+check("advertiser edit (name + contactEmail + notes) works", s == 200, d.get("data", {}).get("advertiser", {}))
+d, s = api(admin, "/api/advertising")
+row = next((a for a in d["data"]["advertisers"] if a["id"] == adv_id), None)
+check("GET reflects the advertiser edit", bool(row) and row["name"] == "QA CRUD Probe Renamed"
+      and row["contactEmail"] == "renamed.probe@example.com" and row["notes"] == "CRUD round QA row")
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_ADVERTISER", "advertiserId": adv_id, "status": "ACTIVE"})
+check("activate advertiser (PROSPECT -> ACTIVE) — campaigns require an ACTIVE advertiser", s == 200
+      and d["data"]["advertiser"]["status"] == "ACTIVE", s)
+
+d, s = api(admin, "/api/advertising", {"action": "CREATE_CAMPAIGN", "advertiserId": adv_id,
+    "name": "QA CRUD campaign", "pricingModel": "CPM", "cpmNaira": 25, "budgetNaira": 100})
+cid = d["data"]["campaign"]["id"]
+check("QA campaign created (PENDING_APPROVAL)", s == 201 and d["data"]["campaign"]["status"] == "PENDING_APPROVAL", cid)
+d, s = api(admin, "/api/advertising", {"action": "DELETE_ADVERTISER", "advertiserId": adv_id})
+check("DELETE_ADVERTISER refused while a campaign remains", s == 400 and "campaign(s)" in err(d), err(d))
+
+# ---- 2. campaign edit + re-review reset + budget clearing --------------------
+d, s = api(admin, "/api/advertising", {"action": "CREATE_PLACEMENT", "campaignId": cid,
+    "name": "QA creative", "surface": "CAPTIVE_PORTAL",
+    "creativeTitle": "CRUD probe banner", "creativeBody": "Verify the CRUD round."})
+pid = d["data"]["placement"]["id"]
+check("QA placement created (PENDING_APPROVAL)", s == 201, pid)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
+    "name": "QA CRUD campaign v2", "budgetNaira": 150})
+check("campaign edit on PENDING_APPROVAL: applied, no re-review needed", s == 200 and d["data"]["campaign"]["reReview"] == False, d["data"]["campaign"])
+d, s = api(admin, "/api/advertising")
+row = next((a for a in d["data"]["advertisers"] if a["id"] == adv_id), None)
+camp = row["campaigns"][0] if row and row["campaigns"] else None
+check("GET reflects the campaign edit (name + budget 150)", bool(camp) and camp["name"] == "QA CRUD campaign v2" and camp["budgetNaira"] == 150,
+      (camp or {}).get("budgetNaira"))
+d, s = api(reviewer, "/api/advertising", {"action": "SET_STATUS", "campaignId": cid, "status": "APPROVED"})
+check("second reviewer approves the campaign", s == 200 and d["data"]["campaign"]["status"] == "APPROVED", s)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid, "budgetNaira": 200})
+check("material edit on APPROVED campaign resets it to PENDING_APPROVAL (four-eyes)", s == 200
+      and d["data"]["campaign"]["status"] == "PENDING_APPROVAL" and d["data"]["campaign"]["reReview"] == True, d["data"]["campaign"])
+d, s = api(reviewer, "/api/advertising", {"action": "SET_STATUS", "campaignId": cid, "status": "APPROVED"})
+check("re-approved after edit", s == 200, s)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid, "budgetNaira": None})
+check("budgetNaira null clears the cap (uncapped), edit resets review again", s == 200
+      and d["data"]["campaign"]["status"] == "PENDING_APPROVAL", d["data"]["campaign"])
+d, s = api(reviewer, "/api/advertising", {"action": "SET_STATUS", "campaignId": cid, "status": "APPROVED"})
+d, s = api(reviewer, "/api/advertising", {"action": "SET_STATUS", "campaignId": cid, "status": "LIVE"})
+check("campaign goes LIVE (uncapped, spend 0)", s == 200 and d["data"]["campaign"]["status"] == "LIVE", s)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid, "name": "x"})
+check("campaign edit refused while LIVE (pause first)", s == 400 and "pause" in err(d), err(d))
+d, s = api(admin, "/api/advertising", {"action": "DELETE_CAMPAIGN", "campaignId": cid})
+check("DELETE_CAMPAIGN refused while LIVE", s == 400 and "LIVE" in err(d), err(d))
+d, s = api(admin, "/api/advertising", {"action": "DELETE_PLACEMENT", "placementId": pid})
+check("DELETE_PLACEMENT refused while its campaign is LIVE", s == 400 and "LIVE" in err(d), err(d))
+d, s = api(admin, "/api/advertising", {"action": "SET_STATUS", "campaignId": cid, "status": "PAUSED"})
+check("pause for the pause-then-edit flow", s == 200, s)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid, "name": "QA CRUD campaign v3"})
+check("PAUSED campaign is editable (was a dead end before this round)", s == 200
+      and d["data"]["campaign"]["status"] == "PENDING_APPROVAL", d["data"]["campaign"])
+
+# ---- 3. blocked deletes against real serving history (non-destructive) ------
+d, s = api(admin, "/api/advertising")
+hist = [(a["name"], c["name"], p["id"], p["impressions"], p["clicks"])
+        for a in d["data"]["advertisers"] for c in a["campaigns"] for p in c["placements"]
+        if p["impressions"] > 0 or p["clicks"] > 0]
+if hist:
+    an, cn, hpid, imps, clicks = hist[0]
+    d, s = api(admin, "/api/advertising", {"action": "DELETE_PLACEMENT", "placementId": hpid})
+    check(f"DELETE_PLACEMENT refused on real serving history ({imps} impr / {clicks} clicks)", s == 400 and "serving history" in err(d), f"{an}/{cn}: " + err(d))
+else:
+    check("DELETE_PLACEMENT serving-history refusal", True, "SKIP — no served placement exists on this DB")
+
+# ---- 4. cleanup chain: placement -> campaign -> advertiser -------------------
+d, s = api(admin, "/api/advertising", {"action": "DELETE_PLACEMENT", "placementId": pid})
+check("DELETE_PLACEMENT succeeds (no history, campaign not LIVE)", s == 200, err(d))
+d, s = api(admin, "/api/advertising", {"action": "DELETE_PLACEMENT", "placementId": pid})
+check("second delete of the same placement -> NOT_FOUND", s == 404, s)
+d, s = api(admin, "/api/advertising", {"action": "DELETE_CAMPAIGN", "campaignId": cid})
+check("DELETE_CAMPAIGN succeeds once placements are gone", s == 200, err(d))
+d, s = api(admin, "/api/advertising", {"action": "DELETE_ADVERTISER", "advertiserId": adv_id})
+check("DELETE_ADVERTISER succeeds once campaigns are gone", s == 200, err(d))
+d, s = api(admin, "/api/advertising")
+gone = not any(a["id"] == adv_id for a in d["data"]["advertisers"])
+check("GET confirms the QA chain is fully removed", gone)
+
+# ---- 5. blocked delete against an existing advertiser (non-destructive) ------
+d, s = api(admin, "/api/advertising")
+withc = next((a for a in d["data"]["advertisers"] if a["campaigns"]), None)
+if withc:
+    d, s = api(admin, "/api/advertising", {"action": "DELETE_ADVERTISER", "advertiserId": withc["id"]})
+    check(f"DELETE_ADVERTISER refused on a real advertiser with campaigns ({withc['name']})", s == 400 and "campaign(s)" in err(d), err(d))
+else:
+    check("DELETE_ADVERTISER dependency refusal", True, "SKIP — no advertiser with campaigns exists")
+
+fails = [r for r in results if not r[1]]
+print(f"\nCRUD VERIFY: {len(results) - len(fails)} PASS / {len(fails)} FAIL")
+raise SystemExit(1 if fails else 0)

@@ -6,7 +6,7 @@
 //
 // Usage:
 //   bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 --register \
-//       [--ip 127.0.0.1:8080] [--site LAB] [--coa-port 3799]
+//       [--ip 127.0.0.1:8080] [--hotspot-address 127.0.0.1:8080] [--site LAB] [--coa-port 3799]
 //       [--coa-secret hfx-bench-coa-secret-2026]
 //       [--api-base http://127.0.0.1:8081] [--api-user hfx-api] [--api-secret hfx-api-secret-2026]
 //   bun scripts/dev/nas-wiring.ts --code NAS-LKK-01            # print only
@@ -42,6 +42,7 @@ if (flag("register")) {
         model: arg("model") ?? "hAP ax² (sim)",
         softwareVersion: arg("sw") ?? "7.14 (sim)",
         ipAddress: ip,
+        hotspotAddress: arg("hotspot-address") ?? null,
         site: arg("site") ?? "LAB",
         status: "ONLINE",
         capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: Boolean(arg("api-base")), strictQuota: false, benchSim: true }),
@@ -59,7 +60,7 @@ if (flag("register")) {
     // backfill-only update: credentials the operator asked to set that are not on the row yet
     const patch: Record<string, unknown> = {};
     for (const [k, v] of Object.entries({
-      ipAddress: arg("ip"), coaPort: arg("coa-port") ? Number(arg("coa-port")) : undefined,
+      ipAddress: arg("ip"), hotspotAddress: arg("hotspot-address"), coaPort: arg("coa-port") ? Number(arg("coa-port")) : undefined,
       coaSecret: arg("coa-secret"), apiBaseUri: arg("api-base"),
       apiUsername: arg("api-user"), apiSecret: arg("api-secret"),
     })) {
@@ -85,8 +86,6 @@ const nasRadiusSecret = process.env.NAS_RADIUS_SECRET ?? "hfx-lab-nas-secret-202
 const isBench = Boolean((JSON.parse(nas.capabilitiesJson || "{}") as Record<string, unknown>).benchSim);
 const production = !isBench && !nas.ipAddress.startsWith("127.");
 
-const hostPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/.exec(nas.ipAddress);
-const loginAuthority = nas.ipAddress; // the hand-back URL authority (host[:port] for bench rows)
 const portalHost = new URL(portal).host;
 const portalName = new URL(portal).hostname;
 const portalWildcard = /^[a-z-]+(\.[a-z-]+)+$/i.test(portalName)
@@ -99,7 +98,7 @@ console.log(`
 1) RouterOS 7 paste block (SSH → /system note: values come from the ${nas.code} row):
 
 /ip hotspot profile set [find] html-directory=flash/hotspot \\
-    login-by=http-chap,dst          # keep the stock login.html; it 302s to the portal
+    login-by=http-chap              # install the CHAP-aware login.html template
 /ip hotspot walled-garden add dst-host=${portalHost} disabled=no
 /ip hotspot walled-garden add dst-host=checkout.flutterwave.com disabled=no
 /ip hotspot walled-garden add dst-host=api.flutterwave.com disabled=no${portalWildcard}
@@ -116,15 +115,11 @@ ${nas.coaSecret
       ? `#       ✓ registered: coaSecret «set» coaPort=${nas.coaPort}`
       : `#       bun scripts/dev/nas-wiring.ts --code ${nas.code} --register --coa-port 3799 --coa-secret <secret>`}
 
-2) Stock login.html — the redirect that hands unauthenticated clients to the
-   portal (flash/hotspot/login.html):
-
-<html><head><meta http-equiv="refresh"
-  content="0;url=${portal}/hotspot?nas=$(identity)&mac=$(client-mac)&ip=$(client-ip)&dst=$(link-orig)">
-</head><body>Redirecting…</body></html>
-
-   The portal answers with a GET to http://${loginAuthority}/login?username=<code>&password=<code>&popup=true&dst=<orig>
-   (RouterOS accepts GET logins) and performs the RADIUS round trip itself${hostPort ? " — bench sim on a nonstandard HTTP port, production serves :80" : ""}.
+2) External portal login.html — current RouterOS HTTP-CHAP flow:
+   Upload infra/mikrotik/hotspot/login.html after replacing __MWC_PUBLIC_PORTAL_ORIGIN__ with the public HTTPS portal origin and __MWC_NAS_CODE__ with ${nas.code}.
+   Set NAS row hotspotAddress to the client-facing login address (${nas.hotspotAddress ?? "NOT SET"}); ipAddress remains the RADIUS source IP (${nas.ipAddress}).
+   Keep login-by=http-chap. The portal computes the challenge response and POSTs to the registered NAS /login endpoint; do not use the old GET username/password URL.
+   Add the portal hostname to the walled garden and ensure unauthenticated DNS/HTTPS access.
 
 3) FreeRADIUS side — pin THIS NAS in infra/freeradius/etc/clients.conf (§2):
 
@@ -140,7 +135,7 @@ client ${/nas-/.test(nas.code.toLowerCase()) ? nas.code.toLowerCase() : `nas-${n
    client — the stanza is what a real, differently-addressed NAS needs.)
 
 4) Platform row (what the portal + enforcement dispatch read):
-   code=${nas.code}  ip=${nas.ipAddress}  vendor=${nas.vendor}  status=${nas.status}
+   code=${nas.code}  radiusIp=${nas.ipAddress}  hotspotAddress=${nas.hotspotAddress ?? "NOT SET"}  vendor=${nas.vendor}  status=${nas.status}
    coaPort=${nas.coaPort}  coaSecret=${nas.coaSecret ? "«set»" : "—"}  api=${nas.apiBaseUri ? `${nas.apiBaseUri} (user ${nas.apiUsername ?? "?"})` : "—"}
    interim=${nas.interimIntervalSec}s
 

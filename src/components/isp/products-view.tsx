@@ -19,6 +19,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { toast } from "sonner";
 import { Plus, RefreshCcw, Package, Infinity as InfinityIcon, Pencil, Trash2, Power } from "lucide-react";
+import { SOCIAL_APPS, SOCIAL_APP_KEYS } from "@/lib/social-bundles";
 
 type Product = {
   id: string; code: string; name: string; category: string; description?: string;
@@ -28,7 +29,7 @@ type Product = {
   billingCycle: string | null; rolloverEnabled: boolean; rolloverMaxGb: number | null;
   downloadKbps: number | null; uploadKbps: number | null; allowanceGb: number | null;
   fup: { code: string; name: string; thresholdMb: number; postSpeedKbps: number | null } | null;
-  serviceCategories: string[]; allowedLocations: string[]; status: string; version: number;
+  serviceCategories: string[]; allowedLocations: string[]; appScope: string[]; status: string; version: number;
   terms?: string; effectiveFrom: string; effectiveTo?: string; activeSubs: number; vouchersIssued: number;
 };
 
@@ -39,7 +40,7 @@ const EMPTY_FORM = {
   minRetailNaira: "", maxRetailNaira: "",
   validityDays: "30", validityHours: "", downloadKbps: "", uploadKbps: "", allowanceGb: "",
   billingCycle: "", rolloverEnabled: false, rolloverMaxGb: "",
-  fupPolicyId: "", terms: "", serviceCategories: [] as string[], description: "",
+  fupPolicyId: "", terms: "", serviceCategories: [] as string[], appScope: [] as string[], description: "",
 };
 
 export function ProductsView({ me }: ViewProps) {
@@ -179,6 +180,9 @@ export function ProductsView({ me }: ViewProps) {
                       <Badge variant="outline" className="bg-sky-50 text-[10px] text-sky-700">rollover{p.rolloverMaxGb ? ` ≤ ${p.rolloverMaxGb}GB` : ""}</Badge>
                     ) : null}
                     {p.fup ? <Badge variant="outline" className="bg-amber-50 text-[10px] text-amber-700">FUP {p.fup.code}</Badge> : null}
+                    {p.appScope?.length ? (
+                      <Badge variant="outline" className="bg-purple-50 text-[10px] text-purple-700">{p.appScope.map((k) => SOCIAL_APPS[k as keyof typeof SOCIAL_APPS]?.label ?? k).join(" + ")} only</Badge>
+                    ) : null}
                   </div>
                   <p className="mt-2 line-clamp-2 text-xs text-muted-foreground">{p.terms ?? p.description ?? ""}</p>
                   <div className="mt-2 flex justify-between border-t pt-2 text-[11px] text-muted-foreground">
@@ -275,6 +279,7 @@ function ProductFormDialog({ open, product, fups, onClose, onSaved }: {
         allowanceGb: product.allowanceGb != null ? String(product.allowanceGb) : "",
         fupPolicyId: product.fup ? (fups.find((f) => f.code === product.fup?.code)?.id ?? "") : "",
         terms: product.terms ?? "", serviceCategories: [...product.serviceCategories],
+        appScope: [...(product.appScope ?? [])],
         description: product.description ?? "",
       });
     } else {
@@ -303,7 +308,8 @@ function ProductFormDialog({ open, product, fups, onClose, onSaved }: {
         rolloverMaxGb: form.rolloverEnabled && !rolloverBlock && form.rolloverMaxGb !== "" ? Number(form.rolloverMaxGb) : null,
         fupPolicyId: form.fupPolicyId && form.fupPolicyId !== "NONE" ? form.fupPolicyId : null,
         terms: form.terms || null,
-        serviceCategories: form.serviceCategories,
+        serviceCategories: form.category === "SOCIAL" ? ["HOTSPOT"] : form.serviceCategories,
+        appScope: form.category === "SOCIAL" ? form.appScope : undefined,
       };
       if (isEdit) {
         await patch("/api/products", { id: product!.id, name: form.name, ...commercial });
@@ -353,8 +359,12 @@ function ProductFormDialog({ open, product, fups, onClose, onSaved }: {
                 <SelectItem value="TIME_BASED">Time-based</SelectItem>
                 <SelectItem value="PROMOTIONAL">Promotional</SelectItem>
                 <SelectItem value="COMPLIMENTARY">Complimentary</SelectItem>
+                <SelectItem value="SOCIAL">Social (app-scoped, hotspot only)</SelectItem>
               </SelectContent>
             </Select>
+            {form.category === "SOCIAL" ? (
+              <p className="text-[10px] text-muted-foreground">Hotspot customers only — the bundle powers exactly the selected apps.</p>
+            ) : null}
           </div>
           <div className="space-y-1.5">
             <Label>Retail price (₦)</Label>
@@ -450,11 +460,12 @@ function ProductFormDialog({ open, product, fups, onClose, onSaved }: {
           <div className="space-y-1.5 sm:col-span-2">
             <Label>Customer categories allowed</Label>
             <div className="flex flex-wrap gap-3 rounded-lg border px-3 py-2">
-              {["RESIDENTIAL", "SME", "ENTERPRISE"].map((c) => (
+              {["RESIDENTIAL", "SME", "ENTERPRISE", "COMMUNITY", "HOTSPOT"].map((c) => (
                 <label key={c} className="flex items-center gap-1.5 text-xs">
                   <input
                     type="checkbox"
-                    checked={form.serviceCategories.includes(c)}
+                    disabled={form.category === "SOCIAL"}
+                    checked={form.category === "SOCIAL" ? c === "HOTSPOT" : form.serviceCategories.includes(c)}
                     onChange={(e) => setForm((f) => ({
                       ...f,
                       serviceCategories: e.target.checked ? [...f.serviceCategories, c] : f.serviceCategories.filter((x) => x !== c),
@@ -463,9 +474,32 @@ function ProductFormDialog({ open, product, fups, onClose, onSaved }: {
                   {c}
                 </label>
               ))}
-              <span className="text-[10px] text-muted-foreground">none = all categories</span>
+              <span className="text-[10px] text-muted-foreground">{form.category === "SOCIAL" ? "locked to HOTSPOT for social bundles" : "none = all categories"}</span>
             </div>
           </div>
+          {form.category === "SOCIAL" ? (
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label>Apps this bundle powers</Label>
+              <div className="flex flex-wrap gap-3 rounded-lg border border-purple-200 bg-purple-50/40 px-3 py-2">
+                {SOCIAL_APP_KEYS.map((k) => (
+                  <label key={k} className="flex items-center gap-1.5 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={form.appScope.includes(k)}
+                      onChange={(e) => setForm((f) => ({
+                        ...f,
+                        appScope: e.target.checked ? [...f.appScope, k] : f.appScope.filter((x) => x !== k),
+                      }))}
+                    />
+                    {SOCIAL_APPS[k].label}
+                  </label>
+                ))}
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                Enforced on the NAS per hotspot session via a managed RouterOS ruleset (TLS SNI matching — HTTPS traffic only, best-effort where apps share CDNs). List: hfx-social-&lt;scope-hash&gt;.
+              </p>
+            </div>
+          ) : null}
           <div className="space-y-1.5 sm:col-span-2">
             <Label>Terms (disclosed before purchase)</Label>
             <Textarea rows={3} value={form.terms} onChange={(e) => set("terms", e.target.value)} />

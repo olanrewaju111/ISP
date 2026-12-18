@@ -29,11 +29,15 @@ mini-services
 tool-results
 skills
 scripts
+!scripts/
+scripts/*
+!scripts/production/
+scripts/production/*
+!scripts/production/bootstrap-super-admin.mjs
 # infra trees are mounted at runtime from the host, never COPYed into the
 # image — but the Dockerfile itself lives inside its own build context and
 # MUST stay readable (excluding it breaks `docker build` outright).
 infra/freeradius
 infra/production/*
 !infra/production/Dockerfile
-Caddyfile
 bun.lock

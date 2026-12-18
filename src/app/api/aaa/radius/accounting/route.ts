@@ -4,6 +4,7 @@
 // Authenticated by the RADIUS_REST_SECRET shared secret (X-RADIUS-SECRET header).
 import { NextRequest, NextResponse } from "next/server";
 import { ingestAccounting, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure, type RadiusAccountingPayload } from "@/lib/aaa/radius";
+import { clientIp } from "@/lib/rate-limit";
 
 function n(v: unknown, max = 2147483647): number | undefined {
   if (v === undefined || v === null || v === "") return undefined;
@@ -21,7 +22,7 @@ function pick(body: Record<string, unknown>, ...keys: string[]): unknown {
 }
 
 export async function POST(req: NextRequest) {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim().slice(0, 64) ?? "local";
+  const ip = clientIp(req);
   // Brute-force gate BEFORE verification (see authorize route rationale).
   if (!radiusSecretGate(ip).allowed) {
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429 });
@@ -42,9 +43,17 @@ export async function POST(req: NextRequest) {
 
   const statusRaw = String(pick(body, "statusType", "Acct-Status-Type", "acct-status-type") ?? "").toUpperCase();
   // RFC 2866 Acct-Status-Type: 1=Start, 2=Stop, 3=Interim-Update
-  const statusType = ["START", "INTERIM", "STOP"].includes(statusRaw)
-    ? (statusRaw as "START" | "INTERIM" | "STOP")
-    : statusRaw === "1" ? "START" : statusRaw === "2" ? "STOP" : statusRaw === "3" ? "INTERIM" : "INTERIM";
+  const statusType = statusRaw === "START" || statusRaw === "1"
+    ? "START"
+    : statusRaw === "STOP" || statusRaw === "2"
+      ? "STOP"
+      : statusRaw === "INTERIM" || statusRaw === "INTERIM-UPDATE" || statusRaw === "3"
+        ? "INTERIM"
+        : null;
+
+  if (!statusType) {
+    return NextResponse.json({ ok: false, error: "VALIDATION", message: "Unsupported Acct-Status-Type" }, { status: 400 });
+  }
   const sessionKey = String(pick(body, "sessionKey", "Acct-Unique-Session-Id", "Acct-Session-Id", "acct-session-id") ?? "");
   const userName = String(pick(body, "userName", "User-Name", "user-name") ?? "");
   const nasIdentifier = String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas");

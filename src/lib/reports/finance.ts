@@ -2,6 +2,7 @@
 // Revenue recognition, funding, payment funnel, liabilities with the zero-drift
 // integrity proof, agent wholesale reconciliation and the exception taxonomy.
 import { db } from "@/lib/db";
+import { lagosMonthKey, startOfLagosMonth } from "@/lib/usage-monthly";
 
 export type FinanceReport = Awaited<ReturnType<typeof buildFinanceReport>>;
 
@@ -58,7 +59,7 @@ export async function buildFinanceReport(from: Date, to: Date, provider?: string
     const row = byAgent.get(key) ?? {
       agent: `${t.agent!.code} ${t.agent!.businessName}`, transferredNaira: 0, units: 0,
       sold: 0, redeemed: 0, unsold: 0, expired: 0,
-      recordedSpendNaira: (t.agent!.spendMonth === currentMonthKey() ? t.agent!.monthlySpendKobo : 0) / 100,
+      recordedSpendNaira: (t.agent!.spendMonth === lagosMonthKey(new Date()) ? t.agent!.monthlySpendKobo : 0) / 100,
     };
     row.units++; row.transferredNaira += t.voucher.wholesaleCost / 100;
     const st = t.voucher.status;
@@ -172,12 +173,17 @@ export async function buildFinanceIntegrity() {
   // the lifetime transaction sum used here previously flagged every agent with
   // purchases in two different months as drifted (§34 probe finding: the
   // window mismatch would fire from the agent's second month of trading).
+  // The accumulator window is the LAGOS month (fixed UTC+1) — the same key
+  // agentPurchase writes into spendMonth — so the transaction window below must
+  // start at the Lagos month start too, or a first-hour-of-month purchase would
+  // sit inside the txn window but outside the recorded accumulator (phantom
+  // AGENT_SPEND_DRIFT).
   const monthAgents = await db.agent.findMany({
-    include: { voucherTxns: { where: { type: "PURCHASED_BY_AGENT", createdAt: { gte: monthStartUtc(currentMonthKey()) } }, include: { voucher: { select: { wholesaleCost: true } } } } },
+    include: { voucherTxns: { where: { type: "PURCHASED_BY_AGENT", createdAt: { gte: startOfLagosMonth(new Date()) } }, include: { voucher: { select: { wholesaleCost: true } } } } },
   });
   for (const a of monthAgents) {
     const txnSum = a.voucherTxns.reduce((s, t) => s + t.voucher.wholesaleCost, 0);
-    if (a.spendMonth === currentMonthKey() && txnSum !== a.monthlySpendKobo) {
+    if (a.spendMonth === lagosMonthKey(new Date()) && txnSum !== a.monthlySpendKobo) {
       exceptions.push({ class: "AGENT_SPEND_DRIFT", severity: "low", detail: `Agent ${a.code} monthlySpend ₦${a.monthlySpendKobo / 100} disagrees with the current-month transaction sum ₦${txnSum / 100}`, evidence: "Agent vs VoucherTransaction (month-bounded) — recompute accumulator; audit BR-012 purchases" });
     }
   }
@@ -191,12 +197,3 @@ export async function buildFinanceIntegrity() {
   };
 }
 
-function currentMonthKey(): string {
-  return new Date().toISOString().slice(0, 7);
-}
-
-// First instant of the YYYY-MM accumulator window (UTC — the accumulator and
-// its key both use toISOString month semantics).
-function monthStartUtc(monthKey: string): Date {
-  return new Date(`${monthKey}-01T00:00:00.000Z`);
-}

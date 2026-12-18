@@ -13,6 +13,8 @@
 // (FR-RAD-011), duplicate tolerance and out-of-order detection (FR-RAD-008/009) via
 // the shared processAccountingEvent() path used by the console simulation.
 import { db } from "@/lib/db";
+import { ensureSocialRuleset } from "@/lib/social-enforcement";
+import { SOCIAL_CATEGORY, buildSocialRuleset, parseAppScope, type SocialAppKey } from "@/lib/social-bundles";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { timingSafeEqual } from "node:crypto";
 import { processAccountingEvent } from "@/lib/network";
@@ -87,7 +89,8 @@ export function noteRadiusSecretFailure(ip: string): void {
 
 export type RadiusAuthorizeRequest = {
   userName: string;
-  password: string;
+  password?: string;
+  authMethod?: "PAP" | "CHAP";
   nasIdentifier: string;
   calledStationId?: string;
   callingStationId?: string; // subscriber CPE MAC — hotspot flows AND the BR-043 PPPoE device binding
@@ -102,6 +105,8 @@ export type RadiusAuthorizeDecision = {
   reply?: Record<string, string | number>;
   /** Control attributes — Cleartext-Password lets the pap module do the final check. */
   control?: Record<string, string | number>;
+  /** SOCIAL bundle scope riding this accept — the caller dispatches the NAS ruleset. */
+  social?: { listName: string; apps: SocialAppKey[]; nasDeviceId: string | null };
 };
 
 function macKey(v: string): string {
@@ -230,7 +235,10 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     // password through and still returned control.Cleartext-Password (the code itself),
     // so any client holding the REST shared secret could mint an accept-with-secret
     // for any redeemed voucher (L5 sweep finding).
-    if (!req.password || req.password !== voucher.code) {
+    if (
+      req.authMethod !== "CHAP" &&
+      (!req.password || !timingSafeStrEq(req.password, voucher.code))
+    ) {
       return { accept: false, reason: "BAD_PASSWORD" };
     }
     // BR-016 device binding on the wire: a redeemed code may only come up on
@@ -252,14 +260,21 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     ) {
       return { accept: false, reason: "VOUCHER_DEVICE_MISMATCH" };
     }
-    const attrs = await buildAuthorizationAttributes(voucher.subscription.id);
+    // Hotspot voucher rail: SOCIAL bundle scopes ride the accept (the scope is
+    // a hotspot-walk-in product feature; the subscriber path only allows it
+    // for HOTSPOT-type services below).
+    const attrs = await buildAuthorizationAttributes(voucher.subscription.id, true);
     if (!attrs.accept) return { accept: false, reason: attrs.reason };
+    if (attrs.social) {
+      void ensureSocialRuleset({ subscriptionId: voucher.subscription.id, apps: attrs.social.apps, nasDeviceId: attrs.social.nasDeviceId, nasIdentifier: req.nasIdentifier }).catch(() => { /* enforcement is data (BR-037), never breaks auth */ });
+    }
     return {
       accept: true,
       serviceId: voucher.subscription.serviceId,
       subscriptionId: voucher.subscription.id,
       reply: attrs.reply,
       control: { "Cleartext-Password": voucher.code },
+      social: attrs.social,
     };
   }
 
@@ -294,7 +309,10 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
 
   // FR-RAD-002: validate credentials — pap compares against Cleartext-Password we return.
   if (!service.radiusSecret) return { accept: false, reason: "NO_RADIUS_SECRET_PROVISIONED" };
-  if (!timingSafeStrEq(req.password, service.radiusSecret)) {
+  if (
+    req.authMethod !== "CHAP" &&
+    (!req.password || !timingSafeStrEq(req.password, service.radiusSecret))
+  ) {
     await audit({
       actor: null,
       action: "RADIUS_AUTH_REJECT",
@@ -424,17 +442,21 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     }
   }
 
+  // SOCIAL scope on the subscriber path: only HOTSPOT-type services get the
+  // app-scoped address list — a PPPoE CPE NATs a whole household, so scoping
+  // its WAN IP would restrict everyone behind the router.
   return {
     accept: true,
     serviceId: service.id,
     subscriptionId: sub.id,
     reply: attrs.reply,
     control: { "Cleartext-Password": service.radiusSecret },
+    social: service.type === "HOTSPOT" ? attrs.social : undefined,
   };
 }
 
 /** TAD §10.3: network attributes for the target NAS, reflecting entitlement + FUP state. */
-async function buildAuthorizationAttributes(subscriptionId: string): Promise<{ accept: boolean; reason?: string; reply: Record<string, string | number> }> {
+async function buildAuthorizationAttributes(subscriptionId: string, allowSocialScope = false): Promise<{ accept: boolean; reason?: string; reply: Record<string, string | number>; social?: { listName: string; apps: SocialAppKey[]; nasDeviceId: string | null } }> {
   const sub = await db.subscription.findUnique({
     where: { id: subscriptionId },
     include: {
@@ -502,7 +524,19 @@ async function buildAuthorizationAttributes(subscriptionId: string): Promise<{ a
   if (sub.dataAllowanceMb) reply["Heedfx-Data-Allowance-Mb"] = sub.dataAllowanceMb; // informational VSA
   const rolloverAvail = activeRolloverMb(sub, now);
   if (rolloverAvail > 0) reply["Heedfx-Rollover-Mb"] = Math.round(rolloverAvail); // informational VSA — banked unused data still inside its grace window
-  return { accept: true, reply };
+  // SOCIAL bundle: put the session IP into the app-set-bound managed address
+  // list. The NAS ruleset enforces the scope; list membership is dynamic and
+  // RouterOS removes it when the hotspot session ends.
+  let social: { listName: string; apps: SocialAppKey[]; nasDeviceId: string | null } | undefined;
+  if (allowSocialScope && sub.product.category === SOCIAL_CATEGORY) {
+    const apps = parseAppScope(sub.product.appScopeJson);
+    if (apps.length > 0) {
+      const { listName } = buildSocialRuleset(apps);
+      reply["Mikrotik-Address-List"] = listName;
+      social = { listName, apps, nasDeviceId: sub.service.nasDevice?.id ?? null };
+    }
+  }
+  return { accept: true, reply, social };
 }
 
 // ---------------------------------------------------------------------------

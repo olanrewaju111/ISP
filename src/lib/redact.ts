@@ -49,7 +49,7 @@ export function redactService(s: Service | null | undefined): ServicePublic | nu
  * fields wherever they appear — a belt-and-braces pass for routes that embed
  * whole relations (subscription rows include service rows include nasDevice).
  * Field names matched case-insensitively: radiusSecret, apiSecret, coaSecret,
- * apiUsername, apiBaseUri, passwordHash.
+ * apiUsername, apiBaseUri, hotspotAddress, ipAddress and passwordHash.
  */
 const SECRET_KEYS = new Set([
   "radiussecret",
@@ -57,6 +57,8 @@ const SECRET_KEYS = new Set([
   "coasecret",
   "apiusername",
   "apibaseuri",
+  "ipaddress",
+  "hotspotaddress",
   "passwordhash",
 ]);
 
