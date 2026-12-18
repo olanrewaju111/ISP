@@ -28,7 +28,7 @@ server heedfx {
 			}
 		}
 		update control {
-			&REST-HTTP-Header := "X-RADIUS-SECRET: __RADIUS_REST_SECRET__"
+			&REST-HTTP-Header := "X-RADIUS-SECRET: 95c1bdd11acf0030a79f0c462ffbe224490650fd0f5a84ad"
 		}
 		rest
 		# pap verifies PAP locally; CHAP verifies the challenge response locally.
@@ -51,7 +51,7 @@ server heedfx {
 
 	accounting {
 		update control {
-			&REST-HTTP-Header := "X-RADIUS-SECRET: __RADIUS_REST_SECRET__"
+			&REST-HTTP-Header := "X-RADIUS-SECRET: 95c1bdd11acf0030a79f0c462ffbe224490650fd0f5a84ad"
 		}
 		rest
 	}
