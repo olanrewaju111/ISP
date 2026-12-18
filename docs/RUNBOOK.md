@@ -1060,26 +1060,21 @@ Subscriber-credential resolution is unchanged.
 
 ### Pointing a NAS at the portal (production wiring)
 
-**MikroTik hotspot** (RouterOS 7):
+**MikroTik HotSpot (RouterOS 7) — current HTTP-CHAP external portal path**
 
-```
-/ip hotspot profile set [find] html-directory=flash/hotspot \
-    login-by=http-chap,dst    # keep the stock login.html; the walled garden
-                              # + a login.html that 302s to the portal is the
-                              # standard "external portal" pattern
-/ip hotspot walled-garden add dst-host=portal.heedfx.ng
-/ip hotspot walled-garden add dst-host=checkout.flutterwave.com disabled=no
-/ip hotspot walled-garden add dst-host=api.flutterwave.com
-/ip hotspot ip-binding add mac=<any> disabled=no   # everyone starts blocked
-/ip hotspot user add name=x password=x             # NOT used: auth is RADIUS
-/radius add service=hotspot address=<freeradius-host> secret=<RADIUS secret>
-/radius incoming add accept=yes                    # CoA/Disconnect, port 3799
-```
+The older stock-`login.html` / GET-with-voucher-password flow described in earlier revisions is obsolete. Do not use it: voucher credentials must not be placed in a RouterOS login URL.
 
-The stock `login.html` redirects unauthenticated clients to
-`https://portal.heedfx.ng/hotspot?nas=$(identity)&mac=$(client-mac)&ip=$(client-ip)&dst=$(link-orig)`.
-The portal answers with a GET to `http://<nas-ip>/login?username=<code>&password=<code>&popup=true&dst=<orig>`
-(RouterOS accepts GET logins), and the NAS does the RADIUS round-trip itself.
+1. Keep the HotSpot profile on `login-by=http-chap` and `use-radius=yes`. Do not switch to PAP to work around a missing CHAP challenge.
+2. Deploy `infra/mikrotik/hotspot/login.html` after replacing `__MWC_PUBLIC_PORTAL_ORIGIN__` with the public HTTPS portal origin and `__MWC_NAS_CODE__` with the exact NAS code registered in myWorldConnect.
+3. Set the NAS record's `ipAddress` to its RADIUS source address and `hotspotAddress` to the client-reachable RFC1918 HotSpot gateway address. These are different interfaces/roles and must not be interchanged.
+4. Add the public portal hostname to the HotSpot walled garden and ensure unauthenticated clients can resolve it. Add payment-provider hostnames only if the portal checkout requires them.
+5. Ensure the portal origin is HTTPS and reachable from the hotspot client before authentication. Do not upload the template with either placeholder unchanged.
+6. Configure RADIUS auth/accounting to the FreeRADIUS host and its matching per-NAS secret. Verify the source address used by the router matches the registered FreeRADIUS client stanza.
+7. From a fresh client, trigger the captive portal, redeem a test voucher, and confirm the browser submits the challenge response by POST to the registered NAS `/login` endpoint. Confirm Access-Accept and the expected session attributes in FreeRADIUS logs.
+
+The RouterOS template passes the CHAP ID/challenge and client/NAS context to `/hotspot`. The portal revalidates the voucher and registered NAS, computes the HTTP-CHAP response server-side, then POSTs the response to the trusted HotSpot address. The voucher password is not included in the URL. The NAS remains responsible for the RADIUS Access-Request.
+
+**Important:** this deployment template has passed repository CI and FreeRADIUS config parsing, but the actual physical-router/browser hand-back still requires staging validation. Do not treat the runbook as evidence that a live router has already passed this test.
 
 **CoovaChilli**: `uamserver=https://portal.heedfx.ng/hotspot` — chilli appends
 `uamip`/`uamport`/`challenge`/`mac`/`ip`; the portal prefers those params over
@@ -1095,7 +1090,7 @@ image; FreeRADIUS (§2/§15) already carries the voucher credential path.
 | `tsc --noEmit` | clean |
 | Unit suite (`bun test scripts/dev/unit/`) | **113/113** (19 new hotspot tests: MAC dialects, device-identity fallbacks, lifecycle matrix incl. RECONNECT, hostile `dst` dropped, MikroTik/chilli hand-back URLs, retail-only plan projection) |
 | Plan board as the public API | exactly the 7 seed plans, retail fields only (`priceNaira`, speeds, data GB, validity label) |
-| Walk-in sale → connect `nas=NAS-LKK-01` | `REDEEM`, subscription **HFX-SUB-100685**, `redirect.adapter=MIKROTIK`, hand-back `http://10.10.4.1/login?username=HFXV-…&password=HFXV-…&popup=true&dst=…` |
+| RouterOS external portal hand-back | Current path uses `infra/mikrotik/hotspot/login.html`, HTTPS portal context, server-generated CHAP response and POST to the registered `hotspotAddress`; physical-router validation is pending. The earlier GET URL example is obsolete. |
 | RADIUS wire auth **as the voucher code** (real UDP → FreeRADIUS → rlm_rest) | **Access-Accept**, authenticator OK, Session-Timeout + Idle-Timeout + interim + WISPr VSAs + `Mikrotik-Rate-Limit 10240k/4096k` + "Welcome to Heedfx ISP" |
 | RADIUS accounting start/interim/stop | Accounting-Response each; DB `RadiusSession` STOPPED with counters, subscription `dataUsedMb` advanced, FUP evaluated |
 | Reconnect (same code + device) | `RECONNECT` idempotent — no second redemption (BR-015), same subscription reference |
@@ -1122,7 +1117,8 @@ reproduce block above is the exact sequence used.
 bash scripts/dev/boot-portal-lab.sh            # env self-heal + app + FreeRADIUS
 bun scripts/dev/hotspot-demo-setup.ts          # sells 2 Day Pass codes (agent rail), prints them
 open http://127.0.0.1:3000/hotspot?nas=NAS-LKK-01&mac=AA:BB:CC:DD:EE:12&ip=10.5.50.23
-#   enter a printed code → receipt → hand-back URL → the NAS RADIUS-auths the code
+#   Lab portal-only flow: enter a printed code → receipt. For RouterOS CHAP,
+#   use the installed login.html template and test on a client behind the NAS.
 python3 scripts/dev/radius_lab_client.py auth <code> <code>   # prove Access-Accept
 bun scripts/dev/verify-hotspot-state.ts AA:BB:CC:DD:EE:12 <code>
 ```

@@ -43,9 +43,17 @@ export async function POST(req: NextRequest) {
 
   const statusRaw = String(pick(body, "statusType", "Acct-Status-Type", "acct-status-type") ?? "").toUpperCase();
   // RFC 2866 Acct-Status-Type: 1=Start, 2=Stop, 3=Interim-Update
-  const statusType = ["START", "INTERIM", "STOP"].includes(statusRaw)
-    ? (statusRaw as "START" | "INTERIM" | "STOP")
-    : statusRaw === "1" ? "START" : statusRaw === "2" ? "STOP" : statusRaw === "3" ? "INTERIM" : "INTERIM";
+  const statusType = statusRaw === "START" || statusRaw === "1"
+    ? "START"
+    : statusRaw === "STOP" || statusRaw === "2"
+      ? "STOP"
+      : statusRaw === "INTERIM" || statusRaw === "INTERIM-UPDATE" || statusRaw === "3"
+        ? "INTERIM"
+        : null;
+
+  if (!statusType) {
+    return NextResponse.json({ ok: false, error: "VALIDATION", message: "Unsupported Acct-Status-Type" }, { status: 400 });
+  }
   const sessionKey = String(pick(body, "sessionKey", "Acct-Unique-Session-Id", "Acct-Session-Id", "acct-session-id") ?? "");
   const userName = String(pick(body, "userName", "User-Name", "user-name") ?? "");
   const nasIdentifier = String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas");

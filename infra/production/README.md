@@ -34,9 +34,11 @@ refused by Compose — pick one file per host:
    bun scripts/dev/build-postgres-schema.ts          # writes prisma/schema.postgres.prisma
    bun scripts/dev/build-postgres-schema.ts --check  # CI-style staleness gate
    ```
-2. **Set secrets** in the project-root `.env`: `POSTGRES_PASSWORD` and
-   `RADIUS_REST_SECRET` (both are `:?`-gated — compose refuses to boot
-   without them; generate with `openssl rand -hex 24`). `REDIS_URL` is wired
+2. **Set secrets** in the project-root `.env`: `POSTGRES_PASSWORD`,
+   `RADIUS_REST_SECRET` (48 hex chars) and `NAS_RADIUS_SECRET` (64 hex chars).
+   All are `:?`-gated. Generate the RADIUS pair with
+   `bash scripts/dev/rotate-radius-secret.sh`; update the MikroTik `/radius`
+   client secret to the generated `NAS_RADIUS_SECRET` before restarting. `REDIS_URL` is wired
    to `redis://redis:6379` automatically. Optional provider keys
    (Flutterwave/Termii/Resend, `AD_VIEWER_SALT`) pass through the
   `app` service; unset simply means the provider is not configured. Set
@@ -114,8 +116,9 @@ dev-style clone and must NOT be used against a deployment that later runs
 
 ## Boot-time injection in the FreeRADIUS container
 
-The mounted raddb tree (`infra/freeradius/etc`) is the LAB tree: it carries
-the lab secret and the host-network REST upstream `127.0.0.1:3000`. In a
+The mounted raddb tree (`infra/freeradius/etc`) is shared by the lab and
+production compose stacks. It carries placeholders for the REST and physical
+NAS secrets and the bridge-mode REST upstream `http://app:3000`. In a
 bridge network that upstream dead-ends on the container itself, so the
 container entrypoint injects BOTH values at boot (idempotent, proven by
 `tests/compose-entrypoint-proof.sh`):
@@ -126,13 +129,16 @@ container entrypoint injects BOTH values at boot (idempotent, proven by
   real `radiusd` refuses to boot on the stray token — the mirror image of the
   original Unterminated-string bug (G2). The rotation script also carries a
   doubled-quote tripwire that aborts before sync.
+- `clients.conf` physical `NAS-LKK-01` secret ← `$NAS_RADIUS_SECRET`.
 - `connect_uri` ← `http://app:3000` (bridge service name). The lab compose
   pins `127.0.0.1:3000` back on every lab boot, so switching stacks never
   leaves a dead upstream in the shared tree.
 
-**Secret rotation (Runbook §14 gate).** The REST shared secret must rotate on
-BOTH sides in the same change window — the app's `.env` copy and the
-FreeRADIUS `sites-enabled/heedfx` header — with BOTH processes restarted
+**Secret rotation (Runbook §14 gate).** The REST shared secret must rotate on BOTH sides in the same change window —
+the app's `.env` copy and the FreeRADIUS `sites-enabled/heedfx` header. The
+physical NAS secret must also be changed in the MikroTik `/radius` entry and
+FreeRADIUS `clients.conf`. Restart the app and FreeRADIUS only after both sides
+match
 (the secret is read at process start; a one-sided edit produces the
 documented `401 BAD_SHARED_SECRET` signature). The lab procedure is
 scripted: `bash scripts/dev/rotate-radius-secret.sh` (generate → both sides →
@@ -152,7 +158,7 @@ dashboard; the platform picks them up from `.env` at restart.
 
 ```bash
 python3 scripts/dev/validate-production-stack.py                    # 38 static checks, both stacks
-bash tests/compose-entrypoint-proof.sh                              # 6 boot-time sed proofs
+bash tests/compose-entrypoint-proof.sh                              # runtime secret/URI injection proofs
 DATABASE_URL="postgresql://u:p@h:5432/db" bunx prisma validate --schema prisma/schema.postgres.prisma
 bun test scripts/dev/unit/                                          # 88 unit checks
 bash scripts/dev/verify-all.sh                                      # full integration re-baseline (lab profile)

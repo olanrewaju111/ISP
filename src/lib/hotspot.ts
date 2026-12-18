@@ -11,8 +11,9 @@
 //      customer/account/HOTSPOT service for the device MAC (first visit only),
 //      and redeems the code against that service via redeemVoucher() — the
 //      same single-redemption path as staff redemption (BR-015).
-//   4. The portal hands the client back to the NAS with the code as
-//      credentials (MikroTik GET /login, chilli /logon). The NAS then does a
+//   4. RouterOS HTTP-CHAP: the portal computes a challenge-bound response
+//      and POSTs it to the registered NAS /login endpoint. CoovaChilli retains
+//      its separate legacy /logon adapter. The NAS then does a
 //      REAL RADIUS Access-Request → FreeRADIUS → /api/aaa/radius/authorize →
 //      voucher accept with Session-Timeout / bandwidth VSAs (TAD §10.3).
 //   5. Accounting flows through the existing RADIUS path (FR-RAD-004..012).
@@ -85,9 +86,10 @@ export function chilliHandbackTrusted(uamip: string | null | undefined, knownNas
 }
 
 /**
- * Build the hand-back URL that logs the client in on the NAS. The NAS performs
- * its own RADIUS Access-Request with the code as username AND password — the
- * platform never opens access directly (authorisation stays with FreeRADIUS).
+ * Build the trusted RouterOS login endpoint. Credentials are deliberately NOT
+ * placed in the URL: the portal calculates a challenge-bound CHAP response and
+ * submits it by POST. `hotspotAddress` is the client-facing login IP; `ipAddress`
+ * remains the RADIUS source IP. The NAS performs the authoritative RADIUS request.
  */
 export function buildNasRedirect(opts: {
   code: string;
@@ -110,11 +112,23 @@ export function buildNasRedirect(opts: {
   // §23 wiring generator provisions one on 127.0.0.1:<port>); a physical
   // RouterOS box serves hotspot login on :80 and stores a bare address, so the
   // URL stays identical to the §21 pattern there.
-  const hostPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/.exec(nasIp);
-  if (nasIp && (/^[0-9a-fA-F.:]{3,45}$/.test(nasIp) || hostPort)) {
-    const q = new URLSearchParams({ username: opts.code, password: opts.code, popup: "true" });
+  const hostPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(nasIp);
+  const loginHost = hostPort ? hostPort[1] : nasIp;
+  const loginPort = hostPort ? Number(hostPort[2]) : 80;
+  const octets = loginHost.split(".");
+  const validIpv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(loginHost)
+    && octets.length === 4
+    && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
+  const [a, b] = octets.map(Number);
+  const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  // The URL guard also blocks documentation/reserved ranges; HotSpot login
+  // endpoints must specifically be RFC1918 client-reachable addresses.
+  const privateLoginHost = (validIpv4 && rfc1918 && isPrivateIpv4(loginHost))
+    || (Boolean(hostPort) && loginHost === "127.0.0.1"); // explicit loopback host:port is test-lab only
+  if (nasIp && privateLoginHost && Number.isInteger(loginPort) && loginPort >= 1 && loginPort <= 65535) {
+    const q = new URLSearchParams({ popup: "true" });
     if (dst) q.set("dst", dst);
-    return { adapter: "MIKROTIK", url: `http://${hostPort ? hostPort[1] + ":" + hostPort[2] : nasIp}/login?${q.toString()}` };
+    return { adapter: "MIKROTIK", url: `http://${loginHost}${hostPort ? ":" + loginPort : ""}/login?${q.toString()}` };
   }
   return { adapter: "NONE", url: null }; // lab / direct visit — the receipt stands alone
 }
@@ -525,7 +539,7 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
   const redirect = buildNasRedirect({
     code,
     dst: opts.dst ?? null,
-    nasIpAddress: nas?.ipAddress ?? null,
+    nasIpAddress: nas?.hotspotAddress ?? null,
     uamip: uamipTrusted ? opts.uamip : null,
     uamport: uamipTrusted ? opts.uamport : null,
   });

@@ -8,7 +8,7 @@
 #   migrate   ONE-SHOT      — `prisma migrate deploy` (prisma/migrations), app waits for it
 #   app       Next.js standalone — bound to host loopback only; host Nginx is
 #               the public TLS-terminating entrypoint
-#   freeradius FreeRADIUS 3.2 — AAA (PAP auth + accounting via REST against the app)
+#   freeradius FreeRADIUS 3.2 — AAA (PAP/CHAP auth + accounting via REST against the app)
 #
 # Optional tooling (not started by default):
 #   docker compose --profile tools up -d     # adds Adminer (DB inspection, :8081)
@@ -159,14 +159,14 @@ services:
 
   freeradius:
     image: freeradius/freeradius-server:3.2.11
-    # The mounted raddb tree carries the committed LAB secret and the LAB
-    # (host-network) REST upstream — production injects the per-deployment
-    # shared secret AND the bridge-mode upstream into the mounted tree at boot
-    # so neither the secret nor a 127.0.0.1 dead-end ever reaches this network.
-    # The secret must equal the app's RADIUS_REST_SECRET above; rotate both
-    # together (scripts/dev/rotate-radius-secret.sh wraps the whole window).
+    # The mounted raddb tree contains runtime placeholders for the REST and
+    # physical NAS secrets. Both are injected from .env at container startup.
+    # The app and FreeRADIUS REST header must share RADIUS_REST_SECRET; the
+    # physical MikroTik must use NAS_RADIUS_SECRET. Rotate both together with
+    # scripts/dev/rotate-radius-secret.sh, then update the router before restart.
     environment:
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
+      NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
     entrypoint:
       - /bin/sh
       - -c
@@ -180,7 +180,10 @@ services:
       # The URI sed uses | delimiters because the replacement contains /.
       # All seds are idempotent: re-running `up` rewrites the same values.
       - |
+        printf '%s' "$${RADIUS_REST_SECRET}" | grep -Eq '^[0-9a-fA-F]{48}$' || { echo "Invalid RADIUS_REST_SECRET (expected 48 hex chars)" >&2; exit 1; }
+        printf '%s' "$${NAS_RADIUS_SECRET}" | grep -Eq '^[0-9a-fA-F]{64}$' || { echo "Invalid NAS_RADIUS_SECRET (expected 64 hex chars)" >&2; exit 1; }
         sed -i -e "s/X-RADIUS-SECRET: [^\"]*\"/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" -e "s/X-RADIUS-SECRET: [^\"]*$/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" /etc/raddb/sites-enabled/heedfx
+        sed -i "s/__NAS_RADIUS_SECRET__/$${NAS_RADIUS_SECRET}/g" /etc/raddb/clients.conf
         exec freeradius -f
     volumes:
       - ./infra/freeradius/etc:/etc/raddb

@@ -43,8 +43,10 @@ FreeRADIUS (1812/1813 UDP) + Adminer (tools profile). The app binds to host
 loopback on `${HFX_APP_PORT:-3000}`; use the provided Nginx site example in
 `infra/production/nginx-site.conf` for public HTTPS. Only publish ports 80/443
 through the host firewall; allow RADIUS UDP ports only from authorized NASes.
-Required env: `POSTGRES_PASSWORD`, `RADIUS_REST_SECRET` — compose refuses to
-boot without them; provider keys (Flutterwave, Termii, Resend, Commtunnel)
+Required env: `POSTGRES_PASSWORD`, `RADIUS_REST_SECRET`, `NAS_RADIUS_SECRET` — compose refuses to
+boot without them. The NAS secret is separate from the REST secret and must
+match the MikroTik `/radius` client entry; rotate with `scripts/dev/rotate-radius-secret.sh`.
+Provider keys (Flutterwave, Termii, Resend, Commtunnel)
 are optional and degrade honestly.
 
 ## Repo hygiene
@@ -57,9 +59,10 @@ local-only trees are deliberately absent:
 - `skills/`, `.zscripts/` — sandbox tooling, not project code
 - all binaries (`public/` images, `db/custom.db`, fonts) — the API path carries text only
 - `.env` — real secrets never leave the machine; `.env.example` is the template
-- `infra/freeradius/etc/sites-enabled/heedfx` carries the committed **lab**
-  REST secret by design (compose overwrites it at boot) — rotate via
-  `scripts/dev/rotate-radius-secret.sh` for any shared use.
+- FreeRADIUS tracked configuration carries placeholders for both the REST API
+  secret and the physical NAS shared secret. Compose injects local `.env`
+  values at container startup. Previously committed credentials remain
+  compromised and must be rotated; sanitizing current files does not erase Git history.
 
 See `docs/RUNBOOK.md` for per-section gates (tsc / eslint / unit / harness /
 browser rounds) and the adversarial sweep history.
