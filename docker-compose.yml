@@ -105,6 +105,7 @@ services:
       DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
       REDIS_URL: redis://redis:6379
       NODE_ENV: production
+      AUTH_COOKIE_SECURE: "false"
       HFX_EXPOSE_OTP_IN_RESPONSE: ""   # OTP echo auto-off in production — keep it off
       # AAA REST shared secret — REQUIRED. Must equal the FreeRADIUS REST module
       # header (injected there at boot). Generate per deployment:

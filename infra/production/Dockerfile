@@ -1,10 +1,11 @@
+# syntax=docker/dockerfile:1.7
 # Production image — Next.js standalone output (package.json "build" already
 # assembles .next/standalone). Prisma client generation runs at build time
 # against the PostgreSQL schema variant.
 FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package.json ./
-RUN npm install
+RUN --mount=type=cache,target=/root/.npm npm install --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 --fetch-timeout=600000
 
 # One-shot migration target (compose `migrate` service): Prisma CLI + the
 # prisma/ tree (schema.postgres.prisma + migrations/) — no Next build needed.

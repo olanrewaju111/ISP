@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
     });
     res.cookies.set(SESSION_COOKIE, token, {
       httpOnly: true, sameSite: "lax", path: "/", expires: expiresAt,
-      secure: process.env.NODE_ENV === "production",
+      secure: process.env.AUTH_COOKIE_SECURE === "true",
     });
     return res;
   });

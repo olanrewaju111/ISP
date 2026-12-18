@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
     const res = ok({ token: session.token, expiresAt: session.expiresAt, evictedSessions: session.evicted }, 200);
     res.cookies.set(CUSTOMER_COOKIE, session.token, {
       httpOnly: true, sameSite: "lax", expires: session.expiresAt, path: "/",
-      secure: process.env.NODE_ENV === "production",
+      secure: process.env.AUTH_COOKIE_SECURE === "true",
     });
     return res;
   });
