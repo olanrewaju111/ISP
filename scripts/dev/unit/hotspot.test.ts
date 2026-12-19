@@ -125,6 +125,9 @@ describe("classifyVoucher", () => {
   test("unlimited redeemed subscription may reconnect while its time validity remains live", () => {
     expect(classifyVoucher(shape({ status: "REDEEMED", subscription: { status: "ACTIVE", expiryTime: T(), remainingMb: null } })).outcome).toBe("RECONNECT");
   });
+  test("active subscription with no fixed expiry remains reconnectable", () => {
+    expect(classifyVoucher(shape({ status: "REDEEMED", subscription: { status: "ACTIVE", expiryTime: null, remainingMb: 1024 } })).outcome).toBe("RECONNECT");
+  });
   test("redeemed but plan ended — explained message, never a silent success", () => {
     expect(classifyVoucher(shape({ status: "REDEEMED", subscription: { status: "EXPIRED", expiryTime: new Date(Date.now() - 60_000) } })).outcome).toBe("SUBSCRIPTION_ENDED");
     expect(classifyVoucher(shape({ status: "REDEEMED", subscription: null })).outcome).toBe("SUBSCRIPTION_ENDED");
