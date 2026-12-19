@@ -27,3 +27,18 @@ CREATE UNIQUE INDEX "HotspotDeviceCredential_username_key"
 ON "HotspotDeviceCredential"("username");
 CREATE INDEX "HotspotDeviceCredential_serviceId_deviceMac_revokedAt_idx"
 ON "HotspotDeviceCredential"("serviceId", "deviceMac", "revokedAt");
+
+ALTER TABLE "HotspotRecoveryChallenge"
+  ADD CONSTRAINT "HotspotRecoveryChallenge_portalUserId_fkey"
+  FOREIGN KEY ("portalUserId") REFERENCES "CustomerPortalUser"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "HotspotRecoveryChallenge"
+  ADD CONSTRAINT "HotspotRecoveryChallenge_serviceId_fkey"
+  FOREIGN KEY ("serviceId") REFERENCES "Service"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "HotspotDeviceCredential"
+  ADD CONSTRAINT "HotspotDeviceCredential_serviceId_fkey"
+  FOREIGN KEY ("serviceId") REFERENCES "Service"("id")
+  ON DELETE CASCADE ON UPDATE CASCADE;
+CREATE INDEX "HotspotRecoveryChallenge_createdAt_idx"
+  ON "HotspotRecoveryChallenge"("createdAt");
