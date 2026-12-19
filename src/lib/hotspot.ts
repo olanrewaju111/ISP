@@ -206,11 +206,12 @@ export function connectMessage(outcome: ConnectOutcome): string {
  *                     A random portal identifier is not proof of possession.
  */
 export function voucherDeviceMatches(incomingIdentity: string, boundIdentity: string): boolean {
-  if (boundIdentity.startsWith("PORTAL-")) return false;
+  // Reconnect is only defensible when BOTH identities are real MAC addresses.
+  // IP-… and PORTAL-… are caller-influenced fallbacks, not device credentials;
+  // equality of two such strings must never authorise a redeemed voucher.
   const a = normalizeMac(incomingIdentity);
   const b = normalizeMac(boundIdentity);
-  if (a && b) return a === b;
-  return incomingIdentity === boundIdentity;
+  return Boolean(a && b && a === b);
 }
 
 // ------------------------------------------------------- walk-in provisioning
