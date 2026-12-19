@@ -61,6 +61,9 @@ export async function POST(req: NextRequest) {
   const payload: RadiusAccountingPayload = {
     statusType,
     sessionKey,
+    acctSessionId: pick(body, "acctSessionId", "Acct-Session-Id", "Acct-Session-ID", "acct-session-id")
+      ? String(pick(body, "acctSessionId", "Acct-Session-Id", "Acct-Session-ID", "acct-session-id")).slice(0, 128)
+      : undefined,
     userName,
     nasIdentifier,
     nasIp: pick(body, "nasIp", "NAS-IP-Address") ? String(pick(body, "nasIp", "NAS-IP-Address")).slice(0, 45) : undefined,
