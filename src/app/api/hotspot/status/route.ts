@@ -13,11 +13,32 @@ export async function GET(req: NextRequest) {
     await enforceRateLimit(`hotspot-status:${clientIp(req)}`, 60, 60_000);
     const sp = req.nextUrl.searchParams;
     const identity = deviceIdentity(sp.get("mac"), sp.get("ip"));
+    // MAC/IP query parameters originate in a client-visible redirect and are
+    // not proof of device ownership. Bind the lookup to the actual source IP
+    // supplied by the trusted reverse proxy AND a currently active RADIUS
+    // session for that service. Nginx must overwrite X-Real-IP; the app port
+    // must not be directly reachable from untrusted networks.
+    const sourceIp = clientIp(req);
+    if (sourceIp === "local") {
+      return ok({ online: false, plan: null }, 200, { "Cache-Control": "no-store, private" });
+    }
     const service = await db.service.findUnique({
       where: { networkIdentity: identity },
       select: { id: true },
     });
-    if (!service) return ok({ device: identity, online: false, plan: null });
+    if (!service) return ok({ online: false, plan: null }, 200, { "Cache-Control": "no-store, private" });
+
+    const liveSession = await db.radiusSession.findFirst({
+      where: {
+        serviceId: service.id,
+        status: "ACTIVE",
+        framedIp: sourceIp,
+      },
+      select: { id: true },
+    });
+    if (!liveSession) {
+      return ok({ online: false, plan: null }, 200, { "Cache-Control": "no-store, private" });
+    }
 
     const now = new Date();
     // Prefer a genuinely live subscription. The fallback is only for the
@@ -34,7 +55,7 @@ export async function GET(req: NextRequest) {
     });
 
     const online = Boolean(active);
-    if (!sub) return ok({ device: identity, online: false, plan: null });
+    if (!sub) return ok({ online: false, plan: null }, 200, { "Cache-Control": "no-store, private" });
 
     const allowanceMb = sub.dataAllowanceMb;
     const paidRemainingMb = allowanceMb === null
@@ -47,7 +68,6 @@ export async function GET(req: NextRequest) {
       : paidRemainingMb + promoRemainingMb + rolloverRemainingMb;
 
     return ok({
-      device: identity,
       online,
       plan: {
         name: sub.product.name,
