@@ -5,9 +5,9 @@ CREATE TABLE "HotspotRecoveryChallenge" (
     "deviceMac" TEXT NOT NULL,
     "codeDigest" TEXT NOT NULL,
     "attempts" INTEGER NOT NULL DEFAULT 0,
-    "expiresAt" DATETIME NOT NULL,
-    "consumedAt" DATETIME,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "expiresAt" TIMESTAMP(3) NOT NULL,
+    "consumedAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX "HotspotRecoveryChallenge_portalUserId_serviceId_createdAt_idx"
 ON "HotspotRecoveryChallenge"("portalUserId", "serviceId", "createdAt");
@@ -20,8 +20,8 @@ CREATE TABLE "HotspotDeviceCredential" (
     "serviceId" TEXT NOT NULL,
     "deviceMac" TEXT NOT NULL,
     "encryptedPassword" TEXT NOT NULL,
-    "revokedAt" DATETIME,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "revokedAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX "HotspotDeviceCredential_username_key"
 ON "HotspotDeviceCredential"("username");
