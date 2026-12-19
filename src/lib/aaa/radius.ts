@@ -241,22 +241,19 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     ) {
       return { accept: false, reason: "BAD_PASSWORD" };
     }
-    // BR-016 device binding on the wire: a redeemed code may only come up on
-    // the device that redeemed it — a used voucher paper picked up by someone
-    // else must not open a session even if it bypasses the portal and hits the
-    // NAS login directly. Enforced when Calling-Station-Id is present and both
-    // identities are MAC-shaped; missing CSID is tolerated (a NAS that omits
-    // the attribute cannot be bound — same tolerance as the NAS-scope binding
-    // below), and `PORTAL-<random>` bound identities (lab direct visits with
-    // no NAS params) have nothing to bind to. The portal gate (connectVoucher)
-    // is the explained-refusal path; this is the enforcement backstop.
+    // BR-016 wire enforcement is fail-closed: a redeemed voucher must present
+    // the same canonical MAC that was bound at first activation. Missing,
+    // malformed, IP-only and PORTAL-* identities are not proof of possession.
+    // NAS deployments must forward Calling-Station-Id; configure that before
+    // enabling voucher service. This closes the bypass where omission of CSID
+    // or a lab PORTAL-* identity silently skipped the device check.
     const boundIdentity = voucher.subscription.service?.networkIdentity ?? "";
     const csid = macKey(req.callingStationId ?? "");
     const boundMac = macKey(boundIdentity);
     if (
-      boundIdentity && !boundIdentity.startsWith("PORTAL-")
-      && /^[0-9A-F]{12}$/.test(csid) && /^[0-9A-F]{12}$/.test(boundMac)
-      && csid !== boundMac
+      !/^[0-9A-F]{12}$/.test(boundMac) ||
+      !/^[0-9A-F]{12}$/.test(csid) ||
+      csid !== boundMac
     ) {
       return { accept: false, reason: "VOUCHER_DEVICE_MISMATCH" };
     }
