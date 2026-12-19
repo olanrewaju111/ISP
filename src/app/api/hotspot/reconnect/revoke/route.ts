@@ -2,11 +2,15 @@ import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
 import { db } from "@/lib/db";
 import { HOTSPOT_RECONNECT_COOKIE } from "@/lib/hotspot-credentials";
+import { disconnectHotspotCredentialSessions } from "@/lib/hotspot-recovery";
 import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
     await enforceRateLimit(`hotspot-reconnect-revoke:${clientIp(req)}`, 10, 60_000);
+    const origin = req.headers.get("origin");
+    if (origin && origin !== req.nextUrl.origin) return ok({ revoked: false }, 403);
+    if (req.headers.get("sec-fetch-site") === "cross-site") return ok({ revoked: false }, 403);
     const cookie = req.cookies.get(HOTSPOT_RECONNECT_COOKIE)?.value ?? "";
     const split = cookie.indexOf(".");
     const username = split > 0 ? cookie.slice(0, split) : "";
@@ -17,7 +21,12 @@ export async function POST(req: NextRequest) {
       where: { username, revokedAt: null },
       data: { revokedAt: now, revocationReason: "CUSTOMER_LOGOUT" },
     });
+    let disconnectedSessions = 0;
+    let disconnectPending = 0;
     if (changed.count) {
+      const enforcement = await disconnectHotspotCredentialSessions([username]);
+      disconnectedSessions = enforcement.disconnected;
+      disconnectPending = enforcement.pending;
       await db.auditLog.create({
         data: {
           actorType: "CUSTOMER",
@@ -31,7 +40,7 @@ export async function POST(req: NextRequest) {
         },
       }).catch(() => { /* credential revocation is authoritative; audit is best effort */ });
     }
-    const res = ok({ revoked: true });
+    const res = ok({ revoked: true, disconnectedSessions, disconnectPending });
     res.cookies.set(HOTSPOT_RECONNECT_COOKIE, "", {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
