@@ -67,7 +67,7 @@ export async function requestHotspotRecovery(emailInput: string, macInput: strin
   await db.hotspotRecoveryChallenge.create({
     data: { portalUserId: user.id, serviceId: service.id, deviceMac: mac, codeDigest: hotspotRecoveryCodeDigest(code), expiresAt: new Date(Date.now() + OTP_TTL_MS) },
   });
-  await dispatchOtp({ purpose: "HOTSPOT_RECOVERY", email: user.email, phone: user.phone, code, customerAccountId: user.customerAccountId });
+  await dispatchOtp({ purpose: "HOTSPOT_RECOVERY", email: user.email, phone: user.phone, code, customerAccountId: user.customerAccountId, ttlMinutes: OTP_TTL_MS / 60_000 });
 }
 
 export async function completeHotspotRecovery(emailInput: string, macInput: string, code: string): Promise<{ username: string; password: string }> {
