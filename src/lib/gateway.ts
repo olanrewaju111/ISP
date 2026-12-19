@@ -283,7 +283,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     : null;
 
   try {
-    const sessionScopedCoa = !!(device?.coaSecret && (opts.radiusUserName || opts.acctSessionId) && opts.operation !== "PROVISION" && opts.operation !== "SOCIAL_SCOPE_APPLY" && opts.operation !== "SOCIAL_SCOPE_REMOVE");
+    const sessionScopedCoa = !!(device?.coaSecret && (opts.radiusUserName || opts.acctSessionId || opts.sessionKey) && opts.operation !== "PROVISION" && opts.operation !== "SOCIAL_SCOPE_APPLY" && opts.operation !== "SOCIAL_SCOPE_REMOVE");
     if (sessionScopedCoa) {
       // Live RADIUS sessions must be addressed by the NAS User-Name + Acct-Session-Id;
       // a RouterOS REST queue lookup by service identity cannot reliably find hotspot queues.
