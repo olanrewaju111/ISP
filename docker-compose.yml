@@ -169,23 +169,64 @@ services:
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
       NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
     entrypoint:
-      - /bin/sh
-      - -c
-      # Literal block scalar: `[^\"]*` inside a plain YAML scalar would parse
-      # as an alias ("]*" adjacency); in a block scalar every char is literal.
-      # Secret swap matches THROUGH the closing quote and restores exactly
-      # one: a replacement that adds a quote after a quote-preserving match
-      # DOUBLES it (`value""`) and a real radiusd refuses to boot on the
-      # stray token — the mirror image of the original Unterminated-string
-      # bug (G2). The second sed repairs already-corrupted quote-less lines.
-      # The URI sed uses | delimiters because the replacement contains /.
-      # All seds are idempotent: re-running `up` rewrites the same values.
-      - |
-        printf '%s' "$${RADIUS_REST_SECRET}" | grep -Eq '^[0-9a-fA-F]{48}$' || { echo "Invalid RADIUS_REST_SECRET (expected 48 hex chars)" >&2; exit 1; }
-        printf '%s' "$${NAS_RADIUS_SECRET}" | grep -Eq '^[0-9a-fA-F]{64}$' || { echo "Invalid NAS_RADIUS_SECRET (expected 64 hex chars)" >&2; exit 1; }
-        sed -i -e "s/X-RADIUS-SECRET: [^\"]*\"/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" -e "s/X-RADIUS-SECRET: [^\"]*$/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" /etc/raddb/sites-enabled/heedfx
-        sed -i "s/__NAS_RADIUS_SECRET__/$${NAS_RADIUS_SECRET}/g" /etc/raddb/clients.conf
-        exec freeradius -f
+        - /bin/sh
+        - -c
+        - |
+          set -eu
+
+          printf '%s' "$${RADIUS_REST_SECRET}" |
+            grep -Eq '^[0-9a-fA-F]{48}$' ||
+            { echo "Invalid RADIUS_REST_SECRET" >&2; exit 1; }
+
+          printf '%s' "$${NAS_RADIUS_SECRET}" |
+            grep -Eq '^[0-9a-fA-F]{64}$' ||
+            { echo "Invalid NAS_RADIUS_SECRET" >&2; exit 1; }
+
+          RUNTIME_RADDB=$$(mktemp -d /tmp/mwc-raddb.XXXXXX)
+          cp -a /etc/raddb/. "$${RUNTIME_RADDB}/"
+          awk '
+            $1 == "client" && ($2 == "lab-loopback" || $2 == "lab-gateway") {
+              skip = 1
+              next
+            }
+            skip {
+              if ($1 == "}") skip = 0
+              next
+            }
+            { print }
+          ' "$${RUNTIME_RADDB}/clients.conf" > "$${RUNTIME_RADDB}/clients.conf.production"
+          mv "$${RUNTIME_RADDB}/clients.conf.production" "$${RUNTIME_RADDB}/clients.conf"
+
+          if awk '$1 == "client" && ($2 == "lab-loopback" || $2 == "lab-gateway") { found=1 } END { exit !found }' "$${RUNTIME_RADDB}/clients.conf"; then
+            echo "Lab RADIUS clients must not be enabled in production" >&2
+            exit 1
+          fi
+
+          NAS_COUNT=$$(awk '$1 == "client" && $2 == "nas-lkk-01" { n++ } END { print n+0 }' "$${RUNTIME_RADDB}/clients.conf")
+          if [ "$${NAS_COUNT}" -ne 1 ]; then
+            echo "Expected exactly one production NAS client; found $${NAS_COUNT}" >&2
+            exit 1
+          fi
+
+          sed -i "s|__RADIUS_REST_SECRET__|$${RADIUS_REST_SECRET}|g" \
+            "$${RUNTIME_RADDB}/sites-enabled/heedfx"
+
+          sed -i "s|__NAS_RADIUS_SECRET__|$${NAS_RADIUS_SECRET}|g" \
+            "$${RUNTIME_RADDB}/clients.conf"
+
+          if grep -Eq '__RADIUS_REST_SECRET__|__NAS_RADIUS_SECRET__' \
+            "$${RUNTIME_RADDB}/sites-enabled/heedfx" \
+            "$${RUNTIME_RADDB}/clients.conf"; then
+            echo "Unresolved FreeRADIUS secret placeholder" >&2
+            exit 1
+          fi
+
+          freeradius -C -d "$${RUNTIME_RADDB}" ||
+            { echo "FreeRADIUS configuration validation failed" >&2; exit 1; }
+
+          exec freeradius -d "$${RUNTIME_RADDB}" -f
+
+
     volumes:
       - ./infra/freeradius/etc:/etc/raddb
     depends_on:
