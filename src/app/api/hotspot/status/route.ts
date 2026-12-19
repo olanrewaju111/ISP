@@ -8,6 +8,7 @@ import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
 import { db } from "@/lib/db";
 import { deviceIdentity } from "@/lib/hotspot";
+import { remainingMb } from "@/lib/rollover";
 import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
 
 export async function GET(req: NextRequest) {
@@ -20,14 +21,32 @@ export async function GET(req: NextRequest) {
 
     const sub = await db.subscription.findFirst({
       where: { serviceId: service.id },
-      orderBy: { activationTime: "desc" },
-      include: { product: { select: { name: true, validityHours: true, validityDays: true } } },
+      orderBy: [{ activationTime: "desc" }, { createdAt: "desc" }],
+      include: { product: { select: { name: true, code: true, validityHours: true, validityDays: true } } },
     });
-    const online = !!(sub && sub.status === "ACTIVE" && sub.expiryTime && sub.expiryTime > new Date());
+    const now = new Date();
+    const active = Boolean(sub && sub.status === "ACTIVE" && (!sub.expiryTime || sub.expiryTime > now));
+    const unlimited = sub?.dataAllowanceMb === null;
+    const balanceMb = sub && !unlimited ? remainingMb(sub, now) : null;
+    const promoBalanceMb = sub ? Math.max(0, sub.promoDataMb - sub.promoDataUsedMb) : 0;
+    const online = Boolean(active && (unlimited || (balanceMb ?? 0) > 0 || promoBalanceMb > 0));
     return ok({
       device: identity,
       online,
-      plan: sub ? { name: sub.product.name, expiresAt: sub.expiryTime ? sub.expiryTime.toISOString() : null } : null,
+      plan: sub ? {
+        name: sub.product.name,
+        code: sub.product.code,
+        status: sub.status,
+        active,
+        expiresAt: sub.expiryTime ? sub.expiryTime.toISOString() : null,
+        allowanceMb: sub.dataAllowanceMb,
+        usedMb: Math.round(sub.dataUsedMb * 10) / 10,
+        remainingMb: balanceMb === null ? null : Math.round(balanceMb * 10) / 10,
+        unlimited,
+        promoBalanceMb: Math.round(promoBalanceMb * 10) / 10,
+        validityHours: sub.product.validityHours,
+        validityDays: sub.product.validityDays,
+      } : null,
     });
   });
 }
