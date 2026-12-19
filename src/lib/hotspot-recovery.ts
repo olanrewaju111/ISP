@@ -56,6 +56,9 @@ export async function requestHotspotRecovery(emailInput: string, macInput: strin
     select: { id: true },
   });
   if (!service) return;
+  const serviceSubscriptions = await db.subscription.findMany({ where: { serviceId: service.id } });
+  const currentEntitlement = selectActiveEntitlement(serviceSubscriptions).sub;
+  if (!currentEntitlement || (currentEntitlement.dataAllowanceMb !== null && remainingMb(currentEntitlement) <= 0)) return;
   // Fail before sending an OTP if the instance cannot safely persist a usable credential.
   encryptionKey();
   pepper();
@@ -97,6 +100,11 @@ export async function completeHotspotRecovery(emailInput: string, macInput: stri
       select: { id: true },
     });
     if (!service) throw new ApiError("RECOVERY_INVALID", "Device ownership could not be confirmed", 400);
+    const serviceSubscriptions = await tx.subscription.findMany({ where: { serviceId: service.id } });
+    const currentEntitlement = selectActiveEntitlement(serviceSubscriptions).sub;
+    if (!currentEntitlement || (currentEntitlement.dataAllowanceMb !== null && remainingMb(currentEntitlement, now) <= 0)) {
+      throw new ApiError("RECOVERY_INVALID", "This service has no usable access entitlement", 400);
+    }
     await tx.hotspotDeviceCredential.updateMany({ where: { serviceId: service.id, deviceMac: mac, revokedAt: null }, data: { revokedAt: now } });
     await tx.hotspotDeviceCredential.create({ data: { username, serviceId: service.id, deviceMac: mac, encryptedPassword } });
   });
@@ -118,8 +126,7 @@ export async function verifyHotspotDeviceCredential(username: string, password: 
   });
   if (!service) return null;
   const subs = await db.subscription.findMany({ where: { serviceId: service.id } });
-  const { selectActiveEntitlement } = await import("@/lib/subscription-entitlement");
   const entitlement = selectActiveEntitlement(subs).sub;
-  if (!entitlement) return null;
+  if (!entitlement || (entitlement.dataAllowanceMb !== null && remainingMb(entitlement) <= 0)) return null;
   return { credential, service, subscriptionId: entitlement.id, password: expected };
 }
