@@ -283,7 +283,14 @@ export async function completeHotspotRecovery(input: {
     });
   });
 
-  const enforcement = await disconnectHotspotCredentialSessions(previousCredentials.map((row) => row.username));
+  let enforcement = { disconnected: 0, pending: 0 };
+  try {
+    enforcement = await disconnectHotspotCredentialSessions(previousCredentials.map((row) => row.username));
+  } catch {
+    // The new credential is already committed and usable. Do not lose the
+    // newly issued cookie because an old-session CoA/logging adapter failed.
+    enforcement.pending = previousCredentials.length;
+  }
   return {
     disconnectPending: enforcement.pending,
     disconnectedSessions: enforcement.disconnected,
