@@ -744,7 +744,7 @@ function AutoRenewToggle({ sub }: { sub: NonNullable<ServiceSummary["activeSubsc
   const [enabled, setEnabled] = useState<boolean>(sub.autoRenew ?? false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  if (!sub.id) return null;
+  if (!sub.id || !sub.expiryTime) return null;
 
   const apply = async () => {
     setBusy(true);
