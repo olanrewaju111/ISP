@@ -135,7 +135,7 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
 
 export const HOTSPOT_RECOVERY_GENERIC = {
   accepted: true,
-  message: "If the account and active hotspot subscription match, a verification code has been sent to its verified contact.",
+  message: "If the account and active hotspot subscription match, a verification code will be sent to its verified contact.",
 };
 
 /**
