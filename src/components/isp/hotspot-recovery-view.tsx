@@ -92,6 +92,20 @@ export default function HotspotRecoveryView() {
     } finally { setBusy(false); }
   }
 
+  async function revokeSavedAccess() {
+    setBusy(true); setMessage("");
+    try {
+      const response = await fetch("/api/hotspot/reconnect/revoke", { method: "POST", cache: "no-store" });
+      const body = await response.json() as ApiEnvelope<{ revoked: boolean; disconnectedSessions: number; disconnectPending: number }>;
+      if (!response.ok || !body.ok) throw new Error(body.error?.message ?? "Could not revoke saved access.");
+      setMessage(body.data?.revoked
+        ? `Saved reconnect access revoked. Disconnected sessions: ${body.data.disconnectedSessions}; pending disconnects: ${body.data.disconnectPending}.`
+        : "There is no valid saved reconnect credential in this browser.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not revoke saved access.");
+    } finally { setBusy(false); }
+  }
+
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-10">
       <section className="mx-auto w-full max-w-md space-y-5 rounded-2xl border bg-white p-6 shadow-sm">
@@ -122,6 +136,9 @@ export default function HotspotRecoveryView() {
         ) : null}
         {message ? <p role="status" className="rounded-lg bg-slate-100 p-3 text-sm text-slate-700">{message}</p> : null}
         <p className="text-xs text-slate-500">Recovery codes expire after 10 minutes and are single-use. Successful recovery revokes previous reconnect credentials for this subscription.</p>
+        <button type="button" onClick={() => void revokeSavedAccess()} disabled={busy} className="w-full rounded-lg border border-rose-200 px-4 py-2 text-sm font-medium text-rose-700 disabled:opacity-50">
+          Revoke saved reconnect access on this device
+        </button>
         <a href="/portal" className="block text-center text-sm font-medium text-sky-700 underline">Open customer portal</a>
       </section>
     </main>
