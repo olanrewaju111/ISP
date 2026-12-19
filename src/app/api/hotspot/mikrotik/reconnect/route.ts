@@ -63,8 +63,11 @@ export async function POST(req: NextRequest) {
       where: { id: credential.subscriptionId },
       include: { service: true, account: { include: { customer: true } } },
     });
-    if (!sub || sub.status !== "ACTIVE" || (sub.expiryTime && sub.expiryTime <= now) ||
-        sub.serviceId !== credential.serviceId || sub.service.status !== "ACTIVE" ||
+    if (!sub || sub.source !== "VOUCHER" || !sub.voucherId || sub.status !== "ACTIVE" ||
+        (sub.expiryTime && sub.expiryTime <= now) || sub.serviceId !== credential.serviceId ||
+        sub.service.type !== "HOTSPOT" || sub.service.status !== "ACTIVE" ||
+        normalizeMac(sub.service.networkIdentity) !== credential.deviceMac ||
+        (sub.service.nasDeviceId && sub.service.nasDeviceId !== nas.id) ||
         sub.account.status !== "ACTIVE" || sub.account.customer.status !== "ACTIVE") {
       throw new ApiError("UNAUTHENTICATED", "The hotspot subscription is no longer active", 401);
     }
