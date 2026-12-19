@@ -27,6 +27,13 @@ describe("selectActiveEntitlement — RADIUS and portal consistency", () => {
     expect(selectActiveEntitlement([expired, scheduled, usable], now).sub?.id).toBe("usable");
   });
 
+  test("does not activate a future-dated ACTIVE subscription early", () => {
+    const future = sub({ id: "future", activationTime: new Date("2026-12-20T00:00:00.000Z") });
+    const current = sub({ id: "current", activationTime: new Date("2026-12-01T00:00:00.000Z") });
+    expect(selectActiveEntitlement([future, current], now).sub?.id).toBe("current");
+    expect(selectActiveEntitlement([future], now)).toEqual({ sub: null, grace: false });
+  });
+
   test("chooses the most recently activated entitlement when multiple ACTIVE plans overlap", () => {
     const older = sub({ id: "older" });
     const newer = sub({ id: "newer", activationTime: new Date("2026-12-10T00:00:00Z") });
