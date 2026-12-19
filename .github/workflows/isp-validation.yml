@@ -23,6 +23,8 @@ jobs:
         run: bun run test:unit
       - name: TypeScript check
         run: bunx tsc --noEmit
+      - name: Production application build
+        run: bun run build
 
   infrastructure:
     runs-on: ubuntu-latest
@@ -38,6 +40,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: test-postgres-password
           RADIUS_REST_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
+          HOTSPOT_CREDENTIAL_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           NAS_RADIUS_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         run: |
           docker compose config --quiet

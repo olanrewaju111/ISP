@@ -18,7 +18,9 @@ import { SOCIAL_CATEGORY, buildSocialRuleset, parseAppScope, type SocialAppKey }
 import { audit, newCorrelationId } from "@/lib/audit";
 import { timingSafeEqual } from "node:crypto";
 import { processAccountingEvent } from "@/lib/network";
-import { activeRolloverMb } from "@/lib/rollover";
+import { activeRolloverMb, remainingMb } from "@/lib/rollover";
+import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
+import { verifyHotspotDeviceCredential } from "@/lib/hotspot-recovery";
 
 // ---------------------------------------------------------------------------
 // Shared-secret authentication for the REST endpoints (SRS §9: protect APIs)
@@ -138,17 +140,7 @@ async function findServiceByUser(userName: string) {
 }
 
 function activeSubscriptionOf(subs: { id: string; status: string; activationTime: Date | null; expiryTime: Date | null; graceUntilAt?: Date | null }[]) {
-  const actives = subs
-    .filter((s) => s.status === "ACTIVE" && s.expiryTime && s.expiryTime > new Date())
-    .sort((a, b) => (b.activationTime?.getTime() ?? 0) - (a.activationTime?.getTime() ?? 0));
-  if (actives[0]) return { sub: actives[0], grace: false };
-  // FR-REN-011: expired auto-renew subscriptions inside their grace window stay
-  // reachable — the reply carries a throttled rate and a session timeout that ends
-  // with the grace window so the NAS re-authorises (and drops) at the boundary.
-  const graced = subs
-    .filter((s) => s.status === "EXPIRED" && s.graceUntilAt && s.graceUntilAt > new Date())
-    .sort((a, b) => (b.graceUntilAt?.getTime() ?? 0) - (a.graceUntilAt?.getTime() ?? 0));
-  return graced[0] ? { sub: graced[0], grace: true } : { sub: null, grace: false };
+  return selectActiveEntitlement(subs);
 }
 
 // ---------------------------------------------------------------------------
@@ -274,6 +266,47 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
       subscriptionId: voucher.subscription.id,
       reply: attrs.reply,
       control: { "Cleartext-Password": voucher.code },
+      social: attrs.social,
+    };
+  }
+
+  // --- Recovered hotspot device credential path -----------------------------
+  // A recovery credential is random, device-bound and separate from the
+  // original voucher. For PAP we verify the supplied password here; for CHAP
+  // we return the decrypted secret to FreeRADIUS as Cleartext-Password so the
+  // CHAP module performs the challenge/response comparison. The secret is
+  // never returned to the NAS REST caller.
+  if (/^HFXD-[0-9A-F]{36}$/.test(req.userName)) {
+    const recovered = await verifyHotspotDeviceCredential(
+      req.userName,
+      req.authMethod === "CHAP" ? null : (req.password ?? null),
+      req.callingStationId ?? "",
+    );
+    if (!recovered) return { accept: false, reason: "RECOVERY_CREDENTIAL_INVALID" };
+    const boundNas = recovered.service.nasDevice?.code ?? "";
+    if (!boundNas || !req.nasIdentifier || req.nasIdentifier !== boundNas) {
+      await audit({
+        actor: null,
+        action: "RADIUS_AUTH_REJECT",
+        entityType: "Service",
+        entityId: recovered.service.id,
+        after: { reason: "RECOVERY_NAS_MISMATCH", nas: (req.nasIdentifier ?? "").slice(0, 60), boundNas: boundNas.slice(0, 60) },
+        source: "radius_rest",
+        correlationId: newCorrelationId("rad"),
+      });
+      return { accept: false, reason: "RECOVERY_NAS_MISMATCH" };
+    }
+    const attrs = await buildAuthorizationAttributes(recovered.subscriptionId, true);
+    if (!attrs.accept) return { accept: false, reason: attrs.reason };
+    if (attrs.social) {
+      void ensureSocialRuleset({ subscriptionId: recovered.subscriptionId, apps: attrs.social.apps, nasDeviceId: attrs.social.nasDeviceId, nasIdentifier: req.nasIdentifier }).catch(() => { /* enforcement is data (BR-037), never breaks auth */ });
+    }
+    return {
+      accept: true,
+      serviceId: recovered.service.id,
+      subscriptionId: recovered.subscriptionId,
+      reply: attrs.reply,
+      control: { "Cleartext-Password": recovered.password },
       social: attrs.social,
     };
   }
@@ -469,6 +502,12 @@ async function buildAuthorizationAttributes(subscriptionId: string, allowSocialS
   if (!sub) return { accept: false, reason: "SUBSCRIPTION_NOT_FOUND", reply: {} };
 
   const now = new Date();
+  // A fixed data bundle must not be revived by replaying its voucher after the
+  // paid allowance and any still-valid rollover have been consumed. Null means
+  // unlimited; remainingMb() applies rollover-first attribution consistently.
+  if (sub.dataAllowanceMb !== null && remainingMb(sub, now) <= 0) {
+    return { accept: false, reason: "DATA_ALLOWANCE_EXHAUSTED", reply: {} };
+  }
   // FR-REN-011: expired-with-grace authorisation — session ends at the grace
   // boundary and speeds are throttled to the configured grace rate so the NAS
   // keeps the customer reachable (and renewals can land) without full service.
@@ -630,6 +669,21 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
     if (voucher?.subscription) {
       voucherSubId = voucher.subscription.id;
       serviceId = voucher.subscription.serviceId;
+    }
+  }
+  // Recovery credentials are deliberately independent of voucher codes and
+  // therefore need an explicit accounting identity mapping. Keep accounting
+  // attached to the same service/subscription so usage, FUP and session history
+  // continue to accrue after a customer reconnects with a recovered device.
+  if (!serviceId && /^HFXD-[0-9A-F]{36}$/.test(p.userName)) {
+    const recovered = await db.hotspotDeviceCredential.findUnique({
+      where: { username: p.userName },
+      select: { serviceId: true },
+    });
+    if (recovered) {
+      serviceId = recovered.serviceId;
+      const subs = await db.subscription.findMany({ where: { serviceId } });
+      voucherSubId = activeSubscriptionOf(subs).sub?.id ?? null;
     }
   }
   if (!serviceId) return { processed: false, anomaly: "UNKNOWN_USER" };

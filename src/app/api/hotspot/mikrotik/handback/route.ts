@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { ApiError, handle, ok } from "@/lib/api";
-import { connectVoucher } from "@/lib/hotspot";
+import { connectVoucher, buildNasRedirect } from "@/lib/hotspot";
+import { verifyHotspotDeviceCredential } from "@/lib/hotspot-recovery";
 import { routerOsChapResponse } from "@/lib/hotspot-chap";
 import { safeBrowsingTarget } from "@/lib/portal-url";
 import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
@@ -24,6 +25,44 @@ export async function POST(req: NextRequest) {
       body = (await req.json()) as Record<string, unknown>;
     } catch {
       throw new ApiError("BAD_JSON", "Request body must be valid JSON", 400);
+    }
+
+    const recoveryUsername = typeof body.credentialUsername === "string" ? body.credentialUsername.trim().toUpperCase() : "";
+    const recoveryPassword = typeof body.credentialPassword === "string" ? body.credentialPassword : "";
+    if (recoveryUsername || recoveryPassword) {
+      const mac = typeof body.mac === "string" ? body.mac.trim().slice(0, 40) : "";
+      const nasCode = typeof body.nas === "string" ? body.nas.trim().slice(0, 60) : "";
+      const chapIdHex = typeof body.chapIdHex === "string" ? body.chapIdHex.trim() : "";
+      const chapChallengeHex = typeof body.chapChallengeHex === "string" ? body.chapChallengeHex.trim() : "";
+      const dst = typeof body.dst === "string" ? safeBrowsingTarget(body.dst) : null;
+      if (!mac || !nasCode || !/^[0-9a-fA-F]{2}$/.test(chapIdHex) || !/^[0-9a-fA-F]{32}$/.test(chapChallengeHex)) {
+        throw new ApiError("INVALID_RECOVERY_CONTEXT", "Recovered device context is incomplete", 422);
+      }
+      await enforceRateLimit("mikrotik-recovery-chap:" + caller + ":" + recoveryUsername, 5, 60_000);
+      const verified = await verifyHotspotDeviceCredential(recoveryUsername, recoveryPassword, mac);
+      if (!verified || verified.service.nasDevice?.code !== nasCode || verified.service.nasDevice.vendor !== "MIKROTIK" || verified.service.nasDevice.status !== "ONLINE" || !verified.service.nasDevice.hotspotAddress) {
+        throw new ApiError("RECOVERY_CREDENTIAL_INVALID", "Recovered device credential is invalid for this device or NAS", 403);
+      }
+      const redirect = buildNasRedirect({
+        code: recoveryUsername,
+        dst,
+        nasIpAddress: verified.service.nasDevice.hotspotAddress,
+      });
+      if (redirect.adapter !== "MIKROTIK" || !redirect.url) {
+        throw new ApiError("MIKROTIK_NAS_NOT_REGISTERED", "Registered MikroTik hotspot was not found", 422);
+      }
+      const trustedLogin = new URL(redirect.url);
+      trustedLogin.pathname = "/login";
+      trustedLogin.search = "";
+      trustedLogin.hash = "";
+      const chapPassword = routerOsChapResponse({ password: recoveryPassword, chapIdHex, chapChallengeHex });
+      return ok({
+        actionUrl: trustedLogin.toString(),
+        username: recoveryUsername,
+        password: chapPassword,
+        dst: dst ?? "",
+        popup: "true",
+      }, 200, { "Cache-Control": "no-store, private", "Pragma": "no-cache" });
     }
 
     const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";

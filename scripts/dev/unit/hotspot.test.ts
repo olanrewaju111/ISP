@@ -115,8 +115,18 @@ describe("classifyVoucher", () => {
       expect(classifyVoucher(shape({ status })).outcome).toBe("REDEEM");
     }
   });
-  test("redeemed + live subscription = reconnect with the same code (no second redemption)", () => {
-    expect(classifyVoucher(shape({ status: "REDEEMED", subscription: { status: "ACTIVE", expiryTime: T() } })).outcome).toBe("RECONNECT");
+  test("redeemed + live subscription with remaining data = reconnect, never a second redemption", () => {
+    expect(classifyVoucher(shape({ status: "REDEEMED", subscription: { status: "ACTIVE", expiryTime: T(), remainingMb: 512 } })).outcome).toBe("RECONNECT");
+  });
+  test("redeemed + live subscription with zero data balance is refused, not reconnected", () => {
+    expect(classifyVoucher(shape({ status: "REDEEMED", subscription: { status: "ACTIVE", expiryTime: T(), remainingMb: 0 } })).outcome).toBe("SUBSCRIPTION_EXHAUSTED");
+    expect(connectMessage("SUBSCRIPTION_EXHAUSTED")).toMatch(/data allowance has been used up/);
+  });
+  test("unlimited redeemed subscription may reconnect while its time validity remains live", () => {
+    expect(classifyVoucher(shape({ status: "REDEEMED", subscription: { status: "ACTIVE", expiryTime: T(), remainingMb: null } })).outcome).toBe("RECONNECT");
+  });
+  test("active subscription with no fixed expiry remains reconnectable", () => {
+    expect(classifyVoucher(shape({ status: "REDEEMED", subscription: { status: "ACTIVE", expiryTime: null, remainingMb: 1024 } })).outcome).toBe("RECONNECT");
   });
   test("redeemed but plan ended — explained message, never a silent success", () => {
     expect(classifyVoucher(shape({ status: "REDEEMED", subscription: { status: "EXPIRED", expiryTime: new Date(Date.now() - 60_000) } })).outcome).toBe("SUBSCRIPTION_ENDED");
