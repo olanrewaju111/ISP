@@ -108,7 +108,7 @@ async function main() {
   assert("RouterOS recovery CHAP handback accepts the rotated credential", handback.status === 200, { status: handback.status });
   assert("CHAP handback targets the registered NAS and returns the expected challenge response",
     payload.data?.username === issued.username &&
-    payload.data?.actionUrl === `${service!.nasDevice!.hotspotAddress}/login` &&
+    payload.data?.actionUrl === `http://${service!.nasDevice!.hotspotAddress}/login` &&
     payload.data?.password === response);
 
   const stored = await db.hotspotDeviceCredential.findUnique({ where: { username: issued.username } });
