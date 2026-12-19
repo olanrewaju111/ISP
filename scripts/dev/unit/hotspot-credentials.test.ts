@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   digestHotspotRecoveryCode,
-  digestReconnectSecret,
+  decryptReconnectSecret,\n  digestReconnectSecret,\n  encryptReconnectSecret,
   HOTSPOT_RECOVERY_MAX_ATTEMPTS,
   HOTSPOT_RECOVERY_TTL_MS,
   HOTSPOT_RECONNECT_TTL_MS,
@@ -31,6 +31,34 @@ describe("hotspot reconnect credentials", () => {
     expect(reconnectSecretMatches("", issued.digest)).toBe(false);
     expect(reconnectSecretMatches(issued.secret, "not-a-digest")).toBe(false);
     expect(digestReconnectSecret("short")).toBe("");
+  });
+
+  test("encrypts CHAP secret with AES-256-GCM and detects tampering", () => {
+    const previous = process.env.HFX_HOTSPOT_CREDENTIAL_KEY;
+    process.env.HFX_HOTSPOT_CREDENTIAL_KEY = Buffer.alloc(32, 7).toString("base64");
+    try {
+      const issued = issueReconnectCredential();
+      const envelope = encryptReconnectSecret(issued.secret);
+      expect(envelope.startsWith("v1:")).toBe(true);
+      expect(envelope).not.toContain(issued.secret);
+      expect(decryptReconnectSecret(envelope)).toBe(issued.secret);
+      expect(() => decryptReconnectSecret(envelope.replace(/.$/, "A"))).toThrow();
+    } finally {
+      if (previous === undefined) delete process.env.HFX_HOTSPOT_CREDENTIAL_KEY;
+      else process.env.HFX_HOTSPOT_CREDENTIAL_KEY = previous;
+    }
+  });
+
+  test("refuses to encrypt or decrypt without a valid deployment key", () => {
+    const previous = process.env.HFX_HOTSPOT_CREDENTIAL_KEY;
+    delete process.env.HFX_HOTSPOT_CREDENTIAL_KEY;
+    try {
+      const issued = issueReconnectCredential();
+      expect(() => encryptReconnectSecret(issued.secret)).toThrow();
+      expect(() => decryptReconnectSecret("v1:a:b:c")).toThrow();
+    } finally {
+      if (previous !== undefined) process.env.HFX_HOTSPOT_CREDENTIAL_KEY = previous;
+    }
   });
 
   test("rejects unsafe or unbounded credential lifetimes", () => {
