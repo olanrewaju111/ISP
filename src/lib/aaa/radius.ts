@@ -162,6 +162,13 @@ function canonicalMac(raw: string): string | null {
   return hex.match(/.{2}/g)!.join(":");
 }
 
+/** BR-016 voucher device proof: both sides must be canonical MACs and equal. */
+export function voucherRadiusDeviceMatches(boundIdentity: string | null | undefined, callingStationId: string | null | undefined): boolean {
+  const bound = canonicalMac(boundIdentity ?? "");
+  const presented = canonicalMac(callingStationId ?? "");
+  return Boolean(bound && presented && bound === presented);
+}
+
 export type PppoeDeviceVerdict = "BIND" | "MATCH" | "MISMATCH" | "UNBINDABLE";
 
 /**
@@ -248,13 +255,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     // enabling voucher service. This closes the bypass where omission of CSID
     // or a lab PORTAL-* identity silently skipped the device check.
     const boundIdentity = voucher.subscription.service?.networkIdentity ?? "";
-    const csid = macKey(req.callingStationId ?? "");
-    const boundMac = macKey(boundIdentity);
-    if (
-      !/^[0-9A-F]{12}$/.test(boundMac) ||
-      !/^[0-9A-F]{12}$/.test(csid) ||
-      csid !== boundMac
-    ) {
+    if (!voucherRadiusDeviceMatches(boundIdentity, req.callingStationId)) {
       return { accept: false, reason: "VOUCHER_DEVICE_MISMATCH" };
     }
     // Hotspot voucher rail: SOCIAL bundle scopes ride the accept (the scope is
