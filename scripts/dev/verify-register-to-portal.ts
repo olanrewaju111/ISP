@@ -166,6 +166,12 @@ const chapHandback = await fetch(`${BASE}/api/hotspot/mikrotik/reconnect`, {
 });
 const chapBody = await chapHandback.json();
 check("RouterOS hand-back returns one-time CHAP response", chapHandback.status === 200 && chapBody.data?.username === reconnectUsername && /^[a-f0-9]{32}$/i.test(chapBody.data?.password ?? ""));
+const wrongMacHandback = await fetch(`${BASE}/api/hotspot/mikrotik/reconnect`, {
+  method: "POST",
+  headers: { "content-type": "application/json", Cookie: `mwc_hotspot_reconnect=${reconnectCookie}` },
+  body: JSON.stringify({ mac: "AA:BB:CC:DD:EE:99", nas: "NAS-LKK-01", chapIdHex: "01", chapChallengeHex: "00112233445566778899aabbccddeeff" }),
+});
+check("hand-back rejects a different client MAC", wrongMacHandback.status === 401);
 const radiusHeaders = { "content-type": "application/json", "x-radius-secret": process.env.RADIUS_REST_SECRET ?? "" };
 const radiusAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   method: "POST", headers: radiusHeaders,
@@ -201,11 +207,14 @@ const acctCall = async (statusType: "START" | "INTERIM" | "STOP", inputOctets: n
     inputOctets, outputOctets, sessionTimeSec: statusType === "START" ? 0 : 60,
   }),
 });
+const usageBefore = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
 const acctStart = await acctCall("START", 0, 0);
 const acctInterim = await acctCall("INTERIM", 1048576, 2097152);
 const acctStop = await acctCall("STOP", 2097152, 4194304);
 const radiusSession = await db.radiusSession.findUnique({ where: { sessionKey } });
 check("RADIUS accounting Start/Interim/Stop resolve the recovered username", acctStart.status === 200 && acctInterim.status === 200 && acctStop.status === 200 && radiusSession?.subscriptionId === activeSub!.id);
+const usageAfter = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
+check("accounting advances the original subscription data balance", !!usageBefore && !!usageAfter && usageAfter.dataUsedMb > usageBefore.dataUsedMb && radiusSession?.status === "STOPPED");
 // Rotate once more to prove that recovery invalidates the previous credential.
 const recoveryRequest2 = await api("POST", "/api/hotspot/recovery/request", {
   email: EMAIL, subscriptionReference: activeSub!.reference,
