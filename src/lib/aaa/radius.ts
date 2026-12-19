@@ -290,7 +290,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
         action: "RADIUS_AUTH_REJECT",
         entityType: "Service",
         entityId: recovered.service.id,
-        after: { reason: "RECOVERY_NAS_MISMATCH", nas: req.nasIdentifier.slice(0, 60), boundNas: boundNas.slice(0, 60) },
+        after: { reason: "RECOVERY_NAS_MISMATCH", nas: (req.nasIdentifier ?? "").slice(0, 60), boundNas: boundNas.slice(0, 60) },
         source: "radius_rest",
         correlationId: newCorrelationId("rad"),
       });
