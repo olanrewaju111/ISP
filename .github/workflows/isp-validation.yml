@@ -39,6 +39,8 @@ jobs:
           POSTGRES_PASSWORD: test-postgres-password
           RADIUS_REST_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
           NAS_RADIUS_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_HOTSPOT_RECOVERY_PEPPER: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
         run: |
           docker compose config --quiet
           docker compose -f infra/production/docker-compose.yml config --quiet
