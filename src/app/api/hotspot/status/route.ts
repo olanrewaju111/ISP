@@ -29,7 +29,7 @@ export async function GET(req: NextRequest) {
     const unlimited = sub?.dataAllowanceMb === null;
     const balanceMb = sub && !unlimited ? remainingMb(sub, now) : null;
     const promoBalanceMb = sub ? Math.max(0, sub.promoDataMb - sub.promoDataUsedMb) : 0;
-    const online = Boolean(active && (unlimited || (balanceMb ?? 0) > 0 || promoBalanceMb > 0));
+    const online = Boolean(active && (unlimited || (balanceMb ?? 0) > 0));
     return ok({
       device: identity,
       online,
