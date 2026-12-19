@@ -4121,3 +4121,79 @@ browser (agent-browser): sign-in → Advertising → golden path on a throwaway
   probe run crashed before cleanup and left one QA advertiser orphan —
   removed through the new delete path itself (200), DB re-checked clean.
 ```
+
+## 45. Lost-voucher recovery and revocable hotspot credentials (2026-12-19)
+
+The original printed voucher remains immutable and is never disclosed by a
+recovery endpoint. Recovery is available only when the voucher-created active
+subscription belongs to a HOTSPOT service under a customer account with a
+verified customer-portal email. Anonymous shared walk-in subscriptions cannot
+be recovered until the customer claims the device through the existing
+`/api/hotspot/register` flow and verifies the account contact.
+
+### Flow
+
+1. The captive portal's **Recover access securely** link carries the current
+   RouterOS MAC/NAS/CHAP context to `/hotspot/recover`.
+2. The customer enters the verified account email and the active subscription
+   reference shown in the customer portal.
+3. `POST /api/hotspot/recovery/request` returns the same public response for
+   eligible and ineligible references. An eligible account receives a
+   10-minute, six-digit OTP through the configured Commtunnel delivery path.
+   The OTP is HMAC-digested with `HFX_HOTSPOT_RECOVERY_PEPPER`; five failed
+   guesses exhaust the challenge. Issuing a new challenge invalidates older
+   unconsumed challenges.
+4. `POST /api/hotspot/recovery/verify` verifies contact ownership, the active
+   subscription, the original device MAC and the registered NAS. It consumes
+   the challenge atomically, revokes prior credentials for that subscription,
+   and issues a new random `HFXD-…` RADIUS identity.
+5. The raw credential is kept in an HttpOnly, Secure-in-production,
+   SameSite=Lax cookie. The database stores a SHA-256 verifier and an
+   AES-256-GCM encrypted secret; the encryption key is not stored in the DB.
+   The encrypted form is needed because FreeRADIUS CHAP must receive the
+   original secret for local challenge-response verification.
+6. `POST /api/hotspot/mikrotik/reconnect` validates the cookie, device, NAS,
+   subscription and challenge, then returns only the one-time RouterOS CHAP
+   response. The raw reconnect secret is not returned to JavaScript.
+7. FreeRADIUS authorizes `HFXD-…` only while the credential is unrevoked,
+   unexpired, bound to the presented Calling-Station-Id and exact NAS, and its
+   parent subscription/service/customer remain active. PAP is verified against
+   the digest; CHAP uses the decrypted secret. Accounting usernames resolve
+   back to the original subscription, so usage and FUP remain continuous.
+8. `POST /api/hotspot/reconnect/revoke` requires proof of the cookie secret,
+   revokes the credential, clears the cookie and attempts a live
+   Disconnect-Request for active sessions. Missing CoA/RouterOS adapter
+   configuration is recorded as a failed/pending enforcement—not reported as
+   a successful disconnect.
+
+### Required secrets
+
+Generate independent per-environment keys; do not reuse the RADIUS shared
+secret:
+
+```sh
+openssl rand -hex 32       # HFX_HOTSPOT_RECOVERY_PEPPER
+openssl rand -base64 32    # HFX_HOTSPOT_CREDENTIAL_KEY
+```
+
+Both are required by the production Compose app service. Losing or rotating
+`HFX_HOTSPOT_CREDENTIAL_KEY` makes existing encrypted reconnect secrets
+unusable; affected customers must recover again. Keep both values in the
+deployment secret manager and never commit them.
+
+### Verification
+
+```sh
+bun test scripts/dev/unit/hotspot-credentials.test.ts
+# Full local integration journey (requires seeded agent/NAS, dev OTP echo,
+# HFX_HOTSPOT_RECOVERY_PEPPER, HFX_HOTSPOT_CREDENTIAL_KEY and RADIUS_REST_SECRET):
+bun scripts/dev/verify-register-to-portal.ts
+```
+
+The integration journey exercises OTP digest storage, concurrent OTP replay,
+credential issuance, RouterOS hand-back, RADIUS PAP, cross-device rejection,
+accounting Start/Interim/Stop, credential rotation and revocation. It is a
+local integration script; it does not substitute for a physical MikroTik /
+FreeRADIUS staging run with real clients. Do not approve production until the
+live NAS CHAP path, Calling-Station-Id, Disconnect-ACK and subscriber balances
+are confirmed on staging.
