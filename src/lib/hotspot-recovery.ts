@@ -4,6 +4,8 @@ import { dispatchOtp } from "@/lib/otp-delivery";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { normalizeMac } from "@/lib/hotspot";
 import { ApiError } from "@/lib/api";
+import { remainingMb } from "@/lib/rollover";
+import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
 
 const OTP_TTL_MS = 10 * 60_000;
 const MAX_OTP_ATTEMPTS = 5;
