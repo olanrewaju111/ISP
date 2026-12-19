@@ -49,9 +49,9 @@ jobs:
           HFX_EXPOSE_OTP_IN_RESPONSE: "1"
           NEXT_TELEMETRY_DISABLED: "1"
         run: |
-          bun run dev > /tmp/isp-hotspot-recovery-next.log 2>&1 &
+          bunx next dev -p 3000 > /tmp/isp-hotspot-recovery-next.log 2>&1 &
           APP_PID=$!
-          trap 'kill "$APP_PID" 2>/dev/null || true; pkill -f "next dev -p 3000" 2>/dev/null || true' EXIT
+          trap 'kill "$APP_PID" 2>/dev/null || true; pkill -f "[n]ext dev -p 3000" 2>/dev/null || true' EXIT
           READY=0
           for i in $(seq 1 60); do
             if curl -fsS --max-time 2 http://127.0.0.1:3000/api/payments/config >/dev/null; then READY=1; break; fi
