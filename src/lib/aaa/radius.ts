@@ -261,7 +261,8 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
 
     let cleartext: string;
     try {
-      cleartext = decryptReconnectSecret(credential.secretCiphertext);
+      cleartext = decryptReconnectSecret(credential.secretCiphertext, { username: credential.username, subscriptionId: credential.subscriptionId });
+      if (!reconnectSecretMatches(cleartext, credential.secretDigest)) return { accept: false, reason: "HOTSPOT_CREDENTIAL_SECRET_INTEGRITY" };
     } catch {
       return { accept: false, reason: "HOTSPOT_CREDENTIAL_KEY_UNAVAILABLE" };
     }
