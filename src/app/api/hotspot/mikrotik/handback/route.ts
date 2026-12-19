@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
       }
       await enforceRateLimit("mikrotik-recovery-chap:" + caller + ":" + recoveryUsername, 5, 60_000);
       const verified = await verifyHotspotDeviceCredential(recoveryUsername, recoveryPassword, mac);
-      if (!verified || verified.service.nasDevice?.code !== nasCode || !verified.service.nasDevice.hotspotAddress) {
+      if (!verified || verified.service.nasDevice?.code !== nasCode || verified.service.nasDevice.vendor !== "MIKROTIK" || verified.service.nasDevice.status !== "ONLINE" || !verified.service.nasDevice.hotspotAddress) {
         throw new ApiError("RECOVERY_CREDENTIAL_INVALID", "Recovered device credential is invalid for this device or NAS", 403);
       }
       const redirect = buildNasRedirect({
