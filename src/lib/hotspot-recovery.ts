@@ -143,6 +143,7 @@ export async function requestHotspotRecovery(input: {
     email,
     phone: sub.account.customer.verifiedPhone ? sub.account.customer.phone : null,
     code,
+    ttlMinutes: HOTSPOT_RECOVERY_TTL_MS / 60_000,
     customerAccountId: sub.customerAccountId,
   });
   const echo = process.env.HFX_EXPOSE_OTP_IN_RESPONSE === "1" || (process.env.HFX_EXPOSE_OTP_IN_RESPONSE !== "0" && process.env.NODE_ENV !== "production");
