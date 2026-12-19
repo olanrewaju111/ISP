@@ -31,6 +31,7 @@ jobs:
         run: bun run test:unit
       - name: TypeScript check
         run: bunx tsc --noEmit
+<<<<<<< HEAD
       - name: Prepare isolated hotspot recovery integration database
         env:
           DATABASE_URL: file:./ci-hotspot-recovery.db
@@ -60,6 +61,10 @@ jobs:
           done
           if [ "$READY" != "1" ]; then cat /tmp/isp-hotspot-recovery-next.log; exit 1; fi
           bun scripts/dev/verify-register-to-portal.ts
+=======
+      - name: Production application build
+        run: bun run build
+>>>>>>> origin/main
 
   infrastructure:
     runs-on: ubuntu-latest
@@ -75,6 +80,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: test-postgres-password
           RADIUS_REST_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
+          HOTSPOT_CREDENTIAL_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           NAS_RADIUS_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           HFX_HOTSPOT_RECOVERY_PEPPER: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=

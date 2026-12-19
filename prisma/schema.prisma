@@ -173,6 +173,8 @@ model Service {
   nasDevice     NASDevice?        @relation(fields: [nasDeviceId], references: [id])
   subscriptions Subscription[]
   radiusSessions RadiusSession[]
+  hotspotRecoveryChallenges HotspotRecoveryChallenge[]
+  hotspotDeviceCredentials HotspotDeviceCredential[]
 
   @@index([customerAccountId])
   @@index([status])
@@ -1073,6 +1075,39 @@ model SystemSetting {
   updatedAt  DateTime @updatedAt
 }
 
+
+model HotspotRecoveryChallenge {
+  id            String   @id @default(cuid())
+  portalUserId  String
+  serviceId     String
+  deviceMac     String
+  codeDigest    String
+  attempts      Int      @default(0)
+  expiresAt     DateTime
+  consumedAt    DateTime?
+  createdAt     DateTime @default(now())
+
+  portalUser CustomerPortalUser @relation(fields: [portalUserId], references: [id], onDelete: Cascade)
+  service    Service            @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@index([portalUserId, serviceId, createdAt])
+  @@index([expiresAt])
+}
+
+model HotspotDeviceCredential {
+  id                String   @id @default(cuid())
+  username          String   @unique
+  serviceId         String
+  deviceMac         String
+  encryptedPassword String
+  revokedAt         DateTime?
+  createdAt         DateTime @default(now())
+
+  service Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@index([serviceId, deviceMac, revokedAt])
+}
+
 // ============================================================
 // 15. Customer self-service application (Phase 4, UI-UX §6)
 // Customers authenticate through dedicated portal identities — a credential
@@ -1093,6 +1128,7 @@ model CustomerPortalUser {
 
   account  CustomerAccount   @relation(fields: [customerAccountId], references: [id])
   sessions CustomerSession[]
+  recoveryChallenges HotspotRecoveryChallenge[]
 }
 
 model CustomerSession {

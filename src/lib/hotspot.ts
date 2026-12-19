@@ -24,6 +24,7 @@ import { redeemVoucher } from "@/lib/voucher";
 import { isPrivateIpv4, isPrivateIpv6 } from "@/lib/url-guard";
 import { maxNumericSuffix } from "@/lib/sequence";
 import { SOCIAL_APPS, parseAppScope } from "@/lib/social-bundles";
+import { remainingMb } from "@/lib/rollover";
 
 // --------------------------------------------------------------- pure helpers
 
@@ -140,6 +141,7 @@ export type ConnectOutcome =
   | "RECONNECT" // already redeemed, subscription still live — same code logs back in
   | "ALREADY_USED"
   | "SUBSCRIPTION_ENDED"
+  | "SUBSCRIPTION_EXHAUSTED"
   | "NOT_SOLD_YET"
   | "CODE_EXPIRED"
   | "CODE_REVOKED"
@@ -148,7 +150,7 @@ export type ConnectOutcome =
 export type VoucherShape = {
   status: string;
   expiresAt: Date | null;
-  subscription: { status: string; expiryTime: Date | null } | null;
+  subscription: { status: string; expiryTime: Date | null; remainingMb?: number | null } | null;
 };
 
 /**
@@ -163,7 +165,14 @@ export function classifyVoucher(v: VoucherShape, now = new Date()): { outcome: C
     if (v.status === "EXPIRED" || (v.expiresAt && v.expiresAt < now)) return { outcome: "CODE_EXPIRED" };
     const sub = v.subscription;
     if (sub && sub.status === "ACTIVE" && (!sub.expiryTime || sub.expiryTime > now)) {
+<<<<<<< HEAD
       return { outcome: "RECONNECT" }; // active non-expiring plans remain reconnectable
+=======
+      if (sub.remainingMb !== undefined && sub.remainingMb !== null && sub.remainingMb <= 0) {
+        return { outcome: "SUBSCRIPTION_EXHAUSTED" };
+      }
+      return { outcome: "RECONNECT" }; // same code re-authenticates while the plan runs and data remains
+>>>>>>> origin/main
     }
     return { outcome: "SUBSCRIPTION_ENDED" };
   }
@@ -182,6 +191,8 @@ export function connectMessage(outcome: ConnectOutcome): string {
       return "This code has already been used and cannot be redeemed again.";
     case "SUBSCRIPTION_ENDED":
       return "This code has already been used and its access plan has ended. Buy a new code from any Heedfx agent to get back online.";
+    case "SUBSCRIPTION_EXHAUSTED":
+      return "This bundle's data allowance has been used up. Buy a new bundle to continue browsing.";
     case "NOT_SOLD_YET":
       return "This code is still in stock and has not been sold yet — buy an activated code from a Heedfx agent.";
     case "CODE_EXPIRED":
@@ -457,7 +468,17 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
   if (!voucher) {
     throw Object.assign(new Error("Code not recognised — check it against the receipt from your agent and try again."), { code: "INVALID_CODE", status: 404 });
   }
-  const cls = classifyVoucher(voucher);
+  const cls = classifyVoucher({
+    ...voucher,
+    subscription: voucher.subscription
+      ? {
+          ...voucher.subscription,
+          remainingMb: voucher.subscription.dataAllowanceMb === null
+            ? null
+            : remainingMb(voucher.subscription),
+        }
+      : null,
+  });
   if (cls.outcome !== "REDEEM" && cls.outcome !== "RECONNECT") {
     throw Object.assign(new Error(connectMessage(cls.outcome)), { code: cls.outcome, status: 422 });
   }

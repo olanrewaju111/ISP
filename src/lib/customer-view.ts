@@ -6,7 +6,8 @@
 // customer plane learns from a summary; the secret itself only moves through
 // the audited, rate-limited credentials endpoint.
 import { db } from "@/lib/db";
-import { activeRolloverMb, baseUsedMb, billingCycleOf } from "@/lib/rollover";
+import { activeRolloverMb, billingCycleOf, remainingMb } from "@/lib/rollover";
+import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
 import { pppoeFreshnessWindowSec, splitFreshSessions } from "@/lib/aaa/radius";
 
 export function naira(kobo: number): string {
@@ -157,7 +158,7 @@ export async function buildServiceSummary(serviceId: string): Promise<ServiceSum
   if (!service) throw new Error("service not found");
 
   const now = new Date();
-  const active = service.subscriptions.find((s) => s.status === "ACTIVE" && s.expiryTime && s.expiryTime > now) ?? null;
+  const active = selectActiveEntitlement(service.subscriptions, now).sub;
   const scheduled = service.subscriptions.find((s) => s.status === "SCHEDULED") ?? null;
 
   const activeSubscription = active
@@ -181,7 +182,7 @@ export async function buildServiceSummary(serviceId: string): Promise<ServiceSum
         rolloverUsedMb: Math.round(active.rolloverUsedMb * 10) / 10,
         rolloverExpiresAt: active.rolloverExpiresAt?.toISOString() ?? null,
         remainingMb: active.dataAllowanceMb != null
-          ? Math.round(((active.dataAllowanceMb ?? 0) - baseUsedMb(active) + activeRolloverMb(active, now)) * 10) / 10
+          ? Math.round(remainingMb(active, now) * 10) / 10
           : null,
         speed: { downKbps: active.speedSnapshotDl, upKbps: active.speedSnapshotUl },
         fup: (() => {

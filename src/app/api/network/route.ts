@@ -84,6 +84,9 @@ export async function GET(req: NextRequest) {
       devices: devices.map((d) => ({
         id: d.id, code: d.code, name: d.name, vendor: d.vendor, model: d.model,
         softwareVersion: d.softwareVersion, ipAddress: d.ipAddress, hotspotAddress: d.hotspotAddress, site: d.site, status: d.status,
+        apiBaseUri: d.apiBaseUri, apiUsername: d.apiUsername, coaPort: d.coaPort,
+        apiConfigured: Boolean(d.apiBaseUri && d.apiUsername && d.apiSecret),
+        coaConfigured: Boolean(d.coaSecret),
         capabilities: JSON.parse(d.capabilitiesJson || "{}"),
         interimIntervalSec: d.interimIntervalSec, lastSeenAt: d.lastSeenAt,
         services: d._count.services, activeSessions: d._count.sessions, policies: d._count.gatewayPolicies,
@@ -129,6 +132,10 @@ export async function POST(req: NextRequest) {
       }
       const exists = await db.nASDevice.findUnique({ where: { code: String(body.code) } });
       if (exists) throw new ApiError("CODE_TAKEN", `Device code ${body.code} already exists`);
+      const coaPort = Number(body.coaPort ?? 3799);
+      if (!Number.isInteger(coaPort) || coaPort < 1 || coaPort > 65535) {
+        throw new ApiError("VALIDATION", "coaPort must be an integer between 1 and 65535");
+      }
       const device = await db.nASDevice.create({
         data: {
           code: String(body.code), name: String(body.name),
@@ -141,7 +148,7 @@ export async function POST(req: NextRequest) {
           apiBaseUri: body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null,
           apiUsername: body.apiUsername ? String(body.apiUsername) : null,
           apiSecret: body.apiSecret ? String(body.apiSecret) : null,
-          coaPort: Number(body.coaPort ?? 3799),
+          coaPort,
           coaSecret: body.coaSecret ? String(body.coaSecret) : null,
           capabilitiesJson: JSON.stringify(body.capabilities ?? {}),
         },
@@ -159,7 +166,13 @@ export async function POST(req: NextRequest) {
       }
       if (body.interimIntervalSec !== undefined) data.interimIntervalSec = Number(body.interimIntervalSec) || 300;
       if (body.hotspotAddress !== undefined) data.hotspotAddress = body.hotspotAddress ? validateHotspotAddress(String(body.hotspotAddress)) : null;
-      if (body.coaPort !== undefined) data.coaPort = Number(body.coaPort) || 3799;
+      if (body.coaPort !== undefined) {
+        const port = Number(body.coaPort);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new ApiError("VALIDATION", "coaPort must be an integer between 1 and 65535");
+        }
+        data.coaPort = port;
+      }
       // Credentials: write-only — empty string clears, absent leaves untouched
       if (body.apiBaseUri !== undefined) data.apiBaseUri = body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null;
       if (body.apiUsername !== undefined) data.apiUsername = body.apiUsername ? String(body.apiUsername) : null;

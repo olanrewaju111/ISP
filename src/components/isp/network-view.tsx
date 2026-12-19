@@ -25,6 +25,7 @@ type Data = {
   devices: {
     id: string; code: string; name: string; vendor: string; model?: string; softwareVersion?: string;
     ipAddress: string; hotspotAddress?: string | null; site: string; status: string; capabilities: any; interimIntervalSec: number;
+    apiBaseUri?: string | null; apiUsername?: string | null; coaPort: number; apiConfigured: boolean; coaConfigured: boolean;
     lastSeenAt?: string; services: number; activeSessions: number; policies: number;
   }[];
   policies: { id: string; name: string; nas?: string; productCode?: string; downloadKbps: number; uploadKbps: number; priority: number; status: string }[];
@@ -46,9 +47,12 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
   const [loading, setLoading] = useState(true);
   const [ticking, setTicking] = useState(false);
   const [deviceOpen, setDeviceOpen] = useState(false);
+  const [deviceEditId, setDeviceEditId] = useState<string | null>(null);
+  const [clearApiSecret, setClearApiSecret] = useState(false);
+  const [clearCoaSecret, setClearCoaSecret] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [deviceForm, setDeviceForm] = useState({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaSecret: "" });
+  const [deviceForm, setDeviceForm] = useState({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
   const [policyForm, setPolicyForm] = useState({ name: "", productCode: "", downloadKbps: "", uploadKbps: "", priority: "0" });
 
   const canWrite = me.permissions.includes("*") || me.permissions.includes("network.write");
@@ -76,13 +80,59 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
     }
   };
 
+  const openEditDevice = (device: Data["devices"][number]) => {
+    setDeviceEditId(device.id);
+    setClearApiSecret(false);
+    setClearCoaSecret(false);
+    setDeviceForm({
+      code: device.code,
+      name: device.name,
+      vendor: device.vendor,
+      model: device.model ?? "",
+      ipAddress: device.ipAddress,
+      hotspotAddress: device.hotspotAddress ?? "",
+      site: device.site,
+      apiBaseUri: device.apiBaseUri ?? "",
+      apiUsername: device.apiUsername ?? "",
+      apiSecret: "",
+      coaPort: String(device.coaPort || 3799),
+      coaSecret: "",
+    });
+    setDeviceOpen(true);
+  };
+
+  const updateDevice = async () => {
+    if (!deviceEditId) return;
+    setBusy(true);
+    try {
+      await post("/api/network", {
+        action: "UPDATE_DEVICE",
+        deviceId: deviceEditId,
+        ...deviceForm,
+        clearApiSecret,
+        clearCoaSecret,
+      });
+      toast.success(`NAS device ${deviceForm.code} updated (audited)`);
+      setDeviceOpen(false);
+      setDeviceEditId(null);
+      setClearApiSecret(false);
+      setClearCoaSecret(false);
+      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Update failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const createDevice = async () => {
     setBusy(true);
     try {
       await post("/api/network", { action: "CREATE_DEVICE", ...deviceForm });
       toast.success(`NAS device ${deviceForm.code} registered (audited)`);
       setDeviceOpen(false);
-      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaSecret: "" });
+      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
       load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Create failed");
@@ -138,7 +188,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
         <div className="ml-auto flex gap-1.5">
           {canWrite ? (
             <>
-              <Button size="sm" variant="outline" onClick={() => setDeviceOpen(true)}><Plus className="h-3.5 w-3.5" /> NAS device</Button>
+              <Button size="sm" variant="outline" onClick={() => { setDeviceEditId(null); setClearApiSecret(false); setClearCoaSecret(false); setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" }); setDeviceOpen(true); }}><Plus className="h-3.5 w-3.5" /> NAS device</Button>
               <Button size="sm" variant="outline" onClick={() => setPolicyOpen(true)}><Plus className="h-3.5 w-3.5" /> Speed profile</Button>
               <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" onClick={tick} disabled={ticking}>
                 <Signal className="h-4 w-4" /> {ticking ? "Simulating..." : "Simulate accounting tick"}
@@ -182,6 +232,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
                   </div>
                   {canWrite ? (
                     <div className="mt-2 flex gap-1">
+                      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openEditDevice(d)}>Edit</Button>
                       <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => testDevice(d.id, d.code)}>Test adapter</Button>
                     </div>
                   ) : null}
@@ -294,9 +345,9 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
 
       <Dialog open={deviceOpen} onOpenChange={setDeviceOpen}>
         <DialogContent className="max-w-lg">
-          <DialogHeader><DialogTitle>Register NAS device</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>{deviceEditId ? "Edit NAS device" : "Register NAS device"}</DialogTitle></DialogHeader>
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>Code</Label><Input value={deviceForm.code} onChange={(e) => setDeviceForm((f) => ({ ...f, code: e.target.value }))} placeholder="NAS-LKK-02" /></div>
+            <div><Label>Code</Label><Input value={deviceForm.code} disabled={Boolean(deviceEditId)} onChange={(e) => setDeviceForm((f) => ({ ...f, code: e.target.value }))} placeholder="NAS-LKK-02" /></div>
             <div><Label>Name</Label><Input value={deviceForm.name} onChange={(e) => setDeviceForm((f) => ({ ...f, name: e.target.value }))} /></div>
             <div>
               <Label>Vendor</Label>
@@ -316,13 +367,21 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
                 <div><Label className="text-[10px]">API base URL</Label><Input className="h-8" value={deviceForm.apiBaseUri} onChange={(e) => setDeviceForm((f) => ({ ...f, apiBaseUri: e.target.value }))} placeholder="https://10.10.0.1" /></div>
                 <div><Label className="text-[10px]">API username</Label><Input className="h-8" value={deviceForm.apiUsername} onChange={(e) => setDeviceForm((f) => ({ ...f, apiUsername: e.target.value }))} /></div>
                 <div><Label className="text-[10px]">API secret</Label><Input className="h-8" type="password" value={deviceForm.apiSecret} onChange={(e) => setDeviceForm((f) => ({ ...f, apiSecret: e.target.value }))} /></div>
-                <div><Label className="text-[10px]">CoA secret</Label><Input className="h-8" type="password" value={deviceForm.coaSecret} onChange={(e) => setDeviceForm((f) => ({ ...f, coaSecret: e.target.value }))} /></div>
+                <div><Label className="text-[10px]">CoA UDP port</Label><Input className="h-8" inputMode="numeric" value={deviceForm.coaPort} onChange={(e) => setDeviceForm((f) => ({ ...f, coaPort: e.target.value }))} /></div>
+                <div><Label className="text-[10px]">CoA secret</Label><Input className="h-8" type="password" autoComplete="new-password" value={deviceForm.coaSecret} onChange={(e) => setDeviceForm((f) => ({ ...f, coaSecret: e.target.value }))} placeholder={deviceEditId ? (data?.devices.find((d) => d.id === deviceEditId)?.coaConfigured ? "Leave blank to keep current secret" : "Not configured") : ""} /></div>
+                {deviceEditId ? (
+                  <div className="col-span-2 grid gap-2 text-xs">
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={clearApiSecret} onChange={(e) => setClearApiSecret(e.target.checked)} /> Clear stored RouterOS API secret</label>
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={clearCoaSecret} onChange={(e) => setClearCoaSecret(e.target.checked)} /> Clear stored CoA secret</label>
+                    <p className="text-[10px] text-muted-foreground">Leave secret fields blank to retain existing credentials. Clearing a secret disables that adapter until a new credential is saved.</p>
+                  </div>
+                ) : null}
               </div>
             </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeviceOpen(false)}>Cancel</Button>
-            <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !deviceForm.code || !deviceForm.name || !deviceForm.ipAddress || !deviceForm.site || (deviceForm.vendor === "MIKROTIK" && !deviceForm.hotspotAddress)} onClick={createDevice}>Register</Button>
+            <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !deviceForm.code || !deviceForm.name || !deviceForm.ipAddress || !deviceForm.site || (deviceForm.vendor === "MIKROTIK" && !deviceForm.hotspotAddress) || !/^\\d+$/.test(deviceForm.coaPort) || Number(deviceForm.coaPort) < 1 || Number(deviceForm.coaPort) > 65535} onClick={deviceEditId ? updateDevice : createDevice}>{deviceEditId ? "Save changes" : "Register"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

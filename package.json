@@ -14,7 +14,9 @@
     "db:postgres:build": "bun scripts/dev/build-postgres-schema.ts",
     "db:postgres:check": "bun scripts/dev/build-postgres-schema.ts --check",
     "test:unit": "bun test scripts/dev/unit/",
-    "admin:bootstrap": "bun scripts/bootstrap-admin.ts"
+    "admin:bootstrap": "bun scripts/bootstrap-admin.ts",
+    "maintenance:hotspot-recovery-cleanup": "bun scripts/maintenance/cleanup-hotspot-recovery.ts",
+    "test:integration:hotspot-recovery": "bun scripts/dev/verify-hotspot-recovery.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
