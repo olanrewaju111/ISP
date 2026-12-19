@@ -3,7 +3,7 @@
 // size. Usage is bucketed 60/80/95/105 % of the 10,000 MB threshold (125 each), so the
 // exact notification matrix is computable: 50/75/90/100% levels fire once per level per
 // period (FR-FUP-011/FR-NTF-006) => 125×(1+2+3+4) = 1250 notifications, and the 105%
-// bucket enforces a CoA throttle (125 enforcement rows, BR-029/032).
+// bucket transitions to RESTRICTED; with no live sessions the next authorization applies the restriction.
 // Acceptance: the sweep covers ALL 500 (a previous single-page take:200 silently
 // skipped 300 — fixed to cursor pagination), completes within its schedule, second
 // sweep adds zero notifications (per-level/period dedupe).
@@ -42,7 +42,7 @@ try {
   const counters = await db.fUPCounter.findMany({ where: { subscriptionId: { in: subIds } } });
   const byState = counters.reduce<Record<string, number>>((acc, c) => { acc[c.state] = (acc[c.state] ?? 0) + 1; return acc; }, {});
   const enforcement = await db.enforcementLog.findMany({ where: { subscriptionId: { in: subIds }, operation: "COA_SPEED_CHANGE" } });
-  const enforceOk = enforcement.filter((e) => e.status === "SUCCESS").length;
+  const deferred = await db.fupEvent.count({ where: { subscriptionId: { in: subIds }, type: "ENFORCEMENT_DEFERRED" } });
   const notifiedSamples = counters.map((c) => JSON.parse(c.notifiedLevels) as number[]);
   const allLevelsDeduped = notifiedSamples.every((levels) => new Set(levels).size === levels.length);
 
@@ -54,8 +54,8 @@ try {
     `${after1 - before} notifications == 125×(1+2+3+4); buckets 60%→[50] 80%→[50,75] 95%→[50,75,90] 105%→[50,75,90,100]`);
   check("no duplicate levels in counter notifiedLevels", allLevelsDeduped,
     `all ${counters.length} counters carry strictly-unique level lists`);
-  check("enforcement fired once per breach — only the 105% bucket, no re-fire on sweep 2", enforcement.length === 125 && enforceOk === 125,
-    `${enforcement.length} COA_SPEED_CHANGE rows after BOTH sweeps (105% bucket only, transition-guarded), ${enforceOk} SUCCESS via the RADIUS_COA adapter`);
+  check("no unscoped CoA is sent when no live session exists", enforcement.length === 0 && deferred === 125,
+    `${enforcement.length} live COA_SPEED_CHANGE rows; ${deferred} deferred restrictions recorded for the 125 breached subscriptions — next authorization enforces the policy`);
   check("counter states match usage buckets and stay sticky across sweeps", (byState["RESTRICTED"] ?? 0) === 125 && (byState["THRESHOLD_REACHED"] ?? 0) === 125 && (byState["APPROACHING"] ?? 0) === 250 && (byState["ENFORCEMENT_PENDING"] ?? 0) === 0,
     `RESTRICTED=${byState["RESTRICTED"] ?? 0} (sticky across sweep 2 — no regression to ENFORCEMENT_PENDING) THRESHOLD_REACHED=${byState["THRESHOLD_REACHED"] ?? 0} APPROACHING=${byState["APPROACHING"] ?? 0} NORMAL=${byState["NORMAL"] ?? 0} ENFORCEMENT_PENDING=${byState["ENFORCEMENT_PENDING"] ?? 0}`);
   check("second sweep adds zero notifications (per-level/period dedupe)", after2 === after1,
