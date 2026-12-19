@@ -323,6 +323,11 @@ export default function CaptivePortalView() {
   const [status, setStatus] = useState<{ loading: boolean; data: DeviceStatus | null }>({ loading: false, data: null });
   const [mode, setMode] = useState<"code" | "buy" | "account">("code");
   const [code, setCode] = useState("");
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [recoveryEmail, setRecoveryEmail] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [recoveryRequested, setRecoveryRequested] = useState(false);
+  const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
   const [planSel, setPlanSel] = useState<string>("");
   // Plan search on both surfaces that show plans: the buy-tab picker (replaces
   // the raw <select> dropdown, which could not be searched once the board
@@ -450,6 +455,78 @@ export default function CaptivePortalView() {
       setTimeout(() => receiptRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not connect — try again");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const requestRecovery = async () => {
+    if (!params?.mac) {
+      setError("Device recovery must be started from the hotspot device being recovered.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setRecoveryMessage(null);
+    try {
+      await post<{ accepted: boolean }>("/api/hotspot/recovery/request", {
+        email: recoveryEmail.trim(),
+        mac: params.mac,
+      });
+      setRecoveryRequested(true);
+      setRecoveryMessage("If the account and device match, a code will be sent to the verified contact details on the account.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not request recovery");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const verifyRecovery = async () => {
+    if (!params?.mac || !params.nas || !params.chapIdHex || !params.chapChallengeHex) {
+      setError("The hotspot did not provide the device and RouterOS CHAP context required for secure recovery.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const issued = await post<{ credential: { username: string; password: string } }>("/api/hotspot/recovery/verify", {
+        email: recoveryEmail.trim(),
+        mac: params.mac,
+        code: recoveryCode.trim(),
+      });
+      // The credential password is held only in memory for this one hand-back.
+      // It is never written to local/session storage, a URL, or browser history.
+      const handback = await post<{ actionUrl: string; username: string; password: string; dst: string; popup: string }>("/api/hotspot/mikrotik/handback", {
+        credentialUsername: issued.credential.username,
+        credentialPassword: issued.credential.password,
+        mac: params.mac,
+        nas: params.nas,
+        dst: params.dst,
+        chapIdHex: params.chapIdHex,
+        chapChallengeHex: params.chapChallengeHex,
+      });
+      const form = document.createElement("form");
+      form.method = "POST";
+      form.action = handback.actionUrl;
+      for (const [name, value] of Object.entries({
+        username: handback.username,
+        password: handback.password,
+        dst: handback.dst,
+        popup: handback.popup,
+        login: "Connect",
+      })) {
+        const field = document.createElement("input");
+        field.type = "hidden";
+        field.name = name;
+        field.value = value;
+        form.appendChild(field);
+      }
+      document.body.appendChild(form);
+      form.submit();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not verify recovery code");
+      setRecoveryMessage("If a credential was issued but the hand-back failed, request a new code. A new successful recovery replaces the previous device credential.");
     } finally {
       setBusy(false);
     }
@@ -726,6 +803,52 @@ export default function CaptivePortalView() {
                   <Store className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   Codes are sold at every Heedfx agent shop — they are printed on your receipt and work on this page.
                 </p>
+                <div className="border-t pt-3">
+                  <button
+                    type="button"
+                    className="text-sm font-medium text-sky-700 underline underline-offset-2"
+                    onClick={() => { setRecoveryOpen((v) => !v); setError(null); }}
+                  >
+                    {recoveryOpen ? "Close device recovery" : "Lost your voucher or need to reconnect this device?"}
+                  </button>
+                  {recoveryOpen ? (
+                    <div className="mt-3 space-y-3 rounded-lg border bg-slate-50 p-3">
+                      <p className="text-xs text-muted-foreground">
+                        Recover access to a device already registered to your verified customer account. Recovery is limited to this device; it does not transfer the subscription to another device or reset its data or expiry.
+                      </p>
+                      {!params?.mac || !params?.nas ? (
+                        <p className="text-sm text-amber-700">Open this page from the hotspot connection you want to recover. Device details are missing.</p>
+                      ) : (
+                        <>
+                          <div className="space-y-1">
+                            <Label htmlFor="recovery-email">Registered account email</Label>
+                            <Input id="recovery-email" type="email" autoComplete="email" value={recoveryEmail} onChange={(e) => setRecoveryEmail(e.target.value)} disabled={busy || recoveryRequested} />
+                          </div>
+                          {!recoveryRequested ? (
+                            <Button type="button" variant="outline" className="w-full" onClick={() => void requestRecovery()} disabled={busy || !recoveryEmail.trim()}>
+                              {busy ? "Requesting…" : "Send recovery code"}
+                            </Button>
+                          ) : (
+                            <>
+                              <p className="text-xs text-emerald-700">{recoveryMessage}</p>
+                              <div className="space-y-1">
+                                <Label htmlFor="recovery-code">Six-digit recovery code</Label>
+                                <Input id="recovery-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={recoveryCode} onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, "").slice(0, 6))} disabled={busy} />
+                              </div>
+                              <Button type="button" className="w-full bg-sky-600 hover:bg-sky-700" onClick={() => void verifyRecovery()} disabled={busy || recoveryCode.length !== 6}>
+                                {busy ? "Verifying…" : "Verify and reconnect this device"}
+                              </Button>
+                              <button type="button" className="w-full text-xs text-sky-700 underline" onClick={() => { setRecoveryRequested(false); setRecoveryCode(""); setRecoveryMessage(null); }} disabled={busy}>
+                                Request a new code
+                              </button>
+                            </>
+                          )}
+                          <ErrorNote message={error} />
+                        </>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
                 <p className="text-xs text-muted-foreground flex items-start gap-2">
                   <LogIn className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>
