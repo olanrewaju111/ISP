@@ -87,15 +87,16 @@ export async function requestHotspotRecovery(input: {
     code,
     customerAccountId: sub.customerAccountId,
   });
-  if (!delivery.some((item) => item.sent)) {
-    // Do not leave an undelivered live challenge usable.
+  const echo = process.env.HFX_EXPOSE_OTP_IN_RESPONSE === "1" || (process.env.HFX_EXPOSE_OTP_IN_RESPONSE !== "0" && process.env.NODE_ENV !== "production");
+  if (!delivery.some((item) => item.sent) && !echo) {
+    // Do not leave an undelivered production challenge usable. Development
+    // echo is explicitly gated and exists only for local integration tests.
     await db.hotspotRecoveryChallenge.updateMany({
       where: { accountId: sub.customerAccountId, subscriptionId: sub.id, contactHash: cHash, consumedAt: null },
       data: { consumedAt: new Date() },
     });
   }
-  const echo = process.env.HFX_EXPOSE_OTP_IN_RESPONSE === "1" || (process.env.HFX_EXPOSE_OTP_IN_RESPONSE !== "0" && process.env.NODE_ENV !== "production");
-  return echo && delivery.some((item) => item.sent)
+  return echo
     ? { ...HOTSPOT_RECOVERY_GENERIC, devVerificationCode: code }
     : HOTSPOT_RECOVERY_GENERIC;
 }
