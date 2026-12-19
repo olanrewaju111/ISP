@@ -295,7 +295,12 @@ export async function completeHotspotRecovery(input: {
     orderBy: { createdAt: "desc" },
   });
   const issued = issueReconnectCredential(now.getTime());
-  const ciphertext = encryptReconnectSecret(issued.secret);
+  let ciphertext: string;
+  try {
+    ciphertext = encryptReconnectSecret(issued.secret);
+  } catch {
+    throw new ApiError("CONFIGURATION", "Hotspot recovery is temporarily unavailable", 503);
+  }
   const cookieValue = `${issued.username}.${issued.secret}`;
 
   const consumedAt = new Date();
