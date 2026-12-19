@@ -43,7 +43,7 @@ function safeEqual(a: string, b: string): boolean {
 export async function requestHotspotRecovery(emailInput: string, macInput: string): Promise<void> {
   const email = emailInput.trim().toLowerCase();
   const mac = normalizeMac(macInput);
-  if (!mac || !/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email)) return;
+  if (!mac || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return;
   const user = await db.customerPortalUser.findUnique({
     where: { email },
     include: { account: { select: { id: true, status: true, customer: { select: { status: true } } } } },
@@ -64,7 +64,7 @@ export async function requestHotspotRecovery(emailInput: string, macInput: strin
 export async function completeHotspotRecovery(emailInput: string, macInput: string, code: string): Promise<{ username: string; password: string }> {
   const email = emailInput.trim().toLowerCase();
   const mac = normalizeMac(macInput);
-  if (!mac || !/^\\d{6}$/.test(code)) throw new ApiError("RECOVERY_INVALID", "Invalid or expired recovery code", 400);
+  if (!mac || !/^\d{6}$/.test(code)) throw new ApiError("RECOVERY_INVALID", "Invalid or expired recovery code", 400);
   const user = await db.customerPortalUser.findUnique({ where: { email }, select: { id: true, customerAccountId: true, status: true, contactVerified: true } });
   if (!user || user.status !== "ACTIVE" || !user.contactVerified) throw new ApiError("RECOVERY_INVALID", "Invalid or expired recovery code", 400);
   const challenge = await db.hotspotRecoveryChallenge.findFirst({
