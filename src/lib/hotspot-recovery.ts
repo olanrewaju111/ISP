@@ -31,7 +31,7 @@ export async function requestHotspotRecovery(input: {
   subscriptionReference: string;
   email: string;
   ip: string;
-}): Promise<typeof HOTSPOT_RECOVERY_GENERIC> {
+}): Promise<typeof HOTSPOT_RECOVERY_GENERIC & { devVerificationCode?: string }> {
   const email = input.email.trim().toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !/^HFX-SUB-[A-Z0-9-]{3,32}$/i.test(input.subscriptionReference)) {
     return HOTSPOT_RECOVERY_GENERIC;
@@ -94,7 +94,10 @@ export async function requestHotspotRecovery(input: {
       data: { consumedAt: new Date() },
     });
   }
-  return HOTSPOT_RECOVERY_GENERIC;
+  const echo = process.env.HFX_EXPOSE_OTP_IN_RESPONSE === "1" || (process.env.HFX_EXPOSE_OTP_IN_RESPONSE !== "0" && process.env.NODE_ENV !== "production");
+  return echo && delivery.some((item) => item.sent)
+    ? { ...HOTSPOT_RECOVERY_GENERIC, devVerificationCode: code }
+    : HOTSPOT_RECOVERY_GENERIC;
 }
 
 /**
