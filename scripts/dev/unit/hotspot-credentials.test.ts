@@ -5,6 +5,7 @@ import {
   digestReconnectSecret,
   encryptReconnectSecret,
   HOTSPOT_RECOVERY_MAX_ATTEMPTS,
+  HOTSPOT_RECONNECT_COOKIE_OPTIONS,
   HOTSPOT_RECONNECT_TTL_MS,
   issueReconnectCredential,
   newHotspotRecoveryCode,
@@ -62,6 +63,12 @@ describe("hotspot reconnect credentials", () => {
     }
   });
 
+  test("reconnect cookie is HttpOnly, same-site and path-scoped", () => {
+    expect(HOTSPOT_RECONNECT_COOKIE_OPTIONS.httpOnly).toBe(true);
+    expect(HOTSPOT_RECONNECT_COOKIE_OPTIONS.sameSite).toBe("lax");
+    expect(HOTSPOT_RECONNECT_COOKIE_OPTIONS.path).toBe("/");
+  });
+
   test("rejects unsafe or unbounded credential lifetimes", () => {
     expect(() => issueReconnectCredential(Date.now(), 1)).toThrow();
     expect(() => issueReconnectCredential(Date.now(), HOTSPOT_RECONNECT_TTL_MS + 1)).toThrow();
@@ -89,6 +96,7 @@ describe("hotspot voucher recovery OTP", () => {
   test("enforces OTP expiry and a strict attempt ceiling", () => {
     const expiry = new Date(10_000);
     expect(recoveryWindowOpen(expiry, 0, 9_999)).toBe(true);
+    expect(recoveryWindowOpen(expiry, HOTSPOT_RECOVERY_MAX_ATTEMPTS - 1, 9_999)).toBe(true);
     expect(recoveryWindowOpen(expiry, 0, 10_000)).toBe(false);
     expect(recoveryWindowOpen(new Date(20_000), HOTSPOT_RECOVERY_MAX_ATTEMPTS)).toBe(false);
     expect(recoveryWindowOpen(new Date(20_000), -1)).toBe(false);
