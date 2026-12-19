@@ -213,35 +213,6 @@ export function splitFreshSessions<T extends PppoeSessionLike>(rows: T[], now: D
 export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<RadiusAuthorizeDecision> {
   if (!req.userName) return { accept: false, reason: "EMPTY_USER_NAME" };
 
-  // --- Recovered hotspot device credential path ---
-  // Credentials are random, separately issued per device and never derived
-  // from or substituted for the original voucher. The device MAC is mandatory.
-  if (req.userName.startsWith("HFXD-")) {
-    const recovered = await verifyHotspotDeviceCredential(
-      req.userName,
-      req.authMethod === "CHAP" ? null : (req.password ?? ""),
-      req.callingStationId ?? "",
-    );
-    if (!recovered) return { accept: false, reason: "DEVICE_CREDENTIAL_INVALID" };
-    const boundNas = recovered.service.nasDevice?.code ?? null;
-    if (boundNas && req.nasIdentifier && req.nasIdentifier !== "unknown-nas" && !timingSafeStrEq(req.nasIdentifier, boundNas)) {
-      return { accept: false, reason: "NAS_MISMATCH" };
-    }
-    const attrs = await buildAuthorizationAttributes(recovered.subscriptionId, true);
-    if (!attrs.accept) return { accept: false, reason: attrs.reason };
-    if (attrs.social) {
-      void ensureSocialRuleset({ subscriptionId: recovered.subscriptionId, apps: attrs.social.apps, nasDeviceId: attrs.social.nasDeviceId, nasIdentifier: req.nasIdentifier }).catch(() => {});
-    }
-    return {
-      accept: true,
-      serviceId: recovered.service.id,
-      subscriptionId: recovered.subscriptionId,
-      reply: attrs.reply,
-      control: { "Cleartext-Password": recovered.password },
-      social: attrs.social,
-    };
-  }
-
   // --- Voucher credential path (FR-RAD-002: subscribers AND vouchers) ---
   const voucher = await db.voucher.findUnique({
     where: { code: req.userName },
