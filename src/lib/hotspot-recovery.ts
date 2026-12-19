@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { db } from "@/lib/db";
 import { ApiError } from "@/lib/api";
 import { dispatchOtp } from "@/lib/otp-delivery";
@@ -56,7 +56,7 @@ export async function requestHotspotRecovery(input: {
   );
   if (!eligible || !sub || !portalUser) return HOTSPOT_RECOVERY_GENERIC;
 
-  const code = String((await import("node:crypto")).randomInt(100000, 1_000_000));
+  const code = String(randomInt(100000, 1_000_000));
   const digest = digestHotspotRecoveryCode(code, pepper());
   if (!digest) throw new ApiError("CONFIGURATION", "Hotspot recovery is temporarily unavailable", 503);
   const expiresAt = new Date(now.getTime() + HOTSPOT_RECOVERY_TTL_MS);
@@ -156,8 +156,9 @@ export async function completeHotspotRecovery(input: {
   if (!challenge) throw new ApiError("RECOVERY_INVALID", "Verification code is invalid or expired", 400);
 
   const presentedDigest = digestHotspotRecoveryCode(input.code, pepper());
-  const matches = presentedDigest.length === challenge.codeDigest.length &&
-    Buffer.from(presentedDigest).equals(Buffer.from(challenge.codeDigest));
+  const digestA = Buffer.from(presentedDigest);
+  const digestB = Buffer.from(challenge.codeDigest);
+  const matches = digestA.length === digestB.length && timingSafeEqual(digestA, digestB);
   if (!matches) {
     await db.hotspotRecoveryChallenge.updateMany({
       where: { id: challenge.id, consumedAt: null, attempts: challenge.attempts },
