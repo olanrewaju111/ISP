@@ -2,6 +2,7 @@ import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { db } from "@/lib/db";
 import { ApiError } from "@/lib/api";
 import { dispatchOtp } from "@/lib/otp-delivery";
+import { dispatchEnforcement } from "@/lib/gateway";
 import { normalizeMac } from "@/lib/hotspot";
 import {
   digestHotspotRecoveryCode, HOTSPOT_RECOVERY_MAX_ATTEMPTS, HOTSPOT_RECOVERY_TTL_MS,
@@ -16,6 +17,58 @@ const pepper = () => {
 };
 const contactDigest = (email: string) => createHmac("sha256", pepper()).update(`hotspot-contact:v1:${email.toLowerCase()}`).digest("hex");
 const ipDigest = (ip: string) => createHmac("sha256", pepper()).update(`hotspot-ip:v1:${ip}`).digest("hex");
+
+/**
+ * Revoke the authorization record first, then disconnect any live NAS session.
+ * If no real adapter/session identifier exists, record a FAILED enforcement
+ * attempt instead of pretending that a database revocation killed live traffic.
+ */
+export async function disconnectHotspotCredentialSessions(usernames: string[]): Promise<{ disconnected: number; pending: number }> {
+  if (!usernames.length) return { disconnected: 0, pending: 0 };
+  const sessions = await db.radiusSession.findMany({
+    where: { username: { in: usernames }, status: "ACTIVE" },
+    select: { username: true, subscriptionId: true, nasDeviceId: true, acctSessionId: true },
+    take: 100,
+  });
+  let disconnected = 0;
+  let pending = 0;
+  for (const session of sessions) {
+    const nas = await db.nASDevice.findUnique({
+      where: { id: session.nasDeviceId },
+      select: { coaSecret: true, apiBaseUri: true, apiUsername: true, apiSecret: true },
+    });
+    const coaReady = Boolean(nas?.coaSecret && session.acctSessionId);
+    const apiReady = Boolean(nas?.apiBaseUri && nas.apiUsername && nas.apiSecret);
+    if (!coaReady && !apiReady) {
+      await db.enforcementLog.create({
+        data: {
+          subscriptionId: session.subscriptionId,
+          nasDeviceId: session.nasDeviceId,
+          operation: "DISCONNECT",
+          adapter: "RADIUS_COA",
+          status: "FAILED",
+          attempts: 1,
+          detail: "Reconnect credential revoked, but no live CoA session identifier or configured RouterOS API adapter is available.",
+        },
+      });
+      pending++;
+      continue;
+    }
+    const outcome = await dispatchEnforcement({
+      subscriptionId: session.subscriptionId ?? undefined,
+      nasDeviceId: session.nasDeviceId,
+      operation: "DISCONNECT",
+      adapter: coaReady ? "RADIUS_COA" : "MIKROTIK_API",
+      detail: "Disconnect active session after hotspot reconnect credential revocation",
+      radiusUserName: session.username,
+      acctSessionId: session.acctSessionId ?? undefined,
+      networkIdentity: session.username,
+    });
+    if (outcome.status === "SUCCESS" && outcome.adapter !== "SIMULATED") disconnected++;
+    else pending++;
+  }
+  return { disconnected, pending };
+}
 
 export const HOTSPOT_RECOVERY_GENERIC = {
   accepted: true,
@@ -112,7 +165,7 @@ export async function completeHotspotRecovery(input: {
   mac: string;
   nas: string;
   ip: string;
-}): Promise<{ cookieValue: string; cookieName: string; cookieOptions: typeof HOTSPOT_RECONNECT_COOKIE_OPTIONS; username: string }> {
+}): Promise<{ cookieValue: string; cookieName: string; cookieOptions: typeof HOTSPOT_RECONNECT_COOKIE_OPTIONS; username: string; disconnectPending: number; disconnectedSessions: number }> {
   const email = input.email.trim().toLowerCase();
   const mac = normalizeMac(input.mac);
   if (!mac || !/^\d{6}$/.test(input.code) || !/^HFX-SUB-[A-Z0-9-]{3,32}$/i.test(input.subscriptionReference)) {
@@ -171,6 +224,10 @@ export async function completeHotspotRecovery(input: {
     throw new ApiError("RECOVERY_INVALID", "Verification code is invalid or expired", 400);
   }
 
+  const previousCredentials = await db.hotspotReconnectCredential.findMany({
+    where: { subscriptionId: sub.id, revokedAt: null },
+    select: { username: true },
+  });
   const issued = issueReconnectCredential(now.getTime());
   const ciphertext = encryptReconnectSecret(issued.secret);
   const cookieValue = `${issued.username}.${issued.secret}`;
@@ -217,7 +274,10 @@ export async function completeHotspotRecovery(input: {
     });
   });
 
+  const enforcement = await disconnectHotspotCredentialSessions(previousCredentials.map((row) => row.username));
   return {
+    disconnectPending: enforcement.pending,
+    disconnectedSessions: enforcement.disconnected,
     cookieValue,
     cookieName: HOTSPOT_RECONNECT_COOKIE,
     cookieOptions: HOTSPOT_RECONNECT_COOKIE_OPTIONS,
