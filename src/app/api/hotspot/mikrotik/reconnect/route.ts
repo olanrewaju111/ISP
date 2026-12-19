@@ -76,7 +76,12 @@ export async function POST(req: NextRequest) {
     if (redirect.adapter !== "MIKROTIK" || !redirect.url) {
       throw new ApiError("FORBIDDEN", "Registered MikroTik hotspot address is invalid", 403);
     }
-    const password = decryptReconnectSecret(credential.secretCiphertext, { username: credential.username, subscriptionId: credential.subscriptionId });
+    let password: string;
+    try {
+      password = decryptReconnectSecret(credential.secretCiphertext, { username: credential.username, subscriptionId: credential.subscriptionId });
+    } catch {
+      throw new ApiError("UNAUTHENTICATED", "Reconnect session is invalid or expired. Recover access again.", 401);
+    }
     if (!reconnectSecretMatches(password, credential.secretDigest)) {
       throw new ApiError("UNAUTHENTICATED", "Reconnect session is invalid or expired. Recover access again.", 401);
     }
