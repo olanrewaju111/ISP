@@ -4152,6 +4152,10 @@ be recovered until the customer claims the device through the existing
    AES-256-GCM encrypted secret; the encryption key is not stored in the DB.
    The encrypted form is needed because FreeRADIUS CHAP must receive the
    original secret for local challenge-response verification.
+   The MAC binding is an additional constraint, not cryptographic hardware
+   attestation: client MACs can be spoofed. The cookie is the bearer proof,
+   TLS is mandatory in production, and FreeRADIUS must receive the NAS-observed
+   Calling-Station-Id and the exact registered NAS identity.
 6. `POST /api/hotspot/mikrotik/reconnect` validates the cookie, device, NAS,
    subscription and challenge, then returns only the one-time RouterOS CHAP
    response. The raw reconnect secret is not returned to JavaScript.
