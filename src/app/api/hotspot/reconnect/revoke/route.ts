@@ -30,9 +30,14 @@ export async function POST(req: NextRequest) {
           data: { revokedAt: now, revocationReason: "CUSTOMER_LOGOUT" },
         });
         if (changed.count) {
-          const enforcement = await disconnectHotspotCredentialSessions([username]);
-          disconnectedSessions = enforcement.disconnected;
-          disconnectPending = enforcement.pending;
+          try {
+            const enforcement = await disconnectHotspotCredentialSessions([username]);
+            disconnectedSessions = enforcement.disconnected;
+            disconnectPending = enforcement.pending;
+          } catch {
+            // The credential is revoked regardless; expose the disconnect as pending.
+            disconnectPending = 1;
+          }
           await db.auditLog.create({
             data: {
               actorType: "CUSTOMER",
