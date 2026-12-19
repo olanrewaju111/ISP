@@ -174,7 +174,7 @@ export async function completeHotspotRecovery(input: {
   const email = input.email.trim().toLowerCase();
   const mac = normalizeMac(input.mac);
   if (!mac || !/^\d{6}$/.test(input.code) || !/^HFX-SUB-[A-Z0-9-]{3,32}$/i.test(input.subscriptionReference)) {
-    throw new ApiError("RECOVERY_INVALID", "Verification could not be completed. Request a new code and try again.", 400);
+    throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
   }
 
   const sub = await db.subscription.findUnique({
@@ -215,7 +215,7 @@ export async function completeHotspotRecovery(input: {
     },
     orderBy: { createdAt: "desc" },
   });
-  if (!challenge) throw new ApiError("RECOVERY_INVALID", "Verification code is invalid or expired", 400);
+  if (!challenge) throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
 
   const presentedDigest = digestHotspotRecoveryCode(input.code, pepper());
   const digestA = Buffer.from(presentedDigest);
