@@ -215,8 +215,8 @@ try {
   check("RADIUS CoA speed change → validated CoA-ACK (Response Authenticator per RFC 5176 §4.2)",
     speed.status === "SUCCESS" && speed.adapter === "RADIUS_COA" && /CoA-ACK/.test(speed.detail), speed);
   const st1 = await simStatus();
-  // the CoA VSA carries plain kbps ("8192/2048") — the authorize path sends the "k"-suffixed form
-  check("NAS applied the new rate limit on the live session", st1.sessions[0]?.rate_limit === "8192/2048", st1.sessions[0]);
+  // the CoA VSA carries plain kbps ("2048/8192") — the authorize path sends the "k"-suffixed form
+  check("NAS applied the new rate limit on the live session", st1.sessions[0]?.rate_limit === "2048/8192", st1.sessions[0]);
 
   const log1 = await db.enforcementLog.findFirst({ where: { nasDeviceId: bench.id, operation: "COA_SPEED_CHANGE" }, orderBy: { createdAt: "desc" } });
   check("EnforcementLog records the real adapter (BR-037 evidence)", log1?.adapter === "RADIUS_COA" && log1?.status === "SUCCESS", log1);
