@@ -30,15 +30,16 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
     select: { username: true, deviceMac: true, nasDeviceId: true, subscriptionId: true, lastUsedAt: true },
   });
   const sessions = await db.radiusSession.findMany({
-    where: { username: { in: usernames }, status: { in: ["ACTIVE", "STALE"] } },
-    select: { username: true, subscriptionId: true, nasDeviceId: true, acctSessionId: true },
+    where: { username: { in: usernames } },
+    select: { username: true, subscriptionId: true, nasDeviceId: true, acctSessionId: true, status: true },
     take: 100,
   });
   let disconnected = 0;
   let pending = 0;
 
   for (const credential of credentials) {
-    const matchingSessions = sessions.filter((row) => row.username === credential.username);
+    const credentialSessions = sessions.filter((row) => row.username === credential.username);
+    const matchingSessions = credentialSessions.filter((row) => row.status === "ACTIVE" || row.status === "STALE");
     const nasId = matchingSessions[0]?.nasDeviceId ?? credential.nasDeviceId;
     if (!nasId) {
       if (credential.lastUsedAt && Date.now() - credential.lastUsedAt.getTime() < 5 * 60_000) {
@@ -67,6 +68,7 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
     // If the credential was just used but its session row has not arrived yet,
     // use the registered RouterOS API by the bound MAC where configured.
     if (!matchingSessions.length) {
+      if (credentialSessions.some((row) => row.status === "STOPPED")) continue;
       const recentlyUsed = Boolean(credential.lastUsedAt && Date.now() - credential.lastUsedAt.getTime() < 5 * 60_000);
       if (!recentlyUsed) continue;
       if (apiReady) {
