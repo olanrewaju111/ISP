@@ -54,7 +54,11 @@ export async function requestHotspotRecovery(emailInput: string, macInput: strin
     select: { id: true },
   });
   if (!service) return;
-  // Fail before sending an OTP if the instance cannot safely persist a usable credential.\n  encryptionKey();\n  pepper();\n  await db.hotspotRecoveryChallenge.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 24 * 60 * 60_000) } } });\n  const code = String(randomInt(100000, 1000000));
+  // Fail before sending an OTP if the instance cannot safely persist a usable credential.
+  encryptionKey();
+  pepper();
+  await db.hotspotRecoveryChallenge.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 24 * 60 * 60_000) } } });
+  const code = String(randomInt(100000, 1000000));
   await db.hotspotRecoveryChallenge.create({
     data: { portalUserId: user.id, serviceId: service.id, deviceMac: mac, codeDigest: hotspotRecoveryCodeDigest(code), expiresAt: new Date(Date.now() + OTP_TTL_MS) },
   });
