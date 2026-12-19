@@ -127,6 +127,10 @@ const recoveryRequest = await api("POST", "/api/hotspot/recovery/request", {
 check("recovery request returns generic accepted response", recoveryRequest.status === 202 && recoveryRequest.json.data?.accepted === true);
 const recoveryCode = recoveryRequest.json.data?.devVerificationCode as string | undefined;
 check("development OTP echo is six digits", /^\d{6}$/.test(recoveryCode ?? ""));
+const storedChallenge = await db.hotspotRecoveryChallenge.findFirst({
+  where: { subscriptionId: activeSub!.id }, orderBy: { createdAt: "desc" },
+});
+check("recovery OTP is HMAC-digested at rest", !!storedChallenge && /^[a-f0-9]{64}$/.test(storedChallenge.codeDigest) && storedChallenge.codeDigest !== recoveryCode);
 
 const verifyRecovery = async () => fetch(`${BASE}/api/hotspot/recovery/verify`, {
   method: "POST",
@@ -185,15 +189,47 @@ const acctInterim = await acctCall("INTERIM", 1048576, 2097152);
 const acctStop = await acctCall("STOP", 2097152, 4194304);
 const radiusSession = await db.radiusSession.findUnique({ where: { sessionKey } });
 check("RADIUS accounting Start/Interim/Stop resolve the recovered username", acctStart.status === 200 && acctInterim.status === 200 && acctStop.status === 200 && radiusSession?.subscriptionId === activeSub!.id);
-const beforeRevoke = await db.hotspotReconnectCredential.findUnique({ where: { username: reconnectUsername } });
-const revoke = await fetch(`${BASE}/api/hotspot/reconnect/revoke`, {
-  method: "POST", headers: { Cookie: `mwc_hotspot_reconnect=${reconnectCookie}` },
+// Rotate once more to prove that recovery invalidates the previous credential.
+const recoveryRequest2 = await api("POST", "/api/hotspot/recovery/request", {
+  email: EMAIL, subscriptionReference: activeSub!.reference,
+}, stepIp(9));
+const recoveryCode2 = recoveryRequest2.json.data?.devVerificationCode as string | undefined;
+const verify2 = await fetch(`${BASE}/api/hotspot/recovery/verify`, {
+  method: "POST",
+  headers: { "content-type": "application/json", "x-forwarded-for": stepIp(9) },
+  body: JSON.stringify({
+    email: EMAIL, subscriptionReference: activeSub!.reference, code: recoveryCode2,
+    mac: MAC_A, nas: "NAS-LKK-01", ip: stepIp(9),
+  }),
 });
-const afterRevoke = await db.hotspotReconnectCredential.findUnique({ where: { username: reconnectUsername } });
+const cookie2 = /mwc_hotspot_reconnect=([^;]+)/.exec(verify2.headers.get("set-cookie") ?? "")?.[1] ?? "";
+const [username2, secret2] = cookie2.split(".");
+const credential2 = username2 ? await db.hotspotReconnectCredential.findUnique({ where: { username: username2 } }) : null;
+const credential1AfterRotation = await db.hotspotReconnectCredential.findUnique({ where: { username: reconnectUsername } });
+check("second recovery rotates and revokes the previous credential", verify2.status === 200 && !!credential2 && !!credential1AfterRotation?.revokedAt && credential1AfterRotation.revocationReason === "RECOVERY_ROTATION");
+const oldAfterRotation = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+});
+check("RADIUS rejects previous credential after rotation", oldAfterRotation.status === 401);
+const newAfterRotation = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: username2, password: secret2, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+});
+check("RADIUS accepts only the newly rotated credential", newAfterRotation.status === 200);
+const activeReconnectCookie = cookie2;
+const activeReconnectUsername = username2;
+const activeReconnectSecret = secret2;
+
+const beforeRevoke = await db.hotspotReconnectCredential.findUnique({ where: { username: activeReconnectUsername } });
+const revoke = await fetch(`${BASE}/api/hotspot/reconnect/revoke`, {
+  method: "POST", headers: { Cookie: `mwc_hotspot_reconnect=${activeReconnectCookie}` },
+});
+const afterRevoke = await db.hotspotReconnectCredential.findUnique({ where: { username: activeReconnectUsername } });
 check("customer revoke marks the credential revoked", revoke.status === 200 && !!beforeRevoke && !!afterRevoke?.revokedAt);
 const revokedAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   method: "POST", headers: radiusHeaders,
-  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+  body: JSON.stringify({ userName: activeReconnectUsername, password: activeReconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
 });
 check("RADIUS rejects revoked reconnect credentials", revokedAuth.status === 401);
 
