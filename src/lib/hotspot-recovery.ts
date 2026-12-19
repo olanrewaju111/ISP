@@ -298,7 +298,7 @@ export async function completeHotspotRecovery(input: {
   const issued = issueReconnectCredential(now.getTime());
   let ciphertext: string;
   try {
-    ciphertext = encryptReconnectSecret(issued.secret);
+    ciphertext = encryptReconnectSecret(issued.secret, { username: issued.username, subscriptionId: sub.id });
   } catch {
     throw new ApiError("CONFIGURATION", "Hotspot recovery is temporarily unavailable", 503);
   }
