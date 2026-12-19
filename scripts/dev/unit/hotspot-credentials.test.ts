@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   digestHotspotRecoveryCode,
-  decryptReconnectSecret,\n  digestReconnectSecret,\n  encryptReconnectSecret,
+  decryptReconnectSecret,
+  digestReconnectSecret,
+  encryptReconnectSecret,
   HOTSPOT_RECOVERY_MAX_ATTEMPTS,
   HOTSPOT_RECONNECT_TTL_MS,
   issueReconnectCredential,
