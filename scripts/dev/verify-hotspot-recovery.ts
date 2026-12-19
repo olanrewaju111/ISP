@@ -15,10 +15,12 @@
 import { PrismaClient } from "@prisma/client";
 import {
   completeHotspotRecovery,
+  decryptHotspotDevicePassword,
   hotspotRecoveryCodeDigest,
   verifyHotspotDeviceCredential,
 } from "@/lib/hotspot-recovery";
 import { routerOsChapResponse } from "@/lib/hotspot-chap";
+import { dispatchEnforcement } from "@/lib/gateway";
 
 const db = new PrismaClient();
 const BASE = process.env.HOTSPOT_RECOVERY_TEST_BASE_URL ?? "http://127.0.0.1:3000";
@@ -57,8 +59,13 @@ async function main() {
 
   const previous = await db.hotspotDeviceCredential.findMany({
     where: { serviceId: service!.id, deviceMac: service!.networkIdentity, revokedAt: null },
-    select: { id: true },
+    select: { id: true, username: true, encryptedPassword: true },
   });
+
+  const previousPasswords = previous.map((row) => ({
+    username: row.username,
+    password: decryptHotspotDevicePassword(row.encryptedPassword),
+  }));
 
   const challenge = await db.hotspotRecoveryChallenge.create({
     data: {
@@ -110,6 +117,66 @@ async function main() {
     payload.data?.username === issued.username &&
     payload.data?.actionUrl === `http://${service!.nasDevice!.hotspotAddress}/login` &&
     payload.data?.password === response);
+
+  // Optional full RADIUS/Accounting wire leg. Point this only at the local
+  // mikrotik-nas-sim configured for the selected NAS row and FreeRADIUS lab.
+  const nasSimUrl = process.env.HOTSPOT_RECOVERY_TEST_NAS_SIM_URL;
+  if (nasSimUrl) {
+    const sim = new URL(nasSimUrl);
+    const loginUrl = (username: string, password: string) => {
+      const url = new URL("/login", sim);
+      url.searchParams.set("username", username);
+      url.searchParams.set("password", password);
+      url.searchParams.set("mac", mac);
+      return url;
+    };
+    const wireLogin = await fetch(loginUrl(issued.username, issued.password), { signal: AbortSignal.timeout(20_000) });
+    const wireBody = await wireLogin.json().catch(() => ({})) as { authenticated?: boolean };
+    assert("recovered credential completes a real PAP Access-Request through the NAS simulator and FreeRADIUS",
+      wireLogin.status === 200 && wireBody.authenticated === true, { status: wireLogin.status });
+
+    if (previousPasswords.length) {
+      const old = previousPasswords[0];
+      const oldLogin = await fetch(loginUrl(old.username, old.password), { signal: AbortSignal.timeout(20_000) });
+      assert("revoked pre-recovery credential is rejected by the RADIUS wire path", oldLogin.status === 403, { status: oldLogin.status });
+    }
+
+    let session = null as Awaited<ReturnType<typeof db.radiusSession.findFirst>>;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      session = await db.radiusSession.findFirst({
+        where: { username: issued.username, nasDeviceId: service!.nasDeviceId },
+        orderBy: { startedAt: "desc" },
+      });
+      if (session?.status === "ACTIVE") break;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    assert("recovered RADIUS credential creates an ACTIVE accounting session", Boolean(session?.status === "ACTIVE"));
+    let interim = null;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      interim = await db.radiusAccounting.findFirst({ where: { sessionId: session!.id, eventType: "INTERIM" } });
+      if (interim) break;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    assert("recovered session receives an Accounting-Interim update", Boolean(interim));
+
+    const disconnect = await dispatchEnforcement({
+      operation: "DISCONNECT",
+      nasDeviceId: service!.nasDeviceId!,
+      networkIdentity: mac,
+      sessionKey: session!.sessionKey,
+      detail: "Hotspot recovery acceptance cleanup",
+    });
+    assert("recovered session disconnects through RADIUS CoA", disconnect.status === "SUCCESS" && disconnect.adapter === "RADIUS_COA", disconnect);
+    let stopped = null as Awaited<ReturnType<typeof db.radiusSession.findFirst>>;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      stopped = await db.radiusSession.findUnique({ where: { id: session!.id } });
+      if (stopped?.status === "STOPPED") break;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    assert("recovered session receives Accounting-Stop", stopped?.status === "STOPPED");
+  } else {
+    console.log("SKIP: RADIUS PAP/accounting wire checks — set HOTSPOT_RECOVERY_TEST_NAS_SIM_URL to the lab NAS simulator URL.");
+  }
 
   const stored = await db.hotspotDeviceCredential.findUnique({ where: { username: issued.username } });
   assert("new credential is persisted and not revoked", Boolean(stored && !stored.revokedAt));
