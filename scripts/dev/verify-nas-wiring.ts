@@ -187,7 +187,7 @@ try {
     handback.status === 200 && hb.authenticated === true,
     { status: handback.status, hb });
   check("Access-Accept carries the §10.3/§21 attribute set (Session-Timeout, Mikrotik-Rate-Limit, WISPr, welcome)",
-    hb.attributes?.["Session-Timeout"] > 0 && hb.attributes?.["Mikrotik-Rate-Limit"] === "10240k/4096k"
+    hb.attributes?.["Session-Timeout"] > 0 && hb.attributes?.["Mikrotik-Rate-Limit"] === "4096k/10240k"
       && hb.attributes?.["WISPr-Bandwidth-Max-Down"] === 10240000 && hb.attributes?.["Reply-Message"] === "Welcome to Heedfx ISP",
     hb.attributes);
   const sid = hb.session_id as string;
