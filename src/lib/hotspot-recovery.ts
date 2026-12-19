@@ -25,11 +25,10 @@ const ipDigest = (ip: string) => createHmac("sha256", pepper()).update(`hotspot-
  */
 export async function disconnectHotspotCredentialSessions(usernames: string[]): Promise<{ disconnected: number; pending: number }> {
   if (!usernames.length) return { disconnected: 0, pending: 0 };
-  const credentialRows = await db.hotspotReconnectCredential.findMany({
+  const credentials = await db.hotspotReconnectCredential.findMany({
     where: { username: { in: usernames } },
-    select: { username: true, deviceMac: true },
+    select: { username: true, deviceMac: true, nasDeviceId: true, subscriptionId: true, lastUsedAt: true },
   });
-  const deviceByUsername = new Map(credentialRows.map((row) => [row.username, row.deviceMac]));
   const sessions = await db.radiusSession.findMany({
     where: { username: { in: usernames }, status: "ACTIVE" },
     select: { username: true, subscriptionId: true, nasDeviceId: true, acctSessionId: true },
@@ -37,40 +36,80 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
   });
   let disconnected = 0;
   let pending = 0;
-  for (const session of sessions) {
+
+  for (const credential of credentials) {
+    const matchingSessions = sessions.filter((row) => row.username === credential.username);
+    const nasId = matchingSessions[0]?.nasDeviceId ?? credential.nasDeviceId;
     const nas = await db.nASDevice.findUnique({
-      where: { id: session.nasDeviceId },
+      where: { id: nasId },
       select: { coaSecret: true, apiBaseUri: true, apiUsername: true, apiSecret: true },
     });
-    const coaReady = Boolean(nas?.coaSecret && session.acctSessionId);
     const apiReady = Boolean(nas?.apiBaseUri && nas.apiUsername && nas.apiSecret);
-    if (!coaReady && !apiReady) {
-      await db.enforcementLog.create({
-        data: {
-          subscriptionId: session.subscriptionId,
-          nasDeviceId: session.nasDeviceId,
+
+    // Accounting Start can race the revocation immediately after Access-Accept.
+    // If the credential was just used but its session row has not arrived yet,
+    // use the registered RouterOS API by the bound MAC where configured.
+    if (!matchingSessions.length) {
+      const recentlyUsed = Boolean(credential.lastUsedAt && Date.now() - credential.lastUsedAt.getTime() < 5 * 60_000);
+      if (!recentlyUsed) continue;
+      if (apiReady) {
+        const outcome = await dispatchEnforcement({
+          subscriptionId: credential.subscriptionId,
+          nasDeviceId: credential.nasDeviceId,
           operation: "DISCONNECT",
-          adapter: "RADIUS_COA",
-          status: "FAILED",
-          attempts: 1,
-          detail: "Reconnect credential revoked, but no live CoA session identifier or configured RouterOS API adapter is available.",
-        },
-      });
-      pending++;
+          adapter: "MIKROTIK_API",
+          detail: "Disconnect recently authorized hotspot device after credential revocation",
+          networkIdentity: credential.deviceMac,
+        });
+        if (outcome.status === "SUCCESS" && outcome.adapter !== "SIMULATED") disconnected++;
+        else pending++;
+      } else {
+        await db.enforcementLog.create({
+          data: {
+            subscriptionId: credential.subscriptionId,
+            nasDeviceId: credential.nasDeviceId,
+            operation: "DISCONNECT",
+            adapter: "RADIUS_COA",
+            status: "FAILED",
+            attempts: 1,
+            detail: "Credential was recently used but Accounting-Start is not present and no RouterOS API adapter is configured.",
+          },
+        });
+        pending++;
+      }
       continue;
     }
-    const outcome = await dispatchEnforcement({
-      subscriptionId: session.subscriptionId ?? undefined,
-      nasDeviceId: session.nasDeviceId,
-      operation: "DISCONNECT",
-      adapter: coaReady ? "RADIUS_COA" : "MIKROTIK_API",
-      detail: "Disconnect active session after hotspot reconnect credential revocation",
-      radiusUserName: session.username,
-      acctSessionId: session.acctSessionId ?? undefined,
-      networkIdentity: deviceByUsername.get(session.username) ?? session.username,
-    });
-    if (outcome.status === "SUCCESS" && outcome.adapter !== "SIMULATED") disconnected++;
-    else pending++;
+
+    for (const session of matchingSessions) {
+      const coaReady = Boolean(nas?.coaSecret && session.acctSessionId);
+      if (!coaReady && !apiReady) {
+        await db.enforcementLog.create({
+          data: {
+            subscriptionId: session.subscriptionId,
+            nasDeviceId: session.nasDeviceId,
+            operation: "DISCONNECT",
+            adapter: "RADIUS_COA",
+            status: "FAILED",
+            attempts: 1,
+            detail: "Reconnect credential revoked, but no live CoA session identifier or configured RouterOS API adapter is available.",
+          },
+        });
+        pending++;
+        continue;
+      }
+      const outcome = await dispatchEnforcement({
+        subscriptionId: session.subscriptionId ?? undefined,
+        nasDeviceId: session.nasDeviceId,
+        operation: "DISCONNECT",
+        adapter: coaReady ? "RADIUS_COA" : "MIKROTIK_API",
+        detail: "Disconnect active session after hotspot reconnect credential revocation",
+        radiusUserName: coaReady ? session.username : undefined,
+        acctSessionId: coaReady ? session.acctSessionId ?? undefined : undefined,
+        networkIdentity: credential.deviceMac,
+      });
+      if (outcome.status === "SUCCESS" && outcome.adapter !== "SIMULATED") disconnected++;
+      else pending++;
+    }
   }
   return { disconnected, pending };
 }
