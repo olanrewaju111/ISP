@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
 import { db } from "@/lib/db";
-import { HOTSPOT_RECONNECT_COOKIE } from "@/lib/hotspot-credentials";
+import { HOTSPOT_RECONNECT_COOKIE, reconnectSecretMatches } from "@/lib/hotspot-credentials";
 import { disconnectHotspotCredentialSessions } from "@/lib/hotspot-recovery";
 import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
 
@@ -14,7 +14,10 @@ export async function POST(req: NextRequest) {
     const cookie = req.cookies.get(HOTSPOT_RECONNECT_COOKIE)?.value ?? "";
     const split = cookie.indexOf(".");
     const username = split > 0 ? cookie.slice(0, split) : "";
-    if (!/^HFXD-[A-F0-9]{32}$/.test(username)) return ok({ revoked: true }, 200, { "Cache-Control": "no-store" });
+    const secret = split > 0 ? cookie.slice(split + 1) : "";
+    if (!/^HFXD-[A-F0-9]{32}$/.test(username) || !secret) return ok({ revoked: true }, 200, { "Cache-Control": "no-store" });
+    const existing = await db.hotspotReconnectCredential.findUnique({ where: { username } });
+    if (!existing || !reconnectSecretMatches(secret, existing.secretDigest)) return ok({ revoked: true }, 200, { "Cache-Control": "no-store" });
 
     const now = new Date();
     const changed = await db.hotspotReconnectCredential.updateMany({
