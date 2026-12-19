@@ -83,7 +83,7 @@ export async function requestHotspotRecovery(input: {
   const delivery = await dispatchOtp({
     purpose: "HOTSPOT_RECOVERY",
     email,
-    phone: sub.account.customer.verifiedPhone ? portalUser.phone : null,
+    phone: sub.account.customer.verifiedPhone ? sub.account.customer.phone : null,
     code,
     customerAccountId: sub.customerAccountId,
   });
@@ -165,7 +165,7 @@ export async function completeHotspotRecovery(input: {
   const matches = digestA.length === digestB.length && timingSafeEqual(digestA, digestB);
   if (!matches) {
     await db.hotspotRecoveryChallenge.updateMany({
-      where: { id: challenge.id, consumedAt: null, attempts: challenge.attempts },
+      where: { id: challenge.id, consumedAt: null, attempts: { lt: HOTSPOT_RECOVERY_MAX_ATTEMPTS } },
       data: { attempts: { increment: 1 } },
     });
     throw new ApiError("RECOVERY_INVALID", "Verification code is invalid or expired", 400);
