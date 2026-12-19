@@ -212,7 +212,7 @@ export async function requestHotspotRecovery(input: {
     ttlMinutes: HOTSPOT_RECOVERY_TTL_MS / 60_000,
     customerAccountId: sub.customerAccountId,
   });
-  const echo = process.env.HFX_EXPOSE_OTP_IN_RESPONSE === "1" || (process.env.HFX_EXPOSE_OTP_IN_RESPONSE !== "0" && process.env.NODE_ENV !== "production");
+  const echo = process.env.NODE_ENV !== "production" && process.env.HFX_EXPOSE_OTP_IN_RESPONSE !== "0";
   if (!delivery.some((item) => item.sent) && !echo) {
     // Do not leave an undelivered production challenge usable. Development
     // echo is explicitly gated and exists only for local integration tests.
