@@ -123,6 +123,8 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
           uploadKbps: policy.postSpeedKbps,
           radiusUserName: session.username,
           acctSessionId: session.acctSessionId,
+          networkIdentity: sub.service?.networkIdentity ?? null,
+          networkIdentity: sub.service?.networkIdentity ?? null,
           detail: `Throttle ${session.username} to ${policy.postSpeedKbps} kbps per ${policy.code}`,
         })));
         for (const applied of outcomes) {
