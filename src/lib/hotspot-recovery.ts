@@ -88,6 +88,13 @@ export async function requestHotspotRecovery(emailInput: string, macInput: strin
   // older still-valid challenge as the next findFirst() candidate, multiplying
   // the effective guess budget across repeated requests.
   await db.$transaction(async (tx) => {
+    // Serialize issuance for this account/service/device. Read-committed
+    // transactions alone do not prevent two concurrent requests from both
+    // inserting an unconsumed challenge after each has invalidated the prior
+    // rows. The transaction-scoped advisory lock closes that race without
+    // holding a row lock on unrelated customer data.
+    const issuanceLock = `hotspot-recovery:${user.id}:${service.id}:${mac}`;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${issuanceLock}, 0))`;
     await tx.hotspotRecoveryChallenge.updateMany({
       where: { portalUserId: user.id, serviceId: service.id, deviceMac: mac, consumedAt: null },
       data: { consumedAt: issuedAt },
