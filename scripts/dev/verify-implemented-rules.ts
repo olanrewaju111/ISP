@@ -393,10 +393,10 @@ try {
   await db.subscription.update({ where: { id: inclSub.subscriptionId }, data: { downloadUsedMb: 0, dataUsedMb: 0, promoDataUsedMb: 1100 } });
   await evaluateFup(inclSub.subscriptionId);
   const inclCounter = await db.fUPCounter.findFirst({ where: { subscriptionId: inclSub.subscriptionId } });
-  const inclCoa = await db.enforcementLog.findFirst({ where: { subscriptionId: inclSub.subscriptionId, operation: "COA_SPEED_CHANGE" } });
+  const inclDeferred = await db.fupEvent.findFirst({ where: { subscriptionId: inclSub.subscriptionId, type: "ENFORCEMENT_DEFERRED" } });
   const inclState = (await db.subscription.findUnique({ where: { id: inclSub.subscriptionId } }))!;
-  check("BR-035", "FR-FUP-015 knob: opted-in policy counts promo usage", policyIncl.promoDataCountsTowardFup === true && inclCounter!.usedMb === 1100 && inclState.fupState === "RESTRICTED" && !!inclCoa,
-    `same promoDataUsedMb=1100 on a promoDataCountsTowardFup=true policy -> counter usedMb ${inclCounter?.usedMb} (110%), state ${inclState.fupState}, CoA throttle logged — promo usage follows the explicit configuration`);
+  check("BR-035", "FR-FUP-015 knob: opted-in policy counts promo usage", policyIncl.promoDataCountsTowardFup === true && inclCounter!.usedMb === 1100 && inclState.fupState === "RESTRICTED" && !!inclDeferred,
+    `same promoDataUsedMb=1100 on a promoDataCountsTowardFup=true policy -> counter usedMb ${inclCounter?.usedMb} (110%), state ${inclState.fupState}, deferred until a live session exists — promo usage follows the explicit configuration`);
 
   // ==================================================================
   // ROLLOVER — unused paid data carries over with a configurable grace period
