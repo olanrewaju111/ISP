@@ -152,6 +152,11 @@ const storedCredential = reconnectUsername
   : null;
 check("reconnect secret is not stored in plaintext", !!storedCredential && storedCredential.secretDigest !== reconnectSecret && !storedCredential.secretCiphertext.includes(reconnectSecret));
 check("credential is bound to the redeemed device and NAS", storedCredential?.deviceMac === MAC_A && !!storedCredential.nasDeviceId);
+const forgedRevoke = await fetch(`${BASE}/api/hotspot/reconnect/revoke`, {
+  method: "POST", headers: { Cookie: `mwc_hotspot_reconnect=${reconnectUsername}.not-the-secret` },
+});
+const afterForgedRevoke = reconnectUsername ? await db.hotspotReconnectCredential.findUnique({ where: { username: reconnectUsername } }) : null;
+check("knowing the random RADIUS username alone cannot revoke a credential", forgedRevoke.status === 200 && forgedRevoke.ok && !afterForgedRevoke?.revokedAt);
 
 banner("7. recovered credential hand-back and RADIUS enforcement");
 const chapHandback = await fetch(`${BASE}/api/hotspot/mikrotik/reconnect`, {
@@ -167,6 +172,18 @@ const radiusAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
 });
 check("RADIUS accepts the valid recovered credential", radiusAuth.status === 200);
+const radiusBody = await radiusAuth.json();
+check("RADIUS returns the decrypted cleartext only for FreeRADIUS proof verification", typeof radiusBody["control:Cleartext-Password"] === "string" && radiusBody["control:Cleartext-Password"] === reconnectSecret);
+const chapAuthorize = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: reconnectUsername, password: "", authMethod: "CHAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+});
+check("RADIUS CHAP branch supplies the decrypted secret for local challenge verification", chapAuthorize.status === 200);
+const wrongNasAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-OTHER", callingStationId: MAC_A }),
+});
+check("RADIUS rejects reconnect credential on a different NAS", wrongNasAuth.status === 401);
 const wrongDeviceAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   method: "POST", headers: radiusHeaders,
   body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: "AA:BB:CC:DD:EE:99" }),
