@@ -121,6 +121,10 @@ const activeSub = await db.subscription.findFirst({
   orderBy: { createdAt: "desc" },
 });
 check("active voucher subscription reference available", !!activeSub?.reference);
+const unknownRecovery = await api("POST", "/api/hotspot/recovery/request", {
+  email: "not-the-account@example.invalid", subscriptionReference: activeSub!.reference,
+}, stepIp(7));
+check("recovery request does not disclose account eligibility", unknownRecovery.status === 202 && unknownRecovery.json.data?.accepted === true && unknownRecovery.json.data?.message === "If the account and active hotspot subscription match, a verification code has been sent to its verified contact.");
 const recoveryRequest = await api("POST", "/api/hotspot/recovery/request", {
   email: EMAIL, subscriptionReference: activeSub!.reference,
 }, stepIp(7));
