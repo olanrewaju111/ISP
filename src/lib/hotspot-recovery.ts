@@ -191,7 +191,7 @@ export async function completeHotspotRecovery(input: {
       sub.service.status !== "ACTIVE" || sub.account.status !== "ACTIVE" ||
       sub.account.customer.status !== "ACTIVE" || !portalUser || portalUser.status !== "ACTIVE" ||
       !portalUser.contactVerified || !sub.account.customer.verifiedEmail ||
-      portalUser.email.toLowerCase() !== email) {
+      portalUser.email.toLowerCase() !== email || normalizeMac(sub.service.networkIdentity) !== mac) {
     throw new ApiError("RECOVERY_INVALID", "Verification could not be completed. Request a new code and try again.", 400);
   }
 
