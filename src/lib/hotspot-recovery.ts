@@ -257,7 +257,7 @@ export async function completeHotspotRecovery(input: {
       sub.account.customer.status !== "ACTIVE" || !portalUser || portalUser.status !== "ACTIVE" ||
       !portalUser.contactVerified || !sub.account.customer.verifiedEmail ||
       portalUser.email.toLowerCase() !== email || normalizeMac(sub.service.networkIdentity) !== mac) {
-    throw new ApiError("RECOVERY_INVALID", "Verification could not be completed. Request a new code and try again.", 400);
+    throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
   }
 
   const nas = await db.nASDevice.findFirst({
@@ -265,7 +265,7 @@ export async function completeHotspotRecovery(input: {
     select: { id: true, code: true },
   });
   if (!nas || (sub.service.nasDeviceId && sub.service.nasDeviceId !== nas.id)) {
-    throw new ApiError("RECOVERY_INVALID", "Verification could not be completed. Request a new code and try again.", 400);
+    throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
   }
 
   const cHash = contactDigest(email);
@@ -296,18 +296,19 @@ export async function completeHotspotRecovery(input: {
   const ciphertext = encryptReconnectSecret(issued.secret);
   const cookieValue = `${issued.username}.${issued.secret}`;
 
+  const consumedAt = new Date();
   await db.$transaction(async (tx) => {
     const consumed = await tx.hotspotRecoveryChallenge.updateMany({
       where: {
         id: challengeRow.id,
         consumedAt: null,
-        expiresAt: { gt: now },
+        expiresAt: { gt: consumedAt },
         codeDigest: challengeRow.codeDigest,
         attempts: { lt: HOTSPOT_RECOVERY_MAX_ATTEMPTS },
       },
-      data: { consumedAt: now },
+      data: { consumedAt },
     });
-    if (consumed.count !== 1) throw new ApiError("RECOVERY_INVALID", "Verification code is invalid or expired", 400);
+    if (consumed.count !== 1) throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
 
     await tx.hotspotReconnectCredential.updateMany({
       where: { subscriptionId: sub.id, revokedAt: null },
