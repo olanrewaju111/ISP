@@ -290,9 +290,10 @@ export async function completeHotspotRecovery(input: {
   }
 
   const previousCredentials = await db.hotspotReconnectCredential.findMany({
-    where: { subscriptionId: sub.id, revokedAt: null },
+    where: { subscriptionId: sub.id },
     select: { id: true, username: true },
     orderBy: { createdAt: "desc" },
+    take: 100,
   });
   const issued = issueReconnectCredential(now.getTime());
   let ciphertext: string;
