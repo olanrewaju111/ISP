@@ -64,8 +64,25 @@ export async function requestHotspotRecovery(emailInput: string, macInput: strin
   pepper();
   await db.hotspotRecoveryChallenge.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 24 * 60 * 60_000) } } });
   const code = String(randomInt(100000, 1000000));
-  await db.hotspotRecoveryChallenge.create({
-    data: { portalUserId: user.id, serviceId: service.id, deviceMac: mac, codeDigest: hotspotRecoveryCodeDigest(code), expiresAt: new Date(Date.now() + OTP_TTL_MS) },
+  const issuedAt = new Date();
+  // A new OTP supersedes every outstanding challenge for this exact account
+  // and device. Without this, exhausting the newest challenge could expose an
+  // older still-valid challenge as the next findFirst() candidate, multiplying
+  // the effective guess budget across repeated requests.
+  await db.$transaction(async (tx) => {
+    await tx.hotspotRecoveryChallenge.updateMany({
+      where: { portalUserId: user.id, serviceId: service.id, deviceMac: mac, consumedAt: null },
+      data: { consumedAt: issuedAt },
+    });
+    await tx.hotspotRecoveryChallenge.create({
+      data: {
+        portalUserId: user.id,
+        serviceId: service.id,
+        deviceMac: mac,
+        codeDigest: hotspotRecoveryCodeDigest(code),
+        expiresAt: new Date(issuedAt.getTime() + OTP_TTL_MS),
+      },
+    });
   });
   await dispatchOtp({ purpose: "HOTSPOT_RECOVERY", email: user.email, phone: user.phone, code, customerAccountId: user.customerAccountId, ttlMinutes: OTP_TTL_MS / 60_000 });
 }
