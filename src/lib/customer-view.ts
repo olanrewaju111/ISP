@@ -157,7 +157,7 @@ export async function buildServiceSummary(serviceId: string): Promise<ServiceSum
   if (!service) throw new Error("service not found");
 
   const now = new Date();
-  const active = service.subscriptions.find((s) => s.status === "ACTIVE" && s.expiryTime && s.expiryTime > now) ?? null;
+  const active = service.subscriptions.find((s) => s.status === "ACTIVE" && (!s.expiryTime || s.expiryTime > now)) ?? null;
   const scheduled = service.subscriptions.find((s) => s.status === "SCHEDULED") ?? null;
 
   const activeSubscription = active
