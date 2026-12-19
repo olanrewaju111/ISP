@@ -887,7 +887,7 @@ model HotspotReconnectCredential {
 model HotspotRecoveryChallenge {
   id              String   @id @default(cuid())
   accountId       String
-  subscriptionId  String
+  subscriptionId  String   @unique
   contactHash     String
   channel         String
   codeDigest      String
@@ -898,7 +898,6 @@ model HotspotRecoveryChallenge {
   requesterIpHash String?
 
   @@index([accountId, createdAt])
-  @@index([subscriptionId])
   @@index([expiresAt, consumedAt])
 }
 
