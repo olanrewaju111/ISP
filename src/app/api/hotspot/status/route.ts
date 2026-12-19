@@ -19,12 +19,24 @@ export async function GET(req: NextRequest) {
     const service = await db.service.findUnique({ where: { networkIdentity: identity } });
     if (!service) return ok({ device: identity, online: false, plan: null });
 
+    const now = new Date();
+    const include = { product: { select: { name: true, code: true, validityHours: true, validityDays: true } } } as const;
+    // Prefer a currently usable subscription over a newer scheduled/expired
+    // row. A service can retain historical subscriptions, and ordering only by
+    // activationTime can otherwise hide a still-valid entitlement.
     const sub = await db.subscription.findFirst({
+      where: {
+        serviceId: service.id,
+        status: "ACTIVE",
+        OR: [{ expiryTime: null }, { expiryTime: { gt: now } }],
+      },
+      orderBy: [{ activationTime: "desc" }, { createdAt: "desc" }],
+      include,
+    }) ?? await db.subscription.findFirst({
       where: { serviceId: service.id },
       orderBy: [{ activationTime: "desc" }, { createdAt: "desc" }],
-      include: { product: { select: { name: true, code: true, validityHours: true, validityDays: true } } },
+      include,
     });
-    const now = new Date();
     const active = Boolean(sub && sub.status === "ACTIVE" && (!sub.expiryTime || sub.expiryTime > now));
     const unlimited = sub?.dataAllowanceMb === null;
     const balanceMb = sub && !unlimited ? remainingMb(sub, now) : null;
