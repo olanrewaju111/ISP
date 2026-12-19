@@ -46,7 +46,7 @@ CREATE TABLE "HotspotRecoveryChallenge" (
 
 CREATE INDEX "HotspotRecoveryChallenge_accountId_createdAt_idx"
 ON "HotspotRecoveryChallenge"("accountId", "createdAt");
-CREATE INDEX "HotspotRecoveryChallenge_subscriptionId_idx"
+CREATE UNIQUE INDEX "HotspotRecoveryChallenge_subscriptionId_key"
 ON "HotspotRecoveryChallenge"("subscriptionId");
 CREATE INDEX "HotspotRecoveryChallenge_expiresAt_consumedAt_idx"
 ON "HotspotRecoveryChallenge"("expiresAt", "consumedAt");
