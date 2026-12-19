@@ -19,6 +19,14 @@ jobs:
           bun-version: latest
       - name: Install dependencies
         run: bun install
+      - name: Validate Prisma schemas and generated PostgreSQL schema
+        env:
+          DATABASE_URL: file:./.ci-validation.db
+        run: |
+          bun run db:postgres:check
+          bunx prisma validate --schema prisma/schema.prisma
+          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma validate --schema prisma/schema.postgres.prisma
+          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.postgres.prisma --script > /dev/null
       - name: Unit tests
         run: bun run test:unit
       - name: TypeScript check
