@@ -132,6 +132,10 @@ export async function POST(req: NextRequest) {
       }
       const exists = await db.nASDevice.findUnique({ where: { code: String(body.code) } });
       if (exists) throw new ApiError("CODE_TAKEN", `Device code ${body.code} already exists`);
+      const coaPort = Number(body.coaPort ?? 3799);
+      if (!Number.isInteger(coaPort) || coaPort < 1 || coaPort > 65535) {
+        throw new ApiError("VALIDATION", "coaPort must be an integer between 1 and 65535");
+      }
       const device = await db.nASDevice.create({
         data: {
           code: String(body.code), name: String(body.name),
@@ -144,7 +148,7 @@ export async function POST(req: NextRequest) {
           apiBaseUri: body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null,
           apiUsername: body.apiUsername ? String(body.apiUsername) : null,
           apiSecret: body.apiSecret ? String(body.apiSecret) : null,
-          coaPort: Number(body.coaPort ?? 3799),
+          coaPort,
           coaSecret: body.coaSecret ? String(body.coaSecret) : null,
           capabilitiesJson: JSON.stringify(body.capabilities ?? {}),
         },
