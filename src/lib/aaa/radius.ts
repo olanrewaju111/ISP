@@ -681,6 +681,19 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   // and hotspot usage would never reach FUP (found wiring the captive portal).
   let serviceId: string | null = (await findServiceByUser(p.userName))?.id ?? null;
   let voucherSubId: string | null = null;
+  let reconnectSubId: string | null = null;
+  if (!serviceId && p.userName.startsWith("HFXD-")) {
+    // A revoked/expired credential must still resolve historical STOP packets
+    // so final octet counters are not lost when credentials are rotated.
+    const credential = await db.hotspotReconnectCredential.findUnique({
+      where: { username: p.userName },
+      select: { subscriptionId: true, serviceId: true },
+    });
+    if (credential) {
+      reconnectSubId = credential.subscriptionId;
+      serviceId = credential.serviceId;
+    }
+  }
   if (!serviceId) {
     const voucher = await db.voucher.findUnique({
       where: { code: p.userName },
@@ -695,7 +708,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
 
   let session = await db.radiusSession.findUnique({ where: { sessionKey } });
   if (!session) {
-    let subscriptionId: string | null = voucherSubId;
+    let subscriptionId: string | null = voucherSubId ?? reconnectSubId;
     if (!subscriptionId) {
       const subs = await db.subscription.findMany({ where: { serviceId } });
       const pick = activeSubscriptionOf(subs);
