@@ -164,7 +164,7 @@ export function classifyVoucher(v: VoucherShape, now = new Date()): { outcome: C
     if (v.status === "CANCELLED" || v.status === "REVOKED") return { outcome: "CODE_REVOKED" };
     if (v.status === "EXPIRED" || (v.expiresAt && v.expiresAt < now)) return { outcome: "CODE_EXPIRED" };
     const sub = v.subscription;
-    if (sub && sub.status === "ACTIVE" && sub.expiryTime && sub.expiryTime > now) {
+    if (sub && sub.status === "ACTIVE" && (!sub.expiryTime || sub.expiryTime > now)) {
       if (sub.remainingMb !== undefined && sub.remainingMb !== null && sub.remainingMb <= 0) {
         return { outcome: "SUBSCRIPTION_EXHAUSTED" };
       }
