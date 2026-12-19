@@ -139,7 +139,7 @@ async function findServiceByUser(userName: string) {
 
 function activeSubscriptionOf(subs: { id: string; status: string; activationTime: Date | null; expiryTime: Date | null; graceUntilAt?: Date | null }[]) {
   const actives = subs
-    .filter((s) => s.status === "ACTIVE" && s.expiryTime && s.expiryTime > new Date())
+    .filter((s) => s.status === "ACTIVE" && (!s.expiryTime || s.expiryTime > new Date()))
     .sort((a, b) => (b.activationTime?.getTime() ?? 0) - (a.activationTime?.getTime() ?? 0));
   if (actives[0]) return { sub: actives[0], grace: false };
   // FR-REN-011: expired auto-renew subscriptions inside their grace window stay
