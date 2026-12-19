@@ -54,7 +54,8 @@ jobs:
           trap 'kill "$APP_PID" 2>/dev/null || true; pkill -f "[n]ext dev -p 3000" 2>/dev/null || true' EXIT
           READY=0
           for i in $(seq 1 60); do
-            if curl -fsS --max-time 2 http://127.0.0.1:3000/api/payments/config >/dev/null; then READY=1; break; fi
+            HTTP_CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/api/payments/config || true)
+            if [ -n "$HTTP_CODE" ] && [ "$HTTP_CODE" != "000" ]; then READY=1; break; fi
             sleep 1
           done
           if [ "$READY" != "1" ]; then cat /tmp/isp-hotspot-recovery-next.log; exit 1; fi
