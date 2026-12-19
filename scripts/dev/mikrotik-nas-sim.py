@@ -146,8 +146,8 @@ class NasState:
         # RouterOS REST mirror (MIKROTIK_API adapter): one ppp secret, one
         # queue, one active session named after the device identity.
         ident = args.client_mac.upper()
-        self.ppp_secret = {"id": "sec-bench-1", "name": ident, "rate-limit": "10240k/4096k"}
-        self.queue = {"id": "q-bench-1", "name": ident, "max-limit": f"{10240 * 1000}/{4096 * 1000}"}
+        self.ppp_secret = {"id": "sec-bench-1", "name": ident, "rate-limit": "4096k/10240k"}
+        self.queue = {"id": "q-bench-1", "name": ident, "max-limit": f"{4096 * 1000}/{10240 * 1000}"}
         self.ppp_active = {"id": "act-bench-1", "name": ident, "address": args.client_ip, "uptime": "0s"}
         self.rest_auth = (
             "Basic " + base64.b64encode(b"hfx-api:hfx-api-secret-2026").decode()
