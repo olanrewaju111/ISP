@@ -228,7 +228,7 @@ export async function completeHotspotRecovery(input: {
       where: { id: challengeRow.id, consumedAt: null, attempts: { lt: HOTSPOT_RECOVERY_MAX_ATTEMPTS } },
       data: { attempts: { increment: 1 } },
     });
-    throw new ApiError("RECOVERY_INVALID", "Verification code is invalid or expired", 400);
+    throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
   }
 
   const previousCredentials = await db.hotspotReconnectCredential.findMany({
