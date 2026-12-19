@@ -18,7 +18,7 @@ import { SOCIAL_CATEGORY, buildSocialRuleset, parseAppScope, type SocialAppKey }
 import { audit, newCorrelationId } from "@/lib/audit";
 import { timingSafeEqual } from "node:crypto";
 import { processAccountingEvent } from "@/lib/network";
-import { activeRolloverMb } from "@/lib/rollover";
+import { activeRolloverMb, remainingMb } from "@/lib/rollover";
 
 // ---------------------------------------------------------------------------
 // Shared-secret authentication for the REST endpoints (SRS §9: protect APIs)
@@ -469,6 +469,12 @@ async function buildAuthorizationAttributes(subscriptionId: string, allowSocialS
   if (!sub) return { accept: false, reason: "SUBSCRIPTION_NOT_FOUND", reply: {} };
 
   const now = new Date();
+  // A fixed data bundle must not be revived by replaying its voucher after the
+  // paid allowance and any still-valid rollover have been consumed. Null means
+  // unlimited; remainingMb() applies rollover-first attribution consistently.
+  if (sub.dataAllowanceMb !== null && remainingMb(sub, now) <= 0) {
+    return { accept: false, reason: "DATA_ALLOWANCE_EXHAUSTED", reply: {} };
+  }
   // FR-REN-011: expired-with-grace authorisation — session ends at the grace
   // boundary and speeds are throttled to the configured grace rate so the NAS
   // keeps the customer reachable (and renewals can land) without full service.
