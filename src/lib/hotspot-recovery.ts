@@ -100,7 +100,7 @@ export async function completeHotspotRecovery(emailInput: string, macInput: stri
 
 export async function verifyHotspotDeviceCredential(username: string, password: string | null, macInput: string) {
   const mac = normalizeMac(macInput);
-  if (!mac || !/^HFXD-[0-9A-F]{36}$/.test(username) || !password || password.length > 128) return null;
+  if (!mac || !/^HFXD-[0-9A-F]{36}$/.test(username) || (password !== null && (!password || password.length > 128))) return null;
   const credential = await db.hotspotDeviceCredential.findUnique({ where: { username } });
   if (!credential || credential.revokedAt || credential.deviceMac !== mac) return null;
   let expected: string;
