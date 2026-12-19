@@ -162,8 +162,8 @@ export function classifyVoucher(v: VoucherShape, now = new Date()): { outcome: C
     if (v.status === "CANCELLED" || v.status === "REVOKED") return { outcome: "CODE_REVOKED" };
     if (v.status === "EXPIRED" || (v.expiresAt && v.expiresAt < now)) return { outcome: "CODE_EXPIRED" };
     const sub = v.subscription;
-    if (sub && sub.status === "ACTIVE" && sub.expiryTime && sub.expiryTime > now) {
-      return { outcome: "RECONNECT" }; // same code re-authenticates while the plan runs
+    if (sub && sub.status === "ACTIVE" && (!sub.expiryTime || sub.expiryTime > now)) {
+      return { outcome: "RECONNECT" }; // active non-expiring plans remain reconnectable
     }
     return { outcome: "SUBSCRIPTION_ENDED" };
   }
