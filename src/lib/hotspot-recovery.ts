@@ -40,6 +40,23 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
   for (const credential of credentials) {
     const matchingSessions = sessions.filter((row) => row.username === credential.username);
     const nasId = matchingSessions[0]?.nasDeviceId ?? credential.nasDeviceId;
+    if (!nasId) {
+      if (credential.lastUsedAt && Date.now() - credential.lastUsedAt.getTime() < 5 * 60_000) {
+        await db.enforcementLog.create({
+          data: {
+            subscriptionId: credential.subscriptionId,
+            nasDeviceId: null,
+            operation: "DISCONNECT",
+            adapter: "RADIUS_COA",
+            status: "FAILED",
+            attempts: 1,
+            detail: "Credential was recently used but has no bound NAS identifier for session disconnect.",
+          },
+        });
+        pending++;
+      }
+      continue;
+    }
     const nas = await db.nASDevice.findUnique({
       where: { id: nasId },
       select: { coaSecret: true, apiBaseUri: true, apiUsername: true, apiSecret: true },
