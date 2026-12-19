@@ -23,6 +23,8 @@ jobs:
         run: bun run test:unit
       - name: TypeScript check
         run: bunx tsc --noEmit
+      - name: Production application build
+        run: bun run build
 
   infrastructure:
     runs-on: ubuntu-latest
