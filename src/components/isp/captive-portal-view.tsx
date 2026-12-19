@@ -43,8 +43,17 @@ type WalkinPromoBanner = {
 
 type DeviceStatus = {
   device: string; online: boolean;
-  plan: { name: string; expiresAt: string | null } | null;
+  plan: {
+    name: string; code: string; status: string; active: boolean;
+    expiresAt: string | null; allowanceMb: number | null; usedMb: number;
+    remainingMb: number | null; unlimited: boolean; promoBalanceMb: number;
+  } | null;
 };
+
+const formatData = (mb: number | null) =>
+  mb === null ? "Unlimited" : mb >= 1024
+    ? `${(mb / 1024).toFixed(2)} GB`
+    : `${Math.round(mb)} MB`;
 
 type Receipt = {
   outcome: "REDEEM" | "RECONNECT";
@@ -619,35 +628,42 @@ export default function CaptivePortalView() {
           </div>
         </div>
 
-        {/* device session status */}
+        {/* current device plan and balance */}
         {status.loading ? (
           <Card><CardContent className="py-3 text-sm text-muted-foreground flex items-center gap-2"><Spinner label="Checking this device…" /></CardContent></Card>
         ) : status.data ? (
           <Card>
-            <CardContent className="py-3 flex items-center gap-3">
-              {status.data.online ? (
-                <>
-                  <CircleCheck className="h-5 w-5 shrink-0 text-emerald-600" />
-                  <div className="text-sm">
-                    <span className="font-medium text-emerald-800">This device is online</span>
-                    {status.data.plan ? (
-                      <span className="block text-muted-foreground">
-                        {status.data.plan.name} — access ends {fmtWhen(status.data.plan.expiresAt)}
-                      </span>
-                    ) : null}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <CircleAlert className="h-5 w-5 shrink-0 text-amber-600" />
-                  <div className="text-sm">
-                    <span className="font-medium text-amber-800">
-                      {status.data.plan ? "Access ended on this device" : "This device is not connected yet"}
+            <CardContent className="space-y-3 py-4">
+              <div className="flex items-start gap-3">
+                {status.data.online ? <CircleCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" /> : <CircleAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />}
+                <div className="min-w-0 flex-1 text-sm">
+                  <span className={status.data.online ? "font-medium text-emerald-800" : "font-medium text-amber-800"}>
+                    {status.data.plan?.active
+                      ? status.data.online ? "Your plan is active on this device" : "Your plan has no usable data balance"
+                      : status.data.plan ? "Your previous plan has ended" : "No active plan found for this device"}
+                  </span>
+                  {status.data.plan ? (
+                    <span className="block text-muted-foreground">
+                      {status.data.plan.name} · {status.data.plan.expiresAt ? `expires ${fmtWhen(status.data.plan.expiresAt)}` : "no fixed expiry"}
                     </span>
-                    <span className="block text-muted-foreground">Enter a voucher code below to get online.</span>
-                  </div>
-                </>
-              )}
+                  ) : null}
+                </div>
+              </div>
+              {status.data.plan ? (
+                <div className="grid grid-cols-2 gap-3 rounded-lg border bg-slate-50 p-3 text-xs sm:grid-cols-3">
+                  <div><p className="text-muted-foreground">Bundle allowance</p><p className="font-semibold">{formatData(status.data.plan.allowanceMb)}</p></div>
+                  <div><p className="text-muted-foreground">Data balance</p><p className="font-semibold text-emerald-700">{formatData(status.data.plan.remainingMb)}</p></div>
+                  <div><p className="text-muted-foreground">Data used</p><p className="font-semibold">{formatData(status.data.plan.usedMb)}</p></div>
+                  {status.data.plan.promoBalanceMb > 0 ? <div><p className="text-muted-foreground">Promo data balance</p><p className="font-semibold">{formatData(status.data.plan.promoBalanceMb)}</p></div> : null}
+                </div>
+              ) : null}
+              {!status.data.online ? (
+                <p className="text-xs text-muted-foreground">
+                  {status.data.plan?.active
+                    ? "Your bundle is exhausted. Purchase another plan or contact support."
+                    : "Enter a new voucher or sign in to your customer account for subscription assistance."}
+                </p>
+              ) : null}
             </CardContent>
           </Card>
         ) : null}
