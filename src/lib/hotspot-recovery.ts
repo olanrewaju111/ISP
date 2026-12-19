@@ -233,7 +233,8 @@ export async function completeHotspotRecovery(input: {
 
   const previousCredentials = await db.hotspotReconnectCredential.findMany({
     where: { subscriptionId: sub.id, revokedAt: null },
-    select: { username: true },
+    select: { id: true, username: true },
+    orderBy: { createdAt: "desc" },
   });
   const issued = issueReconnectCredential(now.getTime());
   const ciphertext = encryptReconnectSecret(issued.secret);
@@ -265,6 +266,7 @@ export async function completeHotspotRecovery(input: {
         deviceMac: mac,
         nasDeviceId: nas.id,
         expiresAt: issued.expiresAt,
+        rotatedFromId: previousCredentials[0]?.id ?? null,
       },
     });
     await tx.auditLog.create({
