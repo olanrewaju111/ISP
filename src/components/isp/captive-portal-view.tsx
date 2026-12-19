@@ -43,7 +43,14 @@ type WalkinPromoBanner = {
 
 type DeviceStatus = {
   device: string; online: boolean;
-  plan: { name: string; expiresAt: string | null } | null;
+  plan: {
+    name: string; expiresAt: string | null;
+    data: {
+      unlimited: boolean; allowanceMb: number | null; usedMb: number;
+      promoRemainingMb: number; rolloverRemainingMb: number; remainingMb: number | null;
+    };
+    speedDownKbps: number | null; speedUpKbps: number | null;
+  } | null;
 };
 
 type Receipt = {
@@ -619,35 +626,68 @@ export default function CaptivePortalView() {
           </div>
         </div>
 
-        {/* device session status */}
+        {/* device session status and live allowance */}
         {status.loading ? (
           <Card><CardContent className="py-3 text-sm text-muted-foreground flex items-center gap-2"><Spinner label="Checking this device…" /></CardContent></Card>
         ) : status.data ? (
           <Card>
-            <CardContent className="py-3 flex items-center gap-3">
-              {status.data.online ? (
-                <>
-                  <CircleCheck className="h-5 w-5 shrink-0 text-emerald-600" />
-                  <div className="text-sm">
-                    <span className="font-medium text-emerald-800">This device is online</span>
-                    {status.data.plan ? (
+            <CardContent className="space-y-3 py-4">
+              <div className="flex items-start gap-3">
+                {status.data.online ? (
+                  <CircleCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+                ) : (
+                  <CircleAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                )}
+                <div className="min-w-0 flex-1 text-sm">
+                  <span className={status.data.online ? "font-medium text-emerald-800" : "font-medium text-amber-800"}>
+                    {status.data.online ? "This device is online" : status.data.plan ? "Access ended on this device" : "This device is not connected yet"}
+                  </span>
+                  {status.data.plan ? (
+                    <>
+                      <span className="block font-medium text-slate-800">{status.data.plan.name}</span>
                       <span className="block text-muted-foreground">
-                        {status.data.plan.name} — access ends {fmtWhen(status.data.plan.expiresAt)}
+                        {status.data.online ? "Access ends" : "Access ended"} {fmtWhen(status.data.plan.expiresAt)}
                       </span>
-                    ) : null}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <CircleAlert className="h-5 w-5 shrink-0 text-amber-600" />
-                  <div className="text-sm">
-                    <span className="font-medium text-amber-800">
-                      {status.data.plan ? "Access ended on this device" : "This device is not connected yet"}
-                    </span>
+                    </>
+                  ) : (
                     <span className="block text-muted-foreground">Enter a voucher code below to get online.</span>
+                  )}
+                </div>
+              </div>
+              {status.data.online && status.data.plan ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="mb-2 flex items-center justify-between gap-3 text-sm">
+                    <span className="font-medium text-slate-700">Data balance</span>
+                    <span className="font-semibold text-slate-900">
+                      {status.data.plan.data.unlimited
+                        ? "Unlimited"
+                        : `${((status.data.plan.data.remainingMb ?? 0) / 1024).toFixed(2)} GB remaining`}
+                    </span>
                   </div>
-                </>
-              )}
+                  {!status.data.plan.data.unlimited ? (
+                    <>
+                      <div className="h-2 overflow-hidden rounded-full bg-slate-200" role="progressbar"
+                        aria-label="Data used" aria-valuemin={0}
+                        aria-valuemax={status.data.plan.data.allowanceMb ?? 0}
+                        aria-valuenow={Math.min(status.data.plan.data.usedMb, status.data.plan.data.allowanceMb ?? 0)}>
+                        <div className="h-full rounded-full bg-sky-600"
+                          style={{ width: `${Math.min(100, status.data.plan.data.allowanceMb ? status.data.plan.data.usedMb / status.data.plan.data.allowanceMb * 100 : 0)}%` }} />
+                      </div>
+                      <div className="mt-2 flex justify-between gap-2 text-xs text-muted-foreground">
+                        <span>Used ${(status.data.plan.data.usedMb / 1024).toFixed(2)} GB</span>
+                        <span>Total ${(((status.data.plan.data.allowanceMb ?? 0) + status.data.plan.data.promoRemainingMb + status.data.plan.data.rolloverRemainingMb) / 1024).toFixed(2)} GB</span>
+                      </div>
+                      {(status.data.plan.data.promoRemainingMb > 0 || status.data.plan.data.rolloverRemainingMb > 0) ? (
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          Includes {((status.data.plan.data.promoRemainingMb + status.data.plan.data.rolloverRemainingMb) / 1024).toFixed(2)} GB bonus/rollover balance.
+                        </p>
+                      ) : null}
+                    </>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">This plan has no fixed data cap.</p>
+                  )}
+                </div>
+              ) : null}
             </CardContent>
           </Card>
         ) : null}
