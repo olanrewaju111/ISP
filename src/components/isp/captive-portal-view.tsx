@@ -750,6 +750,17 @@ export default function CaptivePortalView() {
                   <Store className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   Codes are sold at every Heedfx agent shop — they are printed on your receipt and work on this page.
                 </p>
+                <p className="text-xs text-muted-foreground">
+                  Lost your voucher?{" "}
+                  <a
+                    href={`/hotspot/recover?${new URLSearchParams({
+                      mac: params?.mac ?? "", ip: params?.ip ?? "", nas: params?.nas ?? "",
+                      dst: params?.dst ?? "", chapIdHex: params?.chapIdHex ?? "",
+                      chapChallengeHex: params?.chapChallengeHex ?? "",
+                    }).toString()}`}
+                    className={portalLinkClass}
+                  >Recover access securely</a>
+                </p>
                 <p className="text-xs text-muted-foreground flex items-start gap-2">
                   <LogIn className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>
