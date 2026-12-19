@@ -178,8 +178,9 @@ describe("voucherDeviceMatches — BR-016 device binding", () => {
   test("unverifiable devices (IP fallback, random portal id) cannot ride a MAC-bound code", () => {
     expect(voucherDeviceMatches("PORTAL-9F3C21AB", "AA:BB:CC:DD:EE:F0")).toBe(false);
   });
-  test("a PORTAL-random bound identity (lab direct visit, no NAS params) leaves the gate open", () => {
-    expect(voucherDeviceMatches("anything-at-all", "PORTAL-9F3C21AB")).toBe(true);
+  test("a PORTAL-random bound identity fails closed because it is not device proof", () => {
+    expect(voucherDeviceMatches("anything-at-all", "PORTAL-9F3C21AB")).toBe(false);
+    expect(voucherDeviceMatches("PORTAL-9F3C21AB", "PORTAL-9F3C21AB")).toBe(false);
   });
   test("DEVICE_MISMATCH explains the one-code-one-device rule", () => {
     const msg = connectMessage("DEVICE_MISMATCH");
