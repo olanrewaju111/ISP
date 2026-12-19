@@ -466,6 +466,7 @@ export async function suspendSubscription(subId: string, actor: SessionUser, rea
     await Promise.all(sessions.map((session) => dispatchEnforcement({
       subscriptionId: subId, nasDeviceId: session.nasDeviceId, operation: "DISCONNECT",
       adapter: "RADIUS_COA", radiusUserName: session.username, acctSessionId: session.acctSessionId,
+      networkIdentity: sub.service.networkIdentity,
       detail: `Suspend live session ${session.username}: ${reason}`,
     })));
   }
