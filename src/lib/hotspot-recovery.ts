@@ -120,22 +120,30 @@ export async function requestHotspotRecovery(input: {
   const expiresAt = new Date(now.getTime() + HOTSPOT_RECOVERY_TTL_MS);
   const cHash = contactDigest(email);
 
-  await db.$transaction(async (tx) => {
-    await tx.hotspotRecoveryChallenge.updateMany({
-      where: { accountId: sub.customerAccountId, subscriptionId: sub.id, consumedAt: null },
-      data: { consumedAt: now },
-    });
-    await tx.hotspotRecoveryChallenge.create({
-      data: {
-        accountId: sub.customerAccountId,
-        subscriptionId: sub.id,
-        contactHash: cHash,
-        channel: "EMAIL",
-        codeDigest: digest,
-        expiresAt,
-        requesterIpHash: ipDigest(input.ip),
-      },
-    });
+  await db.hotspotRecoveryChallenge.upsert({
+    where: { subscriptionId: sub.id },
+    create: {
+      accountId: sub.customerAccountId,
+      subscriptionId: sub.id,
+      contactHash: cHash,
+      channel: "EMAIL",
+      codeDigest: digest,
+      expiresAt,
+      attempts: 0,
+      consumedAt: null,
+      requesterIpHash: ipDigest(input.ip),
+    },
+    update: {
+      accountId: sub.customerAccountId,
+      contactHash: cHash,
+      channel: "EMAIL",
+      codeDigest: digest,
+      expiresAt,
+      attempts: 0,
+      consumedAt: null,
+      createdAt: now,
+      requesterIpHash: ipDigest(input.ip),
+    },
   });
 
   const delivery = await dispatchOtp({
@@ -205,23 +213,19 @@ export async function completeHotspotRecovery(input: {
   }
 
   const cHash = contactDigest(email);
-  const challenge = await db.hotspotRecoveryChallenge.findFirst({
-    where: {
-      accountId: sub.customerAccountId,
-      subscriptionId: sub.id,
-      contactHash: cHash,
-      consumedAt: null,
-      expiresAt: { gt: now },
-      attempts: { lt: HOTSPOT_RECOVERY_MAX_ATTEMPTS },
-    },
-    orderBy: { createdAt: "desc" },
+  const challenge = await db.hotspotRecoveryChallenge.findUnique({
+    where: { subscriptionId: sub.id },
   });
-  if (!challenge) throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
+  if (!challenge || challenge.accountId !== sub.customerAccountId || challenge.contactHash !== cHash ||
+      challenge.consumedAt !== null || challenge.expiresAt <= now || challenge.attempts >= HOTSPOT_RECOVERY_MAX_ATTEMPTS) {
+    throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
+  }
+  const challengeRow = challenge;
 
-  const matches = recoveryCodeMatches(input.code, challenge.codeDigest, pepper());
+  const matches = recoveryCodeMatches(input.code, challengeRow.codeDigest, pepper());
   if (!matches) {
     await db.hotspotRecoveryChallenge.updateMany({
-      where: { id: challenge.id, consumedAt: null, attempts: { lt: HOTSPOT_RECOVERY_MAX_ATTEMPTS } },
+      where: { id: challengeRow.id, consumedAt: null, attempts: { lt: HOTSPOT_RECOVERY_MAX_ATTEMPTS } },
       data: { attempts: { increment: 1 } },
     });
     throw new ApiError("RECOVERY_INVALID", "Verification code is invalid or expired", 400);
@@ -238,10 +242,10 @@ export async function completeHotspotRecovery(input: {
   await db.$transaction(async (tx) => {
     const consumed = await tx.hotspotRecoveryChallenge.updateMany({
       where: {
-        id: challenge.id,
+        id: challengeRow.id,
         consumedAt: null,
         expiresAt: { gt: now },
-        attempts: challenge.attempts,
+        attempts: challengeRow.attempts,
       },
       data: { consumedAt: now },
     });
