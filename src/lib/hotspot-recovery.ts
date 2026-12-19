@@ -10,6 +10,24 @@ import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
 const OTP_TTL_MS = 10 * 60_000;
 const MAX_OTP_ATTEMPTS = 5;
 
+/** Pure recovery policy seams, shared by runtime guards and adversarial tests. */
+export function recoveryChallengeUsable(
+  challenge: { expiresAt: Date; consumedAt: Date | null; attempts: number },
+  now = new Date(),
+): boolean {
+  return challenge.consumedAt === null &&
+    challenge.expiresAt.getTime() > now.getTime() &&
+    Number.isInteger(challenge.attempts) &&
+    challenge.attempts >= 0 &&
+    challenge.attempts < MAX_OTP_ATTEMPTS;
+}
+
+export function recoveryDeviceMatches(storedMac: string, presentedMac: string): boolean {
+  const stored = normalizeMac(storedMac);
+  const presented = normalizeMac(presentedMac);
+  return Boolean(stored && presented && stored === presented);
+}
+
 function pepper(): Buffer {
   const raw = process.env.HOTSPOT_RECOVERY_PEPPER || process.env.RADIUS_REST_SECRET || "";
   if (Buffer.byteLength(raw) < 32) throw new Error("HOTSPOT_RECOVERY_PEPPER or a 32-byte RADIUS_REST_SECRET is required");
@@ -97,7 +115,7 @@ export async function completeHotspotRecovery(emailInput: string, macInput: stri
     where: { portalUserId: user.id, deviceMac: mac, consumedAt: null, expiresAt: { gt: new Date() }, attempts: { lt: MAX_OTP_ATTEMPTS } },
     orderBy: { createdAt: "desc" },
   });
-  if (!challenge) throw new ApiError("RECOVERY_INVALID", "Invalid or expired recovery code", 400);
+  if (!challenge || !recoveryChallengeUsable(challenge)) throw new ApiError("RECOVERY_INVALID", "Invalid or expired recovery code", 400);
   if (!safeEqual(hotspotRecoveryCodeDigest(code), challenge.codeDigest)) {
     await db.hotspotRecoveryChallenge.updateMany({ where: { id: challenge.id, consumedAt: null, attempts: { lt: MAX_OTP_ATTEMPTS } }, data: { attempts: { increment: 1 } } });
     throw new ApiError("RECOVERY_INVALID", "Invalid or expired recovery code", 400);
@@ -133,7 +151,7 @@ export async function verifyHotspotDeviceCredential(username: string, password: 
   const mac = normalizeMac(macInput);
   if (!mac || !/^HFXD-[0-9A-F]{36}$/.test(username) || (password !== null && (!password || password.length > 128))) return null;
   const credential = await db.hotspotDeviceCredential.findUnique({ where: { username } });
-  if (!credential || credential.revokedAt || credential.deviceMac !== mac) return null;
+  if (!credential || credential.revokedAt || !recoveryDeviceMatches(credential.deviceMac, mac)) return null;
   let expected: string;
   try { expected = decryptHotspotDevicePassword(credential.encryptedPassword); } catch { return null; }
   if (password !== null && !safeEqual(password, expected)) return null;
