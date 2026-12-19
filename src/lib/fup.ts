@@ -99,31 +99,73 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
   // happens because restore sets the counter state away from RESTRICTED.
   if (newState === "ENFORCEMENT_PENDING" && policy.postAction !== "NONE" && !counter.exceptionApplied && counter.state !== "RESTRICTED") {
     if (policy.postAction === "THROTTLE" && policy.postSpeedKbps) {
-      // BR-024/025: dispatch to the real gateway when the NAS carries adapter
-      // credentials (RouterOS REST or RADIUS CoA); log-only otherwise.
-      const applied = await dispatchEnforcement({
-        subscriptionId, nasDeviceId: sub.service?.nasDeviceId ?? null,
-        operation: "COA_SPEED_CHANGE", adapter: "RADIUS_COA",
-        downloadKbps: policy.postSpeedKbps,
-        uploadKbps: policy.postSpeedKbps,
-        networkIdentity: sub.service?.networkIdentity ?? null,
-        detail: `Throttle to ${policy.postSpeedKbps} kbps per ${policy.code} (${policy.postAction})`,
+      // Apply to every live RADIUS session. A subscription/service identity is
+      // not a reliable RouterOS hotspot queue name; CoA must carry the actual
+      // User-Name and original NAS Acct-Session-Id for each session.
+      const sessions = await db.radiusSession.findMany({
+        where: { subscriptionId, status: "ACTIVE" },
+        select: { username: true, nasDeviceId: true, acctSessionId: true },
       });
-      await db.fupEvent.create({ data: { policyId: policy.id, subscriptionId, type: applied.status === "FAILED" ? "ENFORCEMENT_FAILED" : "ENFORCEMENT_APPLIED", detail: `${applied.adapter}: ${applied.detail}`, createdAt: new Date() } });
-      // RESTRICTED only when the NAS actually applied the change — on a FAILED
-      // dispatch the counter stays ENFORCEMENT_PENDING so the next sweep RETRIES
-      // (the previous code marked the DB restricted while the NAS never throttled,
-      // and the sticky-RESTRICTED guard meant enforcement never re-fired).
-      if (applied.status === "SUCCESS") newState = "RESTRICTED";
+      if (sessions.length === 0) {
+        await db.fupEvent.create({ data: {
+          policyId: policy.id, subscriptionId, type: "ENFORCEMENT_DEFERRED",
+          detail: "No active RADIUS sessions. FUP restriction is applied to the next authorization; no live CoA was sent.",
+          createdAt: new Date(),
+        } });
+        // buildAuthorizationAttributes enforces ENFORCEMENT_PENDING/RESTRICTED
+        // on every subsequent login, so there is no live session to update.
+        newState = "RESTRICTED";
+      } else {
+        const outcomes = await Promise.all(sessions.map((session) => dispatchEnforcement({
+          subscriptionId, nasDeviceId: session.nasDeviceId,
+          operation: "COA_SPEED_CHANGE", adapter: "RADIUS_COA",
+          downloadKbps: policy.postSpeedKbps,
+          uploadKbps: policy.postSpeedKbps,
+          radiusUserName: session.username,
+          acctSessionId: session.acctSessionId,
+          networkIdentity: sub.service?.networkIdentity ?? null,
+          detail: `Throttle ${session.username} to ${policy.postSpeedKbps} kbps per ${policy.code}`,
+        })));
+        for (const applied of outcomes) {
+          await db.fupEvent.create({ data: {
+            policyId: policy.id, subscriptionId,
+            type: applied.status === "FAILED" ? "ENFORCEMENT_FAILED" : "ENFORCEMENT_APPLIED",
+            detail: `${applied.adapter}: ${applied.detail}`, createdAt: new Date(),
+          } });
+        }
+        // A partial failure keeps the counter pending so the next sweep retries.
+        if (outcomes.every((applied) => applied.status === "SUCCESS")) newState = "RESTRICTED";
+      }
     } else if (policy.postAction === "BLOCK") {
-      const applied = await dispatchEnforcement({
-        subscriptionId, nasDeviceId: sub.service?.nasDeviceId ?? null,
-        operation: "DISCONNECT", adapter: "RADIUS_COA",
-        networkIdentity: sub.service?.networkIdentity ?? null,
-        detail: `Block per ${policy.code}`,
+      const sessions = await db.radiusSession.findMany({
+        where: { subscriptionId, status: "ACTIVE" },
+        select: { username: true, nasDeviceId: true, acctSessionId: true },
       });
-      await db.fupEvent.create({ data: { policyId: policy.id, subscriptionId, type: applied.status === "FAILED" ? "ENFORCEMENT_FAILED" : "ENFORCEMENT_APPLIED", detail: `${applied.adapter}: ${applied.detail}`, createdAt: new Date() } });
-      if (applied.status === "SUCCESS") newState = "RESTRICTED";
+      if (sessions.length === 0) {
+        await db.fupEvent.create({ data: {
+          policyId: policy.id, subscriptionId, type: "ENFORCEMENT_DEFERRED",
+          detail: "No active RADIUS sessions. BLOCK is enforced on the next authorization; no live Disconnect-Request was sent.",
+          createdAt: new Date(),
+        } });
+        newState = "RESTRICTED";
+      } else {
+        const outcomes = await Promise.all(sessions.map((session) => dispatchEnforcement({
+          subscriptionId, nasDeviceId: session.nasDeviceId,
+          operation: "DISCONNECT", adapter: "RADIUS_COA",
+          radiusUserName: session.username,
+          acctSessionId: session.acctSessionId,
+          networkIdentity: sub.service?.networkIdentity ?? null,
+          detail: `Block ${session.username} per ${policy.code}`,
+        })));
+        for (const applied of outcomes) {
+          await db.fupEvent.create({ data: {
+            policyId: policy.id, subscriptionId,
+            type: applied.status === "FAILED" ? "ENFORCEMENT_FAILED" : "ENFORCEMENT_APPLIED",
+            detail: `${applied.adapter}: ${applied.detail}`, createdAt: new Date(),
+          } });
+        }
+        if (outcomes.every((applied) => applied.status === "SUCCESS")) newState = "RESTRICTED";
+      }
     }
   }
   // Restoration on reset/new cycle

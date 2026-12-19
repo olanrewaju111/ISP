@@ -346,11 +346,11 @@ try {
   st = (await db.subscription.findUnique({ where: { id: fupSub.subscriptionId } }))!;
   const n100 = await db.notification.findFirst({ where: { template: "FUP_100", relatedId: fupSub.subscriptionId } });
   const coa = await db.enforcementLog.findFirst({ where: { subscriptionId: fupSub.subscriptionId, operation: "COA_SPEED_CHANGE" } });
-  const fupEvt = await db.fupEvent.findFirst({ where: { subscriptionId: fupSub.subscriptionId, type: "ENFORCEMENT_APPLIED" } });
-  check("BR-023/029/032", "threshold breach enforces without any accounting cycle", st.fupState === "RESTRICTED" && !!coa && !!n100 && !!fupEvt,
-    `105% usage -> RESTRICTED; CoA speed-change logged (adapter RADIUS_COA, ${coa?.detail}) — driven by the policy engine, not interim accounting`);
-  check("BR-037", "enforcement outcomes logged and reconcilable", coa!.status === "SUCCESS" && coa!.attempts >= 1 && !!fupEvt,
-    `EnforcementLog status/attempts populated + FUP event row for reconciliation`);
+  const fupDeferred = await db.fupEvent.findFirst({ where: { subscriptionId: fupSub.subscriptionId, type: "ENFORCEMENT_DEFERRED" } });
+  check("BR-023/029/032", "threshold breach restricts next authorization without unscoped CoA", st.fupState === "RESTRICTED" && !coa && !!n100 && !!fupDeferred,
+    `105% usage -> RESTRICTED; no live RADIUS session exists, so no CoA is sent and the next Access-Accept enforces the policy`);
+  check("BR-037", "deferred enforcement is explicitly recorded for reconciliation", !!fupDeferred && /No active RADIUS sessions/.test(fupDeferred.detail ?? ""),
+    `FUP event records why no live enforcement packet was sent; no unscoped session command is reported as successful`);
   const eFail = await recordEnforcement({ subscriptionId: fupSub.subscriptionId, operation: "QUOTA_APPLY", adapter: "OPNSENSE_API", status: "FAILED", detail: "verify: simulated gateway failure" });
   const eFailRow = await db.enforcementLog.findUnique({ where: { id: eFail } });
   const eMik = await recordEnforcement({ subscriptionId: fupSub.subscriptionId, operation: "PROVISION", adapter: "MIKROTIK_API", detail: "verify: profile restore" });
@@ -393,10 +393,10 @@ try {
   await db.subscription.update({ where: { id: inclSub.subscriptionId }, data: { downloadUsedMb: 0, dataUsedMb: 0, promoDataUsedMb: 1100 } });
   await evaluateFup(inclSub.subscriptionId);
   const inclCounter = await db.fUPCounter.findFirst({ where: { subscriptionId: inclSub.subscriptionId } });
-  const inclCoa = await db.enforcementLog.findFirst({ where: { subscriptionId: inclSub.subscriptionId, operation: "COA_SPEED_CHANGE" } });
+  const inclDeferred = await db.fupEvent.findFirst({ where: { subscriptionId: inclSub.subscriptionId, type: "ENFORCEMENT_DEFERRED" } });
   const inclState = (await db.subscription.findUnique({ where: { id: inclSub.subscriptionId } }))!;
-  check("BR-035", "FR-FUP-015 knob: opted-in policy counts promo usage", policyIncl.promoDataCountsTowardFup === true && inclCounter!.usedMb === 1100 && inclState.fupState === "RESTRICTED" && !!inclCoa,
-    `same promoDataUsedMb=1100 on a promoDataCountsTowardFup=true policy -> counter usedMb ${inclCounter?.usedMb} (110%), state ${inclState.fupState}, CoA throttle logged — promo usage follows the explicit configuration`);
+  check("BR-035", "FR-FUP-015 knob: opted-in policy counts promo usage", policyIncl.promoDataCountsTowardFup === true && inclCounter!.usedMb === 1100 && inclState.fupState === "RESTRICTED" && !!inclDeferred,
+    `same promoDataUsedMb=1100 on a promoDataCountsTowardFup=true policy -> counter usedMb ${inclCounter?.usedMb} (110%), state ${inclState.fupState}, deferred until a live session exists — promo usage follows the explicit configuration`);
 
   // ==================================================================
   // ROLLOVER — unused paid data carries over with a configurable grace period

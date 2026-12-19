@@ -24,7 +24,11 @@ export type EnforcementDispatch = {
   uploadKbps?: number | null;
   /** PPPoE identity or MAC used to address the session on the NAS. */
   networkIdentity?: string | null;
-  /** Acct-Session-Id when a live session must be addressed (CoA). */
+  /** Original NAS Acct-Session-Id for a live RADIUS session (CoA/Disconnect). */
+  acctSessionId?: string | null;
+  /** RADIUS User-Name (voucher code or PPP username) for a live session. */
+  radiusUserName?: string | null;
+  /** Legacy explicit Acct-Session-Id field; retained for existing callers. */
   sessionKey?: string | null;
   /** SOCIAL_SCOPE_*: the app-set-bound address list and its app keys. */
   socialListName?: string;
@@ -76,9 +80,9 @@ function attrStr(type: number, value: string): { name: string; type: number; val
   return { name: `attr-${type}`, type, value: Buffer.from(value.slice(0, 253), "ascii") };
 }
 
-/** Mikrotik VSA (vendor 14988) TLV: type 8 Mikrotik-Rate-Limit "dl/ul" (kbps). */
+/** MikroTik VSA 14988.8 rate is rx/tx from the NAS perspective: client upload/download. */
 function vsaMikrotikRateLimit(dlKbps: number, ulKbps: number): { name: string; type: number; value: Buffer } {
-  const rate = `${dlKbps}/${ulKbps}`.slice(0, 240); // keep the inner TLV inside the 253-byte value limit
+  const rate = `${ulKbps}/${dlKbps}`.slice(0, 240); // keep the inner TLV inside the 253-byte value limit
   const inner = Buffer.concat([
     Buffer.from([0x00, 0x00, 0x3a, 0x8c]), // vendor id 14988 (Mikrotik IANA enterprise number); the old 0x3a6c/0x3a7c bytes shipped vendor 14956/14972, which RouterOS silently ignores (found wiring the bench NAS, §23)
     Buffer.from([8, 2 + Buffer.byteLength(rate)]), // attr 8, len
@@ -169,7 +173,7 @@ async function mikrotikApplySpeed(device: Parameters<typeof mikrotikFetch>[0], i
   // `${dlKbps}k`). The previous `${dlKbps}M` rendered 10240 kbps as "10240M"
   // (10.2 Gbps) — throttles and provisioning were no-ops (found by the L5 sweep).
   // RouterOS accepts the k suffix directly; no rounding loss.
-  const rateLimit = `${dlKbps}k/${ulKbps}k`;
+  const rateLimit = `${ulKbps}k/${dlKbps}k`; // RouterOS rx/tx = client upload/download
   // 1. locate the PPP secret by name (networkIdentity = PPPoE username or MAC)
   const found = await mikrotikFetch(device, `/rest/ppp/secret?name=${encodeURIComponent(identity)}`);
   const rows = Array.isArray(found.body) ? (found.body as MikrotikRecord[]) : [];
@@ -186,7 +190,7 @@ async function mikrotikApplySpeed(device: Parameters<typeof mikrotikFetch>[0], i
   if (qrows.length > 0) {
     await mikrotikFetch(device, `/rest/queue/simple/${qrows[0].id}`, {
       method: "PATCH",
-      body: JSON.stringify({ "max-limit": `${Math.max(1, dlKbps * 1000)}/${Math.max(1, ulKbps * 1000)}` }),
+      body: JSON.stringify({ "max-limit": `${Math.max(1, ulKbps * 1000)}/${Math.max(1, dlKbps * 1000)}` }),
     });
     return `Queue ${identity} max-limit set to ${rateLimit} via RouterOS REST`;
   }
@@ -279,7 +283,29 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     : null;
 
   try {
-    if (device && device.vendor === "MIKROTIK" && device.apiBaseUri && device.apiUsername && device.apiSecret) {
+    const sessionScopedCoa = !!(device?.coaSecret && (opts.radiusUserName || opts.acctSessionId || opts.sessionKey) && opts.operation !== "PROVISION" && opts.operation !== "SOCIAL_SCOPE_APPLY" && opts.operation !== "SOCIAL_SCOPE_REMOVE");
+    if (sessionScopedCoa) {
+      // Live RADIUS sessions must be addressed by the NAS User-Name + Acct-Session-Id;
+      // a RouterOS REST queue lookup by service identity cannot reliably find hotspot queues.
+      outcome.adapter = "RADIUS_COA";
+      const attrs: { name: string; type: number; value: Buffer }[] = [];
+      const radiusUserName = opts.radiusUserName ?? opts.networkIdentity;
+      const acctSessionId = opts.acctSessionId ?? opts.sessionKey;
+      if (!radiusUserName) throw new Error("Session-scoped CoA requires the RADIUS User-Name");
+      if (!acctSessionId) throw new Error("Session-scoped CoA requires the NAS Acct-Session-Id; wait for accounting to populate it");
+      attrs.push(attrStr(1, radiusUserName));
+      attrs.push(attrStr(44, acctSessionId));
+      if (opts.operation === "COA_SPEED_CHANGE") {
+        const dl = opts.downloadKbps ?? 0, ul = opts.uploadKbps ?? 0;
+        if (!dl || !ul) throw new Error("Speed change requires target download/upload kbps");
+        attrs.push(vsaMikrotikRateLimit(dl, ul));
+      }
+      const disconnect = opts.operation === "DISCONNECT";
+      const packet = buildCoaPacket(disconnect ? 40 : 43, device!.coaSecret!, attrs);
+      const coaHost = /^([0-9.]+):\d{2,5}$/.exec(device!.ipAddress)?.[1] ?? device!.ipAddress;
+      await sendCoa(coaHost, device!.coaPort, device!.coaSecret!, packet, disconnect ? DISCONNECT_ACK : COA_ACK, disconnect ? DISCONNECT_NAK : COA_NAK);
+      outcome.detail = `${opts.detail ?? opts.operation} — ${disconnect ? "Disconnect" : "CoA"}-ACK from ${device!.ipAddress}:${device!.coaPort}`;
+    } else if (device && device.vendor === "MIKROTIK" && device.apiBaseUri && device.apiUsername && device.apiSecret) {
       // Real RouterOS REST enforcement (adapter MIKROTIK_API)
       outcome.adapter = "MIKROTIK_API";
       if (opts.operation === "COA_SPEED_CHANGE" || (opts.operation === "QUOTA_APPLY" && opts.downloadKbps)) {

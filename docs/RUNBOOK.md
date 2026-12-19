@@ -112,7 +112,7 @@ are recorded per event row for reconciliation, FR-RAD-013).
 | Access-Request, correct password | Access-Accept, authenticator OK, attrs: Session-Timeout, Idle-Timeout, Acct-Interim-Interval, WISPr/Mikrotik VSAs, Reply-Message |
 | Access-Request, wrong password | Access-Reject + `RADIUS_AUTH_REJECT` audit row |
 | Unknown user | Access-Reject |
-| Voucher credential path | Access-Accept with the voucher product's own rates (10240k/4096k) |
+| Voucher credential path | Access-Accept with the voucher product's own rates (4096k/10240k) |
 | Accounting Start → Interim → duplicate Interim → Stop | Accounting-Response each time; duplicate dropped by counter-keyed idempotency (FR-RAD-008); gigawords assembled (3 GiW + 148,897,792 octets → 12,430 MB, FR-RAD-011); session ended STOPPED, NAS `lab-nas` marked ONLINE |
 
 Bug fixed during verification: the accounting route's numeric
@@ -1091,7 +1091,7 @@ image; FreeRADIUS (§2/§15) already carries the voucher credential path.
 | Unit suite (`bun test scripts/dev/unit/`) | **113/113** (19 new hotspot tests: MAC dialects, device-identity fallbacks, lifecycle matrix incl. RECONNECT, hostile `dst` dropped, MikroTik/chilli hand-back URLs, retail-only plan projection) |
 | Plan board as the public API | exactly the 7 seed plans, retail fields only (`priceNaira`, speeds, data GB, validity label) |
 | RouterOS external portal hand-back | Current path uses `infra/mikrotik/hotspot/login.html`, HTTPS portal context, server-generated CHAP response and POST to the registered `hotspotAddress`; physical-router validation is pending. The earlier GET URL example is obsolete. |
-| RADIUS wire auth **as the voucher code** (real UDP → FreeRADIUS → rlm_rest) | **Access-Accept**, authenticator OK, Session-Timeout + Idle-Timeout + interim + WISPr VSAs + `Mikrotik-Rate-Limit 10240k/4096k` + "Welcome to Heedfx ISP" |
+| RADIUS wire auth **as the voucher code** (real UDP → FreeRADIUS → rlm_rest) | **Access-Accept**, authenticator OK, Session-Timeout + Idle-Timeout + interim + WISPr VSAs + `Mikrotik-Rate-Limit 4096k/10240k` + "Welcome to Heedfx ISP" |
 | RADIUS accounting start/interim/stop | Accounting-Response each; DB `RadiusSession` STOPPED with counters, subscription `dataUsedMb` advanced, FUP evaluated |
 | Reconnect (same code + device) | `RECONNECT` idempotent — no second redemption (BR-015), same subscription reference |
 | Device status endpoint | `online: true`, plan + expiry |
@@ -1289,7 +1289,7 @@ secret and the RouterOS REST credentials live on the NAS row (write-only).
 | Unit suite | **127/127** (3 new: bench hand-back keeps host:port + stays MIKROTIK; Disconnect-ACK/NAK Response Authenticators validate — the pair the platform previously ignored) |
 | Hotspot landing | 302 → `portal/hotspot?nas=NAS-BENCH-01&mac=AA-BB-CC-DD-EE-F0&ip=10.5.50.41` (§21 stock-login.html pattern) |
 | Portal connect (`nas=NAS-BENCH-01`) | REDEEM, `redirect.adapter=MIKROTIK`, hand-back `http://127.0.0.1:8080/login?username=<code>&password=<code>&popup=true&dst=…` |
-| Hand-back → NAS RADIUS round trip (real UDP → FreeRADIUS → rlm_rest) | **Access-Accept**, authenticator OK, `Session-Timeout 86399`, `Mikrotik-Rate-Limit 10240k/4096k`, WISPr BW VSAs, "Welcome to Heedfx ISP"; session opened, acct Start + 3 s Interims with counters |
+| Hand-back → NAS RADIUS round trip (real UDP → FreeRADIUS → rlm_rest) | **Access-Accept**, authenticator OK, `Session-Timeout 86399`, `Mikrotik-Rate-Limit 4096k/10240k`, WISPr BW VSAs, "Welcome to Heedfx ISP"; session opened, acct Start + 3 s Interims with counters |
 | DB state | RadiusSession **ACTIVE** on NAS-BENCH-01 → CoA disconnect → **STOPPED** (`sessionTimeSec 3`, counters landed); subscription `HFX-SUB-100700` still ACTIVE with `dataUsedMb` advanced; walk-in service `HFX-S-0082` ("Hotspot zone — NAS-BENCH-01") |
 | RADIUS CoA speed change | **CoA-ACK** validated (Response Authenticator per RFC 5176 §4.2), sim session rate-limit → `8192/2048`, EnforcementLog SUCCESS `RADIUS_COA` |
 | CoA negative (unknown session) | Disconnect-NAK w/ Error-Cause 503 → dispatch **FAILED** recorded (BR-037, no silent success) |

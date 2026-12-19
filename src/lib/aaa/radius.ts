@@ -519,7 +519,7 @@ async function buildAuthorizationAttributes(subscriptionId: string, allowSocialS
     "Acct-Interim-Interval": interim,
     "WISPr-Bandwidth-Max-Down": dlKbps * 1000, // WISPr uses bits/s
     "WISPr-Bandwidth-Max-Up": ulKbps * 1000,
-    "Mikrotik-Rate-Limit": `${dlKbps}k/${ulKbps}k`,
+    "Mikrotik-Rate-Limit": `${ulKbps}k/${dlKbps}k`, // RouterOS rx/tx = client upload/download
   };
   if (sub.dataAllowanceMb) reply["Heedfx-Data-Allowance-Mb"] = sub.dataAllowanceMb; // informational VSA
   const rolloverAvail = activeRolloverMb(sub, now);
@@ -552,7 +552,8 @@ const MAX_SESSION_COUNTER_MB = 5 * 1024 * 1024;
 
 export type RadiusAccountingPayload = {
   statusType: "START" | "INTERIM" | "STOP";
-  sessionKey: string; // Acct-Unique-Session-Id, fallback Acct-Session-Id
+  sessionKey: string; // Stable platform key (Acct-Unique-Session-Id)
+  acctSessionId?: string; // Original NAS Acct-Session-Id for RFC 5176 targeting
   userName: string;
   nasIdentifier: string;
   nasIp?: string;
@@ -594,6 +595,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   // Defensive length caps — rlm_rest payloads are attacker-shapeable once the
   // secret leaks; unbounded strings poison rows and logs (adversarial sweep).
   const sessionKey = p.sessionKey.slice(0, 128);
+  const acctSessionId = p.acctSessionId?.slice(0, 128) || null;
   const userName = p.userName.slice(0, 128);
   if (!sessionKey || !userName || !p.statusType) return { processed: false, anomaly: "VALIDATION" };
 
@@ -644,6 +646,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
       session = await db.radiusSession.create({
         data: {
           sessionKey,
+          acctSessionId,
           subscriptionId,
           serviceId,
           username: userName,
@@ -662,10 +665,16 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
         throw err;
       }
     }
+    if (session && acctSessionId && !session.acctSessionId) {
+      session = await db.radiusSession.update({ where: { id: session.id }, data: { acctSessionId } });
+    }
     if (p.statusType === "STOP") {
       // Stop arrived with no prior session — missing Start (TAD §10.5 delayed events)
       return { processed: false, anomaly: "STOP_WITHOUT_START", sessionId: session!.id };
     }
+  }
+  if (session && acctSessionId && !session.acctSessionId) {
+    session = await db.radiusSession.update({ where: { id: session.id }, data: { acctSessionId } });
   }
 
   return processAccountingEvent({

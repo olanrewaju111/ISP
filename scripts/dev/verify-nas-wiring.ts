@@ -187,7 +187,7 @@ try {
     handback.status === 200 && hb.authenticated === true,
     { status: handback.status, hb });
   check("Access-Accept carries the §10.3/§21 attribute set (Session-Timeout, Mikrotik-Rate-Limit, WISPr, welcome)",
-    hb.attributes?.["Session-Timeout"] > 0 && hb.attributes?.["Mikrotik-Rate-Limit"] === "10240k/4096k"
+    hb.attributes?.["Session-Timeout"] > 0 && hb.attributes?.["Mikrotik-Rate-Limit"] === "4096k/10240k"
       && hb.attributes?.["WISPr-Bandwidth-Max-Down"] === 10240000 && hb.attributes?.["Reply-Message"] === "Welcome to Heedfx ISP",
     hb.attributes);
   const sid = hb.session_id as string;
@@ -215,8 +215,8 @@ try {
   check("RADIUS CoA speed change → validated CoA-ACK (Response Authenticator per RFC 5176 §4.2)",
     speed.status === "SUCCESS" && speed.adapter === "RADIUS_COA" && /CoA-ACK/.test(speed.detail), speed);
   const st1 = await simStatus();
-  // the CoA VSA carries plain kbps ("8192/2048") — the authorize path sends the "k"-suffixed form
-  check("NAS applied the new rate limit on the live session", st1.sessions[0]?.rate_limit === "8192/2048", st1.sessions[0]);
+  // the CoA VSA carries plain kbps ("2048/8192") — the authorize path sends the "k"-suffixed form
+  check("NAS applied the new rate limit on the live session", st1.sessions[0]?.rate_limit === "2048/8192", st1.sessions[0]);
 
   const log1 = await db.enforcementLog.findFirst({ where: { nasDeviceId: bench.id, operation: "COA_SPEED_CHANGE" }, orderBy: { createdAt: "desc" } });
   check("EnforcementLog records the real adapter (BR-037 evidence)", log1?.adapter === "RADIUS_COA" && log1?.status === "SUCCESS", log1);

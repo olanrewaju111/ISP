@@ -457,11 +457,18 @@ export async function suspendSubscription(subId: string, actor: SessionUser, rea
   await transition(subId, "ACTIVE", "SUSPENDED", actor.name, reason);
   const sub = await db.subscription.findUnique({ where: { id: subId }, include: { service: true } });
   if (sub?.service) {
-    await dispatchEnforcement({
-      subscriptionId: subId, nasDeviceId: sub.service.nasDeviceId, operation: "DISCONNECT",
-      adapter: "RADIUS_COA", networkIdentity: sub.service.networkIdentity,
-      detail: `Suspend session for ${sub.service.networkIdentity}: ${reason}`,
+    const sessions = await db.radiusSession.findMany({
+      where: { subscriptionId: subId, status: "ACTIVE" },
+      select: { username: true, nasDeviceId: true, acctSessionId: true },
     });
+    // A suspended subscription is already rejected on the next authorization.
+    // Disconnect only live sessions, scoped to their real NAS session IDs.
+    await Promise.all(sessions.map((session) => dispatchEnforcement({
+      subscriptionId: subId, nasDeviceId: session.nasDeviceId, operation: "DISCONNECT",
+      adapter: "RADIUS_COA", radiusUserName: session.username, acctSessionId: session.acctSessionId,
+      networkIdentity: sub.service.networkIdentity,
+      detail: `Suspend live session ${session.username}: ${reason}`,
+    })));
   }
   await audit({ actor, action: "SUBSCRIPTION_SUSPEND", entityType: "Subscription", entityId: subId, after: { reason } });
 }
@@ -473,12 +480,16 @@ export async function reactivateSubscription(subId: string, actor: SessionUser):
     throw new SubError("EXPIRED_ALREADY", "Subscription already past expiry — renew instead of reactivating");
   }
   await transition(subId, "SUSPENDED", "ACTIVE", actor.name, "Reactivated by administrator");
-  await dispatchEnforcement({
-    subscriptionId: subId, nasDeviceId: sub.service.nasDeviceId, operation: "PROVISION",
-    adapter: "MIKROTIK_API", downloadKbps: sub.product.downloadKbps, uploadKbps: sub.product.uploadKbps,
-    networkIdentity: sub.service.networkIdentity,
-    detail: `Restore ${sub.product.code} profile for ${sub.service.networkIdentity}`,
-  });
+  // Hotspot plans are shaped by the Access-Accept on the next login.
+  // RouterOS REST PPP-secret/queue provisioning is reserved for PPPoE services.
+  if (sub.service.type !== "HOTSPOT") {
+    await dispatchEnforcement({
+      subscriptionId: subId, nasDeviceId: sub.service.nasDeviceId, operation: "PROVISION",
+      adapter: "MIKROTIK_API", downloadKbps: sub.product.downloadKbps, uploadKbps: sub.product.uploadKbps,
+      networkIdentity: sub.service.networkIdentity,
+      detail: `Restore ${sub.product.code} profile for ${sub.service.networkIdentity}`,
+    });
+  }
 }
 
 export async function cancelSubscription(subId: string, actor: SessionUser, reason: string): Promise<void> {
