@@ -51,7 +51,7 @@ async function main() {
       type: "HOTSPOT",
       status: "ACTIVE",
       account: { status: "ACTIVE", customer: { status: "ACTIVE" } },
-      nasDevice: { vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: { not: null } },
+      nasDevice: { vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: { not: null }, apiBaseUri: null },
     },
     include: { nasDevice: true },
   });
@@ -123,6 +123,7 @@ async function main() {
   const nasSimUrl = process.env.HOTSPOT_RECOVERY_TEST_NAS_SIM_URL;
   if (nasSimUrl) {
     const sim = new URL(nasSimUrl);
+    assert("NAS simulator URL matches the registered hotspot address", sim.host === service!.nasDevice!.hotspotAddress);
     const loginUrl = (username: string, password: string) => {
       const url = new URL("/login", sim);
       url.searchParams.set("username", username);
