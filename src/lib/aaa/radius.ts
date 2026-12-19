@@ -299,6 +299,47 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     };
   }
 
+  // --- Recovered hotspot device credential path -----------------------------
+  // A recovery credential is random, device-bound and separate from the
+  // original voucher. For PAP we verify the supplied password here; for CHAP
+  // we return the decrypted secret to FreeRADIUS as Cleartext-Password so the
+  // CHAP module performs the challenge/response comparison. The secret is
+  // never returned to the NAS REST caller.
+  if (/^HFXD-[0-9A-F]{36}$/.test(req.userName)) {
+    const recovered = await verifyHotspotDeviceCredential(
+      req.userName,
+      req.authMethod === "CHAP" ? null : (req.password ?? null),
+      req.callingStationId ?? "",
+    );
+    if (!recovered) return { accept: false, reason: "RECOVERY_CREDENTIAL_INVALID" };
+    const boundNas = recovered.service.nasDevice?.code ?? "";
+    if (!boundNas || !req.nasIdentifier || req.nasIdentifier !== boundNas) {
+      await audit({
+        actor: null,
+        action: "RADIUS_AUTH_REJECT",
+        entityType: "Service",
+        entityId: recovered.service.id,
+        after: { reason: "RECOVERY_NAS_MISMATCH", nas: req.nasIdentifier.slice(0, 60), boundNas: boundNas.slice(0, 60) },
+        source: "radius_rest",
+        correlationId: newCorrelationId("rad"),
+      });
+      return { accept: false, reason: "RECOVERY_NAS_MISMATCH" };
+    }
+    const attrs = await buildAuthorizationAttributes(recovered.subscriptionId, true);
+    if (!attrs.accept) return { accept: false, reason: attrs.reason };
+    if (attrs.social) {
+      void ensureSocialRuleset({ subscriptionId: recovered.subscriptionId, apps: attrs.social.apps, nasDeviceId: attrs.social.nasDeviceId, nasIdentifier: req.nasIdentifier }).catch(() => { /* enforcement is data (BR-037), never breaks auth */ });
+    }
+    return {
+      accept: true,
+      serviceId: recovered.service.id,
+      subscriptionId: recovered.subscriptionId,
+      reply: attrs.reply,
+      control: { "Cleartext-Password": recovered.password },
+      social: attrs.social,
+    };
+  }
+
   // --- Subscriber credential path ---
   const service = await findServiceByUser(req.userName);
   if (!service) return { accept: false, reason: "UNKNOWN_USER" };
@@ -657,6 +698,21 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
     if (voucher?.subscription) {
       voucherSubId = voucher.subscription.id;
       serviceId = voucher.subscription.serviceId;
+    }
+  }
+  // Recovery credentials are deliberately independent of voucher codes and
+  // therefore need an explicit accounting identity mapping. Keep accounting
+  // attached to the same service/subscription so usage, FUP and session history
+  // continue to accrue after a customer reconnects with a recovered device.
+  if (!serviceId && /^HFXD-[0-9A-F]{36}$/.test(p.userName)) {
+    const recovered = await db.hotspotDeviceCredential.findUnique({
+      where: { username: p.userName },
+      select: { serviceId: true },
+    });
+    if (recovered) {
+      serviceId = recovered.serviceId;
+      const subs = await db.subscription.findMany({ where: { serviceId } });
+      voucherSubId = activeSubscriptionOf(subs).sub?.id ?? null;
     }
   }
   if (!serviceId) return { processed: false, anomaly: "UNKNOWN_USER" };
