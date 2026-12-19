@@ -1,9 +1,7 @@
-// GET /api/hotspot/status?mac=AA:BB:CC:DD:EE:FF[&ip=10.5.50.23] — PUBLIC device
-// session status for the captive portal. Returns whether THIS device's
-// walk-in service currently has a live subscription, so a returning visitor
-// sees "This device is online — Day Pass 24h, until 8:32 PM" instead of having
-// to re-enter a code. Only the device's own plan state is exposed — no
-// customer PII, no accounting counters, no other device's data.
+// GET /api/hotspot/status?mac=AA:BB:CC:DD:EE:FF[&ip=10.5.50.23] — public,
+// device-scoped captive-portal status. Never returns customer PII or another
+// device's session. Usage is derived from the subscription counters updated by
+// authenticated RADIUS accounting; null allowance means unlimited data.
 import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
 import { db } from "@/lib/db";
@@ -15,19 +13,56 @@ export async function GET(req: NextRequest) {
     await enforceRateLimit(`hotspot-status:${clientIp(req)}`, 60, 60_000);
     const sp = req.nextUrl.searchParams;
     const identity = deviceIdentity(sp.get("mac"), sp.get("ip"));
-    const service = await db.service.findUnique({ where: { networkIdentity: identity } });
+    const service = await db.service.findUnique({
+      where: { networkIdentity: identity },
+      select: { id: true },
+    });
     if (!service) return ok({ device: identity, online: false, plan: null });
 
-    const sub = await db.subscription.findFirst({
-      where: { serviceId: service.id },
+    const now = new Date();
+    // Prefer a genuinely live subscription. The fallback is only for the
+    // expired/inactive message and must never make the device appear online.
+    const active = await db.subscription.findFirst({
+      where: { serviceId: service.id, status: "ACTIVE", expiryTime: { gt: now } },
       orderBy: { activationTime: "desc" },
-      include: { product: { select: { name: true, validityHours: true, validityDays: true } } },
+      include: { product: { select: { name: true } } },
     });
-    const online = !!(sub && sub.status === "ACTIVE" && sub.expiryTime && sub.expiryTime > new Date());
+    const sub = active ?? await db.subscription.findFirst({
+      where: { serviceId: service.id },
+      orderBy: [{ activationTime: "desc" }, { createdAt: "desc" }],
+      include: { product: { select: { name: true } } },
+    });
+
+    const online = Boolean(active);
+    if (!sub) return ok({ device: identity, online: false, plan: null });
+
+    const allowanceMb = sub.dataAllowanceMb;
+    const paidRemainingMb = allowanceMb === null
+      ? null
+      : Math.max(0, allowanceMb - sub.dataUsedMb);
+    const promoRemainingMb = Math.max(0, sub.promoDataMb - sub.promoDataUsedMb);
+    const rolloverRemainingMb = Math.max(0, sub.rolloverMb - sub.rolloverUsedMb);
+    const remainingMb = paidRemainingMb === null
+      ? null
+      : paidRemainingMb + promoRemainingMb + rolloverRemainingMb;
+
     return ok({
       device: identity,
       online,
-      plan: sub ? { name: sub.product.name, expiresAt: sub.expiryTime ? sub.expiryTime.toISOString() : null } : null,
-    });
+      plan: {
+        name: sub.product.name,
+        expiresAt: sub.expiryTime ? sub.expiryTime.toISOString() : null,
+        data: {
+          unlimited: allowanceMb === null,
+          allowanceMb,
+          usedMb: Number(sub.dataUsedMb.toFixed(2)),
+          promoRemainingMb: Number(promoRemainingMb.toFixed(2)),
+          rolloverRemainingMb: Number(rolloverRemainingMb.toFixed(2)),
+          remainingMb: remainingMb === null ? null : Number(remainingMb.toFixed(2)),
+        },
+        speedDownKbps: sub.speedSnapshotDl,
+        speedUpKbps: sub.speedSnapshotUl,
+      },
+    }, 200, { "Cache-Control": "no-store, private", "Pragma": "no-cache" });
   });
 }
