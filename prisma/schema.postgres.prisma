@@ -1030,6 +1030,34 @@ model SystemSetting {
   updatedAt  DateTime @updatedAt
 }
 
+
+model HotspotRecoveryChallenge {
+  id            String   @id @default(cuid())
+  portalUserId  String
+  serviceId     String
+  deviceMac     String
+  codeDigest    String
+  attempts      Int      @default(0)
+  expiresAt     DateTime
+  consumedAt    DateTime?
+  createdAt     DateTime @default(now())
+
+  @@index([portalUserId, serviceId, createdAt])
+  @@index([expiresAt])
+}
+
+model HotspotDeviceCredential {
+  id                String   @id @default(cuid())
+  username          String   @unique
+  serviceId         String
+  deviceMac         String
+  encryptedPassword String
+  revokedAt         DateTime?
+  createdAt         DateTime @default(now())
+
+  @@index([serviceId, deviceMac, revokedAt])
+}
+
 // ============================================================
 // 15. Customer self-service application (Phase 4, UI-UX §6)
 // Customers authenticate through dedicated portal identities — a credential
