@@ -3,7 +3,7 @@ import { createCipheriv, createDecipheriv, createHmac, createHash, randomBytes, 
 /**
  * Hotspot credentials are separate from the printable voucher. The raw value
  * exists only at issuance and in the browser/NAS exchange; storage contains a
- * one-way digest. A reconnect credential is a bearer secret and must never be
+ * one-way verifier plus an authenticated encrypted envelope for CHAP. A reconnect credential is a bearer secret and must never be
  * logged, returned by status endpoints, or stored in plaintext.
  */
 export const HOTSPOT_RECONNECT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
