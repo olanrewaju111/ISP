@@ -1,9 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   digestHotspotRecoveryCode,
   decryptReconnectSecret,\n  digestReconnectSecret,\n  encryptReconnectSecret,
   HOTSPOT_RECOVERY_MAX_ATTEMPTS,
-  HOTSPOT_RECOVERY_TTL_MS,
   HOTSPOT_RECONNECT_TTL_MS,
   issueReconnectCredential,
   newHotspotRecoveryCode,
