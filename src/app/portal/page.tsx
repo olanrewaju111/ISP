@@ -33,7 +33,7 @@ type HomeData = {
   greeting: string;
   customer: { name: string; code: string; accountNumber: string; email?: string | null; contactVerified: boolean };
   wallet: { balanceNaira: number };
-  services: ServiceSummaryLite[];
+  services: ServiceSummary[];
   expiringSubscriptions: { reference: string; product: string; expiryTime?: string; daysRemaining?: number }[];
   scheduledActivations: { service: string; reference: string; product: string; scheduledActivationTime?: string }[];
   usageTotalMb: number;
@@ -41,11 +41,17 @@ type HomeData = {
   notifications: { id: string; title: string; body: string; createdAt: string }[];
 };
 
-type ServiceSummaryLite = { id: string; name: string; status: string; activeSubscription: { reference: string; product: string; expiryTime?: string; daysRemaining?: number } | null };
-
 type ServiceSummary = {
   id: string; code: string; name: string; type: string; status: string;
-  activeSubscription: { id?: string; reference: string; product: string; expiryTime: string; daysRemaining: number; usedMb: number; autoRenew?: boolean; allowanceMb?: number | null; speed: { downKbps?: number; upKbps?: number }; fup: { applicable: boolean; state: string; percentUsed?: number; usedMb?: number; thresholdMb?: number } } | null;
+  activeSubscription: {
+    id: string; reference: string; product: string; productCode: string; status: string;
+    expiryTime: string | null; daysRemaining: number | null; activationTime: string | null;
+    usedMb: number; downloadUsedMb: number; uploadUsedMb: number;
+    allowanceMb: number | null; remainingMb: number | null;
+    promoDataMb: number; promoDataUsedMb: number; rolloverMb: number; rolloverUsedMb: number; rolloverExpiresAt: string | null;
+    autoRenew: boolean; speed: { downKbps: number | null; upKbps: number | null };
+    fup: { applicable: boolean; state: string; percentUsed: number | null; usedMb: number | null; thresholdMb: number | null; policyName: string | null; postSpeedKbps: number | null; postAction: string | null; periodKey: string | null };
+  } | null;
   connection?: PppoeConnection | null;
 };
 
@@ -1176,14 +1182,29 @@ function PortalServices({ reloadHome }: { reloadHome: () => void }) {
           </div>
           {s.activeSubscription ? (
             <div className="mt-3 space-y-2 text-sm">
-              <p><b>{s.activeSubscription.product}</b> — active until {new Date(s.activeSubscription.expiryTime).toLocaleDateString()} ({s.activeSubscription.daysRemaining}d left)</p>
-              <div className="h-3 overflow-hidden rounded bg-slate-100">
-                <div className={`h-full rounded ${s.activeSubscription.fup.percentUsed && s.activeSubscription.fup.percentUsed >= 100 ? "bg-red-500" : s.activeSubscription.fup.percentUsed && s.activeSubscription.fup.percentUsed >= 75 ? "bg-amber-500" : "bg-emerald-500"}`}
-                  style={{ width: `${Math.min(100, s.activeSubscription.fup.percentUsed ?? 0)}%` }} />
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                <b>{s.activeSubscription.product}</b>
+                <span className="text-[11px] text-muted-foreground">{s.activeSubscription.productCode} · {s.activeSubscription.reference}</span>
+                <span className="text-xs text-muted-foreground">— {s.activeSubscription.expiryTime ? `expires ${new Date(s.activeSubscription.expiryTime).toLocaleDateString()}` : "no fixed expiry"}{s.activeSubscription.daysRemaining !== null ? ` (${s.activeSubscription.daysRemaining}d left)` : ""}</span>
               </div>
-              <p className="text-xs text-muted-foreground">
-                Used {((s.activeSubscription.usedMb ?? 0) / 1024).toFixed(1)} GB{typeof s.activeSubscription.fup.percentUsed === "number" ? ` — fair usage ${s.activeSubscription.fup.percentUsed}%${s.activeSubscription.fup.applicable ? ` (state ${s.activeSubscription.fup.state.toLowerCase()})` : ""}` : ""}
-              </p>
+              <div className="grid grid-cols-2 gap-2 rounded-lg border bg-slate-50 p-3 text-xs sm:grid-cols-3">
+                <div><p className="text-muted-foreground">Bundle allowance</p><p className="font-semibold">{s.activeSubscription.allowanceMb === null ? "Unlimited" : `${(s.activeSubscription.allowanceMb / 1024).toFixed(2)} GB`}</p></div>
+                <div><p className="text-muted-foreground">Data balance</p><p className="font-semibold text-emerald-700">{s.activeSubscription.remainingMb === null ? "Unlimited" : `${(s.activeSubscription.remainingMb / 1024).toFixed(2)} GB`}</p></div>
+                <div><p className="text-muted-foreground">Total used</p><p className="font-semibold">{(s.activeSubscription.usedMb / 1024).toFixed(2)} GB</p></div>
+                <div><p className="text-muted-foreground">Download used</p><p className="font-semibold">{(s.activeSubscription.downloadUsedMb / 1024).toFixed(2)} GB</p></div>
+                <div><p className="text-muted-foreground">Upload used</p><p className="font-semibold">{(s.activeSubscription.uploadUsedMb / 1024).toFixed(2)} GB</p></div>
+                <div><p className="text-muted-foreground">Promotional balance</p><p className="font-semibold">{s.activeSubscription.promoDataMb > 0 ? `${Math.max(0, (s.activeSubscription.promoDataMb - s.activeSubscription.promoDataUsedMb) / 1024).toFixed(2)} GB` : "—"}</p></div>
+                {s.activeSubscription.rolloverMb > 0 ? <div><p className="text-muted-foreground">Rollover remaining</p><p className="font-semibold">{(Math.max(0, s.activeSubscription.rolloverMb - s.activeSubscription.rolloverUsedMb) / 1024).toFixed(2)} GB</p></div> : null}
+              </div>
+              {s.activeSubscription.fup.applicable ? (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] text-muted-foreground"><span>Fair-use threshold · {s.activeSubscription.fup.policyName ?? "FUP"}</span><span>{s.activeSubscription.fup.percentUsed ?? 0}%</span></div>
+                  <div className="h-2 overflow-hidden rounded bg-slate-100">
+                    <div className={`h-full rounded ${(s.activeSubscription.fup.percentUsed ?? 0) >= 100 ? "bg-red-500" : (s.activeSubscription.fup.percentUsed ?? 0) >= 75 ? "bg-amber-500" : "bg-emerald-500"}`} style={{ width: `${Math.min(100, s.activeSubscription.fup.percentUsed ?? 0)}%` }} />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">Fair usage: {s.activeSubscription.fup.state.toLowerCase()}</p>
+                </div>
+              ) : null}
               <AutoRenewToggle sub={s.activeSubscription} />
             </div>
           ) : <p className="mt-2 text-sm text-muted-foreground">No active plan — buy internet to go online.</p>}
