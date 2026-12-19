@@ -1,11 +1,11 @@
-import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { db } from "@/lib/db";
 import { ApiError } from "@/lib/api";
 import { dispatchOtp } from "@/lib/otp-delivery";
 import { dispatchEnforcement } from "@/lib/gateway";
 import { normalizeMac } from "@/lib/hotspot";
 import {
-  digestHotspotRecoveryCode, HOTSPOT_RECOVERY_MAX_ATTEMPTS, HOTSPOT_RECOVERY_TTL_MS,
+  digestHotspotRecoveryCode, HOTSPOT_RECOVERY_MAX_ATTEMPTS, HOTSPOT_RECOVERY_TTL_MS, newHotspotRecoveryCode, recoveryCodeMatches,
   issueReconnectCredential, encryptReconnectSecret, HOTSPOT_RECONNECT_COOKIE,
   HOTSPOT_RECONNECT_COOKIE_OPTIONS,
 } from "@/lib/hotspot-credentials";
@@ -114,7 +114,7 @@ export async function requestHotspotRecovery(input: {
   );
   if (!eligible || !sub || !portalUser) return HOTSPOT_RECOVERY_GENERIC;
 
-  const code = String(randomInt(100000, 1_000_000));
+  const code = newHotspotRecoveryCode();
   const digest = digestHotspotRecoveryCode(code, pepper());
   if (!digest) throw new ApiError("CONFIGURATION", "Hotspot recovery is temporarily unavailable", 503);
   const expiresAt = new Date(now.getTime() + HOTSPOT_RECOVERY_TTL_MS);
@@ -217,10 +217,7 @@ export async function completeHotspotRecovery(input: {
   });
   if (!challenge) throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
 
-  const presentedDigest = digestHotspotRecoveryCode(input.code, pepper());
-  const digestA = Buffer.from(presentedDigest);
-  const digestB = Buffer.from(challenge.codeDigest);
-  const matches = digestA.length === digestB.length && timingSafeEqual(digestA, digestB);
+  const matches = recoveryCodeMatches(input.code, challenge.codeDigest, pepper());
   if (!matches) {
     await db.hotspotRecoveryChallenge.updateMany({
       where: { id: challenge.id, consumedAt: null, attempts: { lt: HOTSPOT_RECOVERY_MAX_ATTEMPTS } },
