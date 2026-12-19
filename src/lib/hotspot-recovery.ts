@@ -25,6 +25,11 @@ const ipDigest = (ip: string) => createHmac("sha256", pepper()).update(`hotspot-
  */
 export async function disconnectHotspotCredentialSessions(usernames: string[]): Promise<{ disconnected: number; pending: number }> {
   if (!usernames.length) return { disconnected: 0, pending: 0 };
+  const credentialRows = await db.hotspotReconnectCredential.findMany({
+    where: { username: { in: usernames } },
+    select: { username: true, deviceMac: true },
+  });
+  const deviceByUsername = new Map(credentialRows.map((row) => [row.username, row.deviceMac]));
   const sessions = await db.radiusSession.findMany({
     where: { username: { in: usernames }, status: "ACTIVE" },
     select: { username: true, subscriptionId: true, nasDeviceId: true, acctSessionId: true },
@@ -62,7 +67,7 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
       detail: "Disconnect active session after hotspot reconnect credential revocation",
       radiusUserName: session.username,
       acctSessionId: session.acctSessionId ?? undefined,
-      networkIdentity: session.username,
+      networkIdentity: deviceByUsername.get(session.username) ?? session.username,
     });
     if (outcome.status === "SUCCESS" && outcome.adapter !== "SIMULATED") disconnected++;
     else pending++;
