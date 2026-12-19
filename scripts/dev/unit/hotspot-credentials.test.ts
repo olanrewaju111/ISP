@@ -46,7 +46,7 @@ describe("hotspot reconnect credentials", () => {
       expect(envelope).not.toContain(issued.secret);
       expect(decryptReconnectSecret(envelope, context)).toBe(issued.secret);
       expect(() => decryptReconnectSecret(envelope, { ...context, subscriptionId: "other-sub" })).toThrow();
-      expect(() => decryptReconnectSecret(envelope.slice(0, -1) + (envelope.endsWith("A") ? "B" : "A"))).toThrow();
+      expect(() => decryptReconnectSecret(envelope.slice(0, -1) + (envelope.endsWith("A") ? "B" : "A"), context)).toThrow();
     } finally {
       if (previous === undefined) delete process.env.HFX_HOTSPOT_CREDENTIAL_KEY;
       else process.env.HFX_HOTSPOT_CREDENTIAL_KEY = previous;
