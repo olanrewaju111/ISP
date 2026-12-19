@@ -30,7 +30,9 @@ export function selectActiveEntitlement<T extends EntitlementSubscription>(
   now: Date = new Date(),
 ): EntitlementSelection<T> {
   const active = newest(
-    subscriptions.filter((s) => s.status === "ACTIVE" && (!s.expiryTime || s.expiryTime.getTime() > now.getTime())),
+    subscriptions.filter((s) => s.status === "ACTIVE" &&
+      (!s.activationTime || s.activationTime.getTime() <= now.getTime()) &&
+      (!s.expiryTime || s.expiryTime.getTime() > now.getTime())),
     (s) => s.activationTime?.getTime() ?? 0,
   );
   if (active) return { sub: active, grace: false };
