@@ -246,7 +246,8 @@ export async function completeHotspotRecovery(input: {
         id: challengeRow.id,
         consumedAt: null,
         expiresAt: { gt: now },
-        attempts: challengeRow.attempts,
+        codeDigest: challengeRow.codeDigest,
+        attempts: { lt: HOTSPOT_RECOVERY_MAX_ATTEMPTS },
       },
       data: { consumedAt: now },
     });
