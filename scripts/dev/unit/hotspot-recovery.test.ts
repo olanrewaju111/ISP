@@ -5,6 +5,7 @@ import {
   hotspotRecoveryCodeDigest,
   recoveryChallengeUsable,
   recoveryDeviceMatches,
+  recoveryNasEligible,
 } from "@/lib/hotspot-recovery";
 
 describe("hotspot recovery cryptography", () => {
@@ -65,5 +66,16 @@ describe("hotspot recovery challenge policy", () => {
     expect(recoveryDeviceMatches("AA:BB:CC:DD:EE:FF", "aa-bb-cc-dd-ee-ff")).toBe(true);
     expect(recoveryDeviceMatches("AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE:00")).toBe(false);
     expect(recoveryDeviceMatches("invalid", "AA:BB:CC:DD:EE:FF")).toBe(false);
+  });
+});
+
+
+describe("hotspot recovery NAS eligibility", () => {
+  test("requires an online MikroTik with a configured hotspot address", () => {
+    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.10.10.1" })).toBe(true);
+    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "OFFLINE", hotspotAddress: "10.10.10.1" })).toBe(false);
+    expect(recoveryNasEligible({ vendor: "OTHER", status: "ONLINE", hotspotAddress: "10.10.10.1" })).toBe(false);
+    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: null })).toBe(false);
+    expect(recoveryNasEligible(null)).toBe(false);
   });
 });
