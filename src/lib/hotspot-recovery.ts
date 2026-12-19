@@ -10,6 +10,10 @@ import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
 const OTP_TTL_MS = 10 * 60_000;
 const MAX_OTP_ATTEMPTS = 5;
 
+export function recoveryNasEligible(nas: { vendor: string; status: string; hotspotAddress: string | null } | null | undefined): boolean {
+  return Boolean(nas && nas.vendor === "MIKROTIK" && nas.status === "ONLINE" && nas.hotspotAddress?.trim());
+}
+
 /** Pure recovery policy seams, shared by runtime guards and adversarial tests. */
 export function recoveryChallengeUsable(
   challenge: { expiresAt: Date; consumedAt: Date | null; attempts: number },
@@ -71,35 +75,32 @@ export async function requestHotspotRecovery(emailInput: string, macInput: strin
   if (!user || user.status !== "ACTIVE" || !user.contactVerified || user.account.status !== "ACTIVE" || user.account.customer.status !== "ACTIVE") return;
   const service = await db.service.findFirst({
     where: { networkIdentity: mac, customerAccountId: user.customerAccountId, type: "HOTSPOT", status: "ACTIVE" },
-    select: { id: true },
+    include: { nasDevice: { select: { vendor: true, status: true, hotspotAddress: true } } },
   });
-  if (!service) return;
+  if (!service || !recoveryNasEligible(service.nasDevice)) return;
   const serviceSubscriptions = await db.subscription.findMany({ where: { serviceId: service.id } });
   const currentEntitlement = selectActiveEntitlement(serviceSubscriptions).sub;
   if (!currentEntitlement || (currentEntitlement.dataAllowanceMb !== null && remainingMb(currentEntitlement) <= 0)) return;
   // Fail before sending an OTP if the instance cannot safely persist a usable credential.
   encryptionKey();
   pepper();
-  await db.hotspotRecoveryChallenge.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 24 * 60 * 60_000) } } });
   const code = String(randomInt(100000, 1000000));
   const issuedAt = new Date();
-  // A new OTP supersedes every outstanding challenge for this exact account
-  // and device. Without this, exhausting the newest challenge could expose an
-  // older still-valid challenge as the next findFirst() candidate, multiplying
-  // the effective guess budget across repeated requests.
-  await db.$transaction(async (tx) => {
-    // Serialize issuance for this account/service/device. Read-committed
-    // transactions alone do not prevent two concurrent requests from both
-    // inserting an unconsumed challenge after each has invalidated the prior
-    // rows. The transaction-scoped advisory lock closes that race without
-    // holding a row lock on unrelated customer data.
+  // Never replace a still-usable challenge on an unauthenticated request.
+  // This prevents a caller who knows an email/MAC pair from invalidating the
+  // customer's delivered OTP. The advisory lock makes check-and-create atomic.
+  const challengeId = await db.$transaction(async (tx) => {
     const issuanceLock = `hotspot-recovery:${user.id}:${service.id}:${mac}`;
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${issuanceLock}, 0))`;
-    await tx.hotspotRecoveryChallenge.updateMany({
-      where: { portalUserId: user.id, serviceId: service.id, deviceMac: mac, consumedAt: null },
-      data: { consumedAt: issuedAt },
+    const existing = await tx.hotspotRecoveryChallenge.findFirst({
+      where: {
+        portalUserId: user.id, serviceId: service.id, deviceMac: mac,
+        consumedAt: null, expiresAt: { gt: issuedAt }, attempts: { lt: MAX_OTP_ATTEMPTS },
+      },
+      select: { id: true },
     });
-    await tx.hotspotRecoveryChallenge.create({
+    if (existing) return null;
+    const created = await tx.hotspotRecoveryChallenge.create({
       data: {
         portalUserId: user.id,
         serviceId: service.id,
@@ -107,9 +108,25 @@ export async function requestHotspotRecovery(emailInput: string, macInput: strin
         codeDigest: hotspotRecoveryCodeDigest(code),
         expiresAt: new Date(issuedAt.getTime() + OTP_TTL_MS),
       },
+      select: { id: true },
     });
+    return created.id;
   });
-  await dispatchOtp({ purpose: "HOTSPOT_RECOVERY", email: user.email, phone: user.phone, code, customerAccountId: user.customerAccountId, ttlMinutes: OTP_TTL_MS / 60_000 });
+  // A live challenge already exists: do not invalidate it or send a second,
+  // potentially out-of-order code. The caller still receives the generic 202.
+  if (!challengeId) return;
+  const delivery = await dispatchOtp({
+    purpose: "HOTSPOT_RECOVERY", email: user.email, phone: user.phone, code,
+    customerAccountId: user.customerAccountId, ttlMinutes: OTP_TTL_MS / 60_000,
+  });
+  // If every delivery leg failed, release this challenge so a later request
+  // can mint a replacement. A successful delivery remains valid.
+  if (!delivery.some((attempt) => attempt.sent)) {
+    await db.hotspotRecoveryChallenge.updateMany({
+      where: { id: challengeId, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+  }
 }
 
 export async function completeHotspotRecovery(emailInput: string, macInput: string, code: string): Promise<{ username: string; password: string }> {
@@ -139,9 +156,11 @@ export async function completeHotspotRecovery(emailInput: string, macInput: stri
     if (consumed.count !== 1) throw new ApiError("RECOVERY_INVALID", "Invalid or expired recovery code", 400);
     const service = await tx.service.findFirst({
       where: { id: challenge.serviceId, customerAccountId: user.customerAccountId, networkIdentity: mac, type: "HOTSPOT", status: "ACTIVE", account: { status: "ACTIVE", customer: { status: "ACTIVE" } } },
-      select: { id: true },
+      include: { nasDevice: { select: { vendor: true, status: true, hotspotAddress: true } } },
     });
-    if (!service) throw new ApiError("RECOVERY_INVALID", "Device ownership could not be confirmed", 400);
+    if (!service || !recoveryNasEligible(service.nasDevice)) {
+      throw new ApiError("RECOVERY_INVALID", "A compatible online MikroTik hotspot is required for recovery", 400);
+    }
     const serviceSubscriptions = await tx.subscription.findMany({ where: { serviceId: service.id } });
     const currentEntitlement = selectActiveEntitlement(serviceSubscriptions).sub;
     if (!currentEntitlement || (currentEntitlement.dataAllowanceMb !== null && remainingMb(currentEntitlement, now) <= 0)) {
