@@ -176,7 +176,7 @@ export async function requestHotspotRecovery(input: {
   const expiresAt = new Date(now.getTime() + HOTSPOT_RECOVERY_TTL_MS);
   const cHash = contactDigest(email);
 
-  await db.hotspotRecoveryChallenge.upsert({
+  const challengeRow = await db.hotspotRecoveryChallenge.upsert({
     where: { subscriptionId: sub.id },
     create: {
       accountId: sub.customerAccountId,
@@ -215,7 +215,7 @@ export async function requestHotspotRecovery(input: {
     // Do not leave an undelivered production challenge usable. Development
     // echo is explicitly gated and exists only for local integration tests.
     await db.hotspotRecoveryChallenge.updateMany({
-      where: { accountId: sub.customerAccountId, subscriptionId: sub.id, contactHash: cHash, consumedAt: null },
+      where: { id: challengeRow.id, codeDigest: digest, consumedAt: null },
       data: { consumedAt: new Date() },
     });
   }
