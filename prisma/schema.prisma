@@ -858,6 +858,50 @@ model AuditLog {
 }
 
 // ============================================================
+/// Opaque, revocable captive-portal reconnect credential. Voucher codes are
+/// never re-issued or recovered; this independent RADIUS identity is bound to
+/// one redeemed subscription, service, device and NAS.
+model HotspotReconnectCredential {
+  id               String   @id @default(cuid())
+  username         String   @unique
+  secretDigest     String
+  secretCiphertext String
+  subscriptionId   String
+  serviceId        String
+  deviceMac        String
+  nasDeviceId      String?
+  createdAt        DateTime @default(now())
+  expiresAt        DateTime
+  lastUsedAt       DateTime?
+  revokedAt        DateTime?
+  revocationReason String?
+  rotatedFromId    String?
+
+  @@index([subscriptionId])
+  @@index([serviceId])
+  @@index([expiresAt, revokedAt])
+}
+
+/// One-time proof challenge for a verified customer contact. OTP digests are
+/// HMACed with a deployment pepper because six-digit codes are enumerable.
+model HotspotRecoveryChallenge {
+  id              String   @id @default(cuid())
+  accountId       String
+  subscriptionId  String
+  contactHash     String
+  channel         String
+  codeDigest      String
+  expiresAt       DateTime
+  attempts        Int      @default(0)
+  consumedAt      DateTime?
+  createdAt       DateTime @default(now())
+  requesterIpHash String?
+
+  @@index([accountId, createdAt])
+  @@index([subscriptionId])
+  @@index([expiresAt, consumedAt])
+}
+
 // 13. Advertising (FR-ADV) — isolated domain (FR-ADV-005)
 // BR-042 Stage-8 closure: campaigns carry pricing (CPM/CPC) + targeting + a
 // created-by actor for four-eyes approval; serving is gated by effective
