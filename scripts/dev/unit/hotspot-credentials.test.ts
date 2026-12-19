@@ -40,10 +40,12 @@ describe("hotspot reconnect credentials", () => {
     process.env.HFX_HOTSPOT_CREDENTIAL_KEY = Buffer.alloc(32, 7).toString("base64");
     try {
       const issued = issueReconnectCredential();
-      const envelope = encryptReconnectSecret(issued.secret);
-      expect(envelope.startsWith("v1:")).toBe(true);
+      const context = { username: issued.username, subscriptionId: "sub-test-123" };
+      const envelope = encryptReconnectSecret(issued.secret, context);
+      expect(envelope.startsWith("v2:")).toBe(true);
       expect(envelope).not.toContain(issued.secret);
-      expect(decryptReconnectSecret(envelope)).toBe(issued.secret);
+      expect(decryptReconnectSecret(envelope, context)).toBe(issued.secret);
+      expect(() => decryptReconnectSecret(envelope, { ...context, subscriptionId: "other-sub" })).toThrow();
       expect(() => decryptReconnectSecret(envelope.slice(0, -1) + (envelope.endsWith("A") ? "B" : "A"))).toThrow();
     } finally {
       if (previous === undefined) delete process.env.HFX_HOTSPOT_CREDENTIAL_KEY;
@@ -56,8 +58,8 @@ describe("hotspot reconnect credentials", () => {
     delete process.env.HFX_HOTSPOT_CREDENTIAL_KEY;
     try {
       const issued = issueReconnectCredential();
-      expect(() => encryptReconnectSecret(issued.secret)).toThrow();
-      expect(() => decryptReconnectSecret("v1:a:b:c")).toThrow();
+      expect(() => encryptReconnectSecret(issued.secret, { username: issued.username, subscriptionId: "sub-test-123" })).toThrow();
+      expect(() => decryptReconnectSecret("v2:a:b:c", { username: issued.username, subscriptionId: "sub-test-123" })).toThrow();
     } finally {
       if (previous !== undefined) process.env.HFX_HOTSPOT_CREDENTIAL_KEY = previous;
     }
