@@ -3,6 +3,8 @@ import {
   decryptHotspotDevicePassword,
   encryptHotspotDevicePassword,
   hotspotRecoveryCodeDigest,
+  recoveryChallengeUsable,
+  recoveryDeviceMatches,
 } from "@/lib/hotspot-recovery";
 
 describe("hotspot recovery cryptography", () => {
@@ -35,5 +37,33 @@ describe("hotspot recovery cryptography", () => {
     const parts = first.split(":");
     parts[3] = Buffer.from("tampered").toString("base64");
     expect(() => decryptHotspotDevicePassword(parts.join(":"))).toThrow();
+  });
+});
+
+
+describe("hotspot recovery challenge policy", () => {
+  const now = new Date("2026-12-19T12:00:00.000Z");
+  const base = {
+    expiresAt: new Date(now.getTime() + 60_000),
+    consumedAt: null as Date | null,
+    attempts: 0,
+  };
+
+  test("accepts a live, unconsumed challenge below the attempt ceiling", () => {
+    expect(recoveryChallengeUsable(base, now)).toBe(true);
+    expect(recoveryChallengeUsable({ ...base, attempts: 4 }, now)).toBe(true);
+  });
+
+  test("rejects expired, consumed and exhausted challenges", () => {
+    expect(recoveryChallengeUsable({ ...base, expiresAt: now }, now)).toBe(false);
+    expect(recoveryChallengeUsable({ ...base, consumedAt: now }, now)).toBe(false);
+    expect(recoveryChallengeUsable({ ...base, attempts: 5 }, now)).toBe(false);
+    expect(recoveryChallengeUsable({ ...base, attempts: -1 }, now)).toBe(false);
+  });
+
+  test("binds credential identity to the same canonical MAC only", () => {
+    expect(recoveryDeviceMatches("AA:BB:CC:DD:EE:FF", "aa-bb-cc-dd-ee-ff")).toBe(true);
+    expect(recoveryDeviceMatches("AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE:00")).toBe(false);
+    expect(recoveryDeviceMatches("invalid", "AA:BB:CC:DD:EE:FF")).toBe(false);
   });
 });
