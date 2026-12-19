@@ -302,7 +302,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       }
       const disconnect = opts.operation === "DISCONNECT";
       const packet = buildCoaPacket(disconnect ? 40 : 43, device!.coaSecret!, attrs);
-      const coaHost = /^(\\d{1,3}(?:\\.\\d{1,3}){3}):\\d{2,5}$/.exec(device!.ipAddress)?.[1] ?? device!.ipAddress;
+      const coaHost = /^([0-9.]+):\d{2,5}$/.exec(device!.ipAddress)?.[1] ?? device!.ipAddress;
       await sendCoa(coaHost, device!.coaPort, device!.coaSecret!, packet, disconnect ? DISCONNECT_ACK : COA_ACK, disconnect ? DISCONNECT_NAK : COA_NAK);
       outcome.detail = `${opts.detail ?? opts.operation} — ${disconnect ? "Disconnect" : "CoA"}-ACK from ${device!.ipAddress}:${device!.coaPort}`;
     } else if (device && device.vendor === "MIKROTIK" && device.apiBaseUri && device.apiUsername && device.apiSecret) {
