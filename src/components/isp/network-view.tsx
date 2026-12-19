@@ -347,7 +347,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
         <DialogContent className="max-w-lg">
           <DialogHeader><DialogTitle>{deviceEditId ? "Edit NAS device" : "Register NAS device"}</DialogTitle></DialogHeader>
           <div className="grid grid-cols-2 gap-3">
-            <div><Label>Code</Label><Input value={deviceForm.code} onChange={(e) => setDeviceForm((f) => ({ ...f, code: e.target.value }))} placeholder="NAS-LKK-02" /></div>
+            <div><Label>Code</Label><Input value={deviceForm.code} disabled={Boolean(deviceEditId)} onChange={(e) => setDeviceForm((f) => ({ ...f, code: e.target.value }))} placeholder="NAS-LKK-02" /></div>
             <div><Label>Name</Label><Input value={deviceForm.name} onChange={(e) => setDeviceForm((f) => ({ ...f, name: e.target.value }))} /></div>
             <div>
               <Label>Vendor</Label>
