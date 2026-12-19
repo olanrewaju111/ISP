@@ -11,7 +11,17 @@ const OTP_TTL_MS = 10 * 60_000;
 const MAX_OTP_ATTEMPTS = 5;
 
 export function recoveryNasEligible(nas: { vendor: string; status: string; hotspotAddress: string | null } | null | undefined): boolean {
-  return Boolean(nas && nas.vendor === "MIKROTIK" && nas.status === "ONLINE" && nas.hotspotAddress?.trim());
+  if (!nas || nas.vendor !== "MIKROTIK" || nas.status !== "ONLINE" || !nas.hotspotAddress) return false;
+  const address = nas.hotspotAddress.trim();
+  const match = /^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?$/.exec(address);
+  if (!match) return false;
+  const octets = match[1].split(".").map(Number);
+  if (octets.some((part) => part < 0 || part > 255)) return false;
+  const [a, b] = octets;
+  const privateAddress = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  const labLoopback = a === 127 && Boolean(match[2]);
+  const port = match[2] ? Number(match[2]) : 80;
+  return (privateAddress || labLoopback) && port >= 1 && port <= 65535;
 }
 
 /** Pure recovery policy seams, shared by runtime guards and adversarial tests. */
