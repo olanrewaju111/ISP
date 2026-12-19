@@ -129,12 +129,31 @@ const recoveryRequest = await api("POST", "/api/hotspot/recovery/request", {
   email: EMAIL, subscriptionReference: activeSub!.reference,
 }, stepIp(7));
 check("recovery request returns generic accepted response", recoveryRequest.status === 202 && recoveryRequest.json.data?.accepted === true);
-const recoveryCode = recoveryRequest.json.data?.devVerificationCode as string | undefined;
+let recoveryCode = recoveryRequest.json.data?.devVerificationCode as string | undefined;
 check("development OTP echo is six digits", /^\d{6}$/.test(recoveryCode ?? ""));
 const storedChallenge = await db.hotspotRecoveryChallenge.findFirst({
   where: { subscriptionId: activeSub!.id }, orderBy: { createdAt: "desc" },
 });
 check("recovery OTP is HMAC-digested at rest", !!storedChallenge && /^[a-f0-9]{64}$/.test(storedChallenge.codeDigest) && storedChallenge.codeDigest !== recoveryCode);
+
+await db.hotspotRecoveryChallenge.update({
+  where: { subscriptionId: activeSub!.id },
+  data: { attempts: 5 },
+});
+const exhaustedAttempt = await fetch(`${BASE}/api/hotspot/recovery/verify`, {
+  method: "POST",
+  headers: { "content-type": "application/json", "x-forwarded-for": stepIp(8) },
+  body: JSON.stringify({
+    email: EMAIL, subscriptionReference: activeSub!.reference, code: recoveryCode,
+    mac: MAC_A, nas: "NAS-LKK-01", ip: stepIp(8),
+  }),
+});
+check("challenge refuses verification after five failed attempts", exhaustedAttempt.status === 400);
+const replayRequest = await api("POST", "/api/hotspot/recovery/request", {
+  email: EMAIL, subscriptionReference: activeSub!.reference,
+}, stepIp(8));
+recoveryCode = replayRequest.json.data?.devVerificationCode as string | undefined;
+check("reissuing recovery resets a fresh challenge", replayRequest.status === 202 && /^\d{6}$/.test(recoveryCode ?? ""));
 
 const verifyRecovery = async () => fetch(`${BASE}/api/hotspot/recovery/verify`, {
   method: "POST",
