@@ -202,12 +202,11 @@ export function connectMessage(outcome: ConnectOutcome): string {
  *   MAC vs MAC      → compare canonically (separator/case dialects collapse)
  *   IP- vs IP-      → compare verbatim (stable hotspot-subnet address)
  *   anything mixed  → NOT a match (an unverifiable device never gets in)
- *   bound PORTAL-…  → lab direct visit with no NAS identity — nothing to bind
- *                     to, gate stays open (still single-redemption + rate-
- *                     limited); production NAS visits always carry a MAC.
+ *   bound PORTAL-…  → identity was never established by the NAS; fail closed.
+ *                     A random portal identifier is not proof of possession.
  */
 export function voucherDeviceMatches(incomingIdentity: string, boundIdentity: string): boolean {
-  if (boundIdentity.startsWith("PORTAL-")) return true;
+  if (boundIdentity.startsWith("PORTAL-")) return false;
   const a = normalizeMac(incomingIdentity);
   const b = normalizeMac(boundIdentity);
   if (a && b) return a === b;
