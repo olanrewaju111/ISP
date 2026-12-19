@@ -29,15 +29,17 @@ export async function POST(req: NextRequest) {
           where: { username, revokedAt: null },
           data: { revokedAt: now, revocationReason: "CUSTOMER_LOGOUT" },
         });
+        // Retry disconnect on repeated revoke calls even if the credential
+        // was already marked revoked by an earlier request whose CoA timed out.
+        try {
+          const enforcement = await disconnectHotspotCredentialSessions([username]);
+          disconnectedSessions = enforcement.disconnected;
+          disconnectPending = enforcement.pending;
+        } catch {
+          // The credential is revoked regardless; expose the disconnect as pending.
+          disconnectPending = 1;
+        }
         if (changed.count) {
-          try {
-            const enforcement = await disconnectHotspotCredentialSessions([username]);
-            disconnectedSessions = enforcement.disconnected;
-            disconnectPending = enforcement.pending;
-          } catch {
-            // The credential is revoked regardless; expose the disconnect as pending.
-            disconnectPending = 1;
-          }
           await db.auditLog.create({
             data: {
               actorType: "CUSTOMER",
