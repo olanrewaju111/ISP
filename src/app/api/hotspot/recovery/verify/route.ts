@@ -19,7 +19,7 @@ export async function POST(req: NextRequest) {
     }
     await enforceRateLimit(`hotspot-recovery-verify:email:${email}`, 5, 60_000);
     const issued = await completeHotspotRecovery({ email, subscriptionReference, code, mac, nas, ip });
-    const res = ok({ recovered: true, username: issued.username }, 200, {
+    const res = ok({ recovered: true, username: issued.username, disconnectedSessions: issued.disconnectedSessions, disconnectPending: issued.disconnectPending }, 200, {
       "Cache-Control": "no-store, private",
       "Pragma": "no-cache",
     });
