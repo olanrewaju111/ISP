@@ -6,6 +6,7 @@ import { normalizeMac } from "@/lib/hotspot";
 import { ApiError } from "@/lib/api";
 import { remainingMb } from "@/lib/rollover";
 import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
+import { isPrivateIpv4 } from "@/lib/url-guard";
 
 const OTP_TTL_MS = 10 * 60_000;
 const MAX_OTP_ATTEMPTS = 5;
@@ -18,8 +19,9 @@ export function recoveryNasEligible(nas: { vendor: string; status: string; hotsp
   const octets = match[1].split(".").map(Number);
   if (octets.some((part) => part < 0 || part > 255)) return false;
   const [a, b] = octets;
-  const privateAddress = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-  const labLoopback = a === 127 && Boolean(match[2]);
+  const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  const privateAddress = rfc1918 && isPrivateIpv4(match[1]);
+  const labLoopback = a === 127 && Boolean(match[2]) && isPrivateIpv4(match[1]);
   const port = match[2] ? Number(match[2]) : 80;
   return (privateAddress || labLoopback) && port >= 1 && port <= 65535;
 }
