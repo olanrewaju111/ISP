@@ -49,18 +49,28 @@ function reconnectEncryptionKey(): Buffer {
   return key;
 }
 
-export function encryptReconnectSecret(secret: string): string {
+export type ReconnectSecretContext = { username: string; subscriptionId: string };
+
+function reconnectSecretAad(context: ReconnectSecretContext): Buffer {
+  if (!/^HFXD-[A-F0-9]{32}$/.test(context.username) || !context.subscriptionId || context.subscriptionId.length > 128) {
+    throw new Error("Invalid reconnect secret context");
+  }
+  return Buffer.from(JSON.stringify(["myWorldConnect:hotspot-reconnect:v2", context.username, context.subscriptionId]), "utf8");
+}
+
+export function encryptReconnectSecret(secret: string, context: ReconnectSecretContext): string {
   if (!digestReconnectSecret(secret)) throw new Error("Invalid reconnect secret");
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", reconnectEncryptionKey(), iv);
+  cipher.setAAD(reconnectSecretAad(context));
   const ciphertext = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return `v1:${iv.toString("base64url")}:${tag.toString("base64url")}:${ciphertext.toString("base64url")}`;
+  return `v2:${iv.toString("base64url")}:${tag.toString("base64url")}:${ciphertext.toString("base64url")}`;
 }
 
-export function decryptReconnectSecret(envelope: string): string {
+export function decryptReconnectSecret(envelope: string, context: ReconnectSecretContext): string {
   const [version, ivText, tagText, ciphertextText] = envelope.split(":");
-  if (version !== "v1" || !ivText || !tagText || !ciphertextText) throw new Error("Invalid reconnect secret envelope");
+  if (version !== "v2" || !ivText || !tagText || !ciphertextText) throw new Error("Invalid reconnect secret envelope");
   const iv = Buffer.from(ivText, "base64url");
   const tag = Buffer.from(tagText, "base64url");
   const ciphertext = Buffer.from(ciphertextText, "base64url");
@@ -68,6 +78,7 @@ export function decryptReconnectSecret(envelope: string): string {
     throw new Error("Invalid reconnect secret envelope");
   }
   const decipher = createDecipheriv("aes-256-gcm", reconnectEncryptionKey(), iv);
+  decipher.setAAD(reconnectSecretAad(context));
   decipher.setAuthTag(tag);
   const secret = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
   if (!digestReconnectSecret(secret)) throw new Error("Invalid decrypted reconnect secret");
