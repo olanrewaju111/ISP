@@ -19,6 +19,7 @@ import { audit, newCorrelationId } from "@/lib/audit";
 import { timingSafeEqual } from "node:crypto";
 import { processAccountingEvent } from "@/lib/network";
 import { activeRolloverMb } from "@/lib/rollover";
+import { decryptReconnectSecret, reconnectSecretMatches } from "@/lib/hotspot-credentials";
 
 // ---------------------------------------------------------------------------
 // Shared-secret authentication for the REST endpoints (SRS §9: protect APIs)
@@ -227,6 +228,66 @@ export function splitFreshSessions<T extends PppoeSessionLike>(rows: T[], now: D
 
 export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<RadiusAuthorizeDecision> {
   if (!req.userName) return { accept: false, reason: "EMPTY_USER_NAME" };
+
+  // --- Revocable hotspot reconnect credential path -------------------------
+  // HFXD identities are random, device/NAS/subscription-bound credentials
+  // created only after verified account recovery. Never fall through to the
+  // subscriber lookup when an HFXD-shaped identity is unknown or revoked.
+  if (req.userName.startsWith("HFXD-")) {
+    const credential = await db.hotspotReconnectCredential.findUnique({ where: { username: req.userName } });
+    const now = new Date();
+    if (!credential || credential.revokedAt || credential.expiresAt <= now) {
+      return { accept: false, reason: "HOTSPOT_CREDENTIAL_INACTIVE" };
+    }
+    if (!voucherRadiusDeviceMatches(credential.deviceMac, req.callingStationId)) {
+      return { accept: false, reason: "HOTSPOT_CREDENTIAL_DEVICE_MISMATCH" };
+    }
+    if (!credential.nasDeviceId) return { accept: false, reason: "HOTSPOT_CREDENTIAL_NAS_UNBOUND" };
+    const nas = await db.nASDevice.findUnique({ where: { id: credential.nasDeviceId }, select: { code: true, status: true } });
+    if (!nas || nas.status !== "ONLINE" || !timingSafeStrEq(req.nasIdentifier, nas.code)) {
+      return { accept: false, reason: "HOTSPOT_CREDENTIAL_NAS_MISMATCH" };
+    }
+    const sub = await db.subscription.findUnique({
+      where: { id: credential.subscriptionId },
+      include: { service: true, account: { include: { customer: { select: { status: true } } } } },
+    });
+    if (!sub || sub.status !== "ACTIVE" || (sub.expiryTime && sub.expiryTime <= now) ||
+        sub.serviceId !== credential.serviceId || sub.service.type !== "HOTSPOT" ||
+        sub.service.status !== "ACTIVE" || sub.account.status !== "ACTIVE" ||
+        sub.account.customer.status !== "ACTIVE" ||
+        !voucherRadiusDeviceMatches(sub.service.networkIdentity, credential.deviceMac)) {
+      return { accept: false, reason: "HOTSPOT_CREDENTIAL_SUBSCRIPTION_INACTIVE" };
+    }
+
+    let cleartext: string;
+    try {
+      cleartext = decryptReconnectSecret(credential.secretCiphertext);
+    } catch {
+      return { accept: false, reason: "HOTSPOT_CREDENTIAL_KEY_UNAVAILABLE" };
+    }
+    if (req.authMethod !== "CHAP" && (!req.password || !reconnectSecretMatches(req.password, credential.secretDigest))) {
+      return { accept: false, reason: "BAD_PASSWORD" };
+    }
+
+    const attrs = await buildAuthorizationAttributes(sub.id, true);
+    if (!attrs.accept) return { accept: false, reason: attrs.reason };
+    const touched = await db.hotspotReconnectCredential.updateMany({
+      where: { id: credential.id, revokedAt: null, expiresAt: { gt: now } },
+      data: { lastUsedAt: now },
+    });
+    if (touched.count !== 1) return { accept: false, reason: "HOTSPOT_CREDENTIAL_REVOKED" };
+    if (attrs.social) {
+      void ensureSocialRuleset({ subscriptionId: sub.id, apps: attrs.social.apps, nasDeviceId: attrs.social.nasDeviceId, nasIdentifier: req.nasIdentifier }).catch(() => { /* enforcement is data, never breaks auth */ });
+    }
+    return {
+      accept: true,
+      serviceId: sub.serviceId,
+      subscriptionId: sub.id,
+      reply: attrs.reply,
+      control: { "Cleartext-Password": cleartext },
+      social: attrs.social,
+    };
+  }
 
   // --- Voucher credential path (FR-RAD-002: subscribers AND vouchers) ---
   const voucher = await db.voucher.findUnique({
