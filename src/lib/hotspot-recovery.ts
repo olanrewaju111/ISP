@@ -1,0 +1,119 @@
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { db } from "@/lib/db";
+import { dispatchOtp } from "@/lib/otp-delivery";
+import { audit, newCorrelationId } from "@/lib/audit";
+import { normalizeMac } from "@/lib/hotspot";
+import { ApiError } from "@/lib/api";
+
+const OTP_TTL_MS = 10 * 60_000;
+const MAX_OTP_ATTEMPTS = 5;
+
+function pepper(): Buffer {
+  const raw = process.env.HOTSPOT_RECOVERY_PEPPER || process.env.RADIUS_REST_SECRET || "";
+  if (Buffer.byteLength(raw) < 32) throw new Error("HOTSPOT_RECOVERY_PEPPER or a 32-byte RADIUS_REST_SECRET is required");
+  return Buffer.from(raw);
+}
+function digestCode(code: string): string {
+  return createHmac("sha256", pepper()).update(code.trim()).digest("hex");
+}
+function encryptionKey(): Buffer {
+  const raw = process.env.HOTSPOT_CREDENTIAL_ENCRYPTION_KEY || "";
+  const key = /^[0-9a-fA-F]{64}$/.test(raw) ? Buffer.from(raw, "hex") : Buffer.from(raw, "base64");
+  if (key.length !== 32) throw new Error("HOTSPOT_CREDENTIAL_ENCRYPTION_KEY must be 32 bytes (64 hex characters or base64)");
+  return key;
+}
+function encryptPassword(password: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", encryptionKey(), iv);
+  const ciphertext = Buffer.concat([cipher.update(password, "utf8"), cipher.final()]);
+  return "v1:" + iv.toString("base64") + ":" + cipher.getAuthTag().toString("base64") + ":" + ciphertext.toString("base64");
+}
+function decryptPassword(value: string): string {
+  const [version, iv, tag, ciphertext] = value.split(":");
+  if (version !== "v1" || !iv || !tag || !ciphertext) throw new Error("Invalid encrypted device credential");
+  const decipher = createDecipheriv("aes-256-gcm", encryptionKey(), Buffer.from(iv, "base64"));
+  decipher.setAuthTag(Buffer.from(tag, "base64"));
+  return Buffer.concat([decipher.update(Buffer.from(ciphertext, "base64")), decipher.final()]).toString("utf8");
+}
+function safeEqual(a: string, b: string): boolean {
+  const x = Buffer.from(a), y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+export async function requestHotspotRecovery(emailInput: string, macInput: string): Promise<void> {
+  const email = emailInput.trim().toLowerCase();
+  const mac = normalizeMac(macInput);
+  if (!mac || !/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email)) return;
+  const user = await db.customerPortalUser.findUnique({
+    where: { email },
+    include: { account: { select: { id: true, status: true, customer: { select: { status: true } } } } },
+  });
+  if (!user || user.status !== "ACTIVE" || !user.contactVerified || user.account.status !== "ACTIVE" || user.account.customer.status !== "ACTIVE") return;
+  const service = await db.service.findFirst({
+    where: { networkIdentity: mac, customerAccountId: user.customerAccountId, type: "HOTSPOT", status: "ACTIVE" },
+    select: { id: true },
+  });
+  if (!service) return;
+  const code = String(randomInt(100000, 1000000));
+  await db.hotspotRecoveryChallenge.create({
+    data: { portalUserId: user.id, serviceId: service.id, deviceMac: mac, codeDigest: digestCode(code), expiresAt: new Date(Date.now() + OTP_TTL_MS) },
+  });
+  await dispatchOtp({ purpose: "HOTSPOT_RECOVERY", email: user.email, phone: user.phone, code, customerAccountId: user.customerAccountId });
+}
+
+export async function completeHotspotRecovery(emailInput: string, macInput: string, code: string): Promise<{ username: string; password: string }> {
+  const email = emailInput.trim().toLowerCase();
+  const mac = normalizeMac(macInput);
+  if (!mac || !/^\\d{6}$/.test(code)) throw new ApiError("RECOVERY_INVALID", "Invalid or expired recovery code", 400);
+  const user = await db.customerPortalUser.findUnique({ where: { email }, select: { id: true, customerAccountId: true, status: true, contactVerified: true } });
+  if (!user || user.status !== "ACTIVE" || !user.contactVerified) throw new ApiError("RECOVERY_INVALID", "Invalid or expired recovery code", 400);
+  const challenge = await db.hotspotRecoveryChallenge.findFirst({
+    where: { portalUserId: user.id, deviceMac: mac, consumedAt: null, expiresAt: { gt: new Date() }, attempts: { lt: MAX_OTP_ATTEMPTS } },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!challenge) throw new ApiError("RECOVERY_INVALID", "Invalid or expired recovery code", 400);
+  if (!safeEqual(digestCode(code), challenge.codeDigest)) {
+    await db.hotspotRecoveryChallenge.updateMany({ where: { id: challenge.id, consumedAt: null, attempts: { lt: MAX_OTP_ATTEMPTS } }, data: { attempts: { increment: 1 } } });
+    throw new ApiError("RECOVERY_INVALID", "Invalid or expired recovery code", 400);
+  }
+  const password = randomBytes(32).toString("base64url");
+  const username = "HFXD-" + randomBytes(18).toString("hex").toUpperCase();
+  const encryptedPassword = encryptPassword(password);
+  const now = new Date();
+  await db.$transaction(async (tx) => {
+    const consumed = await tx.hotspotRecoveryChallenge.updateMany({
+      where: { id: challenge.id, portalUserId: user.id, serviceId: challenge.serviceId, deviceMac: mac, consumedAt: null, expiresAt: { gt: now }, attempts: { lt: MAX_OTP_ATTEMPTS } },
+      data: { consumedAt: now },
+    });
+    if (consumed.count !== 1) throw new ApiError("RECOVERY_INVALID", "Invalid or expired recovery code", 400);
+    const service = await tx.service.findFirst({
+      where: { id: challenge.serviceId, customerAccountId: user.customerAccountId, networkIdentity: mac, type: "HOTSPOT", status: "ACTIVE", account: { status: "ACTIVE", customer: { status: "ACTIVE" } } },
+      select: { id: true },
+    });
+    if (!service) throw new ApiError("RECOVERY_INVALID", "Device ownership could not be confirmed", 400);
+    await tx.hotspotDeviceCredential.updateMany({ where: { serviceId: service.id, deviceMac: mac, revokedAt: null }, data: { revokedAt: now } });
+    await tx.hotspotDeviceCredential.create({ data: { username, serviceId: service.id, deviceMac: mac, encryptedPassword } });
+  });
+  await audit({ actor: null, action: "HOTSPOT_DEVICE_CREDENTIAL_ISSUED", entityType: "Service", entityId: challenge.serviceId, after: { deviceMac: mac, credentialUsername: username, correlationId: newCorrelationId("hrec") }, source: "hotspot_recovery" });
+  return { username, password };
+}
+
+export async function verifyHotspotDeviceCredential(username: string, password: string, macInput: string) {
+  const mac = normalizeMac(macInput);
+  if (!mac || !/^HFXD-[0-9A-F]{36}$/.test(username) || !password || password.length > 128) return null;
+  const credential = await db.hotspotDeviceCredential.findUnique({ where: { username } });
+  if (!credential || credential.revokedAt || credential.deviceMac !== mac) return null;
+  let expected: string;
+  try { expected = decryptPassword(credential.encryptedPassword); } catch { return null; }
+  if (!safeEqual(password, expected)) return null;
+  const service = await db.service.findFirst({
+    where: { id: credential.serviceId, type: "HOTSPOT", networkIdentity: mac, status: "ACTIVE", account: { status: "ACTIVE", customer: { status: "ACTIVE" } } },
+    select: { id: true },
+  });
+  if (!service) return null;
+  const subs = await db.subscription.findMany({ where: { serviceId: service.id } });
+  const { selectActiveEntitlement } = await import("@/lib/subscription-entitlement");
+  const entitlement = selectActiveEntitlement(subs).sub;
+  if (!entitlement) return null;
+  return { credential, service, subscriptionId: entitlement.id, password: expected };
+}
