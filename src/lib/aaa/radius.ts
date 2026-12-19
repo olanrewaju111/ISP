@@ -19,6 +19,7 @@ import { audit, newCorrelationId } from "@/lib/audit";
 import { timingSafeEqual } from "node:crypto";
 import { processAccountingEvent } from "@/lib/network";
 import { activeRolloverMb, remainingMb } from "@/lib/rollover";
+import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
 
 // ---------------------------------------------------------------------------
 // Shared-secret authentication for the REST endpoints (SRS §9: protect APIs)
@@ -138,17 +139,7 @@ async function findServiceByUser(userName: string) {
 }
 
 function activeSubscriptionOf(subs: { id: string; status: string; activationTime: Date | null; expiryTime: Date | null; graceUntilAt?: Date | null }[]) {
-  const actives = subs
-    .filter((s) => s.status === "ACTIVE" && (!s.expiryTime || s.expiryTime > new Date()))
-    .sort((a, b) => (b.activationTime?.getTime() ?? 0) - (a.activationTime?.getTime() ?? 0));
-  if (actives[0]) return { sub: actives[0], grace: false };
-  // FR-REN-011: expired auto-renew subscriptions inside their grace window stay
-  // reachable — the reply carries a throttled rate and a session timeout that ends
-  // with the grace window so the NAS re-authorises (and drops) at the boundary.
-  const graced = subs
-    .filter((s) => s.status === "EXPIRED" && s.graceUntilAt && s.graceUntilAt > new Date())
-    .sort((a, b) => (b.graceUntilAt?.getTime() ?? 0) - (a.graceUntilAt?.getTime() ?? 0));
-  return graced[0] ? { sub: graced[0], grace: true } : { sub: null, grace: false };
+  return selectActiveEntitlement(subs);
 }
 
 // ---------------------------------------------------------------------------
