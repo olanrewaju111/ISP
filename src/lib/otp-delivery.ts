@@ -24,7 +24,7 @@ import { db } from "@/lib/db";
 import { rateLimitAsync } from "@/lib/rate-limit";
 import { commtunnelWhatsApp, commtunnelEmail } from "@/lib/commtunnel";
 import {
-  maskEmail, maskPhone, otpEmailSubject, otpLogBody, otpOutboundText,
+  maskEmail, maskPhone, otpEmailSubject, otpLogBody, otpOutboundText, OTP_TTL_MINUTES,
   type OtpPurpose,
 } from "@/lib/otp";
 
@@ -50,6 +50,7 @@ export type DispatchOtpOpts = {
   phone?: string | null;
   code: string;
   customerAccountId?: string | null;
+  ttlMinutes?: number;
 };
 
 /**
@@ -63,7 +64,7 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
   const email = opts.email.trim().toLowerCase();
   const phone = opts.phone?.trim() || null;
   const purpose = opts.purpose;
-  const text = otpOutboundText(purpose, opts.code);
+  const text = otpOutboundText(purpose, opts.code, opts.ttlMinutes ?? OTP_TTL_MINUTES);
 
   // 1. WhatsApp leg — only for a phone on file.
   if (phone) {
