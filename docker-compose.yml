@@ -111,6 +111,10 @@ services:
       # header (injected there at boot). Generate per deployment:
       #   openssl rand -hex 24 > .env   # RADIUS_REST_SECRET=...
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
+      # Recovery credentials require a stable, dedicated AES-256-GCM key.
+      HOTSPOT_CREDENTIAL_ENCRYPTION_KEY: ${HOTSPOT_CREDENTIAL_ENCRYPTION_KEY:?set HOTSPOT_CREDENTIAL_ENCRYPTION_KEY in .env}
+      # Optional separate OTP HMAC pepper; falls back to RADIUS_REST_SECRET.
+      HOTSPOT_RECOVERY_PEPPER: ${HOTSPOT_RECOVERY_PEPPER:-}
       # Distinct salt for the advertising viewer pseudonym (BR-042) — reusing
       # the RADIUS secret across subsystems widens blast radius on rotation.
       # Unset falls back to RADIUS_REST_SECRET (documented behavior).
