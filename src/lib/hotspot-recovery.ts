@@ -98,17 +98,17 @@ export async function completeHotspotRecovery(emailInput: string, macInput: stri
   return { username, password };
 }
 
-export async function verifyHotspotDeviceCredential(username: string, password: string, macInput: string) {
+export async function verifyHotspotDeviceCredential(username: string, password: string | null, macInput: string) {
   const mac = normalizeMac(macInput);
   if (!mac || !/^HFXD-[0-9A-F]{36}$/.test(username) || !password || password.length > 128) return null;
   const credential = await db.hotspotDeviceCredential.findUnique({ where: { username } });
   if (!credential || credential.revokedAt || credential.deviceMac !== mac) return null;
   let expected: string;
   try { expected = decryptPassword(credential.encryptedPassword); } catch { return null; }
-  if (!safeEqual(password, expected)) return null;
+  if (password !== null && !safeEqual(password, expected)) return null;
   const service = await db.service.findFirst({
     where: { id: credential.serviceId, type: "HOTSPOT", networkIdentity: mac, status: "ACTIVE", account: { status: "ACTIVE", customer: { status: "ACTIVE" } } },
-    select: { id: true },
+    select: { id: true, nasDevice: { select: { code: true, hotspotAddress: true } } },
   });
   if (!service) return null;
   const subs = await db.subscription.findMany({ where: { serviceId: service.id } });
