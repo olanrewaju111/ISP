@@ -204,6 +204,11 @@ try {
 
   const portalStatus = await api(`/api/hotspot/status?mac=${CLIENT_MAC}`);
   check("device status online for the walk-in visitor card", portalStatus.body.data?.online === true, portalStatus.body);
+  check("captive portal exposes the active plan and remaining data balance",
+    Boolean(portalStatus.body.data?.plan?.active &&
+      Object.prototype.hasOwnProperty.call(portalStatus.body.data.plan, "remainingMb") &&
+      Object.prototype.hasOwnProperty.call(portalStatus.body.data.plan, "allowanceMb")),
+    portalStatus.body.data?.plan);
 
   // -------------------------------------------------------- 8. RADIUS CoA leg (RADIUS_COA)
   await db.nASDevice.update({ where: { id: bench.id }, data: { apiBaseUri: null, apiUsername: null, apiSecret: null } });
