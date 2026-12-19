@@ -691,7 +691,8 @@ model GatewayPolicy {
 
 model RadiusSession {
   id             String    @id @default(cuid())
-  sessionKey     String    @unique // acct-unique-id from NAS
+  sessionKey     String    @unique // stable acct-unique-id from NAS
+  acctSessionId  String?   // original NAS Acct-Session-Id used for targeted CoA/Disconnect
   subscriptionId String?
   serviceId      String
   username       String // network identity
