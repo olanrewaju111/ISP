@@ -172,8 +172,8 @@ describe("voucherDeviceMatches — BR-016 device binding", () => {
     expect(voucherDeviceMatches("AA:BB:CC:DD:EE:F1", "AA:BB:CC:DD:EE:F0")).toBe(false);
     expect(voucherDeviceMatches("AA-BB-CC-DD-EE-F1", "AA:BB:CC:DD:EE:F0")).toBe(false);
   });
-  test("IP-bound identities compare verbatim; IP vs MAC is never a match", () => {
-    expect(voucherDeviceMatches("IP-10.5.50.23", "IP-10.5.50.23")).toBe(true);
+  test("IP-only identities never prove device possession, even when identical", () => {
+    expect(voucherDeviceMatches("IP-10.5.50.23", "IP-10.5.50.23")).toBe(false);
     expect(voucherDeviceMatches("IP-10.5.50.24", "IP-10.5.50.23")).toBe(false);
     expect(voucherDeviceMatches("IP-10.5.50.23", "AA:BB:CC:DD:EE:F0")).toBe(false);
     expect(voucherDeviceMatches("AA:BB:CC:DD:EE:F0", "IP-10.5.50.23")).toBe(false);
