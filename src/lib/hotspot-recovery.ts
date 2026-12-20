@@ -4,6 +4,7 @@ import { ApiError } from "@/lib/api";
 import { dispatchOtp } from "@/lib/otp-delivery";
 import { dispatchEnforcement } from "@/lib/gateway";
 import { normalizeMac } from "@/lib/hotspot";
+import { isPrivateIpv4 } from "@/lib/url-guard";
 import { remainingMb } from "@/lib/rollover";
 import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
 import {
@@ -11,6 +12,39 @@ import {
   issueReconnectCredential, encryptReconnectSecret, HOTSPOT_RECONNECT_COOKIE,
   HOTSPOT_RECONNECT_COOKIE_OPTIONS,
 } from "@/lib/hotspot-credentials";
+
+export function recoveryChallengeUsable(
+  challenge: { expiresAt: Date; consumedAt: Date | null; attempts: number },
+  now = new Date(),
+): boolean {
+  return challenge.consumedAt === null &&
+    Number.isFinite(challenge.expiresAt.getTime()) &&
+    challenge.expiresAt.getTime() > now.getTime() &&
+    Number.isInteger(challenge.attempts) &&
+    challenge.attempts >= 0 &&
+    challenge.attempts < HOTSPOT_RECOVERY_MAX_ATTEMPTS;
+}
+
+export function recoveryDeviceMatches(storedMac: string, presentedMac: string): boolean {
+  const stored = normalizeMac(storedMac);
+  const presented = normalizeMac(presentedMac);
+  return Boolean(stored && presented && stored === presented);
+}
+
+export function recoveryNasEligible(nas: { vendor: string; status: string; hotspotAddress: string | null } | null | undefined): boolean {
+  if (!nas || nas.vendor !== "MIKROTIK" || nas.status !== "ONLINE" || !nas.hotspotAddress) return false;
+  const address = nas.hotspotAddress.trim();
+  const match = /^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?$/.exec(address);
+  if (!match) return false;
+  const octets = match[1].split(".").map(Number);
+  if (octets.some((part) => part < 0 || part > 255)) return false;
+  const [a, b] = octets;
+  const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  const privateAddress = rfc1918 && isPrivateIpv4(match[1]);
+  const labLoopback = a === 127 && Boolean(match[2]) && isPrivateIpv4(match[1]);
+  const port = match[2] ? Number(match[2]) : 80;
+  return (privateAddress || labLoopback) && port >= 1 && port <= 65535;
+}
 
 const pepper = () => {
   const value = process.env.HFX_HOTSPOT_RECOVERY_PEPPER ?? "";
@@ -302,8 +336,7 @@ export async function completeHotspotRecovery(input: {
     where: { code: input.nas.trim().slice(0, 60), status: "ONLINE" },
     select: { id: true, code: true, vendor: true, hotspotAddress: true },
   });
-  if (!nas || nas.vendor !== "MIKROTIK" || !nas.hotspotAddress ||
-      (!sub.service.nasDeviceId || sub.service.nasDeviceId !== nas.id)) {
+  if (!recoveryNasEligible(nas) || !sub.service.nasDeviceId || sub.service.nasDeviceId !== nas.id) {
     throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
   }
 
@@ -403,3 +436,4 @@ export async function completeHotspotRecovery(input: {
     cookieOptions: HOTSPOT_RECONNECT_COOKIE_OPTIONS,
     username: issued.username,
   };
+}
