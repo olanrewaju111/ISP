@@ -284,7 +284,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
   // --- Voucher credential path (FR-RAD-002: subscribers AND vouchers) ---
   const voucher = await db.voucher.findUnique({
     where: { code: req.userName },
-    include: { subscription: { include: { service: { select: { networkIdentity: true } } } } },
+    include: { subscription: { include: { service: { select: { networkIdentity: true, nasDeviceId: true, nasDevice: { select: { code: true, status: true } } } } } } },
   });
   if (voucher) {
     if (voucher.expiresAt && voucher.expiresAt < new Date()) return { accept: false, reason: "VOUCHER_EXPIRED" };
@@ -307,7 +307,13 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     // NAS deployments must forward Calling-Station-Id; configure that before
     // enabling voucher service. This closes the bypass where omission of CSID
     // or a lab PORTAL-* identity silently skipped the device check.
-    const boundIdentity = voucher.subscription.service?.networkIdentity ?? "";
+    const voucherService = voucher.subscription.service;
+    const boundNas = voucherService?.nasDevice;
+    if (!voucherService?.nasDeviceId || !boundNas || boundNas.status !== "ONLINE" ||
+        !req.nasIdentifier || !timingSafeStrEq(req.nasIdentifier, boundNas.code)) {
+      return { accept: false, reason: "VOUCHER_NAS_MISMATCH" };
+    }
+    const boundIdentity = voucherService.networkIdentity ?? "";
     if (!voucherRadiusDeviceMatches(boundIdentity, req.callingStationId)) {
       return { accept: false, reason: "VOUCHER_DEVICE_MISMATCH" };
     }
@@ -325,47 +331,6 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
       subscriptionId: voucher.subscription.id,
       reply: attrs.reply,
       control: { "Cleartext-Password": voucher.code },
-      social: attrs.social,
-    };
-  }
-
-  // --- Recovered hotspot device credential path -----------------------------
-  // A recovery credential is random, device-bound and separate from the
-  // original voucher. For PAP we verify the supplied password here; for CHAP
-  // we return the decrypted secret to FreeRADIUS as Cleartext-Password so the
-  // CHAP module performs the challenge/response comparison. The secret is
-  // never returned to the NAS REST caller.
-  if (/^HFXD-[0-9A-F]{36}$/.test(req.userName)) {
-    const recovered = await verifyHotspotDeviceCredential(
-      req.userName,
-      req.authMethod === "CHAP" ? null : (req.password ?? null),
-      req.callingStationId ?? "",
-    );
-    if (!recovered) return { accept: false, reason: "RECOVERY_CREDENTIAL_INVALID" };
-    const boundNas = recovered.service.nasDevice?.code ?? "";
-    if (!boundNas || !req.nasIdentifier || req.nasIdentifier !== boundNas) {
-      await audit({
-        actor: null,
-        action: "RADIUS_AUTH_REJECT",
-        entityType: "Service",
-        entityId: recovered.service.id,
-        after: { reason: "RECOVERY_NAS_MISMATCH", nas: (req.nasIdentifier ?? "").slice(0, 60), boundNas: boundNas.slice(0, 60) },
-        source: "radius_rest",
-        correlationId: newCorrelationId("rad"),
-      });
-      return { accept: false, reason: "RECOVERY_NAS_MISMATCH" };
-    }
-    const attrs = await buildAuthorizationAttributes(recovered.subscriptionId, true);
-    if (!attrs.accept) return { accept: false, reason: attrs.reason };
-    if (attrs.social) {
-      void ensureSocialRuleset({ subscriptionId: recovered.subscriptionId, apps: attrs.social.apps, nasDeviceId: attrs.social.nasDeviceId, nasIdentifier: req.nasIdentifier }).catch(() => { /* enforcement is data (BR-037), never breaks auth */ });
-    }
-    return {
-      accept: true,
-      serviceId: recovered.service.id,
-      subscriptionId: recovered.subscriptionId,
-      reply: attrs.reply,
-      control: { "Cleartext-Password": recovered.password },
       social: attrs.social,
     };
   }
