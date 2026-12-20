@@ -163,10 +163,11 @@ export async function requestHotspotRecovery(input: {
   });
   const now = new Date();
   const portalUser = sub?.account.portalUser;
+  const boundMac = sub ? normalizeMac(sub.service.networkIdentity) : null;
   const eligible = Boolean(
     sub && sub.source === "VOUCHER" && sub.voucherId &&
     sub.status === "ACTIVE" && (!sub.expiryTime || sub.expiryTime > now) &&
-    sub.service.type === "HOTSPOT" && sub.service.status === "ACTIVE" &&
+    sub.service.type === "HOTSPOT" && sub.service.status === "ACTIVE" && boundMac &&
     sub.account.status === "ACTIVE" && sub.account.customer.status === "ACTIVE" &&
     portalUser && portalUser.status === "ACTIVE" && portalUser.contactVerified &&
     portalUser.email.toLowerCase() === email && sub.account.customer.verifiedEmail
@@ -196,7 +197,10 @@ export async function requestHotspotRecovery(input: {
         return null;
       }
       const data = {
+        portalUserId: portalUser.id,
         accountId: sub.customerAccountId,
+        serviceId: sub.serviceId,
+        deviceMac: boundMac!,
         contactHash: cHash,
         channel: "EMAIL",
         codeDigest: digest,
@@ -307,7 +311,8 @@ export async function completeHotspotRecovery(input: {
   const challenge = await db.hotspotRecoveryChallenge.findUnique({
     where: { subscriptionId: sub.id },
   });
-  if (!challenge || challenge.accountId !== sub.customerAccountId || challenge.contactHash !== cHash ||
+  if (!challenge || challenge.portalUserId !== portalUser.id || challenge.accountId !== sub.customerAccountId ||
+      challenge.serviceId !== sub.serviceId || challenge.deviceMac !== mac || challenge.contactHash !== cHash ||
       challenge.consumedAt !== null || challenge.expiresAt <= now || challenge.attempts >= HOTSPOT_RECOVERY_MAX_ATTEMPTS) {
     throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
   }
