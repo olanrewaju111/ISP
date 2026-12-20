@@ -66,24 +66,32 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
   const purpose = opts.purpose;
   const text = otpOutboundText(purpose, opts.code, opts.ttlMinutes ?? OTP_TTL_MINUTES);
 
-  // 1. WhatsApp leg — only for a phone on file.
+  // 1. WhatsApp leg — failure must not prevent the email fallback.
   if (phone) {
     const masked = maskPhone(phone);
-    const budget = await rateLimitAsync(`otp-wa:${phone}`, WHATSAPP_BUDGET_PER_HOUR, 3_600_000);
-    const r = budget.ok
-      ? await commtunnelWhatsApp(phone, text)
-      : { sent: false, detail: "WhatsApp OTP send budget exhausted for this number — try again later" };
-    attempts.push({ channel: "WHATSAPP", to: masked, ...r });
+    try {
+      const budget = await rateLimitAsync(`otp-wa:${phone}`, WHATSAPP_BUDGET_PER_HOUR, 3_600_000);
+      const result = budget.ok
+        ? await commtunnelWhatsApp(phone, text)
+        : { sent: false, detail: "WhatsApp OTP send budget exhausted for this number — try again later" };
+      attempts.push({ channel: "WHATSAPP", to: masked, ...result });
+    } catch {
+      attempts.push({ channel: "WHATSAPP", to: masked, sent: false, detail: "WhatsApp delivery is temporarily unavailable" });
+    }
   }
 
-  // 2. Email leg — always (email is mandatory at registration).
+  // 2. Email leg — always attempted independently.
   {
     const masked = maskEmail(email);
-    const budget = await rateLimitAsync(`otp-email:${email}`, EMAIL_BUDGET_PER_HOUR, 3_600_000);
-    const r = budget.ok
-      ? await commtunnelEmail(email, otpEmailSubject(purpose), `${text}\n\n— Heedfx ISP`)
-      : { sent: false, detail: "Email OTP send budget exhausted for this address — try again later" };
-    attempts.push({ channel: "EMAIL", to: masked, ...r });
+    try {
+      const budget = await rateLimitAsync(`otp-email:${email}`, EMAIL_BUDGET_PER_HOUR, 3_600_000);
+      const result = budget.ok
+        ? await commtunnelEmail(email, otpEmailSubject(purpose), `${text}\n\n— Heedfx ISP`)
+        : { sent: false, detail: "Email OTP send budget exhausted for this address — try again later" };
+      attempts.push({ channel: "EMAIL", to: masked, ...result });
+    } catch {
+      attempts.push({ channel: "EMAIL", to: masked, sent: false, detail: "Email delivery is temporarily unavailable" });
+    }
   }
 
   // 3. Bookkeeping — every leg recorded, both directions of honesty (SENT and
