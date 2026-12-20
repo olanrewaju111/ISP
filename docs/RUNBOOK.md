@@ -4141,8 +4141,7 @@ be recovered until the customer claims the device through the existing
    eligible and ineligible references. An eligible account receives a
    10-minute, six-digit OTP through the configured Commtunnel delivery path.
    The OTP is HMAC-digested with `HFX_HOTSPOT_RECOVERY_PEPPER`; five failed
-   guesses exhaust the challenge. Issuing a new challenge invalidates older
-   unconsumed challenges.
+   guesses exhaust the challenge. An unconsumed, unexpired challenge is not replaced by another public request; this prevents an attacker with a subscription reference from invalidating a code already delivered. A new code can be requested after the challenge expires, is consumed, or exhausts its five attempts.
 4. `POST /api/hotspot/recovery/verify` verifies contact ownership, the active
    subscription, the original device MAC and the registered NAS. It consumes
    the challenge atomically, revokes prior credentials for that subscription,
