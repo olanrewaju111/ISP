@@ -30,6 +30,7 @@ async function api(method: string, path: string, body?: unknown, ip?: string, to
     headers: {
       "content-type": "application/json",
       "x-forwarded-for": ip ?? stepIp(0),
+      "x-real-ip": ip ?? stepIp(0),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
