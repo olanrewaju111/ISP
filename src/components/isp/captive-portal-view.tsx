@@ -78,6 +78,7 @@ type RegisterResult = {
 };
 
 const naira = (v: number) => `₦${v.toLocaleString("en-NG")}`;
+const fmtWhen = (iso: string | null | undefined) => iso ? new Date(iso).toLocaleString() : "—";
 /**
  * /hotspot → /portal sign-in link style — the "existing customer" exit from
  * the captive portal. Every surface that used to MENTION the customer portal
