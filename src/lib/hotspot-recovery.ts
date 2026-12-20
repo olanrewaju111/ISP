@@ -170,7 +170,7 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
 
 export const HOTSPOT_RECOVERY_GENERIC = {
   accepted: true,
-  message: "If the account and active hotspot subscription match, a verification code will be sent to its verified contact.",
+  message: "If the account and active hotspot subscription match, use any current verification code sent to its verified contact. If no code is available, request another after the current code expires.",
 };
 
 /**
@@ -201,7 +201,7 @@ export async function requestHotspotRecovery(input: {
   const eligible = Boolean(
     sub && sub.source === "VOUCHER" && sub.voucherId &&
     sub.status === "ACTIVE" && (!sub.expiryTime || sub.expiryTime > now) &&
-    sub.service.type === "HOTSPOT" && sub.service.status === "ACTIVE" && boundMac &&
+    sub.service.type === "HOTSPOT" && sub.service.status === "ACTIVE" && sub.service.nasDeviceId && boundMac &&
     sub.account.status === "ACTIVE" && sub.account.customer.status === "ACTIVE" &&
     portalUser && portalUser.status === "ACTIVE" && portalUser.contactVerified &&
     portalUser.email.toLowerCase() === email && sub.account.customer.verifiedEmail
