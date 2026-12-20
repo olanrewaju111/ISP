@@ -34,7 +34,7 @@ export function recoveryDeviceMatches(storedMac: string, presentedMac: string): 
 export function recoveryNasEligible(nas: { vendor: string; status: string; hotspotAddress: string | null } | null | undefined): boolean {
   if (!nas || nas.vendor !== "MIKROTIK" || nas.status !== "ONLINE" || !nas.hotspotAddress) return false;
   const address = nas.hotspotAddress.trim();
-  const match = /^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?$/.exec(address);
+  const match = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(address);
   if (!match) return false;
   const octets = match[1].split(".").map(Number);
   if (octets.some((part) => part < 0 || part > 255)) return false;
