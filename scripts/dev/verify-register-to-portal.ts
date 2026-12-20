@@ -240,6 +240,8 @@ const radiusSession = await db.radiusSession.findUnique({ where: { sessionKey } 
 check("RADIUS accounting Start/Interim/Stop resolve the recovered username", acctStart.status === 200 && acctInterim.status === 200 && acctStop.status === 200 && radiusSession?.subscriptionId === activeSub!.id);
 const usageAfter = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
 check("accounting advances the original subscription data balance", !!usageBefore && !!usageAfter && usageAfter.dataUsedMb > usageBefore.dataUsedMb && radiusSession?.status === "STOPPED");
+const stoppedStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}`, undefined, stepIp(8));
+check("status goes offline after Accounting-Stop", stoppedStatus.status === 200 && stoppedStatus.json.data?.online === false);
 // Rotate once more to prove that recovery invalidates the previous credential.
 const recoveryRequest2 = await api("POST", "/api/hotspot/recovery/request", {
   email: EMAIL, subscriptionReference: activeSub!.reference,
