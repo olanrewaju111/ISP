@@ -174,7 +174,6 @@ model Service {
   subscriptions Subscription[]
   radiusSessions RadiusSession[]
   hotspotRecoveryChallenges HotspotRecoveryChallenge[]
-  hotspotDeviceCredentials HotspotDeviceCredential[]
 
   @@index([customerAccountId])
   @@index([status])
@@ -888,8 +887,11 @@ model HotspotReconnectCredential {
 /// HMACed with a deployment pepper because six-digit codes are enumerable.
 model HotspotRecoveryChallenge {
   id              String   @id @default(cuid())
+  portalUserId    String
   accountId       String
   subscriptionId  String   @unique
+  serviceId       String
+  deviceMac       String
   contactHash     String
   channel         String
   codeDigest      String
@@ -899,10 +901,13 @@ model HotspotRecoveryChallenge {
   createdAt       DateTime @default(now())
   requesterIpHash String?
 
+  portalUser CustomerPortalUser @relation(fields: [portalUserId], references: [id], onDelete: Cascade)
+  service    Service            @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
   @@index([accountId, createdAt])
+  @@index([portalUserId, serviceId, createdAt])
   @@index([expiresAt, consumedAt])
 }
-
 // 13. Advertising (FR-ADV) — isolated domain (FR-ADV-005)
 // BR-042 Stage-8 closure: campaigns carry pricing (CPM/CPC) + targeting + a
 // created-by actor for four-eyes approval; serving is gated by effective
@@ -1075,38 +1080,6 @@ model SystemSetting {
   updatedAt  DateTime @updatedAt
 }
 
-
-model HotspotRecoveryChallenge {
-  id            String   @id @default(cuid())
-  portalUserId  String
-  serviceId     String
-  deviceMac     String
-  codeDigest    String
-  attempts      Int      @default(0)
-  expiresAt     DateTime
-  consumedAt    DateTime?
-  createdAt     DateTime @default(now())
-
-  portalUser CustomerPortalUser @relation(fields: [portalUserId], references: [id], onDelete: Cascade)
-  service    Service            @relation(fields: [serviceId], references: [id], onDelete: Cascade)
-
-  @@index([portalUserId, serviceId, createdAt])
-  @@index([expiresAt])
-}
-
-model HotspotDeviceCredential {
-  id                String   @id @default(cuid())
-  username          String   @unique
-  serviceId         String
-  deviceMac         String
-  encryptedPassword String
-  revokedAt         DateTime?
-  createdAt         DateTime @default(now())
-
-  service Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
-
-  @@index([serviceId, deviceMac, revokedAt])
-}
 
 // ============================================================
 // 15. Customer self-service application (Phase 4, UI-UX §6)
