@@ -527,9 +527,7 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
           include: { nasDevice: true },
         })
       : null;
-    if (!bound || !bound.nasDeviceId || !nas || bound.nasDeviceId !== nas.id ||
-        !bound.nasDevice || bound.nasDevice.status !== "ONLINE" ||
-        !voucherDeviceMatches(identity, bound.networkIdentity)) {
+    if (!bound || !voucherDeviceMatches(identity, bound.networkIdentity)) {
       await audit({
         actor: null,
         action: "HOTSPOT_DEVICE_MISMATCH",
@@ -537,7 +535,7 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
         entityId: voucher.subscription!.serviceId,
         after: {
           voucher: maskCode(code),
-          boundDevice: bound.networkIdentity,
+          boundDevice: bound?.networkIdentity ?? null,
           attemptedDevice: identity,
           nas: nas?.code ?? null,
           correlationId: correlation,
@@ -545,6 +543,22 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
         source: "captive_portal",
       });
       throw Object.assign(new Error(connectMessage("DEVICE_MISMATCH")), { code: "DEVICE_MISMATCH", status: 422 });
+    }
+    if (!bound.nasDeviceId || !nas || bound.nasDeviceId !== nas.id ||
+        !bound.nasDevice || bound.nasDevice.status !== "ONLINE") {
+      await audit({
+        actor: null,
+        action: "HOTSPOT_NAS_MISMATCH",
+        entityType: "Service",
+        entityId: bound.id,
+        after: {
+          expectedNas: bound.nasDevice?.code ?? null,
+          attemptedNas: nas?.code ?? null,
+          correlationId: correlation,
+        },
+        source: "captive_portal",
+      });
+      throw Object.assign(new Error("This voucher is bound to a different or unavailable hotspot."), { code: "NAS_MISMATCH", status: 422 });
     }
     reconnected = true; // RECONNECT — no state change, BR-015 already consumed the code once
   }
