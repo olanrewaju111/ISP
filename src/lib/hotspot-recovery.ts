@@ -334,9 +334,9 @@ export async function completeHotspotRecovery(input: {
 
   const nas = await db.nASDevice.findFirst({
     where: { code: input.nas.trim().slice(0, 60), status: "ONLINE" },
-    select: { id: true, code: true, vendor: true, hotspotAddress: true },
+    select: { id: true, code: true, vendor: true, status: true, hotspotAddress: true },
   });
-  if (!recoveryNasEligible(nas) || !sub.service.nasDeviceId || sub.service.nasDeviceId !== nas.id) {
+  if (!nas || !recoveryNasEligible(nas) || !sub.service.nasDeviceId || sub.service.nasDeviceId !== nas.id) {
     throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
   }
 
