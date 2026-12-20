@@ -82,6 +82,9 @@ check("account + dev verification code present", !!acct && /^\d{6}$/.test(devCod
 banner("2. device A redeems the plan");
 const conn = await api("POST", "/api/hotspot/connect", { code, mac: MAC_A, ip: stepIp(2), nas: "NAS-LKK-01" }, stepIp(2));
 check("connect REDEEM", conn.json.data?.outcome === "REDEEM");
+const nasBoundService = await db.service.findUnique({ where: { networkIdentity: MAC_A }, select: { nasDeviceId: true } });
+const registeredNas = await db.nASDevice.findUnique({ where: { code: "NAS-LKK-01" }, select: { id: true } });
+check("new hotspot service is bound to the serving registered NAS", !!nasBoundService?.nasDeviceId && nasBoundService.nasDeviceId === registeredNas?.id);
 
 // --- 3. sign in at the CUSTOMER PORTAL with the same credentials ---
 banner("3. sign in at /portal (same /api/mobile/* rail as the app)");
