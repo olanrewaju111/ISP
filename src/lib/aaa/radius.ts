@@ -666,28 +666,20 @@ export type RadiusAccountingPayload = {
   reportedAt?: Date;
 };
 
-/** Resolve or auto-register the reporting NAS (FR-RAD-012: sessions retain NAS identifiers). */
-async function resolveNas(identifier: string, nasIp?: string) {
+/** Resolve only a pre-registered NAS. Accounting must never provision trust. */
+async function resolveNas(identifier: string) {
   if (!identifier) return null;
-  let nas = await db.nASDevice.findUnique({ where: { code: identifier } });
-  if (!nas) {
-    nas = await db.nASDevice.create({
-      data: {
-        code: identifier.slice(0, 60),
-        name: `Auto-registered NAS ${identifier}`,
-        vendor: "OTHER",
-        ipAddress: nasIp ?? "0.0.0.0",
-        site: "UNASSIGNED",
-        status: "ONLINE",
-        lastSeenAt: new Date(),
-      },
-    });
-  } else if (nas.lastSeenAt === null || Date.now() - nas.lastSeenAt.getTime() > 60_000) {
-    await db.nASDevice.update({ where: { id: nas.id }, data: { lastSeenAt: new Date(), status: "ONLINE" } });
-  }
+  const nas = await db.nASDevice.findUnique({ where: { code: identifier } });
+  if (!nas) return null;
+
+  // Delayed STOP packets from a known NAS remain valid accounting, but
+  // accounting traffic must never reactivate an administratively disabled NAS.
+  await db.nASDevice.update({
+    where: { id: nas.id },
+    data: { lastSeenAt: new Date() },
+  });
   return nas;
 }
-
 export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ processed: boolean; anomaly?: string; sessionId?: string }> {
   const corr = newCorrelationId("rad");
   // Defensive length caps — rlm_rest payloads are attacker-shapeable once the
@@ -697,7 +689,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   const userName = p.userName.slice(0, 128);
   if (!sessionKey || !userName || !p.statusType) return { processed: false, anomaly: "VALIDATION" };
 
-  const nas = await resolveNas(p.nasIdentifier.slice(0, 60), p.nasIp?.slice(0, 45));
+  const nas = await resolveNas(p.nasIdentifier.slice(0, 60));
   if (!nas) return { processed: false, anomaly: "UNKNOWN_NAS" };
 
   // Counter assembly incl. gigawords (FR-RAD-011), clamped to the plausibility
