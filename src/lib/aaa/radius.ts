@@ -735,21 +735,6 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
       serviceId = voucher.subscription.serviceId;
     }
   }
-  // Recovery credentials are deliberately independent of voucher codes and
-  // therefore need an explicit accounting identity mapping. Keep accounting
-  // attached to the same service/subscription so usage, FUP and session history
-  // continue to accrue after a customer reconnects with a recovered device.
-  if (!serviceId && /^HFXD-[0-9A-F]{36}$/.test(p.userName)) {
-    const recovered = await db.hotspotDeviceCredential.findUnique({
-      where: { username: p.userName },
-      select: { serviceId: true },
-    });
-    if (recovered) {
-      serviceId = recovered.serviceId;
-      const subs = await db.subscription.findMany({ where: { serviceId } });
-      voucherSubId = activeSubscriptionOf(subs).sub?.id ?? null;
-    }
-  }
   if (!serviceId) return { processed: false, anomaly: "UNKNOWN_USER" };
 
   let session = await db.radiusSession.findUnique({ where: { sessionKey } });
