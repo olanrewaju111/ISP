@@ -60,6 +60,8 @@ jobs:
           done
           if [ "$READY" != "1" ]; then cat /tmp/isp-hotspot-recovery-next.log; exit 1; fi
           bun scripts/dev/verify-register-to-portal.ts
+      - name: Production application build
+        run: bun run build
 
   infrastructure:
     runs-on: ubuntu-latest
@@ -96,6 +98,3 @@ jobs:
           docker run --rm \
             -v "$RUNNER_TEMP/raddb:/etc/raddb" \
             freeradius/freeradius-server:3.2.11 freeradius -XC
-
-      - name: Production application build
-        run: bun run build
