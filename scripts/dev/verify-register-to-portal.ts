@@ -203,6 +203,16 @@ const wrongMacHandback = await fetch(`${BASE}/api/hotspot/mikrotik/reconnect`, {
 });
 check("hand-back rejects a different client MAC", wrongMacHandback.status === 401);
 const radiusHeaders = { "content-type": "application/json", "x-radius-secret": process.env.RADIUS_REST_SECRET ?? "" };
+const voucherRadiusAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: code, password: code, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+});
+check("RADIUS accepts voucher on its registered NAS", voucherRadiusAuth.status === 200);
+const wrongNasVoucherAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: code, password: code, authMethod: "PAP", nasIdentifier: "NAS-NOT-REGISTERED", callingStationId: MAC_A }),
+});
+check("RADIUS rejects voucher from a different NAS", wrongNasVoucherAuth.status === 401);
 const radiusAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   method: "POST", headers: radiusHeaders,
   body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
