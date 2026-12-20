@@ -18,14 +18,9 @@ import { SOCIAL_CATEGORY, buildSocialRuleset, parseAppScope, type SocialAppKey }
 import { audit, newCorrelationId } from "@/lib/audit";
 import { timingSafeEqual } from "node:crypto";
 import { processAccountingEvent } from "@/lib/network";
-<<<<<<< HEAD
-import { activeRolloverMb } from "@/lib/rollover";
-import { decryptReconnectSecret, reconnectSecretMatches } from "@/lib/hotspot-credentials";
-=======
 import { activeRolloverMb, remainingMb } from "@/lib/rollover";
+import { decryptReconnectSecret, reconnectSecretMatches } from "@/lib/hotspot-credentials";
 import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
-import { verifyHotspotDeviceCredential } from "@/lib/hotspot-recovery";
->>>>>>> origin/main
 
 // ---------------------------------------------------------------------------
 // Shared-secret authentication for the REST endpoints (SRS §9: protect APIs)
