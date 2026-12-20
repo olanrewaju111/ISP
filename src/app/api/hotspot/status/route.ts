@@ -33,15 +33,14 @@ export async function GET(req: NextRequest) {
 
     const sessions = await db.radiusSession.findMany({
       where: { serviceId: service.id, status: "ACTIVE", framedIp: sourceIp },
-      select: { callingStationId: true, startedAt: true, lastUpdateAt: true },
+      select: { startedAt: true, lastUpdateAt: true },
       orderBy: { lastUpdateAt: "desc" },
       take: 10,
     });
     const now = Date.now();
     const online = sessions.some((session) => {
-      const stationMac = normalizeMac(session.callingStationId);
       const lastSeen = (session.lastUpdateAt ?? session.startedAt).getTime();
-      return stationMac === mac && now - lastSeen <= SESSION_FRESHNESS_MS;
+      return now - lastSeen <= SESSION_FRESHNESS_MS;
     });
 
     // Never echo the caller-supplied MAC/IP or subscriber attributes.
