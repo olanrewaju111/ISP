@@ -4163,6 +4163,21 @@ be recovered until the customer claims the device through the existing
    parent subscription/service/customer remain active. PAP is verified against
    the digest; CHAP uses the decrypted secret. Accounting usernames resolve
    back to the original subscription, so usage and FUP remain continuous.
+
+### NAS and public-status enforcement
+
+- A hotspot service is bound to the registered NAS that serves its first
+  voucher redemption. Reconnect and RADIUS authorization require that exact
+  NAS binding; the MikroTik `NAS-Identifier` must match the platform's
+  `NASDevice.code`. Do not use an arbitrary client-supplied NAS name.
+- Accounting accepts only pre-registered NAS identifiers. Unknown accounting
+  senders are rejected; accounting packets never auto-create NAS records or
+  change an administratively OFFLINE/MAINTENANCE NAS back to ONLINE.
+- The unauthenticated captive-portal status probe returns only an online
+  boolean and requires a fresh RADIUS session whose framed IP matches the
+  request source IP. Plan, allowance and usage details remain behind the
+  authenticated customer portal; do not restore public MAC/IP-based balance
+  disclosure.
 8. `POST /api/hotspot/reconnect/revoke` requires proof of the cookie secret,
    revokes the credential, clears the cookie and attempts a live
    Disconnect-Request for active sessions. Missing CoA/RouterOS adapter
