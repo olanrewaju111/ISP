@@ -165,14 +165,10 @@ export function classifyVoucher(v: VoucherShape, now = new Date()): { outcome: C
     if (v.status === "EXPIRED" || (v.expiresAt && v.expiresAt < now)) return { outcome: "CODE_EXPIRED" };
     const sub = v.subscription;
     if (sub && sub.status === "ACTIVE" && (!sub.expiryTime || sub.expiryTime > now)) {
-<<<<<<< HEAD
-      return { outcome: "RECONNECT" }; // active non-expiring plans remain reconnectable
-=======
       if (sub.remainingMb !== undefined && sub.remainingMb !== null && sub.remainingMb <= 0) {
         return { outcome: "SUBSCRIPTION_EXHAUSTED" };
       }
       return { outcome: "RECONNECT" }; // same code re-authenticates while the plan runs and data remains
->>>>>>> origin/main
     }
     return { outcome: "SUBSCRIPTION_ENDED" };
   }
