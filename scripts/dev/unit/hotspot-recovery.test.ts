@@ -43,7 +43,11 @@ describe("hotspot recovery cryptography and policy", () => {
     expect(first.startsWith("v2:")).toBe(true);
     expect(decryptReconnectSecret(first, context)).toBe(issued.secret);
     expect(() => decryptReconnectSecret(first, { ...context, subscriptionId: "other-sub" })).toThrow();
-    expect(() => decryptReconnectSecret(first.slice(0, -1) + (first.endsWith("A") ? "B" : "A"), context)).toThrow();
+    const tampered = first.split(":");
+    const tag = Buffer.from(tampered[2], "base64url");
+    tag[0] ^= 0xff;
+    tampered[2] = tag.toString("base64url");
+    expect(() => decryptReconnectSecret(tampered.join(":"), context)).toThrow();
   });
 
   test("accepts only live unconsumed challenges below the attempt ceiling", () => {
