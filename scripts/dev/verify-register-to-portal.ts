@@ -226,12 +226,14 @@ const acctCall = async (statusType: "START" | "INTERIM" | "STOP", inputOctets: n
   method: "POST", headers: radiusHeaders,
   body: JSON.stringify({
     statusType, sessionKey, userName: reconnectUsername, nasIdentifier: "NAS-LKK-01",
-    nasIp: nasRow?.ipAddress, callingStationId: MAC_A,
+    nasIp: nasRow?.ipAddress, framedIp: stepIp(8), callingStationId: MAC_A,
     inputOctets, outputOctets, sessionTimeSec: statusType === "START" ? 0 : 60,
   }),
 });
 const usageBefore = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
 const acctStart = await acctCall("START", 0, 0);
+const liveStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}`, undefined, stepIp(8));
+check("status confirms a fresh session from the same client IP", liveStatus.status === 200 && liveStatus.json.data?.online === true);
 const acctInterim = await acctCall("INTERIM", 1048576, 2097152);
 const acctStop = await acctCall("STOP", 2097152, 4194304);
 const radiusSession = await db.radiusSession.findUnique({ where: { sessionKey } });
