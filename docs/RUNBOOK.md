@@ -4180,6 +4180,12 @@ be recovered until the customer claims the device through the existing
   client-supplied `X-Real-IP`. Plan, allowance and usage details remain behind
   the authenticated customer portal; do not restore public MAC/IP-based balance
   disclosure.
+- Authenticated RADIUS REST traffic is budgeted at 6,000 authorize requests and
+  12,000 accounting events per minute per application process. Invalid shared
+  secrets have separate per-source and global failure gates. These counters
+  are currently in-memory; before horizontally scaling the app, move the
+  authenticated RADIUS budgets to a shared Redis-backed limiter so each
+  replica enforces one aggregate limit.
 8. `POST /api/hotspot/reconnect/revoke` requires proof of the cookie secret,
    revokes the credential, clears the cookie and attempts a live
    Disconnect-Request for active sessions. Missing CoA/RouterOS adapter
