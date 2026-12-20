@@ -4175,8 +4175,10 @@ be recovered until the customer claims the device through the existing
   change an administratively OFFLINE/MAINTENANCE NAS back to ONLINE.
 - The unauthenticated captive-portal status probe returns only an online
   boolean and requires a fresh RADIUS session whose framed IP matches the
-  request source IP. Plan, allowance and usage details remain behind the
-  authenticated customer portal; do not restore public MAC/IP-based balance
+  request source IP. Nginx Proxy Manager must overwrite `X-Real-IP` with the
+  actual client address; do not expose the application directly or trust a
+  client-supplied `X-Real-IP`. Plan, allowance and usage details remain behind
+  the authenticated customer portal; do not restore public MAC/IP-based balance
   disclosure.
 8. `POST /api/hotspot/reconnect/revoke` requires proof of the cookie secret,
    revokes the credential, clears the cookie and attempts a live
