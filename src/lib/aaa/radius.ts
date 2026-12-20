@@ -244,8 +244,8 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     });
     if (!sub || sub.status !== "ACTIVE" || (sub.expiryTime && sub.expiryTime <= now) ||
         sub.serviceId !== credential.serviceId || sub.service.type !== "HOTSPOT" ||
-        sub.service.status !== "ACTIVE" || sub.account.status !== "ACTIVE" ||
-        sub.account.customer.status !== "ACTIVE" ||
+        sub.service.status !== "ACTIVE" || sub.service.nasDeviceId !== credential.nasDeviceId ||
+        sub.account.status !== "ACTIVE" || sub.account.customer.status !== "ACTIVE" ||
         !voucherRadiusDeviceMatches(sub.service.networkIdentity, credential.deviceMac)) {
       return { accept: false, reason: "HOTSPOT_CREDENTIAL_SUBSCRIPTION_INACTIVE" };
     }
