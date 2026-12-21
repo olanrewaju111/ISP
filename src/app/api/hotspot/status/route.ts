@@ -1,7 +1,9 @@
-// Public captive-portal probe. A MAC address is observable and spoofable,
-// so this endpoint returns only a boolean and requires a fresh RADIUS session
-// matching both the NAS-observed MAC and the caller's actual source IP.
+// Public captive-portal liveness probe. It returns only a boolean, never
+// subscription or customer data. The NAS-provided client IP is matched to a
+// recent RADIUS session; the server's own public egress IP is not the client's
+// private HotSpot address when Starlink/NAT sits between the client and portal.
 import { NextRequest } from "next/server";
+import { isIP } from "node:net";
 import { handle, ok } from "@/lib/api";
 import { db } from "@/lib/db";
 import { normalizeMac } from "@/lib/hotspot";
@@ -13,16 +15,33 @@ const SESSION_FRESHNESS_MS = 15 * 60_000;
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
-    const sourceIp = clientIp(req);
-    await enforceRateLimit(`hotspot-status:${sourceIp}`, 60, 60_000);
+    const callerIp = clientIp(req);
+    await enforceRateLimit(`hotspot-status:${callerIp}`, 60, 60_000);
+
     const mac = normalizeMac(req.nextUrl.searchParams.get("mac"));
-    if (!mac || !sourceIp || sourceIp === "unknown") return ok({ online: false });
+    const clientAddress = (req.nextUrl.searchParams.get("ip") ?? "").trim();
+    const nasCode = (req.nextUrl.searchParams.get("nas") ?? "").trim().slice(0, 60);
+    if (!mac || !isIP(clientAddress) || !nasCode) return ok({ online: false });
 
     const service = await db.service.findUnique({
       where: { networkIdentity: mac },
-      select: { id: true, type: true, status: true, subscriptions: true },
+      select: {
+        id: true,
+        type: true,
+        status: true,
+        nasDeviceId: true,
+        nasDevice: { select: { id: true, code: true } },
+        subscriptions: true,
+      },
     });
-    if (!service || service.type !== "HOTSPOT" || service.status !== "ACTIVE") {
+    if (
+      !service ||
+      service.type !== "HOTSPOT" ||
+      service.status !== "ACTIVE" ||
+      !service.nasDeviceId ||
+      service.nasDevice?.id !== service.nasDeviceId ||
+      service.nasDevice.code !== nasCode
+    ) {
       return ok({ online: false });
     }
 
@@ -31,8 +50,18 @@ export async function GET(req: NextRequest) {
       return ok({ online: false });
     }
 
+    const cutoff = new Date(Date.now() - SESSION_FRESHNESS_MS);
     const sessions = await db.radiusSession.findMany({
-      where: { serviceId: service.id, status: "ACTIVE", framedIp: sourceIp },
+      where: {
+        serviceId: service.id,
+        nasDeviceId: service.nasDeviceId,
+        status: "ACTIVE",
+        framedIp: clientAddress,
+        OR: [
+          { lastUpdateAt: { gte: cutoff } },
+          { lastUpdateAt: null, startedAt: { gte: cutoff } },
+        ],
+      },
       select: { startedAt: true, lastUpdateAt: true },
       orderBy: { lastUpdateAt: "desc" },
       take: 10,
@@ -43,7 +72,10 @@ export async function GET(req: NextRequest) {
       return now - lastSeen <= SESSION_FRESHNESS_MS;
     });
 
-    // Never echo the caller-supplied MAC/IP or subscriber attributes.
-    return ok({ online });
+    // This endpoint intentionally returns no account, plan, balance or history.
+    return ok({ online }, 200, {
+      "Cache-Control": "no-store, private",
+      "Pragma": "no-cache",
+    });
   });
 }
