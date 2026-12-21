@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
 import { auditInTx } from "@/lib/audit";
 import { disconnectHotspotCredentialSessions } from "@/lib/hotspot-recovery";
 import { paymentStatusAfterRefund } from "@/lib/payments/refund-lifecycle";
-import { creditWalletInTx } from "@/lib/wallet";
+import { creditWalletInTx, WalletError } from "@/lib/wallet";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
@@ -160,6 +160,9 @@ export async function POST(req: NextRequest) {
         source: "STAFF_RECONCILIATION",
       });
       return updated;
+    }).catch((error) => {
+      if (error instanceof WalletError) throw new ApiError(error.code, error.message, 409);
+      throw error;
     });
     let enforcement = { disconnected: 0, pending: 0 };
     if (action === "CONFIRM" && disconnectUsers.length) {
