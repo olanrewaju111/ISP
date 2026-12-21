@@ -6,7 +6,6 @@ import type {
   InitiateContext,
   PaymentProviderAdapter,
   ProviderInitiation,
-  RefundResult,
   VerificationResult,
   WebhookVerdict,
 } from "./types";
@@ -47,10 +46,6 @@ class SimulatedAdapter implements PaymentProviderAdapter {
     return { verified: false, status: "SIMULATED", reason: "No real provider to verify against" };
   }
 
-  /** Simulated refund — records locally, no provider rail (FR-PAY-008 console path). */
-  async refundTransaction(): Promise<RefundResult> {
-    return { refunded: true, providerRef: `sim-refund-${randomBytes(4).toString("hex")}` };
-  }
 }
 
 export const bankTransferAdapter = new SimulatedAdapter("BANK_TRANSFER", "Bank transfer (manual)");
