@@ -606,12 +606,37 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
 }
 
 async function findActivation(reference: string): Promise<string | null> {
-  const tx = await db.voucherTransaction.findFirst({
-    where: { type: "SOLD_TO_CUSTOMER", note: { contains: activationNote(reference) }, voucher: { status: { in: ["SOLD", "REDEEMED"] } } },
-    orderBy: { createdAt: "desc" },
-    select: { voucher: { select: { code: true } } },
+  // This helper is a disclosure boundary, not merely an activation lookup.
+  // Historical sale markers survive revocation for audit, so always re-check
+  // the authoritative payment/refund state before selecting or returning code.
+  const payment = await db.payment.findUnique({
+    where: { reference },
+    select: { id: true, status: true, refundedAmount: true, refundReservedAmount: true, capturedAmount: true },
   });
-  return tx?.voucher.code ?? null;
+  if (!payment || payment.status !== "SUCCESSFUL" || payment.refundedAmount > 0 || payment.refundReservedAmount > 0) return null;
+  const blockingRefund = await db.refund.findFirst({
+    where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } },
+    select: { id: true },
+  });
+  if (blockingRefund) return null;
+  const tx = await db.voucherTransaction.findFirst({
+    where: {
+      type: "SOLD_TO_CUSTOMER",
+      note: { contains: activationNote(reference) },
+      voucher: { status: { in: ["SOLD", "REDEEMED"] } },
+    },
+    orderBy: { createdAt: "desc" },
+    select: { voucher: { select: { code: true, status: true } } },
+  });
+  // Re-read the payment after finding the marker to narrow the race with
+  // concurrent refund reservation. The caller's portal poll performs another
+  // state check before emitting the code.
+  const current = await db.payment.findUnique({
+    where: { id: payment.id },
+    select: { status: true, refundedAmount: true, refundReservedAmount: true },
+  });
+  if (!tx || !current || current.status !== "SUCCESSFUL" || current.refundedAmount > 0 || current.refundReservedAmount > 0) return null;
+  return tx.voucher.status === "SOLD" || tx.voucher.status === "REDEEMED" ? tx.voucher.code : null;
 }
 
 // ---------------------------------------------------------------- poll status
