@@ -30,6 +30,13 @@ export async function POST(req: NextRequest) {
       if (!["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW"].includes(refund.status)) {
         throw new ApiError("INVALID_STATUS", `Refund in ${refund.status} state cannot be reconciled`, 409);
       }
+      // Atomically claim the refund row first. Without this guard, two staff
+      // requests could both increment refundedAmount while reconciling one refund.
+      const claimedRefund = await tx.refund.updateMany({
+        where: { id: refund.id, status: refund.status },
+        data: { status: action === "CONFIRM" ? "CONFIRMED" : "FAILED" },
+      });
+      if (claimedRefund.count !== 1) throw new ApiError("REFUND_CONFLICT", "This refund was reconciled by another request", 409);
       const payment = refund.payment;
       const reserved = await tx.payment.updateMany({
         where: { id: payment.id, refundReservedAmount: { gte: refund.amount } },
@@ -47,8 +54,8 @@ export async function POST(req: NextRequest) {
       const updated = await tx.refund.update({
         where: { id: refund.id },
         data: action === "CONFIRM"
-          ? { status: "CONFIRMED", manualReference: evidenceReference, reconciliationNote: note, reconciledAt: new Date(), confirmedAt: new Date(), failureReason: null }
-          : { status: "FAILED", manualReference: evidenceReference || null, reconciliationNote: note, reconciledAt: new Date(), failureReason: note },
+          ? { manualReference: evidenceReference, reconciliationNote: note, reconciledAt: new Date(), confirmedAt: new Date(), failureReason: null }
+          : { manualReference: evidenceReference || null, reconciliationNote: note, reconciledAt: new Date(), failureReason: note },
       });
       await tx.refundEvent.create({
         data: {
