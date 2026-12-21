@@ -214,7 +214,7 @@ try {
   await db.nASDevice.update({ where: { id: bench.id }, data: { apiBaseUri: null, apiUsername: null, apiSecret: null } });
   const speed = await dispatchEnforcement({
     operation: "COA_SPEED_CHANGE", nasDeviceId: bench.id, subscriptionId: undefined,
-    networkIdentity: CLIENT_MAC, sessionKey: sid,
+    networkIdentity: CLIENT_MAC, radiusUserName: code, sessionKey: sid,
     downloadKbps: 8192, uploadKbps: 2048, detail: "Bench speed change (plan upgrade)",
   });
   check("RADIUS CoA speed change → validated CoA-ACK (Response Authenticator per RFC 5176 §4.2)",
@@ -229,7 +229,8 @@ try {
   // -------------------------------------------------------- 9. CoA negative: unknown session NAKs
   const bad = await dispatchEnforcement({
     operation: "DISCONNECT", nasDeviceId: bench.id,
-    networkIdentity: "FF:EE:DD:CC:BB:AA", detail: "Bench negative — session that never existed",
+    radiusUserName: "unknown-voucher", sessionKey: "unknown-session",
+    detail: "Bench negative — session that never existed",
   });
   const badLog = await db.enforcementLog.findFirst({ where: { nasDeviceId: bench.id, operation: "DISCONNECT", status: "FAILED" }, orderBy: { createdAt: "desc" } });
   check("CoA Disconnect for an unknown session → NAK → dispatch recorded FAILED (BR-037, never a silent success)",
@@ -238,7 +239,7 @@ try {
   // -------------------------------------------------------- 10. CoA disconnect of the live session
   const disc = await dispatchEnforcement({
     operation: "DISCONNECT", nasDeviceId: bench.id,
-    networkIdentity: CLIENT_MAC, sessionKey: sid, detail: "Bench disconnect (FUP BLOCK emulation)",
+    radiusUserName: code, sessionKey: sid, detail: "Bench disconnect (FUP BLOCK emulation)",
   });
   check("RADIUS CoA Disconnect → Disconnect-ACK, NAS closes the hotspot session", disc.status === "SUCCESS" && disc.adapter === "RADIUS_COA", disc);
   let stopped: { status: string; sessionTimeSec: number } | null = null;
@@ -271,7 +272,9 @@ try {
       && st3.rest.ppp_secret["rate-limit"] === "4096k/1024k", { restSpeed, rest: st3.rest });
 
   const restDisc = await dispatchEnforcement({
-    operation: "DISCONNECT", nasDeviceId: bench.id, networkIdentity: CLIENT_MAC, detail: "Bench disconnect via REST",
+    operation: "DISCONNECT", nasDeviceId: bench.id,
+    disconnectTarget: { kind: "PPPOE_USERNAME", value: CLIENT_MAC },
+    detail: "Bench disconnect via REST",
   });
   const st4 = await simStatus();
   check("RouterOS REST disconnect — active session removed from /rest/ppp/active",
