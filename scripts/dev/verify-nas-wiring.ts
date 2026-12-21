@@ -350,9 +350,11 @@ try {
 
   // Re-authenticate after the CoA stop, then prove the REST path can target a
   // HotSpot MAC without touching a similarly named PPP active session.
-  const macReauth = await fetch(red.url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
-  const macReauthBody = await macReauth.json().catch(() => ({}));
-  check("RouterOS HotSpot REST MAC test has a fresh active RADIUS session", macReauth.status === 200 && macReauthBody.authenticated === true, macReauthBody);
+  const macReauth = await authenticateViaChap(code);
+  const macReauthBody = macReauth.body;
+  check("RouterOS HotSpot REST MAC test has a fresh active RADIUS session",
+    macReauth.handbackStatus === 200 && macReauth.status === 200 && macReauthBody.authenticated === true,
+    { handbackStatus: macReauth.handbackStatus, status: macReauth.status, body: macReauthBody });
   const untypedDisconnect = await dispatchEnforcement({
     operation: "DISCONNECT", nasDeviceId: bench.id, networkIdentity: CLIENT_MAC,
     detail: "Negative bench case — untyped REST identity must not guess a service",
@@ -373,9 +375,11 @@ try {
       && restHotspotState.rest.ppp_active !== null && restHotspotState.sessions.length === 0,
     { outcome: restHotspotMac, rest: restHotspotState.rest, sessions: restHotspotState.sessions });
 
-  const userReauth = await fetch(red.url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
-  const userReauthBody = await userReauth.json().catch(() => ({}));
-  check("RouterOS HotSpot REST username test has a fresh active RADIUS session", userReauth.status === 200 && userReauthBody.authenticated === true, userReauthBody);
+  const userReauth = await authenticateViaChap(code);
+  const userReauthBody = userReauth.body;
+  check("RouterOS HotSpot REST username test has a fresh active RADIUS session",
+    userReauth.handbackStatus === 200 && userReauth.status === 200 && userReauthBody.authenticated === true,
+    { handbackStatus: userReauth.handbackStatus, status: userReauth.status, body: userReauthBody });
   const restHotspotUser = await dispatchEnforcement({
     operation: "DISCONNECT", nasDeviceId: bench.id,
     disconnectTarget: { kind: "HOTSPOT_USERNAME", value: code },
@@ -453,12 +457,16 @@ try {
   });
   check("the attempted take-over is audited with bound vs attempted device",
     Boolean(mismatchAudit) && (mismatchAudit!.afterJson ?? "").includes("AA:BB:CC:DD:EE:F1"), mismatchAudit?.afterJson);
-  const foreignLogin = await fetch(`http://127.0.0.1:${HTTP_PORT}/login?username=${code}&password=${code}&mac=${foreignMac}`, {
-    headers: { Accept: "application/json" }, signal: AbortSignal.timeout(10_000),
-  });
-  const foreignBody = await foreignLogin.json().catch(() => ({}));
-  check("NAS /login with the same code but the foreign MAC → real UDP Access-Request → RADIUS Access-Reject (wire backstop)",
-    foreignLogin.status === 403 && foreignBody?.radius === "reject", { status: foreignLogin.status, body: foreignBody });
+  const foreignChallenge = await issueChapContext(foreignMac);
+  const foreignHandback = await requestChapHandback(code, foreignChallenge, CLIENT_MAC);
+  const foreignData = foreignHandback.body?.data as Record<string, string> | undefined;
+  const foreignLogin = foreignData
+    ? await submitChapHandback(foreignData, foreignMac)
+    : { status: foreignHandback.status, body: foreignHandback.body };
+  const foreignBody = foreignLogin.body;
+  check("NAS CHAP POST with the same code but the foreign MAC → real UDP CHAP Access-Request → Access-Reject",
+    foreignHandback.status === 200 && foreignLogin.status === 403 && foreignBody?.radius === "reject",
+    { handbackStatus: foreignHandback.status, status: foreignLogin.status, body: foreignBody });
 
   // -------------------------------------------------------- 12. RECONNECT (BR-015) through the same rail
   console.log(`${stamp()} == leg 10: RECONNECT (BR-015) — and BR-016 must not break the legitimate device`);
@@ -469,6 +477,10 @@ try {
   check("same code re-authenticates as RECONNECT (no second redemption) with a fresh hand-back",
     reconnect.body.data?.outcome === "RECONNECT" && reconnect.body.data?.redirect?.adapter === "MIKROTIK"
       && reconnect.body.data?.subscriptionReference === subRef, reconnect.body);
+  const reconnectLogin = await authenticateViaChap(code);
+  check("legitimate device completes the post-reconnect RouterOS CHAP + RADIUS round trip",
+    reconnectLogin.handbackStatus === 200 && reconnectLogin.status === 200 && reconnectLogin.body?.authenticated === true,
+    { handbackStatus: reconnectLogin.handbackStatus, status: reconnectLogin.status, body: reconnectLogin.body });
 
   console.log(`\n${stamp()} == summary ==\nsold ${codes.join(", ")}\nsubscription ${subRef}\nsessions on ${NAS_CODE}: Start → Interim → CoA speed → CoA Stop`);
   console.log(`FAILED: ${failed}`);
