@@ -47,17 +47,25 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     // itself carries the payment's reference. REF- prefix matches are filtered
     // through isRefRowFor — REF-PAY-0001234 belongs to another payment.
     const LEDGER_CAP = 50;
+    const refundLedgerReferences = payment.refunds.flatMap((refund) => [
+      `REFUND-${refund.reference}`, `REV-${refund.reference}`, `RESTORE-${refund.reference}`,
+    ]);
     const matched = await db.walletLedger.findMany({
       where: {
         OR: [
           { reference: `FUND-${payment.reference}` },
           { reference: { startsWith: `REF-${payment.reference}` } },
+          { reference: { in: refundLedgerReferences } },
         ],
       },
       orderBy: { createdAt: "asc" },
       select: { reference: true, direction: true, amount: true, type: true, note: true, createdAt: true },
     });
-    const owned = matched.filter((l) => l.reference === `FUND-${payment.reference}` || isRefRowFor(payment.reference, l.reference));
+    const owned = matched.filter((l) =>
+      l.reference === `FUND-${payment.reference}` ||
+      isRefRowFor(payment.reference, l.reference) ||
+      refundLedgerReferences.includes(l.reference)
+    );
     const ledgerTruncated = owned.length > LEDGER_CAP;
     const ledgerRows = ledgerTruncated ? owned.slice(0, LEDGER_CAP) : owned;
 
