@@ -9,6 +9,7 @@ import {
 import { buildServiceSummary } from "@/lib/customer-view";
 import { buildServiceDailyUsage } from "@/lib/usage-daily";
 import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { isRadiusSessionFresh } from "@/lib/radius-session-freshness";
 
 const SESSION_FRESHNESS_MS = 15 * 60_000;
 
@@ -26,7 +27,7 @@ const SESSION_FRESHNESS_MS = 15 * 60_000;
  * refresh, keeping the hot path inexpensive.
  */
 export async function GET(req: NextRequest) {
-  return handle(async () => {
+  const response = await handle(async () => {
     // GET is read-only; browsers enforce same-origin response isolation.
     // Reject cross-site fetches explicitly, but do not compare Origin to
     // req.nextUrl.origin because TLS-terminating reverse proxies can change
@@ -138,11 +139,10 @@ export async function GET(req: NextRequest) {
     });
     if (!sessions.length) return anonymous(true);
 
-    const online = sessions.some((session) => {
-      if (session.status !== "ACTIVE") return false;
-      const lastSeen = (session.lastUpdateAt ?? session.startedAt).getTime();
-      return now.getTime() - lastSeen <= SESSION_FRESHNESS_MS;
-    });
+    const online = sessions.some((session) =>
+      session.status === "ACTIVE" &&
+      isRadiusSessionFresh(session.lastUpdateAt, session.startedAt, now, SESSION_FRESHNESS_MS),
+    );
 
     const summary = await buildServiceSummary(service.id);
     const dailyUsage = historyRequested
@@ -169,4 +169,8 @@ export async function GET(req: NextRequest) {
       "Pragma": "no-cache",
     });
   });
+  // Account data and liveness must never be cached, including failures.
+  response.headers.set("Cache-Control", "no-store, private");
+  response.headers.set("Pragma", "no-cache");
+  return response;
 }
