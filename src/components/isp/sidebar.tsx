@@ -82,6 +82,7 @@ function Brand() {
       </div>
       <div>
         <p className="text-sm font-semibold text-white">MyWorldConnect</p>
+        <p className="text-[10px] tracking-wide text-slate-400">Connect. Access. Thrive.</p>
         <p className="text-[10px] text-slate-400">Subscriber Management</p>
       </div>
     </div>
