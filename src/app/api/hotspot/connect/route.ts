@@ -15,7 +15,6 @@ import { connectVoucher } from "@/lib/hotspot";
 import { ensureHotspotPortalCredential } from "@/lib/hotspot-portal";
 import {
   HOTSPOT_RECONNECT_COOKIE_OPTIONS,
-  HOTSPOT_RECONNECT_TTL_MS,
 } from "@/lib/hotspot-credentials";
 import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
 
