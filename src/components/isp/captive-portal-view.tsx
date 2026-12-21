@@ -350,6 +350,10 @@ export default function CaptivePortalView() {
   const [promoInput, setPromoInput] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const receiptRef = useRef<HTMLDivElement | null>(null);
+  // Try the saved HttpOnly reconnect credential once for each captive-portal
+  // challenge. The credential itself is never read by browser JavaScript.
+  const autoReconnectAttempted = useRef(false);
+  const manualConnectStarted = useRef(false);
   // Online purchase: the active payment being watched (ref+token pair), the
   // human-readable poll phase, and a hard stop after ~2 minutes of waiting.
   const [purchase, setPurchase] = useState<{ reference: string; token: string; label: string } | null>(null);
@@ -381,6 +385,54 @@ export default function CaptivePortalView() {
       }
     }
   }, []);
+
+  // RouterOS redirects unauthenticated clients with a one-use CHAP challenge.
+  // The server reads the HttpOnly cookie, revalidates subscription/device/NAS
+  // binding, and returns only a challenge-bound response.
+  useEffect(() => {
+    if (
+      !params?.mac || !params.nas || !params.chapIdHex || !params.chapChallengeHex ||
+      autoReconnectAttempted.current
+    ) return;
+    autoReconnectAttempted.current = true;
+    void (async () => {
+      try {
+        const handback = await post<{
+          actionUrl: string; username: string; password: string; dst: string; popup: string;
+        }>("/api/hotspot/mikrotik/reconnect", {
+          mac: params.mac,
+          nas: params.nas,
+          dst: params.dst,
+          chapIdHex: params.chapIdHex,
+          chapChallengeHex: params.chapChallengeHex,
+        });
+        // Manual voucher entry wins if the customer starts it while this
+        // request is in flight. Never submit competing NAS login forms.
+        if (manualConnectStarted.current) return;
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.action = handback.actionUrl;
+        for (const [name, value] of Object.entries({
+          username: handback.username,
+          password: handback.password,
+          dst: handback.dst,
+          popup: handback.popup,
+          login: "Connect",
+        })) {
+          const field = document.createElement("input");
+          field.type = "hidden";
+          field.name = name;
+          field.value = value;
+          form.appendChild(field);
+        }
+        document.body.appendChild(form);
+        form.submit();
+      } catch {
+        // Missing cookie is normal for a first-time visitor. Leave voucher
+        // login and verified-account recovery available as fallbacks.
+      }
+    })();
+  }, [params]);
 
   const loadPlans = useCallback(async () => {
     setPlans({ loading: true, error: null, data: null, promos: [] });
@@ -445,6 +497,7 @@ export default function CaptivePortalView() {
   useEffect(() => { if (params) { loadPlans(); loadStatus(params); } }, [params, loadPlans, loadStatus]);
 
   const connect = async (codeArg?: string) => {
+    manualConnectStarted.current = true;
     const theCode = (codeArg ?? code).trim().toUpperCase();
     if (!theCode) return;
     setError(null);
