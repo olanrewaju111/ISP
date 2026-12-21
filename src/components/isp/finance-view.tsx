@@ -673,7 +673,7 @@ function RefundDialog({ payment, onClose, onDone }: { payment: PaymentRow | null
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (payment) {
-      setAmount(String(payment.amountNaira));
+      setAmount("");
       setReason("");
       setDestination("ORIGINAL_METHOD");
       setIdempotencyKey(crypto.randomUUID().replace(/-/g, ""));
@@ -688,7 +688,7 @@ function RefundDialog({ payment, onClose, onDone }: { payment: PaymentRow | null
     setError(null);
     try {
       const res = await post<{ refund: { reference: string; status: string }; message: string }>("/api/payments/refund", {
-        paymentId: payment.id, amountNaira: Number(amount), reason, destination, idempotencyKey,
+        paymentId: payment.id, ...(amount.trim() ? { amountNaira: Number(amount) } : {}), reason, destination, idempotencyKey,
       });
       if (res.refund.status === "CONFIRMED") toast.success(res.message);
       else toast.warning(res.message);
@@ -719,7 +719,7 @@ function RefundDialog({ payment, onClose, onDone }: { payment: PaymentRow | null
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="refund-amount">Refund amount (₦, max {payment.amountNaira})</Label>
+            <Label htmlFor="refund-amount">Refund amount in ₦ (optional; leave blank for remaining captured amount)</Label>
             <Input id="refund-amount" type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />
           </div>
           <div className="space-y-1.5">
@@ -730,7 +730,7 @@ function RefundDialog({ payment, onClose, onDone }: { payment: PaymentRow | null
         <ErrorNote message={error} />
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !amount || !reason.trim() || !idempotencyKey} onClick={submit}>
+          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !reason.trim() || !idempotencyKey} onClick={submit}>
             {busy ? "Submitting..." : "Submit refund"}
           </Button>
         </DialogFooter>
