@@ -78,15 +78,12 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       ledgerTruncated,
       refunds: payment.refunds.map((refund) => ({
         reference: refund.reference, amountNaira: refund.amount / 100,
-        destination: refund.destination, status: refund.status, provider: refund.provider,
-        providerRef: refund.providerRef, reason: refund.reason, failureReason: refund.failureReason,
-        manualReference: refund.manualReference,
+        destination: refund.destination, status: refund.status,
         createdAt: refund.createdAt.toISOString(),
         submittedAt: refund.submittedAt?.toISOString() ?? null,
         confirmedAt: refund.confirmedAt?.toISOString() ?? null,
         events: refund.events.map((event) => ({
-          eventType: event.eventType, source: event.source, detail: event.detail,
-          createdAt: event.createdAt.toISOString(),
+          eventType: event.eventType, createdAt: event.createdAt.toISOString(),
         })),
       })),
     });
