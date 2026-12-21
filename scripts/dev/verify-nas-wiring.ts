@@ -263,11 +263,30 @@ try {
     data: { apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: "hfx-api-secret-2026" },
   });
 
+  const hotspotProvision = await dispatchEnforcement({
+    operation: "PROVISION", nasDeviceId: bench.id, serviceType: "HOTSPOT",
+    networkIdentity: CLIENT_MAC, downloadKbps: 4096, uploadKbps: 1024,
+    detail: "Negative bench case — HotSpot must not be provisioned as PPP",
+  });
+  const afterRejectedProvision = await simStatus();
+  check("HotSpot PROVISION is rejected instead of patching a PPP secret or queue",
+    hotspotProvision.status === "FAILED" && afterRejectedProvision.rest.ppp_secret["rate-limit"] === "4096k/10240k",
+    { outcome: hotspotProvision, rest: afterRejectedProvision.rest });
+
   // Re-authenticate after the CoA stop, then prove the REST path can target a
   // HotSpot MAC without touching a similarly named PPP active session.
   const macReauth = await fetch(red.url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
   const macReauthBody = await macReauth.json().catch(() => ({}));
   check("RouterOS HotSpot REST MAC test has a fresh active RADIUS session", macReauth.status === 200 && macReauthBody.authenticated === true, macReauthBody);
+  const untypedDisconnect = await dispatchEnforcement({
+    operation: "DISCONNECT", nasDeviceId: bench.id, networkIdentity: CLIENT_MAC,
+    detail: "Negative bench case — untyped REST identity must not guess a service",
+  });
+  const afterUntypedDisconnect = await simStatus();
+  check("RouterOS REST refuses an untyped disconnect and leaves both services untouched",
+    untypedDisconnect.status === "FAILED" && afterUntypedDisconnect.rest.hotspot_active.length === 1
+      && afterUntypedDisconnect.rest.ppp_active !== null,
+    { outcome: untypedDisconnect, rest: afterUntypedDisconnect.rest });
   const restHotspotMac = await dispatchEnforcement({
     operation: "DISCONNECT", nasDeviceId: bench.id,
     disconnectTarget: { kind: "HOTSPOT_MAC", value: CLIENT_MAC },
