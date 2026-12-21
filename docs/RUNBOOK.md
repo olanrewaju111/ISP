@@ -1269,9 +1269,9 @@ plain `Lock` self-deadlocked the box and made every later CoA reply time out.
 
 ```bash
 bash scripts/dev/boot-portal-lab.sh                                   # app + FreeRADIUS
-bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 --register \
-    --ip 127.0.0.1:8080 --coa-port 3799 --coa-secret <secret> \
-    --api-base http://127.0.0.1:8081 --api-user hfx-api --api-secret <secret>   # bench row + paste block
+HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS=1 NODE_ENV=development bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 --register \
+    --ip 127.0.0.1:8080 --hotspot-address 127.0.0.1:8080 --coa-port 3799 --coa-secret <secret> \
+    --api-base http://127.0.0.1:8081 --api-user hfx-api --api-secret <secret>   # local simulator only
 bun scripts/dev/verify-nas-wiring.ts NAS-BENCH-01                     # 31-check gateway + RADIUS + RouterOS acceptance
 # production: PORTAL_BASE_URL=https://portal.heedfx.ng bun scripts/dev/nas-wiring.ts --code NAS-LKK-01
 ```
