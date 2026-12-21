@@ -68,7 +68,7 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
       ? sub.promoUploadUsedMb
       : sub.promoDataUsedMb;
   const usedMb = policy.promoDataCountsTowardFup
-    ? totalMeasuredMb
+    ? Math.max(totalMeasuredMb, promoMeasuredMb) // supports legacy rows where promo was tracked separately
     : Math.max(0, totalMeasuredMb - promoMeasuredMb);
   const pct = Math.min(100, (usedMb / policy.thresholdMb) * 100);
   const thresholds = JSON.parse(policy.notifyThresholds || "[50,75,90,100]") as number[];
