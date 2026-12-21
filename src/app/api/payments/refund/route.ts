@@ -7,7 +7,7 @@ import { requirePermission, handle, ok, ApiError, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
 import { auditInTx, audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
-import { creditWalletInTx, debitWalletInTx, WalletError } from "@/lib/wallet";
+import { creditWalletInTx, debitWalletInTx, WalletError, notifyAccount } from "@/lib/wallet";
 import { remainingRefundableKobo, paymentStatusAfterRefund } from "@/lib/payments/refund-lifecycle";
 
 const MAX_KOBO = 2_147_483_647;
@@ -212,6 +212,18 @@ export async function POST(req: NextRequest) {
       actor: user, action: "PAYMENT_REFUND_LIFECYCLE", entityType: "Refund", entityId: created.id,
       after: { reference: created.reference, destination, status: result.status, amount, provider },
       source: "STAFF_API", correlationId,
+    }).catch(() => {});
+    const notice = result.status === "CONFIRMED"
+      ? { title: "Wallet refund completed", body: `₦${(amount / 100).toFixed(2)} has been credited to your wallet.`, template: "WALLET_REFUNDED" }
+      : result.status === "SUBMITTED"
+        ? { title: "Refund request submitted", body: "Your refund request was accepted for processing. This is not yet confirmation that the funds have been returned.", template: "PAYMENT_REFUND_PENDING" }
+        : result.status === "FAILED"
+          ? { title: "Refund request failed", body: "The provider rejected the refund request. Your wallet funds have been restored where applicable.", template: "PAYMENT_REFUND_FAILED" }
+          : { title: "Refund under review", body: "Your refund is awaiting reconciliation. We will update you when the outcome is confirmed.", template: "PAYMENT_REFUND_PENDING" };
+    await notifyAccount({
+      customerAccountId: payment.customerAccountId, title: notice.title, body: notice.body,
+      template: notice.template, relatedType: "PAYMENT", relatedId: payment.id,
+      dedupeKey: created.reference, channels: ["IN_APP", "EMAIL"],
     }).catch(() => {});
 
     return ok({
