@@ -106,10 +106,7 @@ export async function processAccountingEvent(opts: {
             const entitlements = await tx.promotionalEntitlement.findMany({
               where: {
                 subscriptionId: current.id, entitlementType: "DATA", status: "ACTIVE",
-                AND: [
-                  { dataMbUsed: { lt: 1e15 } },
-                  { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
-                ],
+                OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
               },
               orderBy: [{ grantedAt: "asc" }, { id: "asc" }],
             });
