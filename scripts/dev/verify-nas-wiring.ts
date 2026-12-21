@@ -9,6 +9,7 @@
 // Usage: bun scripts/dev/verify-nas-wiring.ts [NAS_CODE]   (default NAS-BENCH-01)
 import { PrismaClient } from "@prisma/client";
 import { dispatchEnforcement } from "@/lib/gateway";
+import { buildSocialRuleset } from "@/lib/social-bundles";
 
 const db = new PrismaClient();
 const BASE = "http://127.0.0.1:3000";
@@ -261,6 +262,36 @@ try {
     where: { id: bench.id },
     data: { apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: "hfx-api-secret-2026" },
   });
+
+  // Re-authenticate after the CoA stop, then prove the REST path can target a
+  // HotSpot MAC without touching a similarly named PPP active session.
+  const macReauth = await fetch(red.url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
+  const macReauthBody = await macReauth.json().catch(() => ({}));
+  check("RouterOS HotSpot REST MAC test has a fresh active RADIUS session", macReauth.status === 200 && macReauthBody.authenticated === true, macReauthBody);
+  const restHotspotMac = await dispatchEnforcement({
+    operation: "DISCONNECT", nasDeviceId: bench.id,
+    disconnectTarget: { kind: "HOTSPOT_MAC", value: CLIENT_MAC },
+    detail: "Bench HotSpot disconnect by device MAC",
+  });
+  let restHotspotState = await simStatus();
+  check("RouterOS REST disconnect by HotSpot MAC removes only the HotSpot session",
+    restHotspotMac.status === "SUCCESS" && restHotspotState.rest.hotspot_active.length === 0
+      && restHotspotState.rest.ppp_active !== null && restHotspotState.sessions.length === 0,
+    { outcome: restHotspotMac, rest: restHotspotState.rest, sessions: restHotspotState.sessions });
+
+  const userReauth = await fetch(red.url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
+  const userReauthBody = await userReauth.json().catch(() => ({}));
+  check("RouterOS HotSpot REST username test has a fresh active RADIUS session", userReauth.status === 200 && userReauthBody.authenticated === true, userReauthBody);
+  const restHotspotUser = await dispatchEnforcement({
+    operation: "DISCONNECT", nasDeviceId: bench.id,
+    disconnectTarget: { kind: "HOTSPOT_USERNAME", value: code },
+    detail: "Bench HotSpot disconnect by voucher username",
+  });
+  restHotspotState = await simStatus();
+  check("RouterOS REST disconnect by HotSpot username removes the voucher session only",
+    restHotspotUser.status === "SUCCESS" && restHotspotState.rest.hotspot_active.length === 0
+      && restHotspotState.rest.ppp_active !== null && restHotspotState.sessions.length === 0,
+    { outcome: restHotspotUser, rest: restHotspotState.rest, sessions: restHotspotState.sessions });
   const restSpeed = await dispatchEnforcement({
     operation: "COA_SPEED_CHANGE", nasDeviceId: bench.id,
     networkIdentity: CLIENT_MAC, downloadKbps: 4096, uploadKbps: 1024,
@@ -270,6 +301,36 @@ try {
   check("RouterOS REST (MIKROTIK_API) — PPP secret rate-limit patched on the box",
     restSpeed.status === "SUCCESS" && restSpeed.adapter === "MIKROTIK_API" && /RouterOS REST/.test(restSpeed.detail)
       && st3.rest.ppp_secret["rate-limit"] === "4096k/1024k", { restSpeed, rest: st3.rest });
+
+  const { listName: socialList, rules: socialRules } = buildSocialRuleset(["WHATSAPP"]);
+  const socialApply = await dispatchEnforcement({
+    operation: "SOCIAL_SCOPE_APPLY", nasDeviceId: bench.id,
+    socialListName: socialList, socialApps: ["WHATSAPP"],
+    detail: "Bench staged social ruleset apply",
+  });
+  let socialState = await simStatus();
+  check("RouterOS REST stages and verifies the complete ordered social ruleset",
+    socialApply.status === "SUCCESS" && socialState.rest.firewall_rules.length === socialRules.length
+      && socialState.rest.firewall_rules[socialRules.length - 1]?.action === "drop",
+    { outcome: socialApply, rules: socialState.rest.firewall_rules });
+  const socialApplyAgain = await dispatchEnforcement({
+    operation: "SOCIAL_SCOPE_APPLY", nasDeviceId: bench.id,
+    socialListName: socialList, socialApps: ["WHATSAPP"],
+    detail: "Bench social ruleset idempotency",
+  });
+  socialState = await simStatus();
+  check("Social ruleset re-apply is idempotent (no duplicate RouterOS rules)",
+    socialApplyAgain.status === "SUCCESS" && socialState.rest.firewall_rules.length === socialRules.length,
+    { outcome: socialApplyAgain, count: socialState.rest.firewall_rules.length });
+  const socialRemove = await dispatchEnforcement({
+    operation: "SOCIAL_SCOPE_REMOVE", nasDeviceId: bench.id,
+    socialListName: socialList,
+    detail: "Bench social ruleset removal",
+  });
+  socialState = await simStatus();
+  check("Social ruleset removal is verified on RouterOS",
+    socialRemove.status === "SUCCESS" && socialState.rest.firewall_rules.length === 0,
+    { outcome: socialRemove, rules: socialState.rest.firewall_rules });
 
   const restDisc = await dispatchEnforcement({
     operation: "DISCONNECT", nasDeviceId: bench.id,
