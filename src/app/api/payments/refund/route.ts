@@ -83,7 +83,8 @@ export async function POST(req: NextRequest) {
 
     const created = await db.$transaction(async (tx) => {
       const current = await tx.payment.findUnique({ where: { id: payment.id } });
-      if (!current || !["SUCCESSFUL", "REFUNDED"].includes(current.status)) throw new ApiError("INVALID_STATUS", "Payment is no longer refundable", 409);
+      const currentIsCapturedMismatch = current?.status === "FAILED" && current.capturedAmount !== null;
+      if (!current || (current.status !== "SUCCESSFUL" && !currentIsCapturedMismatch)) throw new ApiError("INVALID_STATUS", "Payment is no longer refundable", 409);
       const currentCaptured = current.capturedAmount ?? current.amount;
       const currentAvailable = remainingRefundableKobo(currentCaptured, current.refundedAmount, current.refundReservedAmount);
       if (currentAvailable === null || amount > currentAvailable) {
