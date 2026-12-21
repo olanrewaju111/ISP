@@ -720,6 +720,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
           username: userName,
           nasDeviceId: nas.id,
           framedIp: p.framedIp?.slice(0, 45) ?? null,
+          callingStationId: p.callingStationId?.slice(0, 64) ?? null,
           status: p.statusType === "STOP" ? "STOPPED" : "ACTIVE",
           startedAt: p.reportedAt ?? new Date(),
         },
@@ -741,8 +742,11 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
       return { processed: false, anomaly: "STOP_WITHOUT_START", sessionId: session!.id };
     }
   }
-  if (session && acctSessionId && !session.acctSessionId) {
-    session = await db.radiusSession.update({ where: { id: session.id }, data: { acctSessionId } });
+  if (session && ((acctSessionId && !session.acctSessionId) || (p.callingStationId && session.callingStationId !== p.callingStationId.slice(0, 64)))) {
+    session = await db.radiusSession.update({ where: { id: session.id }, data: {
+      ...(acctSessionId && !session.acctSessionId ? { acctSessionId } : {}),
+      ...(p.callingStationId ? { callingStationId: p.callingStationId.slice(0, 64) } : {}),
+    } });
   }
 
   return processAccountingEvent({
