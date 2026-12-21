@@ -59,6 +59,23 @@ export async function POST(req: NextRequest) {
       if (collision) throw new Error("DEVICE_IDENTITY_IN_USE");
       const recent = await tx.radiusSession.findMany({ where: { serviceId: fresh.serviceId, nasDeviceId: fresh.service.nasDeviceId, status: "ACTIVE", lastUpdateAt: { gte: observedSince }, callingStationId: { not: null } }, take: 40, select: { callingStationId: true } });
       if (!recent.some(x => macOf(x.callingStationId) === mac)) throw new Error("DEVICE_OBSERVATION_STALE");
+      const oldSessions = await tx.radiusSession.findMany({
+        where: { serviceId: fresh.serviceId, nasDeviceId: fresh.service.nasDeviceId, status: "ACTIVE", callingStationId: { not: null } },
+        select: { sessionKey: true, username: true, acctSessionId: true, nasDeviceId: true, callingStationId: true },
+      });
+      for (const session of oldSessions) {
+        if (macOf(session.callingStationId) === mac) continue;
+        await tx.hotspotDisconnectJob.upsert({
+          where: { idempotencyKey: `DEVICE-REBIND:${fresh.serviceId}:${session.sessionKey}`.slice(0, 180) },
+          create: {
+            idempotencyKey: `DEVICE-REBIND:${fresh.serviceId}:${session.sessionKey}`.slice(0, 180),
+            subscriptionId: fresh.id, nasDeviceId: session.nasDeviceId, username: session.username,
+            acctSessionId: session.acctSessionId, deviceMac: session.callingStationId,
+            sourceReference: `DEVICE-REBIND:${reference}`,
+          },
+          update: {},
+        });
+      }
       await tx.service.update({ where: { id: fresh.serviceId }, data: { networkIdentity: mac } });
       await tx.hotspotReconnectCredential.updateMany({ where: { subscriptionId: fresh.id, serviceId: fresh.serviceId, revokedAt: null }, data: { revokedAt: new Date(), revocationReason: "ADMIN_DEVICE_REBIND" } });
       await tx.hotspotDeviceRebindClaim.create({ data: { codeDigest, subscriptionId: fresh.id, serviceId: fresh.serviceId, deviceMac: mac, nasDeviceId: fresh.service.nasDeviceId!, createdBy: actor.userId, reason, evidenceReference, expiresAt } });
