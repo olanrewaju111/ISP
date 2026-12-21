@@ -89,6 +89,13 @@ check("voucher connect issues a device-bound HttpOnly portal cookie",
   !!portalCookie && /httponly/i.test(conn.headers.get("set-cookie") ?? "")
     && conn.json.data?.portalAccessAvailable === true
     && !JSON.stringify(conn.json).includes(portalCookie));
+const nasAddress = await db.nASDevice.findUnique({ where: { code: "NAS-LKK-01" }, select: { ipAddress: true } });
+const reconnectByNasAddress = await api("POST", "/api/hotspot/connect", {
+  code, mac: MAC_A, ip: stepIp(2), nas: nasAddress?.ipAddress,
+}, stepIp(2));
+check("voucher reconnect accepts the registered NAS IP as well as its NAS-Identifier",
+  reconnectByNasAddress.json.data?.outcome === "RECONNECT"
+    && reconnectByNasAddress.json.data?.portalAccessAvailable === true);
 const hotspotAccountPath = `/api/hotspot/account?mac=${encodeURIComponent(MAC_A)}&nas=NAS-LKK-01`;
 const anonymousHotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(2));
 check("hotspot account endpoint returns no subscriber data without the HttpOnly credential",
@@ -301,6 +308,12 @@ check("after RADIUS Accounting-Start the device can load its 14-day usage histor
   authenticatedHotspotHistory.json.data?.authenticated === true
     && authenticatedHotspotHistory.json.data?.dailyUsage?.days?.length === 14
     && authenticatedHotspotHistory.json.data?.dailyUsage?.timeZone === "Africa/Lagos");
+const nasAddressHotspotView = await api("GET",
+  `/api/hotspot/account?mac=${encodeURIComponent(MAC_A)}&nas=${encodeURIComponent(nasRow?.ipAddress ?? "")}`,
+  undefined, stepIp(8), undefined, reconnectCookie);
+check("private usage view also accepts the exact registered NAS IP",
+  nasAddressHotspotView.json.data?.authenticated === true
+    && nasAddressHotspotView.json.data?.subscription?.product === dayPass.name);
 const liveStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}&ip=${encodeURIComponent(stepIp(8))}&nas=NAS-LKK-01`, undefined, stepIp(8));
 check("status confirms a fresh session from the same client IP", liveStatus.status === 200 && liveStatus.json.data?.online === true);
 const acctInterim = await acctCall("INTERIM", 1048576, 2097152);
