@@ -154,7 +154,7 @@ export async function sendNotification(opts: {
     }
     if (channels.includes("EMAIL")) {
       if (contacts.email) {
-        const r = await sendEmail(contacts.email, opts.title, `${opts.body}\n\n— Heedfx ISP`);
+        const r = await sendEmail(contacts.email, opts.title, `${opts.body}\n\n— MyWorldConnect`);
         dispatched.push({ channel: "EMAIL", ...r });
       } else {
         dispatched.push({ channel: "EMAIL", sent: false, detail: "No email address on record" });
