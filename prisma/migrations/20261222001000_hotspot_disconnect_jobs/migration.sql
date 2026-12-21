@@ -18,7 +18,7 @@ CREATE TABLE "HotspotDisconnectJob" (
   "updatedAt" TIMESTAMP(3) NOT NULL,
   CONSTRAINT "HotspotDisconnectJob_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "HotspotDisconnectJob_status_check"
-    CHECK ("status" IN ('PENDING','RETRYING','CONFIRMED','ESCALATED')),
+    CHECK ("status" IN ('PENDING','RETRYING','PROCESSING','CONFIRMED','ESCALATED')),
   CONSTRAINT "HotspotDisconnectJob_attempts_check"
     CHECK ("attempts" >= 0 AND "maxAttempts" > 0 AND "attempts" <= "maxAttempts")
 );
