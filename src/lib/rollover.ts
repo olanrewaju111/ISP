@@ -13,10 +13,9 @@
 //     never banked — only unused PAID allowance rolls over.
 //
 // Pool semantics (Subscription.rolloverMb / rolloverUsedMb / rolloverExpiresAt):
-//   - usage draws the banked pool FIRST, then the paid allowance (expiring data is
-//     consumed before fresh data);
-//   - dataUsedMb stays TOTAL usage (FUP thresholds keep counting everything);
-//   - paid-allowance consumption = dataUsedMb − rolloverUsedMb;
+//   - usage draws promotional data first, then the banked pool, then paid allowance;
+//   - dataUsedMb stays TOTAL usage; promoDataUsedMb is a subset of that total;
+//   - paid-allowance consumption = dataUsedMb − promoDataUsedMb − rolloverUsedMb;
 //   - when rolloverExpiresAt passes, the unconsumed pool remainder forfeits
 //     (runRolloverSweep) — a ROLLOVER_FORFEITED event is written per subscription.
 import { db } from "@/lib/db";
@@ -83,8 +82,11 @@ export function activeRolloverMb(
 }
 
 /** Portion of total usage charged to the paid allowance (total minus what the pool covered). */
-export function baseUsedMb(sub: { dataUsedMb: number; rolloverUsedMb: number }): number {
-  return Math.max(0, sub.dataUsedMb - Math.min(sub.dataUsedMb, sub.rolloverUsedMb));
+export function baseUsedMb(sub: { dataUsedMb: number; rolloverUsedMb: number; promoDataUsedMb?: number }): number {
+  const total = Math.max(0, sub.dataUsedMb);
+  const promo = Math.min(total, Math.max(0, sub.promoDataUsedMb ?? 0));
+  const rollover = Math.min(Math.max(0, total - promo), Math.max(0, sub.rolloverUsedMb));
+  return Math.max(0, total - promo - rollover);
 }
 
 /** Remaining data right now: unused paid allowance + active banked pool. */
