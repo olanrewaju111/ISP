@@ -1,6 +1,6 @@
-# ISP — Heedfx ISP Platform
+# MyWorldConnect — Internet Service Platform
 
-Production-shaped ISP operations platform: captive portal + hotspot access,
+MyWorldConnect internet service and operations platform: captive portal + hotspot access,
 RADIUS AAA (FreeRADIUS ⇄ REST bridge), customer portal & mobile app, agent
 voucher distribution, invoicing/wallets, fair-usage policies, notifications
 and an advertiser console with consent-gated ad serving (BR-042).
