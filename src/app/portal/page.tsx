@@ -1,6 +1,6 @@
 "use client";
 
-// Heedfx customer web portal (UI-UX §6) — the browser counterpart of the mobile app.
+// MyWorldConnect customer web portal (UI-UX §6) — the browser counterpart of the mobile app.
 // Talks to the same verified /api/mobile/* REST surface with the customer session
 // cookie (httpOnly) — a credential space fully separate from staff users (FR-IAM,
 // FR-CUS-010). Sections: Home, Services & usage (FUP status), Buy internet, Wallet,
@@ -150,6 +150,7 @@ export default function CustomerPortalPage() {
             </span>
             <div>
               <p className="text-lg font-bold tracking-tight text-white">MyWorldConnect</p>
+              <p className="text-xs text-emerald-200/80">Connect. Access. Thrive.</p>
               <p className="text-xs text-emerald-200/70">Subscriber management platform</p>
             </div>
           </div>
@@ -196,6 +197,7 @@ export default function CustomerPortalPage() {
             </span>
             <div>
               <p className="text-lg font-bold tracking-tight text-slate-900">MyWorldConnect</p>
+              <p className="text-xs text-emerald-700">Connect. Access. Thrive.</p>
               <p className="text-xs text-muted-foreground">Customer self-service portal</p>
             </div>
           </div>
