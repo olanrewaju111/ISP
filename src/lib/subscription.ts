@@ -278,8 +278,9 @@ export async function activateSubscriptionInternal(subId: string, activationTime
   await audit({ actor, action: "SUBSCRIPTION_ACTIVATE", entityType: "Subscription", entityId: subId, before: { status: sub.status }, after: { status: "ACTIVE", expiry }, correlationId });
 
   // HotSpot service profiles are carried in the RADIUS Access-Accept on
-  // each login. RouterOS PPP-secret/queue provisioning is only for PPPoE.
-  if (sub.service.type === "PPPOE") {
+  // each login. Other service types still dispatch so unsupported adapters
+  // are recorded as FAILED rather than silently appearing provisioned.
+  if (sub.service.type !== "HOTSPOT") {
     await dispatchEnforcement({
       subscriptionId: subId,
       nasDeviceId: sub.service.nasDeviceId,
@@ -481,10 +482,9 @@ export async function reactivateSubscription(subId: string, actor: SessionUser):
     throw new SubError("EXPIRED_ALREADY", "Subscription already past expiry — renew instead of reactivating");
   }
   await transition(subId, "SUSPENDED", "ACTIVE", actor.name, "Reactivated by administrator");
-  // RouterOS PPP-secret/queue provisioning is currently implemented only
-  // for PPPoE. HotSpot is shaped by Access-Accept; other service types require
-  // their own adapter and must not be sent through the PPP profile path.
-  if (sub.service.type === "PPPOE") {
+  // HotSpot is shaped by Access-Accept on the next login. Other service
+  // types are dispatched so the gateway can record unsupported adapters.
+  if (sub.service.type !== "HOTSPOT") {
     await dispatchEnforcement({
       subscriptionId: subId, nasDeviceId: sub.service.nasDeviceId, operation: "PROVISION",
       adapter: "MIKROTIK_API", serviceType: sub.service.type,
