@@ -252,7 +252,7 @@ export async function POST(req: NextRequest) {
         // and will be retried by the protected scheduler.
       }
       enforcement.pending = await db.hotspotDisconnectJob.count({
-        where: { sourceReference: result.reference, status: { in: ["PENDING", "RETRYING", "ESCALATED"] } },
+        where: { sourceReference: result.reference, status: { in: ["PENDING", "RETRYING", "PROCESSING", "ESCALATED"] } },
       });
     }
     const paymentForNotice = await db.payment.findUnique({
