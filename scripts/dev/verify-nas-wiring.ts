@@ -59,6 +59,7 @@ const bench = await db.nASDevice.upsert({
     model: "hAP ax² (sim)",
     softwareVersion: "7.14 (sim)",
     ipAddress: `127.0.0.1:${HTTP_PORT}`,
+    hotspotAddress: `http://127.0.0.1:${HTTP_PORT}`,
     site: "LAB",
     status: "ONLINE",
     capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: true, strictQuota: false, benchSim: true }),
