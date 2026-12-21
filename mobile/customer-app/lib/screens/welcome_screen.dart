@@ -57,7 +57,7 @@ class WelcomeScreen extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               Text(
-                'By continuing you accept the Heedfx terms of service and privacy notice.',
+                'By continuing you accept the MyWorldConnect terms of service and privacy notice.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.grey.shade500, fontSize: 11),
               ),
