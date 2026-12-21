@@ -1,177 +1,165 @@
-// POST /api/payments/refund — FR-PAY-008 refunds & reversals (permission: finance.refund).
-// Credits the wallet with a REFUND ledger row and attempts the provider refund
-// rail afterwards (real Flutterwave; simulated providers record
-// locally). Append-only — the original ledger row is never rewritten (§12).
-//
-// Adversarial redesign (sweep round 3 — the previous single-refund design had
-// two money-path defects):
-//   1. The SUCCESSFUL -> REFUNDED flip fired even for PARTIAL refunds, so the
-//      remainder was permanently locked and the Σ-refund cap below was dead
-//      code after the first call.
-//   2. The provider rail ran BEFORE the wallet credit: a credit failure after
-//      a provider acceptance reverted the payment to SUCCESSFUL while the
-//      provider had already paid out — a staff retry would refund twice.
-//
-// New money discipline:
-//   - The refund claim is the UNIQUE LEDGER ROW, not the payment status. The
-//     reference is sequence-derived from existing REF rows of this payment
-//     (REF-<ref> first, then REF-<ref>-2, -3, …), so a concurrent duplicate
-//     collides on the unique constraint and retries with a re-read Σ (which
-//     also re-evaluates the cap). Double-credit is impossible without a
-//     schema change.
-//   - Wallet credit FIRST, provider rail SECOND: the only order in which a
-//     failure leaves a recoverable state (credit landed = money owed recorded;
-//     provider refusal = wallet refund stands, follow up at the provider).
-//   - The payment flips to REFUNDED only when Σ refunds reaches the original
-//     capture (guarded updateMany — never resurrects a concurrent REFUNDED).
+// POST /api/payments/refund — durable, idempotent refund lifecycle.
+// Provider submission is never treated as settlement. ORIGINAL_METHOD refunds
+// retain their reservation until independently reconciled as CONFIRMED/FAILED.
+import { randomBytes } from "node:crypto";
 import { NextRequest } from "next/server";
 import { requirePermission, handle, ok, ApiError, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
+import { auditInTx, audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
-import { refundLedgerReference, nextRefundSeq, isRefRowFor } from "@/lib/payments/refund-math";
-import { creditWallet, notifyAccount } from "@/lib/wallet";
+import { creditWalletInTx } from "@/lib/wallet";
+
+const MAX_KOBO = 2_147_483_647;
+const ACTIVE_REFUND_STATES = ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW"] as const;
+
+function eventData(refundId: string, eventType: string, actorId: string | null, source: string, detail?: string, providerRef?: string) {
+  return { refundId, eventType, actorId, source, detail: detail?.slice(0, 500) ?? null, providerRef: providerRef ?? null };
+}
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
     const user = await requirePermission(req, "finance.refund");
-    const body = await req.json();
+    let body: Record<string, unknown>;
+    try { body = await req.json() as Record<string, unknown>; }
+    catch { throw new ApiError("VALIDATION", "Request body must be valid JSON", 400); }
+
+    const paymentId = typeof body.paymentId === "string" ? body.paymentId.trim() : "";
+    const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+    const destination = body.destination === "WALLET" || body.destination === "ORIGINAL_METHOD" ? body.destination : null;
+    const idempotencyKey = (req.headers.get("idempotency-key") ?? (typeof body.idempotencyKey === "string" ? body.idempotencyKey : "")).trim();
+    if (!paymentId || paymentId.length > 64) throw new ApiError("VALIDATION", "A valid paymentId is required");
+    if (!destination) throw new ApiError("VALIDATION", "destination must be WALLET or ORIGINAL_METHOD");
+    if (!idempotencyKey || idempotencyKey.length < 16 || idempotencyKey.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(idempotencyKey)) {
+      throw new ApiError("VALIDATION", "A stable 16-128 character idempotency key is required");
+    }
+    if (!reason || reason.length > 500) throw new ApiError("VALIDATION", "A refund reason of 1-500 characters is required");
+
     const payment = await db.payment.findUnique({
-      where: { id: String(body.paymentId ?? "") },
-      include: { account: { include: { customer: { select: { name: true } }, wallet: true } } },
+      where: { id: paymentId },
+      include: { account: { include: { wallet: true } } },
     });
     if (!payment) throw new ApiError("NOT_FOUND", "Payment not found", 404);
-    // Only settled (money-captured) payments are refundable. A FAILED or EXPIRED
-    // payment never credited the wallet — refunding one would mint credit from
-    // nothing (found by the L5 adversarial sweep). The FUND-<ref> settlement ledger
-    // row is the second gate: no settlement row = no money ever moved.
-    if (payment.status !== "SUCCESSFUL") {
-      throw new ApiError("INVALID_STATUS", `A ${payment.status} payment cannot be refunded — only settled payments`);
+    const captured = payment.capturedAmount ?? (payment.status === "SUCCESSFUL" ? payment.amount : 0);
+    if (payment.status !== "SUCCESSFUL" && payment.status !== "REFUNDED") {
+      throw new ApiError("INVALID_STATUS", "Only verified captured payments can be refunded", 409);
     }
-    const settled = await db.walletLedger.findUnique({ where: { reference: `FUND-${payment.reference}` } });
-    if (!settled) {
-      // Portal voucher purchases are retail SALES (no wallet credit, no FUND
-      // row — sweep round 3): their reversal path is the voucher inventory
-      // (revoke the sold voucher + provider console refund), not this rail.
-      if (payment.purpose.startsWith("VOUCHER_PURCHASE")) {
-        throw new ApiError(
-          "INVALID_STATUS",
-          "Portal voucher purchases are sales, not wallet funding — reverse via the voucher inventory (revoke + provider console refund)",
-        );
-      }
-      throw new ApiError("INVALID_STATUS", "No settlement ledger row exists for this payment — nothing to refund");
-    }
-    if (!payment.account.wallet) throw new ApiError("NO_WALLET", "Payment account has no wallet to credit");
-
-    // money2dp parity with the funding/payout rails (adversarial sweep follow-up):
-    // the old Math.round(Number*100) silently accepted 3-decimal input as a
-    // DIFFERENT amount than typed (10.999 → ₦10.99) and Number("1e999") flowed
-    // in as Infinity. The guard rejects non-finite, non-positive and >2-decimal
-    // entries outright; the capture cap below bounds the refund against what
-    // was actually captured. Omitted amount = full-capture refund (unchanged).
-    let amount: number;
-    if (body.amountNaira !== undefined) {
-      const parsed = money2dp(body.amountNaira);
-      if (parsed === null) {
-        throw new ApiError("VALIDATION", "Refund amount must be a positive number with at most 2 decimal places (kobo precision)");
-      }
-      amount = parsed;
-    } else {
-      amount = payment.amount;
-    }
-    if (amount > payment.amount) {
-      throw new ApiError("VALIDATION", "Refund amount cannot exceed the payment amount");
+    if (!Number.isSafeInteger(captured) || captured <= 0 || captured > MAX_KOBO) {
+      throw new ApiError("CAPTURE_NOT_VERIFIED", "No valid captured amount is recorded; manual provider reconciliation is required", 409);
     }
 
-    // Claim loop: the unique REF ledger row is the atomic claim. A concurrent
-    // refund collides on the reference and retries with a fresh Σ read, which
-    // also re-evaluates the aggregate cap — two concurrent partial refunds can
-    // never exceed the original capture.
-    let reference = "";
-    let totalAfter = 0;
-    let balanceAfterKobo = 0;
-    let providerOutcome = "not applicable";
-    for (let attempt = 0; attempt < 6; attempt++) {
-      const priorRows = (await db.walletLedger.findMany({
-        where: { reference: { startsWith: `REF-${payment.reference}` } },
-        select: { reference: true, amount: true },
-      })).filter((r) => isRefRowFor(payment.reference, r.reference)); // boundary-safe: REF-PAY-0001234 belongs to another payment
-      const alreadyRefunded = priorRows.reduce((s, r) => s + r.amount, 0);
-      if (alreadyRefunded + amount > payment.amount) {
-        throw new ApiError(
-          "VALIDATION",
-          `Refund cap exceeded: ₦${(alreadyRefunded / 100).toFixed(2)} of ₦${(payment.amount / 100).toFixed(2)} already refunded`,
-        );
+    const amount = body.amountNaira === undefined ? captured - payment.refundedAmount - payment.refundReservedAmount : money2dp(body.amountNaira);
+    if (amount === null || !Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_KOBO) {
+      throw new ApiError("VALIDATION", "Refund amount must be a positive amount with at most 2 decimal places");
+    }
+    const idem = `refund:${payment.id}:${idempotencyKey}`;
+    const existing = await db.refund.findUnique({ where: { idempotencyKey: idem }, include: { events: { orderBy: { createdAt: "asc" } } } });
+    if (existing) return ok({ refund: existing, deduplicated: true });
+
+    const isPortalSale = payment.purpose.startsWith("VOUCHER_PURCHASE:");
+    if (destination === "WALLET") {
+      if (isPortalSale) throw new ApiError("INVALID_DESTINATION", "Portal voucher sales must be refunded to the original payment method or reconciled manually", 409);
+      const funding = await db.walletLedger.findUnique({ where: { reference: `FUND-${payment.reference}` } });
+      if (!funding || funding.type !== "FUNDING" || funding.direction !== "CREDIT" || funding.amount !== payment.amount || funding.status !== "COMMITTED") {
+        throw new ApiError("SETTLEMENT_LEDGER_INTEGRITY", "A matching committed funding ledger is required for a wallet refund", 409);
       }
-      reference = refundLedgerReference(payment.reference, nextRefundSeq(payment.reference, priorRows.map((r) => r.reference)));
+      if (!payment.account.wallet) throw new ApiError("NO_WALLET", "Payment account has no wallet to credit", 409);
+    }
+
+    const reference = `RFD-${randomBytes(12).toString("hex").toUpperCase()}`;
+    const correlationId = `rfd-${randomBytes(8).toString("hex")}`;
+    const provider = payment.provider;
+    const providerCanSubmit = destination === "ORIGINAL_METHOD" && provider === "FLUTTERWAVE" && Boolean(payment.providerRef);
+
+    const created = await db.$transaction(async (tx) => {
+      const current = await tx.payment.findUnique({ where: { id: payment.id } });
+      if (!current || !["SUCCESSFUL", "REFUNDED"].includes(current.status)) throw new ApiError("INVALID_STATUS", "Payment is no longer refundable", 409);
+      const currentCaptured = current.capturedAmount ?? current.amount;
+      if (current.refundedAmount + current.refundReservedAmount + amount > currentCaptured) {
+        throw new ApiError("REFUND_CAP_EXCEEDED", "Refund exceeds the remaining captured amount", 409);
+      }
+      // Compare-and-swap prevents concurrent requests from oversubscribing capture.
+      const reserved = await tx.payment.updateMany({
+        where: { id: current.id, status: current.status, refundedAmount: current.refundedAmount, refundReservedAmount: current.refundReservedAmount },
+        data: { refundReservedAmount: { increment: amount } },
+      });
+      if (reserved.count !== 1) throw new ApiError("REFUND_CONFLICT", "Another refund changed this payment; retry with the same idempotency key", 409);
+
+      const refund = await tx.refund.create({
+        data: {
+          reference, paymentId: current.id, idempotencyKey: idem, amount, currency: current.currency,
+          destination, status: destination === "WALLET" ? "PENDING" : providerCanSubmit ? "PENDING" : "MANUAL_REVIEW",
+          provider, providerRef: current.providerRef, reason, requestedBy: user.userId,
+        },
+      });
+      await tx.refundEvent.create({ data: eventData(refund.id, "REQUESTED", user.userId, "STAFF_API", reason, current.providerRef) });
+      if (destination === "WALLET") {
+        const credit = await creditWalletInTx(tx, {
+          walletId: payment.account.wallet!.id, amount, type: "REFUND", reference: `REFUND-${refund.reference}`,
+          note: `Refund of ${payment.reference}: ${reason}`,
+        });
+        await tx.payment.update({
+          where: { id: current.id },
+          data: { refundedAmount: { increment: amount }, refundReservedAmount: { decrement: amount }, status: current.refundedAmount + amount === currentCaptured ? "REFUNDED" : "SUCCESSFUL" },
+        });
+        await tx.refund.update({ where: { id: refund.id }, data: { status: "CONFIRMED", confirmedAt: new Date() } });
+        await tx.refundEvent.create({ data: eventData(refund.id, "WALLET_CREDITED", user.userId, "WALLET_LEDGER", `Ledger REFUND-${refund.reference}; balanceAfter=${credit.balanceAfter}`) });
+      } else if (!providerCanSubmit) {
+        await tx.refundEvent.create({ data: eventData(refund.id, "MANUAL_REVIEW_REQUIRED", user.userId, "STAFF_API", provider === "OPAY" ? "OPay refund must be completed and verified in the provider dashboard" : "No safe automated refund rail is configured; reconcile against provider evidence") });
+      }
+      await auditInTx(tx, {
+        actor: user, action: "PAYMENT_REFUND_REQUESTED", entityType: "Refund", entityId: refund.id,
+        after: { reference, paymentReference: current.reference, amount, destination, provider, status: destination === "WALLET" ? "CONFIRMED" : providerCanSubmit ? "PENDING" : "MANUAL_REVIEW" },
+        source: "STAFF_API", correlationId,
+      });
+      return refund;
+    });
+
+    let result = created;
+    if (providerCanSubmit) {
+      let outcome: { status: "SUBMITTED" | "REJECTED" | "UNKNOWN"; providerRef?: string; reason?: string };
       try {
-        // 1. Wallet credit — the claim itself. Deterministic sequence reference
-        // so a racing duplicate can never mint a second row for the same slot.
-        const result = await creditWallet({
-          walletId: payment.account.wallet.id,
-          amount,
-          type: "REFUND",
-          reference,
-          note: `Refund of ${payment.reference} — ${String(body.reason ?? "approved refund")} by ${user.name}`,
-          actor: user,
-        });
-        totalAfter = alreadyRefunded + amount;
-        balanceAfterKobo = result.balanceAfter;
-        // 2. Provider rail AFTER the credit (sweep round 3): a provider failure
-        // now leaves the wallet refund standing (recorded, auditable, staff
-        // follow-up at the provider console) instead of a provider payout with
-        // no record. Order of operations is the recoverability guarantee.
-        if (!["WALLET", "BANK_TRANSFER"].includes(payment.provider)) {
-          try {
-            const adapter = getAdapter(payment.provider);
-            if (adapter.refundTransaction && adapter.isConfigured() && payment.providerRef) {
-              const r = await adapter.refundTransaction(payment.providerRef, amount);
-              providerOutcome = r.refunded ? `provider accepted (ref ${r.providerRef ?? "-"})` : `provider refused: ${r.reason}`;
-            }
-          } catch (err) {
-            providerOutcome = `provider error: ${err instanceof Error ? err.message : "unknown"}`;
-          }
+        const adapter = getAdapter(provider);
+        if (!adapter.refundTransaction || !adapter.isConfigured()) {
+          outcome = { status: "REJECTED", reason: "Provider refund rail is unavailable" };
+        } else {
+          outcome = await adapter.refundTransaction(payment.providerRef!, amount);
         }
-        await db.payment.update({
-          where: { id: payment.id },
-          data: {
-            failureReason:
-              totalAfter >= payment.amount
-                ? `Fully refunded ₦${(totalAfter / 100).toFixed(2)} — ${String(body.reason ?? "approved refund")} (${user.name})${providerOutcome !== "not applicable" ? `; ${providerOutcome}` : ""}`
-                : `Partially refunded ₦${(totalAfter / 100).toFixed(2)} of ₦${(payment.amount / 100).toFixed(2)} — ${String(body.reason ?? "approved refund")} (${user.name})${providerOutcome !== "not applicable" ? `; ${providerOutcome}` : ""}`,
-          },
-        });
-        break;
-      } catch (err) {
-        if ((err as { code?: string }).code === "DUPLICATE_REFERENCE" && attempt < 5) continue;
-        throw err;
+      } catch (error) {
+        outcome = { status: "UNKNOWN", reason: error instanceof Error ? error.message : "Provider request outcome is unknown" };
       }
-    }
-
-    // 3. Terminal flip only when the WHOLE capture is refunded (sweep round 3:
-    // partial refunds keep the payment refundable instead of locking the rest).
-    // Guarded write: a concurrent refund that reached the same conclusion wins;
-    // a count of 0 just means REFUNDED is already in place.
-    if (totalAfter >= payment.amount) {
-      await db.payment.updateMany({
-        where: { id: payment.id, status: "SUCCESSFUL" },
-        data: { status: "REFUNDED" },
+      result = await db.$transaction(async (tx) => {
+        const current = await tx.refund.findUnique({ where: { id: created.id } });
+        if (!current || current.status !== "PENDING") return current ?? created;
+        if (outcome.status === "REJECTED") {
+          await tx.payment.update({ where: { id: payment.id }, data: { refundReservedAmount: { decrement: amount } } });
+          await tx.refundEvent.create({ data: eventData(created.id, "PROVIDER_REJECTED", user.userId, "FLUTTERWAVE", outcome.reason) });
+          return tx.refund.update({ where: { id: created.id }, data: { status: "FAILED", failureReason: (outcome.reason ?? "Provider rejected refund").slice(0, 500) } });
+        }
+        const status = outcome.status;
+        await tx.refundEvent.create({ data: eventData(created.id, status === "SUBMITTED" ? "PROVIDER_SUBMITTED" : "PROVIDER_OUTCOME_UNKNOWN", user.userId, "FLUTTERWAVE", outcome.reason, outcome.providerRef) });
+        return tx.refund.update({
+          where: { id: created.id },
+          data: { status, providerRef: outcome.providerRef ?? payment.providerRef, submittedAt: status === "SUBMITTED" ? new Date() : null, failureReason: outcome.reason?.slice(0, 500) ?? null },
+        });
       });
     }
 
     await audit({
-      actor: user, action: "PAYMENT_REFUND", entityType: "Payment", entityId: payment.id,
-      after: { reference, amountNaira: amount / 100, totalRefundedNaira: totalAfter / 100, fullyRefunded: totalAfter >= payment.amount, provider: payment.provider, providerOutcome },
-    });
-    await notifyAccount({
-      customerAccountId: payment.customerAccountId,
-      title: "Wallet refunded",
-      body: `A refund of ₦${(amount / 100).toFixed(2)} for payment ${payment.reference} has been credited to your wallet.`,
-      template: "WALLET_REFUNDED", relatedType: "PAYMENT", relatedId: payment.id,
-      dedupeKey: reference,
-      channels: ["IN_APP", "EMAIL"],
-    });
+      actor: user, action: "PAYMENT_REFUND_LIFECYCLE", entityType: "Refund", entityId: created.id,
+      after: { reference: created.reference, destination, status: result.status, amount, provider },
+      source: "STAFF_API", correlationId,
+    }).catch(() => {});
 
-    return ok({ reference, amountNaira: amount / 100, totalRefundedNaira: totalAfter / 100, fullyRefunded: totalAfter >= payment.amount, balanceNaira: balanceAfterKobo / 100, providerOutcome }, 201);
+    return ok({
+      refund: result,
+      deduplicated: false,
+      message: result.status === "CONFIRMED"
+        ? "Refund credited to the customer wallet."
+        : result.status === "SUBMITTED"
+          ? "Provider accepted the refund request; settlement is not yet confirmed."
+          : result.status === "UNKNOWN"
+            ? "Provider outcome is unknown. The amount remains reserved pending reconciliation."
+            : "Refund requires manual reconciliation. It has not been reported as paid.",
+    }, 201);
   });
 }
