@@ -110,7 +110,7 @@ export default function HotspotRecoveryView() {
     <main className="min-h-screen bg-slate-50 px-4 py-10">
       <section className="mx-auto w-full max-w-md space-y-5 rounded-2xl border bg-white p-6 shadow-sm">
         <div>
-          <p className="text-sm font-semibold text-sky-700">myWorldConnect</p>
+          <p className="text-sm font-semibold text-sky-700">MyWorldConnect</p>
           <h1 className="mt-1 text-2xl font-bold text-slate-900">Recover hotspot access</h1>
           <p className="mt-2 text-sm text-slate-600">You do not need to recover or reveal the original voucher code. We verify your registered customer contact and issue a new, revocable device credential for the active subscription.</p>
         </div>
