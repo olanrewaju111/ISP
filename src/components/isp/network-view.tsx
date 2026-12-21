@@ -163,11 +163,23 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
     }
   };
 
-  const testDevice = async (deviceId: string, code: string) => {
+  const testDevice = async (device: Data["devices"][number]) => {
     try {
-      const r = await post<{ reachable: boolean; adapter: string; detail: string }>("/api/network", { action: "TEST_DEVICE", deviceId });
-      if (r.reachable) toast.success(`${code}: ${r.detail}`);
-      else toast.warning(`${code} (${r.adapter}): ${r.detail}`);
+      const r = await post<{ reachable: boolean | null; configured: boolean; state: string; adapter: string; detail: string }>(
+        "/api/network",
+        { action: "TEST_DEVICE", deviceId: device.id },
+      );
+      if (r.state === "NOT_CONFIGURED" || r.adapter === "LOG_ONLY") {
+        toast.warning(`${device.code}: live enforcement is not configured. Opening NAS adapter settings.`);
+        openEditDevice(device);
+        return;
+      }
+      if (r.state === "CONFIGURED_NOT_PROBED" || r.adapter === "RADIUS_COA") {
+        toast.info(`${device.code}: ${r.detail}`);
+        return;
+      }
+      if (r.reachable) toast.success(`${device.code}: ${r.detail}`);
+      else toast.warning(`${device.code} (${r.adapter}): ${r.detail}`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Test failed");
     }
@@ -227,13 +239,22 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
                       </Badge>
                     ))}
                   </div>
+                  <div className="mt-2">
+                    {d.apiConfigured ? (
+                      <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700">RouterOS API configured</Badge>
+                    ) : d.coaConfigured ? (
+                      <Badge variant="outline" className="border-sky-200 bg-sky-50 text-[10px] text-sky-700">RADIUS CoA configured · not probed</Badge>
+                    ) : (
+                      <Badge variant="outline" className="border-amber-200 bg-amber-50 text-[10px] text-amber-800">LOG_ONLY · no adapter credentials</Badge>
+                    )}
+                  </div>
                   <div className="mt-2 border-t pt-2 text-[11px] text-muted-foreground">
                     {d.services} services · {d.activeSessions} live sessions · {d.policies} policies
                   </div>
                   {canWrite ? (
                     <div className="mt-2 flex gap-1">
                       <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openEditDevice(d)}>Edit</Button>
-                      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => testDevice(d.id, d.code)}>Test adapter</Button>
+                      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => testDevice(d)}>Test adapter</Button>
                     </div>
                   ) : null}
                 </CardContent>
@@ -362,7 +383,8 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
             <div><Label>Site</Label><Input value={deviceForm.site} onChange={(e) => setDeviceForm((f) => ({ ...f, site: e.target.value }))} placeholder="Lekki" /></div>
             <div className="col-span-2 rounded-lg border border-dashed p-3">
               <p className="text-xs font-medium text-slate-700">Gateway adapter credentials (write-only, real enforcement)</p>
-              <p className="mb-2 text-[10px] text-muted-foreground">RouterOS 7 REST base + credentials for live speed changes/disconnects; CoA secret for RADIUS Change-of-Authorization. Secrets are stored server-side and never returned.</p>
+              <p className="mb-2 text-[10px] text-muted-foreground">RouterOS 7 REST credentials enable live speed changes, disconnects and social rules. The CoA secret enables RADIUS Change-of-Authorization. Secrets are stored server-side and never returned.</p>
+              <p className="mb-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-[10px] text-amber-900">LOG_ONLY means neither adapter is configured, so no live command is sent. CoA can target a private management IP when the RADIUS server can route to it. RouterOS REST currently requires a trusted HTTPS certificate and a public IPv4 endpoint; private RFC1918 REST addresses are blocked by the SSRF guard. Do not expose RouterOS REST publicly to bypass this restriction.</p>
               <div className="grid grid-cols-2 gap-2">
                 <div><Label className="text-[10px]">API base URL</Label><Input className="h-8" value={deviceForm.apiBaseUri} onChange={(e) => setDeviceForm((f) => ({ ...f, apiBaseUri: e.target.value }))} placeholder="https://10.10.0.1" /></div>
                 <div><Label className="text-[10px]">API username</Label><Input className="h-8" value={deviceForm.apiUsername} onChange={(e) => setDeviceForm((f) => ({ ...f, apiUsername: e.target.value }))} /></div>

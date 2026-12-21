@@ -24,7 +24,7 @@ function check(label: string, ok: boolean, extra?: string) {
   else { failures += 1; console.log(`  FAIL  ${label}${extra ? ` — ${extra}` : ""}`); }
 }
 
-async function api(method: string, path: string, body?: unknown, ip?: string, token?: string) {
+async function api(method: string, path: string, body?: unknown, ip?: string, token?: string, cookie?: string) {
   const res = await fetch(`${BASE}${path}`, {
     method,
     headers: {
@@ -32,11 +32,12 @@ async function api(method: string, path: string, body?: unknown, ip?: string, to
       "x-forwarded-for": ip ?? stepIp(0),
       "x-real-ip": ip ?? stepIp(0),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(cookie ? { cookie: `mwc_hotspot_reconnect=${cookie}` } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
-  return { status: res.status, json };
+  return { status: res.status, json, headers: res.headers };
 }
 
 // --- 0. agent sells one fresh code (BR-012: the REAL retail path) ---
@@ -83,6 +84,59 @@ check("account + dev verification code present", !!acct && /^\d{6}$/.test(devCod
 banner("2. device A redeems the plan");
 const conn = await api("POST", "/api/hotspot/connect", { code, mac: MAC_A, ip: stepIp(2), nas: "NAS-LKK-01" }, stepIp(2));
 check("connect REDEEM", conn.json.data?.outcome === "REDEEM");
+const portalCookie = /mwc_hotspot_reconnect=([^;]+)/.exec(conn.headers.get("set-cookie") ?? "")?.[1] ?? "";
+check("voucher connect issues a device-bound HttpOnly portal cookie",
+  !!portalCookie && /httponly/i.test(conn.headers.get("set-cookie") ?? "")
+    && /samesite=lax/i.test(conn.headers.get("set-cookie") ?? "")
+    && /max-age=\d+/i.test(conn.headers.get("set-cookie") ?? "")
+    && conn.json.data?.portalAccessAvailable === true
+    && !JSON.stringify(conn.json).includes(portalCookie));
+const nasAddress = await db.nASDevice.findUnique({ where: { code: "NAS-LKK-01" }, select: { ipAddress: true } });
+const reconnectByNasAddress = await api("POST", "/api/hotspot/connect", {
+  code, mac: MAC_A, ip: stepIp(2), nas: nasAddress?.ipAddress,
+}, stepIp(2));
+check("voucher reconnect accepts the registered NAS IP as well as its NAS-Identifier",
+  reconnectByNasAddress.json.data?.outcome === "RECONNECT"
+    && reconnectByNasAddress.json.data?.portalAccessAvailable === true);
+const hotspotAccountPath = `/api/hotspot/account?mac=${encodeURIComponent(MAC_A)}&nas=NAS-LKK-01`;
+const anonymousHotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(2));
+check("hotspot account endpoint returns no subscriber data without the HttpOnly credential",
+  anonymousHotspotView.status === 200 && anonymousHotspotView.json.data?.authenticated === false
+    && anonymousHotspotView.json.data?.subscription === undefined);
+const forgedPortalCookie = portalCookie
+  ? `${portalCookie.slice(0, -1)}${portalCookie.endsWith("A") ? "B" : "A"}`
+  : "invalid-reconnect-cookie";
+const forgedHotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(2), undefined, forgedPortalCookie);
+check("a forged reconnect-cookie secret cannot read hotspot account data",
+  forgedHotspotView.json.data?.authenticated === false && forgedHotspotView.json.data?.subscription === undefined);
+const crossSiteHotspotView = await fetch(`${BASE}${hotspotAccountPath}`, {
+  headers: {
+    cookie: `mwc_hotspot_reconnect=${portalCookie}`,
+    origin: "https://attacker.example",
+    "sec-fetch-site": "cross-site",
+    "x-forwarded-for": stepIp(2),
+  },
+});
+const crossSiteBody = await crossSiteHotspotView.json().catch(() => ({}));
+check("cross-site GET cannot read the private hotspot account projection",
+  crossSiteHotspotView.status === 200 && crossSiteBody.data?.authenticated === false
+    && crossSiteBody.data?.subscription === undefined);
+const hotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(2), undefined, portalCookie);
+check("a valid cookie cannot expose subscriber data before a successful RADIUS accounting session",
+  hotspotView.status === 200 && hotspotView.json.data?.authenticated === false
+    && hotspotView.json.data?.pendingAccounting === true
+    && hotspotView.json.data?.subscription === undefined);
+const hotspotHistory = await api("GET", `${hotspotAccountPath}&history=1`, undefined, stepIp(2), undefined, portalCookie);
+check("usage history also remains hidden until NAS accounting proves a successful login",
+  hotspotHistory.json.data?.authenticated === false && hotspotHistory.json.data?.dailyUsage === undefined);
+const wrongDeviceView = await api("GET",
+  `/api/hotspot/account?mac=AA:BB:CC:DD:EE:FF&nas=NAS-LKK-01`,
+  undefined, stepIp(2), undefined, portalCookie);
+check("hotspot portal cookie cannot read another device's subscription", wrongDeviceView.json.data?.authenticated === false);
+const wrongNasView = await api("GET",
+  `/api/hotspot/account?mac=${encodeURIComponent(MAC_A)}&nas=NAS-NOT-REGISTERED`,
+  undefined, stepIp(2), undefined, portalCookie);
+check("hotspot portal cookie cannot be replayed against a different NAS", wrongNasView.json.data?.authenticated === false);
 const nasBoundService = await db.service.findUnique({ where: { networkIdentity: MAC_A }, select: { nasDeviceId: true } });
 const registeredNas = await db.nASDevice.findUnique({ where: { code: "NAS-LKK-01" }, select: { id: true } });
 check("new hotspot service is bound to the serving registered NAS", !!nasBoundService?.nasDeviceId && nasBoundService.nasDeviceId === registeredNas?.id);
@@ -106,6 +160,8 @@ check("greeting uses her name", cust?.name === "Ngozi Journey");
 check("contact NOT verified yet", cust?.contactVerified === false);
 check("HOTSPOT service listed as her own", services.some((s) => s.name === `Hotspot device ${MAC_A}`), JSON.stringify(services.map((s) => s.name)));
 check("active plan visible (Day Pass under her account)", services.some((s) => s.activeSubscription?.product === dayPass.name));
+const homeActiveSub = services.find((s) => s.activeSubscription?.product === dayPass.name)?.activeSubscription as { remainingMb?: number | null; usedMb?: number } | undefined;
+check("portal home includes current data balance and usage totals", typeof homeActiveSub?.usedMb === "number" && homeActiveSub?.remainingMb !== undefined);
 check("wallet provisioned", home1.json.data?.wallet?.status === "ACTIVE");
 check("usage total present", typeof home1.json.data?.usageTotalMb === "number");
 
@@ -177,6 +233,9 @@ check("OTP is single-use under concurrent replay", concurrentRecovery.filter((r)
 let reconnectCookie = "";
 if (successfulRecovery) reconnectCookie = /mwc_hotspot_reconnect=([^;]+)/.exec(successfulRecovery.headers.get("set-cookie") ?? "")?.[1] ?? "";
 check("reconnect cookie is issued HttpOnly", !!reconnectCookie && /httponly/i.test(successfulRecovery?.headers.get("set-cookie") ?? ""));
+const rotatedOldPortalView = await api("GET", hotspotAccountPath, undefined, stepIp(8), undefined, portalCookie);
+check("recovery rotation revokes the initial voucher-connect portal cookie",
+  rotatedOldPortalView.json.data?.authenticated === false && rotatedOldPortalView.json.data?.subscription === undefined);
 const [reconnectUsername, reconnectSecret] = reconnectCookie.split(".");
 const storedCredential = reconnectUsername
   ? await db.hotspotReconnectCredential.findUnique({ where: { username: reconnectUsername } })
@@ -257,14 +316,40 @@ const acctCall = async (statusType: "START" | "INTERIM" | "STOP", inputOctets: n
 });
 const usageBefore = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
 const acctStart = await acctCall("START", 0, 0);
+const authenticatedHotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(8), undefined, reconnectCookie);
+check("after RADIUS Accounting-Start the device sees its current plan and active balance",
+  authenticatedHotspotView.json.data?.authenticated === true
+    && authenticatedHotspotView.json.data?.subscription?.product === dayPass.name
+    && authenticatedHotspotView.json.data?.subscription?.remainingMb !== undefined
+    && authenticatedHotspotView.json.data?.subscription?.allowanceMb !== undefined,
+  JSON.stringify(authenticatedHotspotView.json.data?.subscription).slice(0, 240));
+const directHotspotView = await api("GET", "/api/hotspot/account", undefined, stepIp(8), undefined, reconnectCookie);
+check("a customer can open /hotspot directly without NAS query parameters",
+  directHotspotView.json.data?.authenticated === true
+    && directHotspotView.json.data?.subscription?.product === dayPass.name);
+const authenticatedHotspotHistory = await api("GET", `${hotspotAccountPath}&history=1`, undefined, stepIp(8), undefined, reconnectCookie);
+check("after RADIUS Accounting-Start the device can load its 14-day usage history",
+  authenticatedHotspotHistory.json.data?.authenticated === true
+    && authenticatedHotspotHistory.json.data?.dailyUsage?.days?.length === 14
+    && authenticatedHotspotHistory.json.data?.dailyUsage?.timeZone === "Africa/Lagos");
+const nasAddressHotspotView = await api("GET",
+  `/api/hotspot/account?mac=${encodeURIComponent(MAC_A)}&nas=${encodeURIComponent(nasRow?.ipAddress ?? "")}`,
+  undefined, stepIp(8), undefined, reconnectCookie);
+check("private usage view also accepts the exact registered NAS IP",
+  nasAddressHotspotView.json.data?.authenticated === true
+    && nasAddressHotspotView.json.data?.subscription?.product === dayPass.name);
 const liveStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}&ip=${encodeURIComponent(stepIp(8))}&nas=NAS-LKK-01`, undefined, stepIp(8));
-check("status confirms a fresh session using the NAS-observed client IP", liveStatus.status === 200 && liveStatus.json.data?.online === true);
+check("status confirms a fresh session from the same client IP", liveStatus.status === 200 && liveStatus.json.data?.online === true);
 const acctInterim = await acctCall("INTERIM", 1048576, 2097152);
 const acctStop = await acctCall("STOP", 2097152, 4194304);
 const radiusSession = await db.radiusSession.findUnique({ where: { sessionKey } });
 check("RADIUS accounting Start/Interim/Stop resolve the recovered username", acctStart.status === 200 && acctInterim.status === 200 && acctStop.status === 200 && radiusSession?.subscriptionId === activeSub!.id);
 const usageAfter = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
 check("accounting advances the original subscription data balance", !!usageBefore && !!usageAfter && usageAfter.dataUsedMb > usageBefore.dataUsedMb && radiusSession?.status === "STOPPED");
+const offlineHotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(8), undefined, reconnectCookie);
+check("the device-bound portal keeps authorized plan/history access after Accounting-Stop",
+  offlineHotspotView.json.data?.authenticated === true && offlineHotspotView.json.data?.online === false
+    && offlineHotspotView.json.data?.subscription?.product === dayPass.name);
 const stoppedStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}&ip=${encodeURIComponent(stepIp(8))}&nas=NAS-LKK-01`, undefined, stepIp(8));
 check("status goes offline after Accounting-Stop", stoppedStatus.status === 200 && stoppedStatus.json.data?.online === false);
 // Rotate once more to prove that recovery invalidates the previous credential.

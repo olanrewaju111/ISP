@@ -46,7 +46,7 @@ curl -s -X POST -H "$XFF" -H "Content-Type: application/json" \
 
 echo ""
 echo "=== [6] device status endpoint ==="
-curl -s -H "$XFF" "http://127.0.0.1:3000/api/hotspot/status?mac=$MAC" | python3 -m json.tool
+curl -s -H "$XFF" "http://127.0.0.1:3000/api/hotspot/status?mac=$MAC&ip=10.5.50.23&nas=NAS-LKK-01" | python3 -m json.tool
 
 echo ""
 echo "=== [7] negatives (XFF 10.9.9.9 so buckets stay isolated) ==="
