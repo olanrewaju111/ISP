@@ -9,6 +9,7 @@ import { db } from "@/lib/db";
 import { normalizeMac } from "@/lib/hotspot";
 import { remainingMb } from "@/lib/rollover";
 import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
+import { isRadiusSessionFresh } from "@/lib/radius-session-freshness";
 import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
 
 const SESSION_FRESHNESS_MS = 15 * 60_000;
@@ -90,10 +91,9 @@ export async function GET(req: NextRequest) {
       take: 10,
     });
     const now = Date.now();
-    const online = sessions.some((session) => {
-      const lastSeen = (session.lastUpdateAt ?? session.startedAt).getTime();
-      return now - lastSeen <= SESSION_FRESHNESS_MS;
-    });
+    const online = sessions.some((session) =>
+      isRadiusSessionFresh(session.lastUpdateAt, session.startedAt, now, SESSION_FRESHNESS_MS),
+    );
 
     // This endpoint intentionally returns no account, plan, balance or history.
     return statusResult(online);
