@@ -323,6 +323,10 @@ check("after RADIUS Accounting-Start the device sees its current plan and active
     && authenticatedHotspotView.json.data?.subscription?.remainingMb !== undefined
     && authenticatedHotspotView.json.data?.subscription?.allowanceMb !== undefined,
   JSON.stringify(authenticatedHotspotView.json.data?.subscription).slice(0, 240));
+const directHotspotView = await api("GET", "/api/hotspot/account", undefined, stepIp(8), undefined, reconnectCookie);
+check("a customer can open /hotspot directly without NAS query parameters",
+  directHotspotView.json.data?.authenticated === true
+    && directHotspotView.json.data?.subscription?.product === dayPass.name);
 const authenticatedHotspotHistory = await api("GET", `${hotspotAccountPath}&history=1`, undefined, stepIp(8), undefined, reconnectCookie);
 check("after RADIUS Accounting-Start the device can load its 14-day usage history",
   authenticatedHotspotHistory.json.data?.authenticated === true
