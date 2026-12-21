@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
         type: true,
         status: true,
         nasDeviceId: true,
-        nasDevice: { select: { id: true, code: true } },
+        nasDevice: { select: { id: true, code: true, ipAddress: true } },
         subscriptions: true,
       },
     });
@@ -41,7 +41,7 @@ export async function GET(req: NextRequest) {
       !service.nasDeviceId ||
       !service.nasDevice ||
       service.nasDevice.id !== service.nasDeviceId ||
-      service.nasDevice.code !== nasCode
+      service.nasDevice.code !== nasCode && service.nasDevice.ipAddress !== nasCode
     ) {
       return ok({ online: false });
     }
