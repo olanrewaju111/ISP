@@ -81,7 +81,7 @@ function Brand() {
         <Radio className="h-5 w-5 text-emerald-400" />
       </div>
       <div>
-        <p className="text-sm font-semibold text-white">Heedfx ISP</p>
+        <p className="text-sm font-semibold text-white">MyWorldConnect</p>
         <p className="text-[10px] text-slate-400">Subscriber Management</p>
       </div>
     </div>
