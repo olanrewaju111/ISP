@@ -42,6 +42,68 @@ async function api(path: string, init?: RequestInit) {
   return { status: res.status, body, res };
 }
 
+async function issueChapContext(mac = CLIENT_MAC): Promise<{ chapIdHex: string; chapChallengeHex: string }> {
+  const response = await fetch(`http://127.0.0.1:${HTTP_PORT}/?mac=${encodeURIComponent(mac)}`, {
+    redirect: "manual", signal: AbortSignal.timeout(10_000),
+  });
+  const location = response.headers.get("location");
+  if (response.status !== 302 || !location) throw new Error("NAS simulator did not redirect with a RouterOS CHAP challenge");
+  const portal = new URL(location);
+  const chapIdHex = portal.searchParams.get("chapIdHex") ?? "";
+  const chapChallengeHex = portal.searchParams.get("chapChallengeHex") ?? "";
+  if (!/^[0-9a-f]{2}$/i.test(chapIdHex) || !/^[0-9a-f]{32}$/i.test(chapChallengeHex)) {
+    throw new Error("NAS simulator returned an invalid CHAP challenge");
+  }
+  return { chapIdHex, chapChallengeHex };
+}
+
+async function requestChapHandback(
+  code: string,
+  challenge: { chapIdHex: string; chapChallengeHex: string },
+  voucherMac = CLIENT_MAC,
+) {
+  return api("/api/hotspot/mikrotik/handback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Forwarded-For": XFF },
+    body: JSON.stringify({
+      code, mac: voucherMac, ip: CLIENT_IP, nas: NAS_CODE,
+      dst: "http://example.com/after-login",
+      chapIdHex: challenge.chapIdHex,
+      chapChallengeHex: challenge.chapChallengeHex,
+    }),
+  });
+}
+
+async function submitChapHandback(handback: Record<string, string>, macOverride?: string) {
+  const action = new URL(handback.actionUrl);
+  if (macOverride) action.searchParams.set("mac", macOverride);
+  const form = new URLSearchParams({
+    username: handback.username,
+    password: handback.password,
+    dst: handback.dst,
+    popup: handback.popup,
+    login: "Connect",
+  });
+  const response = await fetch(action.toString(), {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: form.toString(),
+    signal: AbortSignal.timeout(20_000),
+  });
+  return { status: response.status, body: await response.json().catch(() => ({})) };
+}
+
+async function authenticateViaChap(code: string, mac = CLIENT_MAC, voucherMac = mac) {
+  const challenge = await issueChapContext(mac);
+  const handback = await requestChapHandback(code, challenge, voucherMac);
+  const data = handback.body?.data as Record<string, string> | undefined;
+  if (handback.status !== 200 || !data?.actionUrl) {
+    return { status: handback.status, body: handback.body, handbackStatus: handback.status };
+  }
+  const login = await submitChapHandback(data, mac === voucherMac ? undefined : mac);
+  return { status: login.status, body: login.body, handbackStatus: handback.status };
+}
+
 // ---------------------------------------------------------------- preflight
 const pre = await api("/api/payments/config");
 if (pre.status === 0 || pre.status >= 500) {
@@ -174,25 +236,32 @@ try {
   check("fresh Day Pass codes sold on the agent rail (BR-012 redeem discipline)", codes.length === 2, sale.body);
   const code = codes[0];
 
-  // -------------------------------------------------------- 5. portal connect → hand-back
+  // -------------------------------------------------------- 5. portal connect → challenge-bound CHAP hand-back
+  const initialChallenge = await issueChapContext();
   const connect = await api("/api/hotspot/connect", {
     method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": XFF },
     body: JSON.stringify({ code, mac: CLIENT_MAC, ip: CLIENT_IP, nas: NAS_CODE, dst: "http://example.com/after-login" }),
   });
   const red = connect.body.data?.redirect ?? {};
-  check("portal connect REDEEMs and hands back to the NAS login URL (adapter MIKROTIK)",
+  check("portal connect REDEEMs and returns the registered MikroTik login endpoint without credentials in its URL",
     connect.body.data?.outcome === "REDEEM" && red.adapter === "MIKROTIK"
-      && red.url?.startsWith(`http://127.0.0.1:${HTTP_PORT}/login?username=${encodeURIComponent(code)}`)
-      && red.url?.includes(`password=${encodeURIComponent(code)}`) && red.url?.includes("popup=true"),
+      && red.url?.startsWith(`http://127.0.0.1:${HTTP_PORT}/login?`)
+      && !red.url?.includes("username=") && !red.url?.includes("password=") && red.url?.includes("popup=true"),
     connect.body);
   const subRef = connect.body.data?.subscriptionReference as string | null;
 
-  // -------------------------------------------------------- 6. the NAS does the RADIUS round trip itself
-  const handback = await fetch(red.url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
-  const hb = await handback.json();
-  check("hand-back GET /login → real UDP Access-Request → Access-Accept (authenticator verified end-to-end)",
-    handback.status === 200 && hb.authenticated === true,
-    { status: handback.status, hb });
+  // -------------------------------------------------------- 6. the browser computes CHAP and the NAS sends CHAP-Password to RADIUS
+  const handback = await requestChapHandback(code, initialChallenge);
+  const handbackData = handback.body?.data as Record<string, string> | undefined;
+  check("server hand-back validates the voucher and returns a one-challenge CHAP response (not cleartext credentials)",
+    handback.status === 200 && Boolean(handbackData?.actionUrl)
+      && handbackData?.username === code && /^[0-9a-f]{32}$/i.test(handbackData?.password ?? ""),
+    { status: handback.status, actionUrl: handbackData?.actionUrl, username: handbackData?.username });
+  const login = handbackData ? await submitChapHandback(handbackData) : { status: 0, body: {} };
+  const hb = login.body as Record<string, any>;
+  check("hand-back POST /login → CHAP Access-Request → Access-Accept (authenticator verified end-to-end)",
+    handback.status === 200 && login.status === 200 && hb.authenticated === true,
+    { handbackStatus: handback.status, status: login.status, body: hb });
   check("Access-Accept carries the §10.3/§21 attribute set (Session-Timeout, Mikrotik-Rate-Limit, WISPr, welcome)",
     hb.attributes?.["Session-Timeout"] > 0 && hb.attributes?.["Mikrotik-Rate-Limit"] === "4096k/10240k"
       && hb.attributes?.["WISPr-Bandwidth-Max-Down"] === 10240000 && hb.attributes?.["Reply-Message"] === "Welcome to Heedfx ISP",
