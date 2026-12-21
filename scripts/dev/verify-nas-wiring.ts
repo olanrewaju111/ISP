@@ -332,9 +332,11 @@ try {
     detail: "Bench staged social ruleset apply",
   });
   let socialState = await simStatus();
-  check("RouterOS REST stages and verifies the complete ordered social ruleset",
-    socialApply.status === "SUCCESS" && socialState.rest.firewall_rules.length === socialRules.length
-      && socialState.rest.firewall_rules[socialRules.length - 1]?.action === "drop",
+  check("RouterOS REST stages the social rules before the existing forward-chain accept rule",
+    socialApply.status === "SUCCESS" && socialState.rest.firewall_rules.length === socialRules.length + 1
+      && socialState.rest.firewall_rules.slice(0, socialRules.length).every((row: any) => row.comment === `hfx-social:${socialList}`)
+      && socialState.rest.firewall_rules[socialRules.length - 1]?.action === "drop"
+      && socialState.rest.firewall_rules[socialRules.length]?.comment === "defconf: accept established",
     { outcome: socialApply, rules: socialState.rest.firewall_rules });
   const socialApplyAgain = await dispatchEnforcement({
     operation: "SOCIAL_SCOPE_APPLY", nasDeviceId: bench.id,
@@ -343,7 +345,7 @@ try {
   });
   socialState = await simStatus();
   check("Social ruleset re-apply is idempotent (no duplicate RouterOS rules)",
-    socialApplyAgain.status === "SUCCESS" && socialState.rest.firewall_rules.length === socialRules.length,
+    socialApplyAgain.status === "SUCCESS" && socialState.rest.firewall_rules.length === socialRules.length + 1,
     { outcome: socialApplyAgain, count: socialState.rest.firewall_rules.length });
   const socialRemove = await dispatchEnforcement({
     operation: "SOCIAL_SCOPE_REMOVE", nasDeviceId: bench.id,
@@ -351,8 +353,9 @@ try {
     detail: "Bench social ruleset removal",
   });
   socialState = await simStatus();
-  check("Social ruleset removal is verified on RouterOS",
-    socialRemove.status === "SUCCESS" && socialState.rest.firewall_rules.length === 0,
+  check("Social ruleset removal is verified while preserving the pre-existing firewall rule",
+    socialRemove.status === "SUCCESS" && socialState.rest.firewall_rules.length === 1
+      && socialState.rest.firewall_rules[0]?.comment === "defconf: accept established",
     { outcome: socialRemove, rules: socialState.rest.firewall_rules });
 
   const restDisc = await dispatchEnforcement({
