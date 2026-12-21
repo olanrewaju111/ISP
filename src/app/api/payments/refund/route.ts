@@ -257,7 +257,9 @@ export async function POST(req: NextRequest) {
           ? "Provider accepted the refund request; settlement is not yet confirmed."
           : result.status === "UNKNOWN"
             ? "Provider outcome is unknown. The amount remains reserved pending reconciliation."
-            : "Refund requires manual reconciliation. It has not been reported as paid.",
+            : result.status === "FAILED"
+              ? "The provider rejected the refund request; reserved wallet funds were restored where applicable."
+              : "Refund requires manual reconciliation. It has not been reported as paid.",
     }, 201);
   });
 }
