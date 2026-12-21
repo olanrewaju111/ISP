@@ -390,13 +390,16 @@ export async function confirmWalkinRedemption(reference: string): Promise<{ conf
       orderBy: { createdAt: "desc" },
     });
     if (!row) return { confirmed: false, bonusDataMb: 0, entitlementId: null, promotionId: null, redemptionId: null };
+    let redemptionChanged = false;
     if (row.status === "RESERVED") {
       const changed = await tx.promoRedemption.updateMany({
         where: { id: row.id, status: "RESERVED" }, data: { status: "CONFIRMED" },
       });
       if (changed.count !== 1) throw new Error("PROMO_REDEMPTION_CONCURRENT_CHANGE");
+      redemptionChanged = true;
     }
     let entitlementId: string | null = null;
+    let entitlementCreated = false;
     if (row.bonusDataMb > 0) {
       const promo = await tx.promotion.findUnique({ where: { id: row.promotionId }, select: { id: true, entitlementJson: true } });
       if (promo) {
@@ -421,17 +424,20 @@ export async function confirmWalkinRedemption(reference: string): Promise<{ conf
             },
           });
           entitlementId = ent.id;
+          entitlementCreated = true;
         }
       }
     }
-    await tx.auditLog.create({
-      data: {
-        actorType: "SYSTEM", actorId: null, actorName: "captive_portal",
-        action: "PROMO_WALKIN_CONFIRMED", entityType: "Promotion", entityId: row.promotionId,
-        afterJson: JSON.stringify({ redemption: row.id, reference, bonusDataMb: row.bonusDataMb, entitlementId }),
-        source: "captive_portal",
-      },
-    });
+    if (redemptionChanged || entitlementCreated) {
+      await tx.auditLog.create({
+        data: {
+          actorType: "SYSTEM", actorId: null, actorName: "captive_portal",
+          action: "PROMO_WALKIN_CONFIRMED", entityType: "Promotion", entityId: row.promotionId,
+          afterJson: JSON.stringify({ redemption: row.id, reference, bonusDataMb: row.bonusDataMb, entitlementId, redemptionChanged, entitlementCreated }),
+          source: "captive_portal",
+        },
+      });
+    }
     return { confirmed: true, bonusDataMb: row.bonusDataMb, entitlementId, promotionId: row.promotionId, redemptionId: row.id };
   });
   return { confirmed: result.confirmed, bonusDataMb: result.bonusDataMb, entitlementId: result.entitlementId };
