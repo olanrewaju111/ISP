@@ -27,7 +27,7 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
   const timeoutSignal = AbortSignal.timeout(8000);
   const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
   if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Target request aborted");
-  let addresses: Awaited<ReturnType<typeof lookup>>;
+  let addresses: { address: string; family: number }[];
   if (family) {
     addresses = [{ address: host, family }];
   } else {
@@ -136,7 +136,6 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
     // protects against a socket that becomes inactive before that deadline.
     req.setTimeout(timeoutMs, () => req.destroy(new Error("Target request timed out")));
     req.on("error", fail);
-    res?.on?.("error", fail);
 
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) {
