@@ -36,7 +36,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       where: { id: paymentId },
       include: {
         account: { include: { customer: { select: { name: true, code: true } } } },
-        refunds: { orderBy: { createdAt: "desc" }, include: { events: { orderBy: { createdAt: "asc" } } } },
+        refunds: { take: 50, orderBy: { createdAt: "desc" }, include: { events: { take: 100, orderBy: { createdAt: "asc" } } } },
       },
     });
     if (!payment) throw new ApiError("NOT_FOUND", "Payment not found", 404);
