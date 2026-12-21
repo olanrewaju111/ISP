@@ -427,7 +427,47 @@ export async function redeemVoucher(opts: {
     await db.voucherTransaction.create({ data: { voucherId: sub.id, type: "REDEEM_FAILED", actor: opts.actor?.name ?? "customer", note: `Redemption aborted — purchase failed: ${err instanceof Error ? err.message.slice(0, 120) : "unknown"}; code returned to sold stock` } }).catch(() => { });
     throw err;
   });
-  await db.subscription.update({ where: { id: result.subscriptionId }, data: { voucherId: sub.id } });
+  // Bind the anonymous walk-in bonus to the actual subscription that redeems
+  // the purchased voucher. The account-level grant is transferred exactly once
+  // so quota display/enforcement and the entitlement ledger cannot diverge.
+  await db.$transaction(async (tx) => {
+    await tx.subscription.update({ where: { id: result.subscriptionId }, data: { voucherId: sub.id } });
+    const sale = await tx.voucherTransaction.findFirst({
+      where: { voucherId: sub.id, type: "SOLD_TO_CUSTOMER", note: { contains: "Portal purchase PAY-" } },
+      orderBy: { createdAt: "desc" },
+      select: { note: true },
+    });
+    const ref = sale?.note?.match(/Portal purchase (PAY-[0-9]{6})/)?.[1];
+    if (!ref) return; // agent/wholesale voucher; no walk-in entitlement to attach
+    const payment = await tx.payment.findUnique({ where: { reference: ref }, select: { id: true, customerAccountId: true } });
+    if (!payment) return;
+    const redemption = await tx.promoRedemption.findFirst({
+      where: { paymentId: payment.id, status: "CONFIRMED" },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    });
+    if (!redemption) return;
+    const grantKey = `WALKIN:${redemption.id}`;
+    const entitlement = await tx.promotionalEntitlement.findUnique({ where: { grantKey } });
+    if (!entitlement || entitlement.status !== "ACTIVE" || entitlement.subscriptionId) return;
+    const attached = await tx.promotionalEntitlement.updateMany({
+      where: { id: entitlement.id, grantKey, subscriptionId: null, status: "ACTIVE" },
+      data: { customerAccountId: (await tx.subscription.findUniqueOrThrow({ where: { id: result.subscriptionId }, select: { customerAccountId: true } })).customerAccountId, subscriptionId: result.subscriptionId },
+    });
+    if (attached.count === 1 && entitlement.entitlementType === "DATA" && entitlement.dataMbGranted > 0) {
+      await tx.subscription.update({
+        where: { id: result.subscriptionId },
+        data: { promoDataMb: { increment: entitlement.dataMbGranted } },
+      });
+      await tx.subscriptionEvent.create({
+        data: {
+          subscriptionId: result.subscriptionId, event: "PROMO_GRANTED", toStatus: "ACTIVE",
+          actor: "WALKIN_PROMO", note: `Voucher ${ref}: +${entitlement.dataMbGranted}MB promotional data`,
+          correlationId: correlation,
+        },
+      });
+    }
+  });
   const created = await db.subscription.findUnique({ where: { id: result.subscriptionId }, include: { product: true } });
   await audit({ actor: opts.actor ?? null, action: "VOUCHER_REDEEM", entityType: "Voucher", entityId: sub.id, after: { subscription: result.reference }, correlationId: correlation });
   return { subscriptionId: result.subscriptionId, reference: result.reference, product: created?.product.name ?? "", expiresAt: created?.expiryTime ?? null };
