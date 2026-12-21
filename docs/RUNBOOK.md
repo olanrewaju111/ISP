@@ -4192,7 +4192,9 @@ be recovered until the customer claims the device through the existing
   Voucher connect reuses or issues the cookie before the NAS login, but the
   account endpoint discloses no plan/history until Accounting-Start proves a
   successful NAS authentication; while waiting it returns only a pending flag.
-  Recovery rotates the credential. The credential secret is encrypted at rest
+  The optional MAC/NAS query selectors can narrow the request but never grant
+  access; omitting them supports direct `/hotspot` bookmarks without weakening
+  the cookie and accounting-session checks. Recovery rotates the credential. The credential secret is encrypted at rest
   and is never returned in JSON, URLs, logs or browser JavaScript. `history=1`
   is opt-in and performs the bounded 14-day accounting rollup only when the
   customer expands history. Do not restore public MAC/IP-only balance/history disclosure.
