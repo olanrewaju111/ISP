@@ -41,7 +41,7 @@ export async function GET(req: NextRequest) {
       !service.nasDeviceId ||
       !service.nasDevice ||
       service.nasDevice.id !== service.nasDeviceId ||
-      service.nasDevice.code !== nasCode && service.nasDevice.ipAddress !== nasCode
+      (service.nasDevice.code !== nasCode && service.nasDevice.ipAddress !== nasCode)
     ) {
       return ok({ online: false });
     }
