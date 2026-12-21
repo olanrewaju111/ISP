@@ -396,20 +396,36 @@ async function readSocialRules(device: Parameters<typeof mikrotikFetch>[0], comm
   return found.body as MikrotikRecord[];
 }
 
+async function readAllFirewallRules(device: Parameters<typeof mikrotikFetch>[0]): Promise<MikrotikRecord[]> {
+  const found = await mikrotikFetch(device, "/rest/ip/firewall/filter");
+  if (!Array.isArray(found.body)) throw new Error("RouterOS returned an invalid firewall-filter table");
+  return found.body as MikrotikRecord[];
+}
+
+function firstForwardRule(rows: MikrotikRecord[]): MikrotikRecord | undefined {
+  return rows.find(row => String(row.chain ?? "").toLowerCase() === "forward");
+}
+
 async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFetch>[0], listName: string, appScope: string[]): Promise<string> {
   const { rules } = buildSocialRuleset(appScope as never);
   const comment = socialRuleComment(listName);
   const expected = rules.map(r => socialRuleSignature(r));
   let rows = await readSocialRules(device, comment);
   let current = rows.map(socialRuleFromRecord);
+  let allRows = await readAllFirewallRules(device);
+  let firstForward = firstForwardRule(allRows);
+  let firstManagedIndex = allRows.findIndex(row => row.comment === comment);
+  let firstForwardIndex = firstForward ? allRows.indexOf(firstForward) : -1;
+  let managedAtForwardHead = firstForwardIndex >= 0 && firstManagedIndex === firstForwardIndex;
 
-  if (rows.length === expected.length && expected.every((sig, i) => sig === current[i])) {
-    return `Social ruleset ${listName} already verified (${rules.length} rules) via RouterOS REST`;
+  if (rows.length === expected.length && expected.every((sig, i) => sig === current[i]) && managedAtForwardHead) {
+    return `Social ruleset ${listName} already verified at the start of the forward chain (${rules.length} rules) via RouterOS REST`;
   }
 
   // Establish a catch-all drop before modifying an absent or previously
-  // partial ruleset. This closes the initial-install window where the address
-  // list could otherwise be present before its final drop rule exists.
+  // partial ruleset. It is anchored before the first forward-chain rule, not
+  // merely before the old managed rows, so default accept/fasttrack rules
+  // cannot bypass the social policy during replacement.
   const catchAllSignature = expected[expected.length - 1];
   if (!current.includes(catchAllSignature)) {
     const catchAll = rules[rules.length - 1];
@@ -419,26 +435,36 @@ async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFet
       "src-address-list": catchAll.srcAddressList,
       comment: catchAll.comment,
     };
-    if (rows[0]) payload["place-before"] = routerOsRecordId(rows[0]);
+    if (firstForward) payload["place-before"] = routerOsRecordId(firstForward);
     await mikrotikFetch(device, "/rest/ip/firewall/filter", {
       method: "PUT",
       body: JSON.stringify(payload),
     });
     rows = await readSocialRules(device, comment);
     current = rows.map(socialRuleFromRecord);
-    if (!current.includes(catchAllSignature)) {
-      throw new Error(`RouterOS did not confirm the fail-closed catch-all for social ruleset ${listName}`);
+    allRows = await readAllFirewallRules(device);
+    firstForward = firstForwardRule(allRows);
+    firstManagedIndex = allRows.findIndex(row => row.comment === comment);
+    firstForwardIndex = firstForward ? allRows.indexOf(firstForward) : -1;
+    managedAtForwardHead = firstForwardIndex >= 0 && firstManagedIndex === firstForwardIndex;
+    if (!current.includes(catchAllSignature) || !managedAtForwardHead) {
+      throw new Error(`RouterOS did not confirm the fail-closed catch-all at the forward-chain head for ${listName}`);
     }
   }
 
-  // Stage the replacement BEFORE the old rules, using RouterOS' documented
-  // place-before property. A complete old ruleset or the catch-all staged
-  // above remains active until the new ordered set has been read back.
+  // If the current managed set is already at the forward-chain head, resume a
+  // partial staged prefix. Otherwise build a complete replacement before the
+  // first forward rule; the old rules remain in place until read-back passes.
   let prefixLength = 0;
-  while (prefixLength < Math.min(current.length, expected.length) && current[prefixLength] === expected[prefixLength]) {
-    prefixLength++;
+  if (managedAtForwardHead) {
+    while (prefixLength < Math.min(current.length, expected.length) && current[prefixLength] === expected[prefixLength]) {
+      prefixLength++;
+    }
   }
-  const firstOldId = rows[prefixLength] ? routerOsRecordId(rows[prefixLength]) : undefined;
+  const anchor = managedAtForwardHead
+    ? rows[prefixLength]
+    : firstForward;
+  const anchorId = anchor ? routerOsRecordId(anchor) : undefined;
   for (let i = prefixLength; i < rules.length; i++) {
     const rule = rules[i];
     const payload: Record<string, string> = {
@@ -450,7 +476,7 @@ async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFet
       ...(rule.tlsHost ? { "tls-host": rule.tlsHost } : {}),
       comment: rule.comment,
     };
-    if (firstOldId) payload["place-before"] = routerOsRecordPathId(firstOldId);
+    if (anchorId) payload["place-before"] = anchorId;
     await mikrotikFetch(device, "/rest/ip/firewall/filter", {
       method: "PUT",
       body: JSON.stringify(payload),
@@ -463,7 +489,7 @@ async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFet
     throw new Error(`RouterOS did not verify the complete staged social ruleset ${listName}; existing rules were retained`);
   }
 
-  // The first expected.length rows are now a complete, ordered, active ruleset.
+  // The first expected.length rows are now a complete, ordered, active set.
   // Removing the old suffix is safe: the replacement is already enforcing.
   for (const row of rows.slice(expected.length)) {
     const rowId = routerOsRecordId(row);
@@ -472,10 +498,15 @@ async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFet
 
   const finalRows = await readSocialRules(device, comment);
   const finalSignatures = finalRows.map(socialRuleFromRecord);
-  if (finalRows.length !== expected.length || !expected.every((sig, i) => finalSignatures[i] === sig)) {
-    throw new Error(`RouterOS social ruleset ${listName} failed final read-back verification`);
+  allRows = await readAllFirewallRules(device);
+  firstForward = firstForwardRule(allRows);
+  firstManagedIndex = allRows.findIndex(row => row.comment === comment);
+  firstForwardIndex = firstForward ? allRows.indexOf(firstForward) : -1;
+  if (finalRows.length !== expected.length || !expected.every((sig, i) => finalSignatures[i] === sig) ||
+      firstForwardIndex < 0 || firstManagedIndex !== firstForwardIndex) {
+    throw new Error(`RouterOS social ruleset ${listName} failed final read-back/order verification`);
   }
-  return `Social ruleset ${listName} staged and verified (${rules.length} rules, apps: ${appScope.join("+")}) via RouterOS REST`;
+  return `Social ruleset ${listName} staged at the forward-chain head and verified (${rules.length} rules, apps: ${appScope.join("+")}) via RouterOS REST`;
 }
 
 async function mikrotikRemoveSocialRuleset(device: Parameters<typeof mikrotikFetch>[0], listName: string): Promise<string> {
