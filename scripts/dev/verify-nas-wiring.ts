@@ -72,9 +72,10 @@ const bench = await db.nASDevice.upsert({
     lastSeenAt: new Date(),
   },
   update: {
-    ipAddress: `127.0.0.1:${HTTP_PORT}`, coaPort: COA_PORT, coaSecret: COA_SECRET,
+    ipAddress: `127.0.0.1:${HTTP_PORT}`, hotspotAddress: `http://127.0.0.1:${HTTP_PORT}`,
+    coaPort: COA_PORT, coaSecret: COA_SECRET,
     apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: "hfx-api-secret-2026",
-    status: "ONLINE",
+    status: "ONLINE", lastSeenAt: new Date(),
   },
 });
 console.log(`== bench NAS row ${bench.code} (id ${bench.id})`);
