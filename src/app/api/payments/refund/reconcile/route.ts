@@ -129,11 +129,11 @@ export async function POST(req: NextRequest) {
           }
           const credentials = await tx.hotspotReconnectCredential.findMany({
             where: { subscriptionId: subscription.id, revokedAt: null },
-            select: { username: true, deviceMac: true, nasDeviceId: true, lastUsedAt: true },
+            select: { id: true, username: true, deviceMac: true, nasDeviceId: true, lastUsedAt: true },
           });
           const activeSessions = await tx.radiusSession.findMany({
             where: { subscriptionId: subscription.id, status: { in: ["ACTIVE", "STALE"] } },
-            select: { username: true, nasDeviceId: true, acctSessionId: true },
+            select: { id: true, username: true, nasDeviceId: true, acctSessionId: true },
           });
           const credentialByUsername = new Map(credentials.map((row) => [row.username, row]));
           // Queue every active RADIUS session, whether or not it had a
@@ -141,7 +141,7 @@ export async function POST(req: NextRequest) {
           // active session was only written to a FAILED log with no retry key.
           for (const session of activeSessions) {
             const credential = credentialByUsername.get(session.username);
-            const idempotencyKey = `REFUND:${refund.reference}:${session.username}:${session.acctSessionId ?? "NO-ACCT"}`.slice(0, 190);
+            const idempotencyKey = `REFUND:${refund.reference}:SESSION:${session.id}`.slice(0, 190);
             await tx.hotspotDisconnectJob.upsert({
               where: { idempotencyKey },
               create: {
@@ -162,7 +162,7 @@ export async function POST(req: NextRequest) {
           for (const credential of credentials) {
             const recentlyUsed = Boolean(credential.lastUsedAt && Date.now() - credential.lastUsedAt.getTime() < 5 * 60_000);
             if (activeNames.has(credential.username) || !recentlyUsed) continue;
-            const idempotencyKey = `REFUND:${refund.reference}:${credential.username}:RECENT`.slice(0, 190);
+            const idempotencyKey = `REFUND:${refund.reference}:CREDENTIAL:${credential.id}`.slice(0, 190);
             await tx.hotspotDisconnectJob.upsert({
               where: { idempotencyKey },
               create: {
