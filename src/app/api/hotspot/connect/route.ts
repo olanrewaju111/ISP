@@ -11,7 +11,7 @@
 //   - lifecycle outcomes are explained messages, never raw 500s.
 import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
-import { connectVoucher } from "@/lib/hotspot";
+import { connectVoucher, normalizeMac } from "@/lib/hotspot";
 import { ensureHotspotPortalCredential, type HotspotPortalCredential } from "@/lib/hotspot-portal";
 import {
   HOTSPOT_RECONNECT_COOKIE_OPTIONS,
@@ -39,8 +39,9 @@ export async function POST(req: NextRequest) {
     await enforceRateLimit(`hotspot-conn:${ip}:${code.slice(0, 9)}`, 5, 60_000);
     const mac = str(body.mac, 40) ?? "";
     const nas = str(body.nas, 60);
-    if (mac && nas) {
-      await enforceRateLimit(`hotspot-conn:device:${nas}:${mac.toUpperCase()}`, 10, 60_000);
+    const normalizedMac = normalizeMac(mac);
+    if (normalizedMac && nas) {
+      await enforceRateLimit(`hotspot-conn:device:${nas.toUpperCase()}:${normalizedMac}`, 10, 60_000);
     }
     const result = await connectVoucher({
       code,
