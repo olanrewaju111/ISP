@@ -406,7 +406,7 @@ try {
   const st3 = await simStatus();
   check("RouterOS REST (MIKROTIK_API) — PPP secret rate-limit patched on the box",
     restSpeed.status === "SUCCESS" && restSpeed.adapter === "MIKROTIK_API" && /RouterOS REST/.test(restSpeed.detail)
-      && st3.rest.ppp_secret["rate-limit"] === "4096k/1024k", { restSpeed, rest: st3.rest });
+      && st3.rest.ppp_secret["rate-limit"] === "1024k/4096k", { restSpeed, rest: st3.rest });
 
   const { listName: socialList, rules: socialRules } = buildSocialRuleset(["WHATSAPP"]);
   const socialApply = await dispatchEnforcement({
