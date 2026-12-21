@@ -7,7 +7,7 @@ import { requirePermission, handle, ok, ApiError, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
 import { auditInTx, audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
-import { creditWalletInTx, debitWalletInTx } from "@/lib/wallet";
+import { creditWalletInTx, debitWalletInTx, WalletError } from "@/lib/wallet";
 import { remainingRefundableKobo, paymentStatusAfterRefund } from "@/lib/payments/refund-lifecycle";
 
 const MAX_KOBO = 2_147_483_647;
@@ -133,6 +133,9 @@ export async function POST(req: NextRequest) {
         source: "STAFF_API", correlationId,
       });
       return refund;
+    }).catch((error) => {
+      if (error instanceof WalletError) throw new ApiError(error.code, error.message, 409);
+      throw error;
     });
 
     let result = created;
