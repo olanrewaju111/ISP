@@ -172,13 +172,12 @@ services:
     environment:
       HOTSPOT_ENFORCEMENT_CRON_SECRET: ${HOTSPOT_ENFORCEMENT_CRON_SECRET:?set HOTSPOT_ENFORCEMENT_CRON_SECRET in .env}
     entrypoint: ["/bin/sh", "-c"]
-    command: |
-      while true; do
-        curl --silent --show-error --fail -X POST \
-          -H "Authorization: Bearer $HOTSPOT_ENFORCEMENT_CRON_SECRET" \
-          "http://app:3000/api/cron/hotspot-disconnect-reconcile?limit=50" || true
-        sleep 30
-      done
+    command:
+      - |
+        while true; do
+          curl --silent --show-error --fail --write-out '\nHTTP_STATUS=%{http_code}\n' -X POST -H "Authorization: Bearer $${HOTSPOT_ENFORCEMENT_CRON_SECRET}" "http://app:3000/api/cron/hotspot-disconnect-reconcile?limit=50" || { rc=$?; echo "POLL_FAILED curl_exit=$$rc"; }
+          sleep 30
+        done
     restart: unless-stopped
 
   freeradius:
