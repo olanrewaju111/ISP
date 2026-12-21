@@ -42,10 +42,10 @@ export async function POST(req: NextRequest) {
   if (sub.dataAllowanceMb !== null && remainingMb(sub, now) <= 0) return fail("NO_REMAINING_DATA", 409);
 
   const observations = await db.radiusSession.findMany({
-    where: { serviceId: sub.serviceId, nasDeviceId: sub.service.nasDeviceId, status: "ACTIVE", lastUpdateAt: { gte: observedSince }, callingStationId: { not: null } },
+    where: { serviceId: sub.serviceId, nasDeviceId: sub.service.nasDeviceId, status: "ACTIVE", lastUpdateAt: { gte: observedSince } },
     orderBy: { lastUpdateAt: "desc" }, take: 40, select: { callingStationId: true },
   });
-  if (!observations.some(x => macOf(x.callingStationId) === mac)) return fail("DEVICE_NOT_OBSERVED_ON_REGISTERED_NAS", 409);
+  if (!observations.some(x => x.callingStationId && macOf(x.callingStationId) === mac)) return fail("DEVICE_NOT_OBSERVED_ON_REGISTERED_NAS", 409);
 
   const claimCode = randomBytes(24).toString("base64url"), codeDigest = digest(claimCode);
   const expiresAt = new Date(now.getTime() + 10 * 60_000), correlationId = newCorrelationId("rebind");
@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
           fresh.service.status !== "ACTIVE" || fresh.service.nasDeviceId !== sub.service.nasDeviceId || fresh.service.nasDevice?.status !== "ONLINE") throw new Error("REBIND_STATE_CHANGED");
       const collision = await tx.service.findFirst({ where: { networkIdentity: mac, id: { not: fresh.serviceId } }, select: { id: true } });
       if (collision) throw new Error("DEVICE_IDENTITY_IN_USE");
-      const recent = await tx.radiusSession.findMany({ where: { serviceId: fresh.serviceId, nasDeviceId: fresh.service.nasDeviceId, status: "ACTIVE", lastUpdateAt: { gte: observedSince },  }, take: 40, select: { callingStationId: true } });
+      const recent = await tx.radiusSession.findMany({ where: { serviceId: fresh.serviceId, nasDeviceId: fresh.service.nasDeviceId, status: "ACTIVE", lastUpdateAt: { gte: observedSince } }, take: 40, select: { callingStationId: true } });
       if (!recent.some(x => x.callingStationId && macOf(x.callingStationId) === mac)) throw new Error("DEVICE_OBSERVATION_STALE");
       const oldSessions = await tx.radiusSession.findMany({
         where: { serviceId: fresh.serviceId, nasDeviceId: fresh.service.nasDeviceId, status: "ACTIVE" },
