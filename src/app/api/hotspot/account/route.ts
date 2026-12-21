@@ -1,0 +1,153 @@
+import { NextRequest } from "next/server";
+import { handle, ok } from "@/lib/api";
+import { db } from "@/lib/db";
+import { normalizeMac } from "@/lib/hotspot";
+import {
+  HOTSPOT_RECONNECT_COOKIE,
+  reconnectSecretMatches,
+} from "@/lib/hotspot-credentials";
+import { buildServiceSummary } from "@/lib/customer-view";
+import { buildServiceDailyUsage } from "@/lib/usage-daily";
+import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+
+const SESSION_FRESHNESS_MS = 15 * 60_000;
+
+/**
+ * Device-bound customer view for the public captive portal.
+ *
+ * MAC/NAS query parameters are selectors, never credentials. Subscription and
+ * usage data are returned only when the HttpOnly reconnect cookie validates
+ * against the stored digest and the credential is still bound to this device,
+ * service and NAS. No voucher, reconnect secret or RADIUS session key is ever
+ * returned.
+ *
+ * ?history=1 opts into the bounded accounting rollup. The portal fetches this
+ * only when the customer expands Usage history, not on the 60-second status
+ * refresh, keeping the hot path inexpensive.
+ */
+export async function GET(req: NextRequest) {
+  return handle(async () => {
+    const origin = req.headers.get("origin");
+    if (origin && origin !== req.nextUrl.origin) {
+      return ok({ authenticated: false, online: false }, 200, {
+        "Cache-Control": "no-store, private",
+        "Pragma": "no-cache",
+      });
+    }
+    if (req.headers.get("sec-fetch-site") === "cross-site") {
+      return ok({ authenticated: false, online: false }, 200, {
+        "Cache-Control": "no-store, private",
+        "Pragma": "no-cache",
+      });
+    }
+
+    const caller = clientIp(req);
+    await enforceRateLimit(`hotspot-account:ip:${caller}`, 60, 60_000);
+
+    const mac = normalizeMac(req.nextUrl.searchParams.get("mac"));
+    const nasCode = (req.nextUrl.searchParams.get("nas") ?? "").trim().slice(0, 60);
+    const cookie = req.cookies.get(HOTSPOT_RECONNECT_COOKIE)?.value ?? "";
+    const split = cookie.indexOf(".");
+    const username = split > 0 ? cookie.slice(0, split) : "";
+    const secret = split > 0 ? cookie.slice(split + 1) : "";
+
+    const anonymous = () => ok({ authenticated: false, online: false }, 200, {
+      "Cache-Control": "no-store, private",
+      "Pragma": "no-cache",
+    });
+
+    if (!mac || !nasCode || !/^HFXD-[A-F0-9]{32}$/.test(username) || !secret) {
+      return anonymous();
+    }
+
+    await enforceRateLimit(`hotspot-account:credential:${username}`, 30, 60_000);
+    const credential = await db.hotspotReconnectCredential.findUnique({ where: { username } });
+    const now = new Date();
+    if (
+      !credential ||
+      credential.revokedAt ||
+      credential.expiresAt <= now ||
+      credential.deviceMac !== mac ||
+      !reconnectSecretMatches(secret, credential.secretDigest) ||
+      !credential.nasDeviceId
+    ) {
+      return anonymous();
+    }
+
+    const [service, credentialSubscription] = await Promise.all([
+      db.service.findUnique({
+        where: { id: credential.serviceId },
+        include: { nasDevice: { select: { id: true, code: true } } },
+      }),
+      db.subscription.findUnique({
+        where: { id: credential.subscriptionId },
+        include: { account: { include: { customer: true } } },
+      }),
+    ]);
+
+    if (
+      !service ||
+      service.type !== "HOTSPOT" ||
+      service.status !== "ACTIVE" ||
+      normalizeMac(service.networkIdentity) !== mac ||
+      service.nasDeviceId !== credential.nasDeviceId ||
+      service.nasDevice?.id !== credential.nasDeviceId ||
+      service.nasDevice.code !== nasCode ||
+      credential.serviceId !== service.id ||
+      !credentialSubscription ||
+      credentialSubscription.serviceId !== service.id ||
+      credentialSubscription.source !== "VOUCHER" ||
+      !credentialSubscription.voucherId ||
+      credentialSubscription.account.status !== "ACTIVE" ||
+      credentialSubscription.account.customer.status !== "ACTIVE"
+    ) {
+      return anonymous();
+    }
+
+    const cutoff = new Date(now.getTime() - SESSION_FRESHNESS_MS);
+    const sessions = await db.radiusSession.findMany({
+      where: {
+        serviceId: service.id,
+        nasDeviceId: credential.nasDeviceId,
+        status: "ACTIVE",
+        OR: [
+          { lastUpdateAt: { gte: cutoff } },
+          { lastUpdateAt: null, startedAt: { gte: cutoff } },
+        ],
+      },
+      select: { startedAt: true, lastUpdateAt: true },
+      orderBy: { lastUpdateAt: "desc" },
+      take: 5,
+    });
+    const online = sessions.some((session) => {
+      const lastSeen = (session.lastUpdateAt ?? session.startedAt).getTime();
+      return now.getTime() - lastSeen <= SESSION_FRESHNESS_MS;
+    });
+
+    const summary = await buildServiceSummary(service.id);
+    const historyRequested = req.nextUrl.searchParams.get("history") === "1";
+    const dailyUsage = historyRequested
+      ? await buildServiceDailyUsage(service.id, { days: 14 })
+      : null;
+
+    return ok({
+      authenticated: true,
+      online,
+      service: { name: service.name, status: service.status },
+      subscription: summary.activeSubscription,
+      ...(dailyUsage
+        ? {
+            dailyUsage: {
+              days: dailyUsage.days,
+              truncated: dailyUsage.truncated,
+              timeZone: "Africa/Lagos",
+              derivedNote: "Daily totals are calculated from RADIUS accounting counter deltas. Today's usage updates after the NAS interim accounting interval.",
+            },
+          }
+        : {}),
+    }, 200, {
+      "Cache-Control": "no-store, private",
+      "Pragma": "no-cache",
+    });
+  });
+}
