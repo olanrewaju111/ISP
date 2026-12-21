@@ -62,4 +62,5 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl enable --now mwc-radius-firewall.service
+systemctl restart mwc-radius-firewall.service
 systemctl --no-pager --full status mwc-radius-firewall.service
