@@ -91,6 +91,22 @@ check("voucher connect issues a device-bound HttpOnly portal cookie",
     && /max-age=\d+/i.test(conn.headers.get("set-cookie") ?? "")
     && conn.json.data?.portalAccessAvailable === true
     && !JSON.stringify(conn.json).includes(portalCookie));
+const initialCookieHandback = await api("POST", "/api/hotspot/mikrotik/reconnect", {
+  mac: MAC_A, nas: "NAS-LKK-01", dst: "https://example.com/",
+  chapIdHex: "01", chapChallengeHex: "00112233445566778899aabbccddeeff",
+}, stepIp(2), undefined, portalCookie);
+check("initial voucher cookie can automatically hand back a RouterOS CHAP reconnect",
+  initialCookieHandback.status === 200
+    && /^HFXD-[A-F0-9]{32}$/.test(initialCookieHandback.json.data?.username ?? "")
+    && /^[a-f0-9]{32}$/i.test(initialCookieHandback.json.data?.password ?? "")
+    && !JSON.stringify(initialCookieHandback.json).includes(portalCookie));
+const missingCookieHandback = await api("POST", "/api/hotspot/mikrotik/reconnect", {
+  mac: MAC_A, nas: "NAS-LKK-01", chapIdHex: "01",
+  chapChallengeHex: "00112233445566778899aabbccddeeff",
+}, stepIp(2));
+check("first-time visitor without a reconnect cookie is safely directed to voucher login",
+  missingCookieHandback.status === 401);
+
 const nasAddress = await db.nASDevice.findUnique({ where: { code: "NAS-LKK-01" }, select: { ipAddress: true } });
 const reconnectByNasAddress = await api("POST", "/api/hotspot/connect", {
   code, mac: MAC_A, ip: stepIp(2), nas: nasAddress?.ipAddress,

@@ -350,6 +350,10 @@ export default function CaptivePortalView() {
   const [promoInput, setPromoInput] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const receiptRef = useRef<HTMLDivElement | null>(null);
+  // Try the saved HttpOnly reconnect credential once for each captive-portal
+  // challenge. The credential itself is never read by browser JavaScript.
+  const autoReconnectAttempted = useRef(false);
+  const manualConnectStarted = useRef(false);
   // Online purchase: the active payment being watched (ref+token pair), the
   // human-readable poll phase, and a hard stop after ~2 minutes of waiting.
   const [purchase, setPurchase] = useState<{ reference: string; token: string; label: string } | null>(null);
@@ -381,6 +385,54 @@ export default function CaptivePortalView() {
       }
     }
   }, []);
+
+  // RouterOS redirects unauthenticated clients with a one-use CHAP challenge.
+  // The server reads the HttpOnly cookie, revalidates subscription/device/NAS
+  // binding, and returns only a challenge-bound response.
+  useEffect(() => {
+    if (
+      !params?.mac || !params.nas || !params.chapIdHex || !params.chapChallengeHex ||
+      autoReconnectAttempted.current
+    ) return;
+    autoReconnectAttempted.current = true;
+    void (async () => {
+      try {
+        const handback = await post<{
+          actionUrl: string; username: string; password: string; dst: string; popup: string;
+        }>("/api/hotspot/mikrotik/reconnect", {
+          mac: params.mac,
+          nas: params.nas,
+          dst: params.dst,
+          chapIdHex: params.chapIdHex,
+          chapChallengeHex: params.chapChallengeHex,
+        });
+        // Manual voucher entry wins if the customer starts it while this
+        // request is in flight. Never submit competing NAS login forms.
+        if (manualConnectStarted.current) return;
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.action = handback.actionUrl;
+        for (const [name, value] of Object.entries({
+          username: handback.username,
+          password: handback.password,
+          dst: handback.dst,
+          popup: handback.popup,
+          login: "Connect",
+        })) {
+          const field = document.createElement("input");
+          field.type = "hidden";
+          field.name = name;
+          field.value = value;
+          form.appendChild(field);
+        }
+        document.body.appendChild(form);
+        form.submit();
+      } catch {
+        // Missing cookie is normal for a first-time visitor. Leave voucher
+        // login and verified-account recovery available as fallbacks.
+      }
+    })();
+  }, [params]);
 
   const loadPlans = useCallback(async () => {
     setPlans({ loading: true, error: null, data: null, promos: [] });
@@ -445,32 +497,38 @@ export default function CaptivePortalView() {
   useEffect(() => { if (params) { loadPlans(); loadStatus(params); } }, [params, loadPlans, loadStatus]);
 
   const connect = async (codeArg?: string) => {
+    manualConnectStarted.current = true;
     const theCode = (codeArg ?? code).trim().toUpperCase();
     if (!theCode) return;
+    const connectionParams = params;
     setError(null);
+    // Do not consume a voucher until a RouterOS CHAP challenge is available.
+    // Previously the code was redeemed first, then the missing challenge was
+    // detected, leaving the customer activated but unable to log in.
+    if (connectionParams?.nas && !connectionParams?.uamip && (!connectionParams?.chapIdHex || !connectionParams?.chapChallengeHex)) {
+      setError("The MikroTik hotspot did not provide its CHAP challenge. Reconnect to the Wi-Fi network and try again; your voucher has not been used.");
+      return;
+    }
     setBusy(true);
     try {
       const d = await post<Receipt>("/api/hotspot/connect", {
         code: theCode,
-        ...(params ?? {}),
+        ...(connectionParams ?? {}),
       });
       setPurchase(null);
       setPayPhase(null);
       savePendingPurchase(null);
       setReceipt(d);
       if (d.redirect.adapter === "MIKROTIK") {
-        if (!params?.chapIdHex || !params.chapChallengeHex) {
-          setError("This MikroTik hotspot did not provide its CHAP challenge. Ask the network operator to install the MyWorldConnect RouterOS login.html template.");
-          return;
-        }
+        if (!connectionParams) throw new Error("Missing RouterOS connection parameters; reconnect to the Wi-Fi network and try again.");
         const handback = await post<{ actionUrl: string; username: string; password: string; dst: string; popup: string }>("/api/hotspot/mikrotik/handback", {
           code: theCode,
-          mac: params.mac,
-          ip: params.ip,
-          nas: params.nas,
-          dst: params.dst,
-          chapIdHex: params.chapIdHex,
-          chapChallengeHex: params.chapChallengeHex,
+          mac: connectionParams.mac,
+          ip: connectionParams.ip,
+          nas: connectionParams.nas,
+          dst: connectionParams.dst,
+          chapIdHex: connectionParams?.chapIdHex,
+          chapChallengeHex: connectionParams?.chapChallengeHex,
         });
         const form = document.createElement("form");
         form.method = "POST";
