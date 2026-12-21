@@ -1,4 +1,4 @@
-# Heedfx Customer Mobile App (Phase 4)
+# MyWorldConnect Customer Mobile App (Phase 4)
 
 Flutter application per TAD §4.4 (recommended technology: Flutter) implementing the
 customer self-service experience defined in UI-UX §6: bottom navigation
@@ -9,7 +9,7 @@ auto-renewal control, usage + FUP status, promotions, payments history and suppo
 ## Prerequisites
 
 - Flutter SDK 3.22+ (`flutter doctor`)
-- The Heedfx platform API running (this repo's Next.js app on port 3000)
+- The MyWorldConnect platform API running (this repo's Next.js app on port 3000)
 
 ## Configure the API base URL
 
