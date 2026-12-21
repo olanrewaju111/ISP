@@ -396,15 +396,17 @@ export default function CaptivePortalView() {
   }, []);
 
   const loadStatus = useCallback(async (p: PortalParams) => {
-    if (!p.mac && !p.ip) return;
     setStatus((current) => ({ loading: true, data: current.data }));
     try {
       const q = new URLSearchParams();
       if (p.mac) q.set("mac", p.mac);
       if (p.ip) q.set("ip", p.ip);
       if (p.nas) q.set("nas", p.nas);
+      const publicStatusRequest = p.mac && p.ip && p.nas
+        ? api<{ online: boolean }>(`/api/hotspot/status?${q.toString()}`)
+        : Promise.resolve({ online: false });
       const [publicStatus, account] = await Promise.all([
-        api<{ online: boolean }>(`/api/hotspot/status?${q.toString()}`),
+        publicStatusRequest,
         api<DeviceStatus>(`/api/hotspot/account?${q.toString()}`),
       ]);
       setStatus((current) => ({
@@ -421,11 +423,12 @@ export default function CaptivePortalView() {
   }, []);
 
   const loadUsageHistory = async () => {
-    if (!params?.mac || !params.nas) return;
     setHistoryLoading(true);
     setHistoryError(false);
     try {
-      const q = new URLSearchParams({ mac: params.mac, nas: params.nas, history: "1" });
+      const q = new URLSearchParams({ history: "1" });
+      if (params?.mac) q.set("mac", params.mac);
+      if (params?.nas) q.set("nas", params.nas);
       const d = await api<DeviceStatus>(`/api/hotspot/account?${q.toString()}`);
       if (!d.authenticated) throw new Error("Reconnect session unavailable");
       setStatus((current) => ({
