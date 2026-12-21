@@ -40,6 +40,15 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       },
     });
     if (!payment) throw new ApiError("NOT_FOUND", "Payment not found", 404);
+    const enforcementJobs = await db.hotspotDisconnectJob.findMany({
+      where: { sourceReference: { in: payment.refunds.map((refund) => refund.reference) } },
+      orderBy: { createdAt: "desc" },
+      take: 100,
+      select: {
+        id: true, sourceReference: true, status: true, attempts: true, maxAttempts: true,
+        nextAttemptAt: true, lastAttemptAt: true, resolvedAt: true, lastError: true, updatedAt: true,
+      },
+    });
 
     // This payment's ledger rows only. Ledger references are globally unique,
     // so a reference-pattern lookup attributes rows even for legacy payments
@@ -95,6 +104,15 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
         type: l.type, note: l.note, createdAt: l.createdAt.toISOString(),
       })),
       ledgerTruncated,
+      serviceEnforcement: enforcementJobs.map((job) => ({
+        id: job.id, refundReference: job.sourceReference, status: job.status,
+        attempts: job.attempts, maxAttempts: job.maxAttempts,
+        nextAttemptAt: job.nextAttemptAt.toISOString(),
+        lastAttemptAt: job.lastAttemptAt?.toISOString() ?? null,
+        resolvedAt: job.resolvedAt?.toISOString() ?? null,
+        lastError: job.lastError,
+        updatedAt: job.updatedAt.toISOString(),
+      })),
       refunds: payment.refunds.map((refund) => ({
         id: refund.id,
         reference: refund.reference,
