@@ -34,12 +34,12 @@ export function canSeeModule(role: RoleCode | string, mod: SidebarModule): boole
 
 // Server-side authorisation per FR-IAM-007
 const ROLE_PERMISSIONS: Record<RoleCode, string[]> = {
-  SUPER_ADMIN: ["*"],
-  ISP_ADMIN: ["dashboard.view", "customers.read", "customers.write", "services.write", "subscriptions.read", "subscriptions.write", "products.read", "products.write", "agents.read", "vouchers.read", "vouchers.generate", "vouchers.redeem", "finance.read", "network.read", "network.write", "support.read", "reports.view", "audit.view", "fup.write"],
+  SUPER_ADMIN: ["*", "hotspot.device_rebind"],
+  ISP_ADMIN: ["dashboard.view", "customers.read", "customers.write", "services.write", "subscriptions.read", "subscriptions.write", "products.read", "products.write", "agents.read", "vouchers.read", "vouchers.generate", "vouchers.redeem", "finance.read", "network.read", "network.write", "support.read", "reports.view", "audit.view", "fup.write", "hotspot.device_rebind"],
   FINANCE_MANAGER: ["dashboard.view", "customers.read", "subscriptions.read", "finance.read", "finance.fund", "finance.confirm", "finance.refund", "finance.invoice", "reports.view", "audit.view"],
   NETWORK_ADMIN: ["dashboard.view", "customers.read", "subscriptions.read", "network.read", "network.write", "reports.view", "fup.write"],
   MARKETING_MANAGER: ["dashboard.view", "customers.read", "products.read", "products.write", "promotions.read", "promotions.write", "advertising.read", "advertising.write", "reports.view"],
-  SUPPORT_MANAGER: ["dashboard.view", "customers.read", "customers.write", "subscriptions.read", "support.read", "support.write", "support.assign", "reports.view"],
+  SUPPORT_MANAGER: ["dashboard.view", "customers.read", "customers.write", "subscriptions.read", "support.read", "support.write", "support.assign", "reports.view", "hotspot.device_rebind"],
   SUPPORT_AGENT: ["customers.read", "subscriptions.read", "support.read", "support.write"],
   AGENT_MANAGER: ["dashboard.view", "agents.read", "agents.write", "vouchers.read", "vouchers.generate", "reports.view"],
   AGENT: ["agent.portal"],
