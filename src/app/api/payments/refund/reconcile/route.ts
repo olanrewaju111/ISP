@@ -5,7 +5,7 @@ import { NextRequest } from "next/server";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { auditInTx } from "@/lib/audit";
-import { disconnectHotspotCredentialSessions } from "@/lib/hotspot-recovery";
+import { runHotspotDisconnectJobProcessor } from "@/lib/hotspot-recovery";
 import { creditWalletInTx, WalletError, notifyAccount } from "@/lib/wallet";
 
 export async function POST(req: NextRequest) {
@@ -24,8 +24,7 @@ export async function POST(req: NextRequest) {
       throw new ApiError("VALIDATION", "A provider/bank evidence reference is required to confirm a refund");
     }
 
-    const disconnectUsers: string[] = [];
-    let unboundActiveSessions = 0;
+    let enforcementJobsQueued = 0;
     const result = await db.$transaction(async (tx) => {
       const refund = await tx.refund.findUnique({ where: { id: refundId }, include: { payment: true } });
       if (!refund) throw new ApiError("NOT_FOUND", "Refund not found", 404);
@@ -125,29 +124,57 @@ export async function POST(req: NextRequest) {
           }
           const credentials = await tx.hotspotReconnectCredential.findMany({
             where: { subscriptionId: subscription.id, revokedAt: null },
-            select: { username: true },
+            select: { username: true, deviceMac: true, nasDeviceId: true, lastUsedAt: true },
           });
           const activeSessions = await tx.radiusSession.findMany({
             where: { subscriptionId: subscription.id, status: { in: ["ACTIVE", "STALE"] } },
-            select: { username: true, nasDeviceId: true },
+            select: { username: true, nasDeviceId: true, acctSessionId: true },
           });
-          const credentialNames = new Set(credentials.map((row) => row.username));
-          const unbound = activeSessions.filter((row) => !credentialNames.has(row.username));
-          unboundActiveSessions += unbound.length;
-          for (const session of unbound) {
-            await tx.enforcementLog.create({
-              data: {
-                subscriptionId: subscription.id, nasDeviceId: session.nasDeviceId,
-                operation: "DISCONNECT", status: "FAILED", adapter: "RADIUS_COA", attempts: 1,
-                detail: `Confirmed refund ${refund.reference}: active session has no revocable reconnect credential; manual NAS disconnect required.`,
+          const credentialByUsername = new Map(credentials.map((row) => [row.username, row]));
+          // Queue every active RADIUS session, whether or not it had a
+          // reconnect credential. This closes the old gap where an unbound
+          // active session was only written to a FAILED log with no retry key.
+          for (const session of activeSessions) {
+            const credential = credentialByUsername.get(session.username);
+            const idempotencyKey = `REFUND:${refund.reference}:${session.username}:${session.acctSessionId ?? "NO-ACCT"}`.slice(0, 190);
+            await tx.hotspotDisconnectJob.upsert({
+              where: { idempotencyKey },
+              create: {
+                idempotencyKey, subscriptionId: subscription.id,
+                nasDeviceId: session.nasDeviceId ?? credential?.nasDeviceId ?? null,
+                username: session.username, acctSessionId: session.acctSessionId,
+                deviceMac: credential?.deviceMac ?? null, sourceReference: refund.reference,
+                status: "PENDING",
               },
+              update: {},
             });
+            enforcementJobsQueued++;
+          }
+          // Recent authorization can race RADIUS Accounting-Start. Persist a
+          // username/device job so RouterOS REST can remove the session even
+          // before its Acct-Session-Id arrives.
+          const activeNames = new Set(activeSessions.map((row) => row.username));
+          for (const credential of credentials) {
+            const recentlyUsed = Boolean(credential.lastUsedAt && Date.now() - credential.lastUsedAt.getTime() < 5 * 60_000);
+            if (activeNames.has(credential.username) || !recentlyUsed) continue;
+            const idempotencyKey = `REFUND:${refund.reference}:${credential.username}:RECENT`.slice(0, 190);
+            await tx.hotspotDisconnectJob.upsert({
+              where: { idempotencyKey },
+              create: {
+                idempotencyKey, subscriptionId: subscription.id,
+                nasDeviceId: credential.nasDeviceId, username: credential.username,
+                deviceMac: credential.deviceMac, sourceReference: refund.reference,
+                status: "PENDING",
+              },
+              update: {},
+            });
+            enforcementJobsQueued++;
           }
           await tx.hotspotReconnectCredential.updateMany({
             where: { subscriptionId: subscription.id, revokedAt: null },
             data: { revokedAt: new Date(), revocationReason: `Confirmed refund ${refund.reference}` },
           });
-          disconnectUsers.push(...credentials.map((row) => row.username));
+          // Disconnect jobs are dispatched after this transaction commits.
         }
         const redemption = await tx.promoRedemption.findFirst({
           where: { paymentId: payment.id, status: "CONFIRMED" },
@@ -173,17 +200,20 @@ export async function POST(req: NextRequest) {
       if (error instanceof WalletError) throw new ApiError(error.code, error.message, 409);
       throw error;
     });
-    let enforcement = { disconnected: 0, pending: 0 };
-    if (action === "CONFIRM" && disconnectUsers.length) {
+    let enforcement = { claimed: 0, confirmed: 0, retried: 0, escalated: 0, pending: 0, queued: 0 };
+    if (action === "CONFIRM" && enforcementJobsQueued) {
+      enforcement.queued = enforcementJobsQueued;
       try {
-        enforcement = await disconnectHotspotCredentialSessions([...new Set(disconnectUsers)]);
+        const attempt = await runHotspotDisconnectJobProcessor(50);
+        enforcement = { ...enforcement, ...attempt };
       } catch {
-        // Money reconciliation is already committed. A NAS adapter failure
-        // must not make the API appear to roll back the confirmed refund.
-        enforcement.pending = new Set(disconnectUsers).size;
+        // Refund confirmation is already committed. Durable jobs remain PENDING
+        // and will be retried by the protected scheduler.
       }
+      enforcement.pending = await db.hotspotDisconnectJob.count({
+        where: { sourceReference: result.reference, status: { in: ["PENDING", "RETRYING", "ESCALATED"] } },
+      });
     }
-    enforcement.pending += unboundActiveSessions;
     const paymentForNotice = await db.payment.findUnique({
       where: { id: result.paymentId }, select: { customerAccountId: true },
     });
@@ -203,7 +233,7 @@ export async function POST(req: NextRequest) {
       refund: result,
       serviceEnforcement: enforcement,
       message: action === "CONFIRM"
-        ? "Refund marked confirmed from supplied evidence. Any active hotspot sessions were sent through the real disconnect enforcement path; check serviceEnforcement for acknowledgements/pending work."
+        ? "Refund marked confirmed from supplied evidence. Any active hotspot sessions were sent through the real disconnect enforcement path; check serviceEnforcement for confirmed ACKs, queued retries and escalations."
         : "Refund marked failed and its reserved amount released.",
     });
   });
