@@ -204,6 +204,27 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
     result.claimed++;
     let failure: string | null = null;
     try {
+      // A prior Disconnect-ACK may have been received just before the worker
+      // crashed. If the corresponding accounting session is now STOPPED, treat
+      // that durable NAS accounting evidence as completion instead of sending a
+      // duplicate Disconnect-Request that the NAS may NAK as session-not-found.
+      if (job.acctSessionId && job.nasDeviceId) {
+        const stopped = await db.radiusSession.findFirst({
+          where: {
+            username: job.username, nasDeviceId: job.nasDeviceId,
+            acctSessionId: job.acctSessionId, status: "STOPPED",
+          },
+          select: { id: true },
+        });
+        if (stopped) {
+          await db.hotspotDisconnectJob.updateMany({
+            where: { id: job.id, status: "PROCESSING" },
+            data: { status: "CONFIRMED", resolvedAt: new Date(), lastError: null },
+          });
+          result.confirmed++;
+          continue;
+        }
+      }
       const nas = job.nasDeviceId ? await db.nASDevice.findUnique({
         where: { id: job.nasDeviceId },
         select: { coaSecret: true, apiBaseUri: true, apiUsername: true, apiSecret: true },
