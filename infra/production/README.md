@@ -92,6 +92,48 @@ Optional DB inspection: `docker compose --profile tools up -d` adds Adminer on
 from your `.env`). Host port overrides live in `.env` (`HFX_APP_PORT`,
 `HFX_RADIUS_AUTH_PORT`, `HFX_RADIUS_ACCT_PORT`, `HFX_ADMINER_PORT`).
 
+### FreeRADIUS LAN-only ingress
+
+The unified and core Compose stacks bind UDP 1812/1813 to
+`HFX_RADIUS_BIND_IP` (default `10.22.32.10`, the server's private LAN
+address), rather than wildcard IPv4/IPv6 interfaces. Binding is an interface
+restriction, not a source allowlist; install the host firewall rules too.
+
+The checked-in FreeRADIUS client configuration identifies the physical
+`NAS-LKK-01` source as `10.22.32.1`. The firewall defaults to that exact
+private IPv4 address. If additional NAS devices are introduced, supply a
+comma-separated list of their exact private IPv4 addresses.
+
+Review the scripts, then apply on the Docker host:
+
+```bash
+sudo bash scripts/security/install-radius-firewall.sh
+```
+
+The installer requires typing `APPLY-RADIUS-FIREWALL`. It installs a
+systemd-persistent policy in both host INPUT (Docker userland-proxy path) and
+Docker DOCKER-USER (DNAT/forward path): only listed NAS source addresses may
+reach UDP 1812/1813 on the server LAN address; all other IPv4 sources are
+dropped. IPv6 RADIUS ingress is dropped because no IPv6 NAS is configured.
+It does not enable UFW, restart Docker/FreeRADIUS, or change other ports.
+The rule script changes only its own named chains. To remove only this policy:
+
+```bash
+sudo bash scripts/security/remove-radius-firewall.sh
+```
+
+Set matching `HFX_RADIUS_BIND_IP` in the project `.env` before the next
+planned Compose recreation. Compose's new explicit IPv4 binding prevents
+wildcard/IPv6 publication. Do not run `docker compose up` merely to apply
+this firewall: first install the host policy, verify NAS auth and accounting
+remain healthy, then schedule a controlled recreation to apply the narrower
+port binding. A different LAN host should no longer be able to reach the
+RADIUS ports. Keep SSH and the management path available throughout.
+
+If the server LAN IP or NAS addresses change, update the Compose `.env`
+override and firewall service allowlist together. The installer supports
+`MWC_RADIUS_BIND_IPV4` and comma-separated `MWC_RADIUS_NAS_IPV4S`
+environment overrides.
 ### Host Nginx and firewall
 
 Install the provided [Nginx site example](nginx-site.conf), replace its

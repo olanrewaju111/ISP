@@ -52,8 +52,10 @@ check("(core) freeradius entrypoint rewrites connect_uri to the bridge upstream"
       "committed lab tree targets 127.0.0.1 (host net) — dead in bridge mode")
 check("(core) freeradius entrypoint ends with exec freeradius -f", fr_entry.rstrip().endswith("exec freeradius -f"))
 check("(core) OTP echo forced off in production", app_env.get("HFX_EXPOSE_OTP_IN_RESPONSE") == "")
-check("(core) ports 3000/tcp + 1812-1813/udp only",
-      svcs["app"]["ports"] == ["3000:3000"] and svcs["freeradius"]["ports"] == ["1812:1812/udp", "1813:1813/udp"])
+check("(core) ports 3000/tcp + LAN-bound 1812-1813/udp only",
+      svcs["app"]["ports"] == ["3000:3000"] and svcs["freeradius"]["ports"] ==
+      ["${HFX_RADIUS_BIND_IP:-10.22.32.10}:1812:1812/udp",
+       "${HFX_RADIUS_BIND_IP:-10.22.32.10}:1813:1813/udp"])
 check("(core) named volumes pgdata/redisdata", sorted(d["volumes"]) == ["pgdata", "redisdata"])
 
 # ── B. root docker-compose.yml — unified full stack
@@ -90,9 +92,11 @@ check("(unified) freeradius entrypoint: quote-safe secret swap + bridge URI sed 
       and 'X-RADIUS-SECRET: [^\\"]*$' in rs["freeradius"]["entrypoint"][2]
       and r'connect_uri = \"http://app:3000\"' in rs["freeradius"]["entrypoint"][2]
       and rs["freeradius"]["entrypoint"][2].rstrip().endswith("exec freeradius -f"))
-check("(unified) parameterized host ports (app/radius/adminer)",
+check("(unified) parameterized app/adminer ports + LAN-bound RADIUS ports",
       rs["app"]["ports"] == ["${HFX_APP_PORT:-3000}:3000"]
-      and rs["freeradius"]["ports"] == ["${HFX_RADIUS_AUTH_PORT:-1812}:1812/udp", "${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"]
+      and rs["freeradius"]["ports"] ==
+      ["${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_AUTH_PORT:-1812}:1812/udp",
+       "${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"]
       and rs["adminer"]["ports"] == ["${HFX_ADMINER_PORT:-8081}:8080"])
 check("(unified) named volumes pgdata/redisdata",
       sorted(r["volumes"]) == ["pgdata", "redisdata"])
@@ -170,6 +174,23 @@ missing_unified = {k for k in used if k not in renv
                    and not k.startswith("NEXT_") and k not in {"NODE_ENV"}}
 check("(env) every app process.env read is wired or a documented optional (unified stack)",
       not missing_unified, f"unwired: {sorted(missing_unified) or 'none'}")
+
+# ── G. LAN-only RADIUS host firewall assets
+fw = (ROOT / "scripts/security/mwc-radius-firewall.sh").read_text()
+installer = (ROOT / "scripts/security/install-radius-firewall.sh").read_text()
+rollback = (ROOT / "scripts/security/remove-radius-firewall.sh").read_text()
+check("(firewall) exact private NAS allowlist + Docker DNAT and host INPUT coverage",
+      "MWC_RADIUS_NAS_IPV4S" in fw and "MWC-RADIUS-IN" in fw
+      and "MWC-RADIUS-DOCKER" in fw and "--ctorigdstport" in fw
+      and '"-I INPUT 1"'.replace('"', "") in fw)
+check("(firewall) IPv6 RADIUS ingress blocked",
+      "MWC-RADIUS6-IN" in fw and "MWC-RADIUS6-DOCKER" in fw and "ip6tables" in fw)
+check("(firewall) installer is explicit, preflighted, and reapplies after Docker restart",
+      "APPLY-RADIUS-FIREWALL" in installer and "DOCKER-USER" in installer
+      and "PartOf=docker.service" in installer and "enable --now mwc-radius-firewall.service" in installer)
+check("(firewall) rollback removes only MWC-owned chains",
+      all(name in rollback for name in ("MWC-RADIUS-IN", "MWC-RADIUS-DOCKER",
+                                        "MWC-RADIUS6-IN", "MWC-RADIUS6-DOCKER")))
 
 print(f"\nCOMPOSE VALIDATION: {runs - len(fails)} PASS / {len(fails)} FAIL")
 raise SystemExit(1 if fails else 0)

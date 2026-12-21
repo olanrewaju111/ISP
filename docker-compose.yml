@@ -255,8 +255,10 @@ services:
       app:
         condition: service_healthy
     ports:
-      - "${HFX_RADIUS_AUTH_PORT:-1812}:1812/udp"
-      - "${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"
+      # Bind AAA only to the server's private LAN address, never wildcard interfaces.
+      # Host firewall additionally allowlists exact NAS source IPs.
+      - "${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_AUTH_PORT:-1812}:1812/udp"
+      - "${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"
     restart: unless-stopped
 
   adminer:
