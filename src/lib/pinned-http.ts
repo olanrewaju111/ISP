@@ -68,7 +68,7 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
 
   return new Promise<Response>((resolve, reject) => {
     let settled = false;
-    let req: ReturnType<typeof httpRequest> | ReturnType<typeof httpsRequest>;
+    let req: ReturnType<typeof httpRequest> | undefined;
 
     const cleanup = () => {
       signal.removeEventListener("abort", onAbort);
