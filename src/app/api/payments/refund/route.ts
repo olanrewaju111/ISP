@@ -175,6 +175,9 @@ export async function POST(req: NextRequest) {
         include: { events: { orderBy: { createdAt: "asc" } } },
       });
       if (winner) {
+        if (winner.paymentId !== payment.id) {
+          throw new ApiError("IDEMPOTENCY_CONFLICT", "This idempotency key is already assigned to a different payment", 409);
+        }
         deduplicated = true;
         return winner;
       }
