@@ -11,8 +11,6 @@ import { creditWalletInTx, debitWalletInTx, WalletError } from "@/lib/wallet";
 import { remainingRefundableKobo, paymentStatusAfterRefund } from "@/lib/payments/refund-lifecycle";
 
 const MAX_KOBO = 2_147_483_647;
-const ACTIVE_REFUND_STATES = ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW"] as const;
-
 function eventData(refundId: string, eventType: string, actorId: string | null, source: string, detail?: string, providerRef?: string) {
   return { refundId, eventType, actorId, source, detail: detail?.slice(0, 500) ?? null, providerRef: providerRef ?? null };
 }
