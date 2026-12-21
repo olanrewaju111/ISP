@@ -51,7 +51,11 @@ export async function GET(req: NextRequest) {
     const username = split > 0 ? cookie.slice(0, split) : "";
     const secret = split > 0 ? cookie.slice(split + 1) : "";
 
-    const anonymous = () => ok({ authenticated: false, online: false }, 200, {
+    const anonymous = (pendingAccounting = false) => ok({
+      authenticated: false,
+      online: false,
+      ...(pendingAccounting ? { pendingAccounting: true } : {}),
+    }, 200, {
       "Cache-Control": "no-store, private",
       "Pragma": "no-cache",
     });
@@ -105,22 +109,27 @@ export async function GET(req: NextRequest) {
       return anonymous();
     }
 
-    const cutoff = new Date(now.getTime() - SESSION_FRESHNESS_MS);
+    // Voucher connect happens before the NAS has authenticated the client.
+    // A cookie alone is therefore not proof that the device actually logged
+    // in: require at least one RADIUS accounting session for this exact
+    // subscription/service/NAS before exposing subscriber data. This prevents
+    // a stolen voucher from minting a cookie for an attacker-chosen MAC and
+    // reading the account without a successful NAS authentication.
     const sessions = await db.radiusSession.findMany({
       where: {
         serviceId: service.id,
+        subscriptionId: credential.subscriptionId,
         nasDeviceId: credential.nasDeviceId,
-        status: "ACTIVE",
-        OR: [
-          { lastUpdateAt: { gte: cutoff } },
-          { lastUpdateAt: null, startedAt: { gte: cutoff } },
-        ],
+        status: { in: ["ACTIVE", "STOPPED", "STALE"] },
       },
-      select: { startedAt: true, lastUpdateAt: true },
-      orderBy: { lastUpdateAt: "desc" },
-      take: 5,
+      select: { status: true, startedAt: true, lastUpdateAt: true },
+      orderBy: { startedAt: "desc" },
+      take: 25,
     });
+    if (!sessions.length) return anonymous(true);
+
     const online = sessions.some((session) => {
+      if (session.status !== "ACTIVE") return false;
       const lastSeen = (session.lastUpdateAt ?? session.startedAt).getTime();
       return now.getTime() - lastSeen <= SESSION_FRESHNESS_MS;
     });
