@@ -206,23 +206,44 @@ export async function POST(req: NextRequest) {
               // Remove only the unused portion. Already-consumed bonus data
               // remains in the historical usage totals; no negative balance.
               const unusedMb = Math.max(0, grant.dataMbGranted - grant.dataMbUsed);
-              const subscriptionState = await tx.subscription.findUnique({
-                where: { id: grant.subscriptionId }, select: { status: true, promoDataMb: true },
+              let subscriptionState = await tx.subscription.findUnique({
+                where: { id: grant.subscriptionId }, select: { status: true, promoDataMb: true, promoDataUsedMb: true },
               });
-              let balanceAdjusted = false;
-              if (unusedMb > 0 && subscriptionState) {
+              let balanceAdjusted = unusedMb <= 0;
+              // Retry a guarded absolute adjustment if concurrent RADIUS usage
+              // changes the aggregate. Never leave a revoked grant in an
+              // inflated subscription balance or drive the aggregate below
+              // already-consumed promo data.
+              for (let attempt = 0; unusedMb > 0 && attempt < 4 && !balanceAdjusted; attempt++) {
+                if (!subscriptionState) throw new ApiError("PROMO_BALANCE_MISSING", "Subscription promotional balance is missing; refund reconciliation requires manual review", 409);
+                const targetPromoMb = Math.max(
+                  subscriptionState.promoDataUsedMb,
+                  subscriptionState.promoDataMb - unusedMb,
+                  0,
+                );
                 const adjusted = await tx.subscription.updateMany({
-                  where: { id: grant.subscriptionId, promoDataMb: { gte: unusedMb } },
-                  data: { promoDataMb: { decrement: unusedMb } },
+                  where: {
+                    id: grant.subscriptionId,
+                    promoDataMb: subscriptionState.promoDataMb,
+                    promoDataUsedMb: subscriptionState.promoDataUsedMb,
+                  },
+                  data: { promoDataMb: targetPromoMb },
                 });
                 balanceAdjusted = adjusted.count === 1;
+                if (!balanceAdjusted) {
+                  subscriptionState = await tx.subscription.findUnique({
+                    where: { id: grant.subscriptionId },
+                    select: { status: true, promoDataMb: true, promoDataUsedMb: true },
+                  });
+                }
               }
+              if (!balanceAdjusted) throw new ApiError("PROMO_BALANCE_CONCURRENT_CHANGE", "Could not reconcile promotional balance after refund; reservation remains pending for retry", 409);
               await tx.subscriptionEvent.create({
                 data: {
                   subscriptionId: grant.subscriptionId, event: "PROMO_REVOKED",
                   toStatus: subscriptionState?.status ?? "CANCELLED",
                   actor: `refund:${user.userId}`,
-                  note: `Refund ${refund.reference}: revoked ${unusedMb}MB unused promotional data; balanceAdjusted=${balanceAdjusted}`,
+                  note: `Refund ${refund.reference}: revoked ${unusedMb}MB unused promotional data; balance adjusted to ${Math.max(subscriptionState?.promoDataUsedMb ?? 0, (subscriptionState?.promoDataMb ?? 0) - unusedMb)}MB or lower after consumed usage floor`,
                 },
               });
             }
