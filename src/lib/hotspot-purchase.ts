@@ -631,11 +631,17 @@ async function findActivation(reference: string): Promise<string | null> {
   // Re-read the payment after finding the marker to narrow the race with
   // concurrent refund reservation. The caller's portal poll performs another
   // state check before emitting the code.
-  const current = await db.payment.findUnique({
-    where: { id: payment.id },
-    select: { status: true, refundedAmount: true, refundReservedAmount: true },
-  });
-  if (!tx || !current || current.status !== "SUCCESSFUL" || current.refundedAmount > 0 || current.refundReservedAmount > 0) return null;
+  const [current, currentRefund] = await Promise.all([
+    db.payment.findUnique({
+      where: { id: payment.id },
+      select: { status: true, refundedAmount: true, refundReservedAmount: true },
+    }),
+    db.refund.findFirst({
+      where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } },
+      select: { id: true },
+    }),
+  ]);
+  if (!tx || !current || currentRefund || current.status !== "SUCCESSFUL" || current.refundedAmount > 0 || current.refundReservedAmount > 0) return null;
   return tx.voucher.status === "SOLD" || tx.voucher.status === "REDEEMED" ? tx.voucher.code : null;
 }
 
@@ -709,6 +715,29 @@ export async function portalPurchaseStatus(opts: { reference: string; token: str
 
   if (accessState === "AVAILABLE") {
     const act = await activatePortalVoucher(reference); // idempotent — self-heal path
+    // A refund may be reserved immediately after activation commits. Re-check
+    // before disclosing the bearer voucher secret to the browser.
+    const latest = await db.payment.findUnique({
+      where: { id: payment.id },
+      select: { status: true, capturedAmount: true, refundedAmount: true, refundReservedAmount: true },
+    });
+    const latestRefund = await db.refund.findFirst({
+      where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } },
+      select: { status: true },
+    });
+    const latestState = portalRefundAccessState({
+      paymentStatus: latest?.status ?? "FAILED",
+      captured: latest?.capturedAmount ?? 0,
+      refunded: latest?.refundedAmount ?? 0,
+      reserved: latest?.refundReservedAmount ?? 0,
+      refundStatuses: latestRefund ? [latestRefund.status] : [],
+    });
+    if (latestState === "REFUNDED") {
+      return { status: "REFUNDED", ...base, message: "This purchase has been refunded. The voucher is no longer available." };
+    }
+    if (latestState !== "AVAILABLE") {
+      return { status: "REFUND_PENDING", ...base, message: "This purchase is under refund review. Voucher access is temporarily blocked." };
+    }
     return { status: "SUCCESSFUL", ...base, code: act.code };
   }
   if (["FAILED", "EXPIRED", "REVERSED"].includes(payment.status)) {
