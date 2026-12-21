@@ -31,8 +31,8 @@ const SHOW_DEMO_ROSTER = process.env.NODE_ENV !== "production";
 // copy switches per surface via `variant` (console defaults are unchanged).
 const GATE_COPY = {
   console: {
-    brandTitle: "Heedfx ISP",
-    brandSubtitle: "Subscriber Management Platform",
+    brandTitle: "MyWorldConnect",
+    brandSubtitle: "Network & Subscriber Management",
     headline: "One console for customers, subscriptions, wallets, vouchers and the network.",
     credHint: "Enter your staff credentials.",
     bullets: [
@@ -42,8 +42,8 @@ const GATE_COPY = {
     ],
   },
   agent: {
-    brandTitle: "Heedfx Agent App",
-    brandSubtitle: "Channel partner sign-in",
+    brandTitle: "MyWorldConnect",
+    brandSubtitle: "Agent & Channel Partner Portal",
     headline: "The agent app for wholesale stock, retail sales and your own ledger.",
     credHint: "Enter your agent credentials.",
     bullets: [
