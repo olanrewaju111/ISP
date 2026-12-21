@@ -168,6 +168,83 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
   return { disconnected, pending };
 }
 
+/**
+ * Retry durable disconnect jobs created by refund reconciliation. A job is
+ * confirmed only after a real CoA Disconnect-ACK or a real RouterOS REST
+ * observation that the session is absent. Simulated adapter success is never
+ * accepted. Call from a protected scheduler; retries are bounded and escalate.
+ */
+export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
+  claimed: number; confirmed: number; retried: number; escalated: number;
+}> {
+  const now = new Date();
+  const jobs = await db.hotspotDisconnectJob.findMany({
+    where: { status: { in: ["PENDING", "RETRYING"] }, nextAttemptAt: { lte: now } },
+    orderBy: [{ nextAttemptAt: "asc" }, { createdAt: "asc" }],
+    take: Math.max(1, Math.min(100, Math.floor(limit))),
+  });
+  const result = { claimed: 0, confirmed: 0, retried: 0, escalated: 0 };
+  for (const job of jobs) {
+    const claim = await db.hotspotDisconnectJob.updateMany({
+      where: { id: job.id, status: job.status, attempts: job.attempts, nextAttemptAt: { lte: now } },
+      data: { status: "RETRYING", attempts: { increment: 1 }, lastAttemptAt: now },
+    });
+    if (claim.count !== 1) continue;
+    result.claimed++;
+    let failure: string | null = null;
+    try {
+      const nas = job.nasDeviceId ? await db.nASDevice.findUnique({
+        where: { id: job.nasDeviceId },
+        select: { coaSecret: true, apiBaseUri: true, apiUsername: true, apiSecret: true },
+      }) : null;
+      let outcome: Awaited<ReturnType<typeof dispatchEnforcement>>;
+      if (nas?.coaSecret && job.acctSessionId && job.nasDeviceId) {
+        outcome = await dispatchEnforcement({
+          subscriptionId: job.subscriptionId ?? undefined, nasDeviceId: job.nasDeviceId,
+          operation: "DISCONNECT", adapter: "RADIUS_COA",
+          radiusUserName: job.username, acctSessionId: job.acctSessionId,
+          detail: `Refund ${job.sourceReference}: retry hotspot Disconnect-Request`,
+        });
+      } else if (nas?.apiBaseUri && nas.apiUsername && nas.apiSecret && job.nasDeviceId) {
+        outcome = await dispatchEnforcement({
+          subscriptionId: job.subscriptionId ?? undefined, nasDeviceId: job.nasDeviceId,
+          operation: "DISCONNECT", adapter: "MIKROTIK_API",
+          networkIdentity: job.username,
+          detail: `Refund ${job.sourceReference}: retry RouterOS HotSpot disconnect`,
+        });
+      } else {
+        throw new Error("No real NAS disconnect adapter or matching live-session identifier is configured");
+      }
+      if (outcome.status !== "SUCCESS" || outcome.adapter === "SIMULATED") {
+        throw new Error(outcome.detail || "NAS did not confirm disconnect");
+      }
+    } catch (error) {
+      failure = (error instanceof Error ? error.message : "Unknown NAS enforcement failure").slice(0, 1000);
+    }
+    if (!failure) {
+      await db.hotspotDisconnectJob.updateMany({
+        where: { id: job.id, status: "RETRYING" },
+        data: { status: "CONFIRMED", resolvedAt: new Date(), lastError: null },
+      });
+      result.confirmed++;
+      continue;
+    }
+    const attempts = job.attempts + 1;
+    const escalated = attempts >= job.maxAttempts;
+    const delayMinutes = [1, 5, 15, 60, 240, 720, 1440, 1440][Math.min(attempts - 1, 7)];
+    await db.hotspotDisconnectJob.updateMany({
+      where: { id: job.id, status: "RETRYING" },
+      data: {
+        status: escalated ? "ESCALATED" : "RETRYING",
+        nextAttemptAt: new Date(Date.now() + delayMinutes * 60_000),
+        lastError: failure,
+      },
+    });
+    if (escalated) result.escalated++; else result.retried++;
+  }
+  return result;
+}
+
 export const HOTSPOT_RECOVERY_GENERIC = {
   accepted: true,
   message: "If the account and active hotspot subscription match, use any current verification code sent to its verified contact. If no code is available, request another after the current code expires.",
