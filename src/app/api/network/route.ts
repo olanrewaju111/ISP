@@ -261,17 +261,31 @@ export async function POST(req: NextRequest) {
           await audit({ actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id, after: { ok: res.ok, http: res.status } });
           return ok({
             reachable: res.ok,
+            configured: true,
+            state: res.ok ? "REACHABLE" : "UNREACHABLE",
             adapter: "MIKROTIK_API",
             detail: res.ok ? `RouterOS REST answered — RouterOS ${String(info.version ?? "?")} on ${device.code}` : `HTTP ${res.status} from RouterOS REST`,
           });
         } catch (err) {
-          return ok({ reachable: false, adapter: "MIKROTIK_API", detail: `Unreachable: ${err instanceof Error ? err.message : "error"}` });
+          return ok({ reachable: false, configured: true, state: "UNREACHABLE", adapter: "MIKROTIK_API", detail: `Unreachable: ${err instanceof Error ? err.message : "error"}` });
         }
       }
       if (device.coaSecret) {
-        return ok({ reachable: false, adapter: "RADIUS_COA", detail: `CoA configured for ${device.ipAddress}:${device.coaPort} — live CoA dispatch is exercised by FUP enforcement, not by this probe` });
+        return ok({
+          reachable: null,
+          configured: true,
+          state: "CONFIGURED_NOT_PROBED",
+          adapter: "RADIUS_COA",
+          detail: `RADIUS CoA credentials are configured for ${device.ipAddress}:${device.coaPort}. This safe probe does not send a live CoA/Disconnect packet; actual ACK validation occurs during a controlled enforcement test.`,
+        });
       }
-      return ok({ reachable: false, adapter: "LOG_ONLY", detail: "No adapter credentials configured on this device — enforcement stays log-only" });
+      return ok({
+        reachable: false,
+        configured: false,
+        state: "NOT_CONFIGURED",
+        adapter: "LOG_ONLY",
+        detail: "No RouterOS API credentials or RADIUS CoA secret are saved. No live gateway command can be sent. Edit this NAS and configure RouterOS REST (base URL, username, secret) or a matching RADIUS CoA secret.",
+      });
     }
 
     throw new ApiError("VALIDATION", `Unknown action '${action}'`);
