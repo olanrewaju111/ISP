@@ -90,7 +90,7 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
       req?.destroy(reason instanceof Error ? reason : new Error("Target request aborted"));
     };
 
-    req = request(url, {
+    const client = request(url, {
       method,
       headers,
       // Keep the original hostname for Host and TLS SNI while pinning DNS to
@@ -133,18 +133,19 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
       res.on("aborted", () => fail(new Error("Target response was aborted before completion")));
     });
 
+    req = client;
     const timeoutMs = 8000;
     // The combined AbortSignal above is the total deadline; setTimeout also
     // protects against a socket that becomes inactive before that deadline.
-    req.setTimeout(timeoutMs, () => req.destroy(new Error("Target request timed out")));
-    req.on("error", fail);
+    client.setTimeout(timeoutMs, () => client.destroy(new Error("Target request timed out")));
+    client.on("error", fail);
 
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) {
       onAbort();
       return;
     }
-    if (body !== undefined && body !== null) req.write(body);
-    req.end();
+    if (body !== undefined && body !== null) client.write(body);
+    client.end();
   });
 }
