@@ -262,12 +262,12 @@ try {
     handback.status === 200 && Boolean(handbackData?.actionUrl)
       && handbackData?.username === code && /^[0-9a-f]{32}$/i.test(handbackData?.password ?? ""),
     { status: handback.status, actionUrl: handbackData?.actionUrl, username: handbackData?.username });
-  const login = handbackData ? await submitChapHandback(handbackData) : { status: 0, body: {} };
-  const hb = login.body as Record<string, any>;
+  const chapLogin = handbackData ? await submitChapHandback(handbackData) : { status: 0, body: {} };
+  const hb = chapLogin.body as Record<string, any>;
   check("hand-back POST /login → CHAP Access-Request → Access-Accept (authenticator verified end-to-end)",
-    handback.status === 200 && login.status === 200 && hb.authenticated === true
+    handback.status === 200 && chapLogin.status === 200 && hb.authenticated === true
       && handback.res.headers.get("cache-control")?.includes("no-store"),
-    { handbackStatus: handback.status, status: login.status, body: hb });
+    { handbackStatus: handback.status, status: chapLogin.status, body: hb });
   const replay = handbackData ? await submitChapHandback(handbackData) : { status: 0, body: {} };
   check("RouterOS CHAP challenge is one-use and cannot be replayed", replay.status === 400, replay.status);
   check("Access-Accept carries the §10.3/§21 attribute set (Session-Timeout, Mikrotik-Rate-Limit, WISPr, welcome)",
