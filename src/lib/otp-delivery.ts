@@ -86,7 +86,7 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
     try {
       const budget = await rateLimitAsync(`otp-email:${email}`, EMAIL_BUDGET_PER_HOUR, 3_600_000);
       const result = budget.ok
-        ? await commtunnelEmail(email, otpEmailSubject(purpose), `${text}\n\n— Heedfx ISP`)
+        ? await commtunnelEmail(email, otpEmailSubject(purpose), `${text}\n\n— MyWorldConnect`)
         : { sent: false, detail: "Email OTP send budget exhausted for this address — try again later" };
       attempts.push({ channel: "EMAIL", to: masked, ...result });
     } catch {

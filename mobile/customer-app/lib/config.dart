@@ -1,4 +1,4 @@
-/// Environment configuration for the Heedfx customer app.
+/// Environment configuration for the MyWorldConnect customer app.
 ///
 /// Point [apiBaseUrl] at the platform API. For devices on the lab network use the
 /// LAN address of the machine running the platform (e.g. http://192.168.8.10:3000);
@@ -10,6 +10,6 @@ class AppConfig {
     defaultValue: 'http://10.0.2.2:3000', // Android emulator -> host loopback
   );
 
-  static const String appName = 'Heedfx';
-  static const String appTagline = 'Internet that just works';
+  static const String appName = 'MyWorldConnect';
+  static const String appTagline = 'Connect. Access. Thrive.';
 }

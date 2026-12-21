@@ -15,26 +15,27 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "Heedfx ISP Console",
-    template: "%s · Heedfx ISP",
+    default: "MyWorldConnect",
+    template: "%s · MyWorldConnect",
   },
-  description: "Wireless ISP subscriber, billing and AAA management platform",
-  keywords: ["Z.ai", "Next.js", "TypeScript", "Tailwind CSS", "shadcn/ui", "AI development", "React"],
-  authors: [{ name: "Z.ai Team" }],
+  description: "MyWorldConnect — Connect. Access. Thrive. Reliable hotspot, residential and business internet services with secure self-service and network management.",
+  applicationName: "MyWorldConnect",
+  keywords: ["MyWorldConnect", "internet service", "hotspot", "broadband", "customer portal", "network management"],
+  authors: [{ name: "MyWorldConnect" }],
   icons: {
-    icon: "https://z-cdn.chatglm.cn/z-ai/static/logo.svg",
+    icon: "/logo.svg",
+    shortcut: "/logo.svg",
   },
   openGraph: {
-    title: "Z.ai Code Scaffold",
-    description: "AI-powered development with modern React stack",
-    url: "https://chat.z.ai",
-    siteName: "Z.ai",
+    title: "MyWorldConnect",
+    description: "Connect. Access. Thrive.",
+    siteName: "MyWorldConnect",
     type: "website",
   },
   twitter: {
-    card: "summary_large_image",
-    title: "Z.ai Code Scaffold",
-    description: "AI-powered development with modern React stack",
+    card: "summary",
+    title: "MyWorldConnect",
+    description: "Connect. Access. Thrive.",
   },
 };
 

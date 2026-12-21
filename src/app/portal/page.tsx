@@ -1,6 +1,6 @@
 "use client";
 
-// Heedfx customer web portal (UI-UX §6) — the browser counterpart of the mobile app.
+// MyWorldConnect customer web portal (UI-UX §6) — the browser counterpart of the mobile app.
 // Talks to the same verified /api/mobile/* REST surface with the customer session
 // cookie (httpOnly) — a credential space fully separate from staff users (FR-IAM,
 // FR-CUS-010). Sections: Home, Services & usage (FUP status), Buy internet, Wallet,
@@ -149,7 +149,8 @@ export default function CustomerPortalPage() {
               <Wifi className="h-6 w-6 text-emerald-300" />
             </span>
             <div>
-              <p className="text-lg font-bold tracking-tight text-white">Heedfx ISP</p>
+              <p className="text-lg font-bold tracking-tight text-white">MyWorldConnect</p>
+              <p className="text-xs text-emerald-200/80">Connect. Access. Thrive.</p>
               <p className="text-xs text-emerald-200/70">Subscriber management platform</p>
             </div>
           </div>
@@ -160,7 +161,7 @@ export default function CustomerPortalPage() {
               Your connection,<br />beautifully under control.
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-emerald-100/70">
-              One secure sign-in for every Heedfx service — usage, plans, wallet and support, all in one place.
+              One secure sign-in for every MyWorldConnect service — usage, plans, wallet and support, all in one place.
             </p>
 
             <ul className="mt-9 space-y-4">
@@ -195,7 +196,8 @@ export default function CustomerPortalPage() {
               <Wifi className="h-6 w-6 text-white" />
             </span>
             <div>
-              <p className="text-lg font-bold tracking-tight text-slate-900">Heedfx ISP</p>
+              <p className="text-lg font-bold tracking-tight text-slate-900">MyWorldConnect</p>
+              <p className="text-xs text-emerald-700">Connect. Access. Thrive.</p>
               <p className="text-xs text-muted-foreground">Customer self-service portal</p>
             </div>
           </div>
@@ -241,7 +243,7 @@ export default function CustomerPortalPage() {
       <header className="border-b bg-white">
         <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-3">
           <div>
-            <p className="text-lg font-bold text-emerald-800">Heedfx ISP</p>
+            <p className="text-lg font-bold text-emerald-800">MyWorldConnect</p>
             <p className="text-[11px] text-muted-foreground">{home?.greeting} · {home?.customer.accountNumber}</p>
           </div>
           <div className="flex items-center gap-2">
@@ -284,7 +286,7 @@ function CustomerLoginCard({ onLogin }: { onLogin: () => void }) {
     try {
       // BR-045: the response discloses cap evictions — a phone that was
       // "signed out by itself" gets an explanation, not a mystery.
-      const d = await post<{ evictedSessions?: number }>("/api/mobile/auth/login", { email, password, deviceLabel: "Heedfx web portal" });
+      const d = await post<{ evictedSessions?: number }>("/api/mobile/auth/login", { email, password, deviceLabel: "MyWorldConnect web portal" });
       toast.success("Welcome back!");
       if (d.evictedSessions) toast.info(`Signed out ${d.evictedSessions} older device session${d.evictedSessions === 1 ? "" : "s"} — each account keeps its newest 8.`);
       onLogin();
@@ -359,7 +361,7 @@ function CustomerLoginCard({ onLogin }: { onLogin: () => void }) {
           )}
         </Button>
         <p className="text-center text-[13px] leading-relaxed text-muted-foreground">
-          No account? Register from the Heedfx mobile app — or the Account tab of any Heedfx hotspot portal — then sign in here.
+          No account? Register from the MyWorldConnect mobile app — or the Account tab of any MyWorldConnect hotspot portal — then sign in here.
         </p>
       </CardContent>
     </Card>

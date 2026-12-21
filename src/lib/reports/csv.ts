@@ -30,7 +30,7 @@ export function toCsv(rows: Record<string, unknown>[], columns?: string[]): stri
 }
 
 export function csvResponse(name: string, csv: string, note: string): NextResponse {
-  const annotated = `# Heedfx ISP report export — ${name}\n# Generated: ${new Date().toISOString()} (audit-annotated, BR-040)\n# ${note}\n${csv}`;
+  const annotated = `# MyWorldConnect report export — ${name}\n# Generated: ${new Date().toISOString()} (audit-annotated, BR-040)\n# ${note}\n${csv}`;
   return new NextResponse(annotated, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",

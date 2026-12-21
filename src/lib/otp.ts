@@ -70,7 +70,7 @@ export function maskEmail(email: string): string {
 export type OtpPurpose = "REGISTER" | "CONTACT_VERIFY" | "PASSWORD_RESET" | "HOTSPOT_RECOVERY";
 
 const PURPOSE_LEAD: Record<OtpPurpose, string> = {
-  REGISTER: "Welcome to Heedfx!",
+  REGISTER: "Welcome to MyWorldConnect!",
   CONTACT_VERIFY: "Confirm it's really you.",
   PASSWORD_RESET: "Password reset requested.",
   HOTSPOT_RECOVERY: "Hotspot access recovery requested.",
@@ -81,14 +81,14 @@ const PURPOSE_LEAD: Record<OtpPurpose, string> = {
  * CSPRNG). Kept SMS/WhatsApp-length: one lead, the code, the TTL, the safety line.
  */
 export function otpOutboundText(purpose: OtpPurpose, code: string, minutes = OTP_TTL_MINUTES): string {
-  return `${PURPOSE_LEAD[purpose]} Your Heedfx verification code is ${code}. It expires in ${minutes} minutes. If you did not request this, ignore this message — nothing changes on your account.`;
+  return `${PURPOSE_LEAD[purpose]} Your MyWorldConnect verification code is ${code}. It expires in ${minutes} minutes. If you did not request this, ignore this message — nothing changes on your account.`;
 }
 
 /** Email subject for the EMAIL leg. */
 export function otpEmailSubject(purpose: OtpPurpose): string {
-  if (purpose === "PASSWORD_RESET") return "Your Heedfx password reset code";
-  if (purpose === "HOTSPOT_RECOVERY") return "Your myWorldConnect hotspot recovery code";
-  return "Your Heedfx verification code";
+  if (purpose === "PASSWORD_RESET") return "Your MyWorldConnect password reset code";
+  if (purpose === "HOTSPOT_RECOVERY") return "Your MyWorldConnect hotspot recovery code";
+  return "Your MyWorldConnect verification code";
 }
 
 /**

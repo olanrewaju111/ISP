@@ -66,7 +66,10 @@ export default function AgentAppPage() {
     <div className="min-h-screen bg-slate-50">
       <div className="mx-auto max-w-4xl px-4 py-6">
         <div className="mb-4 flex items-center justify-between">
-          <p className="text-sm font-semibold text-slate-900">Heedfx Agent App</p>
+          <div>
+            <p className="text-sm font-semibold text-slate-900">MyWorldConnect</p>
+            <p className="text-[11px] text-slate-500">Connect. Access. Thrive.</p>
+          </div>
           <Button size="sm" variant="outline" onClick={logout}><LogOut className="h-3.5 w-3.5" /> Sign out</Button>
         </div>
         <AgentPortalView me={me} goto={() => {}} runProcessors={async () => {}} />

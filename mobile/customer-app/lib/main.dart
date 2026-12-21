@@ -6,11 +6,11 @@ import 'screens/welcome_screen.dart';
 import 'screens/home_shell.dart';
 
 void main() {
-  runApp(const HeedfxApp());
+  runApp(const MyWorldConnectApp());
 }
 
-class HeedfxApp extends StatelessWidget {
-  const HeedfxApp({super.key});
+class MyWorldConnectApp extends StatelessWidget {
+  const MyWorldConnectApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -22,7 +22,7 @@ class HeedfxApp extends StatelessWidget {
         theme: ThemeData(
           useMaterial3: true,
           colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF059669), // Heedfx brand green
+            seedColor: const Color(0xFF059669), // MyWorldConnect brand green
             brightness: Brightness.light,
           ),
           appBarTheme: const AppBarTheme(centerTitle: false, elevation: 0),
