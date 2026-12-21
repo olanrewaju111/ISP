@@ -41,8 +41,11 @@ export async function GET(req: NextRequest) {
     const caller = clientIp(req);
     await enforceRateLimit(`hotspot-account:ip:${caller}`, 60, 60_000);
 
-    const mac = normalizeMac(req.nextUrl.searchParams.get("mac"));
-    const nasCode = (req.nextUrl.searchParams.get("nas") ?? "").trim().slice(0, 60);
+    // Query values are optional selectors for a NAS redirect. The HttpOnly
+    // credential is the authority and carries the device/NAS binding, so a
+    // customer can also open /hotspot directly from a bookmark.
+    const requestedMac = normalizeMac(req.nextUrl.searchParams.get("mac"));
+    const nasSelector = (req.nextUrl.searchParams.get("nas") ?? "").trim().slice(0, 60);
     const cookie = req.cookies.get(HOTSPOT_RECONNECT_COOKIE)?.value ?? "";
     const split = cookie.indexOf(".");
     const username = split > 0 ? cookie.slice(0, split) : "";
@@ -57,7 +60,7 @@ export async function GET(req: NextRequest) {
       "Pragma": "no-cache",
     });
 
-    if (!mac || !nasCode || !/^HFXD-[A-F0-9]{32}$/.test(username) || !secret) {
+    if (!/^HFXD-[A-F0-9]{32}$/.test(username) || !secret) {
       return anonymous();
     }
 
@@ -68,12 +71,13 @@ export async function GET(req: NextRequest) {
       !credential ||
       credential.revokedAt ||
       credential.expiresAt <= now ||
-      credential.deviceMac !== mac ||
       !reconnectSecretMatches(secret, credential.secretDigest) ||
-      !credential.nasDeviceId
+      !credential.nasDeviceId ||
+      (requestedMac && credential.deviceMac !== requestedMac)
     ) {
       return anonymous();
     }
+    const mac = credential.deviceMac;
 
     const [service, credentialSubscription] = await Promise.all([
       db.service.findUnique({
@@ -94,7 +98,7 @@ export async function GET(req: NextRequest) {
       service.nasDeviceId !== credential.nasDeviceId ||
       !service.nasDevice ||
       service.nasDevice.id !== credential.nasDeviceId ||
-      service.nasDevice.code !== nasCode && service.nasDevice.ipAddress !== nasCode ||
+      (nasSelector && service.nasDevice.code !== nasSelector && service.nasDevice.ipAddress !== nasSelector) ||
       credential.serviceId !== service.id ||
       !credentialSubscription ||
       credentialSubscription.serviceId !== service.id ||
