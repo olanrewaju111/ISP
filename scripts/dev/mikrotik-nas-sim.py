@@ -139,7 +139,12 @@ class NasState:
         self.startup = time.time()
         self.sessions = {}       # acct_session_id -> session dict
         self.hotspot_active = {}  # acct_session_id -> RouterOS /ip/hotspot/active row
-        self.firewall_rules = []  # ordered RouterOS /ip/firewall/filter rows
+        # A default forward-chain rule models the common RouterOS firewall
+        # ordering hazard: managed social rules must be placed before it.
+        self.firewall_rules = [{
+            ".id": "*fw0", "chain": "forward", "action": "accept",
+            "comment": "defconf: accept established", "disabled": "false",
+        }]
         self.firewall_next_id = 1
         self.coa_events = []     # CoA/Disconnect audit
         self.events = []         # ring buffer of NAS events
