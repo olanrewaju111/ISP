@@ -26,6 +26,7 @@ import { flutterwaveAdapter } from "@/lib/payments/flutterwave";
 import { mockAdapter } from "@/lib/payments/simulated";
 import { maxNumericSuffix } from "@/lib/sequence";
 import type { PaymentProviderAdapter } from "@/lib/payments/types";
+import { portalRefundAccessState } from "@/lib/payments/refund-lifecycle";
 import {
   isWalkinPromo, walkinConfigOf, evaluateWalkinEligibility, bestWalkinPromo,
   discountKoboFor, discountLabel, reserveWalkinRedemption, releaseWalkinRedemption,
@@ -655,14 +656,21 @@ export async function portalPurchaseStatus(opts: { reference: string; token: str
     where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } },
     orderBy: { createdAt: "desc" }, select: { status: true }, take: 1,
   });
-  if (refundRows.some((r) => r.status === "CONFIRMED") || payment.status === "REFUNDED" || payment.refundedAmount >= (payment.capturedAmount ?? payment.amount)) {
+  const accessState = portalRefundAccessState({
+    paymentStatus: payment.status,
+    captured: payment.capturedAmount ?? 0,
+    refunded: payment.refundedAmount,
+    reserved: payment.refundReservedAmount,
+    refundStatuses: refundRows.map((row) => row.status),
+  });
+  if (accessState === "REFUNDED") {
     return { status: "REFUNDED", ...base, message: "This purchase has been refunded. The voucher is no longer available." };
   }
-  if (payment.refundReservedAmount > 0 || refundRows.length > 0) {
+  if (accessState === "REFUND_PENDING") {
     return { status: "REFUND_PENDING", ...base, message: "This purchase is under refund review. Voucher access is temporarily blocked." };
   }
 
-  if (payment.status === "SUCCESSFUL") {
+  if (accessState === "AVAILABLE") {
     const act = await activatePortalVoucher(reference); // idempotent — self-heal path
     return { status: "SUCCESSFUL", ...base, code: act.code };
   }
