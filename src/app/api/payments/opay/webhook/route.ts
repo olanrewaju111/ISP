@@ -266,7 +266,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    if (verification.status === "SUCCESS" && verification.currency === "NGN" && verification.amount !== payment.amount) {
+    if (verification.status === "SUCCESS" && verification.currency === "NGN" && Number.isSafeInteger(verification.amount) && (verification.amount ?? 0) > 0 && verification.amount !== payment.amount) {
       await notifyAccount({
         customerAccountId: payment.customerAccountId,
         title: "Payment under review",
