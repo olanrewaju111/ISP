@@ -94,31 +94,75 @@ export async function processAccountingEvent(opts: {
         // everything; paid-allowance consumption = dataUsedMb − rolloverUsedMb.
         const now = new Date();
         const totalDelta = deltaIn + deltaOut;
-        // Promotional entitlement is a distinct, first-use data pool. Attribute
-        // actual RADIUS traffic to it before paid rollover/allowance, and retain
-        // directional usage so DOWNLOAD/UPLOAD FUP policies can exclude it
-        // without double-counting when promoDataCountsTowardFup is enabled.
-        const promoAvailable = Math.max(0, sub.promoDataMb - sub.promoDataUsedMb);
-        const promoDraw = Math.min(totalDelta, promoAvailable);
-        const promoDownloadDraw = totalDelta > 0 ? Number((promoDraw * deltaIn / totalDelta).toFixed(6)) : 0;
-        const promoUploadDraw = Number((promoDraw - promoDownloadDraw).toFixed(6));
-        const rollAvail = sub.rolloverExpiresAt && sub.rolloverExpiresAt.getTime() > now.getTime()
-          ? Math.max(0, sub.rolloverMb - sub.rolloverUsedMb)
-          : 0;
-        const rollDraw = Math.min(Math.max(0, totalDelta - promoDraw), rollAvail);
-        await db.subscription.update({
-          where: { id: sub.id },
-          data: {
-            downloadUsedMb: { increment: deltaIn },
-            uploadUsedMb: { increment: deltaOut },
-            dataUsedMb: { increment: totalDelta },
-            ...(promoDraw > 0 ? {
-              promoDataUsedMb: { increment: promoDraw },
-              promoDownloadUsedMb: { increment: promoDownloadDraw },
-              promoUploadUsedMb: { increment: promoUploadDraw },
-            } : {}),
-            ...(rollDraw > 0 ? { rolloverUsedMb: { increment: rollDraw } } : {}),
-          },
+        // Promo balances are consumed before rollover and paid allowance. The
+        // subscription aggregate and each entitlement row are updated in one
+        // transaction. CAS on the aggregate counters serializes simultaneous
+        // accounting updates so two NAS sessions cannot spend the same bonus.
+        await db.$transaction(async (tx) => {
+          let committed = false;
+          for (let attempt = 0; attempt < 5 && !committed; attempt++) {
+            const current = await tx.subscription.findUnique({ where: { id: sub.id } });
+            if (!current) throw new Error("SUBSCRIPTION_NOT_FOUND_DURING_ACCOUNTING");
+            const entitlements = await tx.promotionalEntitlement.findMany({
+              where: {
+                subscriptionId: current.id, entitlementType: "DATA", status: "ACTIVE",
+                AND: [
+                  { dataMbUsed: { lt: 1e15 } },
+                  { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+                ],
+              },
+              orderBy: [{ grantedAt: "asc" }, { id: "asc" }],
+            });
+            const entitlementAvailable = entitlements.reduce(
+              (sum, ent) => sum + Math.max(0, ent.dataMbGranted - ent.dataMbUsed), 0,
+            );
+            const promoAvailable = Math.min(
+              Math.max(0, current.promoDataMb - current.promoDataUsedMb),
+              entitlementAvailable,
+            );
+            const promoDraw = Math.min(totalDelta, promoAvailable);
+            const promoDownloadDraw = totalDelta > 0 ? Number((promoDraw * deltaIn / totalDelta).toFixed(6)) : 0;
+            const promoUploadDraw = Number((promoDraw - promoDownloadDraw).toFixed(6));
+            const rollAvail = current.rolloverExpiresAt && current.rolloverExpiresAt.getTime() > now.getTime()
+              ? Math.max(0, current.rolloverMb - current.rolloverUsedMb)
+              : 0;
+            const rollDraw = Math.min(Math.max(0, totalDelta - promoDraw), rollAvail);
+            const changed = await tx.subscription.updateMany({
+              where: {
+                id: current.id, dataUsedMb: current.dataUsedMb,
+                promoDataUsedMb: current.promoDataUsedMb,
+                rolloverUsedMb: current.rolloverUsedMb,
+              },
+              data: {
+                downloadUsedMb: { increment: deltaIn },
+                uploadUsedMb: { increment: deltaOut },
+                dataUsedMb: { increment: totalDelta },
+                ...(promoDraw > 0 ? {
+                  promoDataUsedMb: { increment: promoDraw },
+                  promoDownloadUsedMb: { increment: promoDownloadDraw },
+                  promoUploadUsedMb: { increment: promoUploadDraw },
+                } : {}),
+                ...(rollDraw > 0 ? { rolloverUsedMb: { increment: rollDraw } } : {}),
+              },
+            });
+            if (changed.count !== 1) continue;
+            let remainingPromo = promoDraw;
+            for (const entitlement of entitlements) {
+              if (remainingPromo <= 0.000001) break;
+              const available = Math.max(0, entitlement.dataMbGranted - entitlement.dataMbUsed);
+              const consume = Math.min(remainingPromo, available);
+              if (consume <= 0) continue;
+              const applied = await tx.promotionalEntitlement.updateMany({
+                where: { id: entitlement.id, status: "ACTIVE", dataMbUsed: entitlement.dataMbUsed },
+                data: { dataMbUsed: { increment: consume } },
+              });
+              if (applied.count !== 1) throw new Error("PROMOTIONAL_ENTITLEMENT_CONCURRENT_CHANGE");
+              remainingPromo = Math.max(0, remainingPromo - consume);
+            }
+            if (remainingPromo > 0.000001) throw new Error("PROMOTIONAL_ENTITLEMENT_BALANCE_MISMATCH");
+            committed = true;
+          }
+          if (!committed) throw new Error("CONCURRENT_SUBSCRIPTION_USAGE_UPDATE");
         });
         // FUP evaluation runs after usage updates (BR-020 prompt processing)
         // Runtime import avoids the network <-> fup module cycle
