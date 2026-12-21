@@ -3,7 +3,7 @@
 // simulation) with idempotency (FR-PAY-004). Settlement only happens after a verified
 // provider callback (see /api/payments/flutterwave/webhook and settle.ts).
 import { NextRequest } from "next/server";
-import { requirePermission, handle, ok, ApiError, listPage } from "@/lib/api";
+import { requirePermission, handle, ok, ApiError, listPage, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
@@ -44,14 +44,16 @@ export async function POST(req: NextRequest) {
   return handle(async () => {
     const user = await requirePermission(req, "finance.fund");
     const body = await req.json();
-    if (!body.accountId || !body.amountNaira) throw new ApiError("VALIDATION", "accountId and amountNaira are required");
-    const amount = Math.round(Number(body.amountNaira) * 100);
-    if (!Number.isFinite(amount) || amount <= 0) throw new ApiError("VALIDATION", "Amount must be positive");
-    // Sweep round 3: per-entry sanity cap — a typo (₦50000000) used to initiate
-    // a real liability with a single misclick; the agent funding rail already
-    // enforced exactly this ceiling.
-    const MAX_FUND_NAIRA = 50_000_000;
-    if (amount > MAX_FUND_NAIRA * 100) throw new ApiError("VALIDATION", `Maximum funding amount is ₦${MAX_FUND_NAIRA.toLocaleString()} per transaction`);
+    if (!body.accountId || body.amountNaira === undefined || body.amountNaira === null) {
+      throw new ApiError("VALIDATION", "accountId and amountNaira are required");
+    }
+    const amount = money2dp(body.amountNaira);
+    if (amount === null) {
+      throw new ApiError(
+        "VALIDATION",
+        "Amount must be positive, have at most 2 decimal places, and fit the payment storage limit",
+      );
+    }
     const acct = await db.customerAccount.findUnique({
       where: { id: String(body.accountId) },
       include: { wallet: true, customer: { select: { name: true, email: true, phone: true } } },

@@ -1,8 +1,10 @@
 // Audit helper (SRS §12) — actor, action, timestamp, target, before/after, correlation
+
 import { db } from "@/lib/db";
 import type { SessionUser } from "@/lib/auth";
+import type { Prisma } from "@prisma/client";
 
-export async function audit(opts: {
+export type AuditOptions = {
   actor: SessionUser | null;
   action: string;
   entityType: string;
@@ -11,24 +13,44 @@ export async function audit(opts: {
   after?: unknown;
   source?: string;
   correlationId?: string;
-}): Promise<void> {
-  await db.auditLog.create({
-    data: {
-      actorType: opts.actor ? (opts.actor.role === "AGENT" ? "AGENT" : "STAFF") : "SYSTEM",
-      actorId: opts.actor?.userId ?? null,
-      actorName: opts.actor?.name ?? "system",
-      action: opts.action,
-      entityType: opts.entityType,
-      entityId: opts.entityId,
-      beforeJson: opts.before === undefined ? null : JSON.stringify(opts.before),
-      afterJson: opts.after === undefined ? null : JSON.stringify(opts.after),
-      source: opts.source ?? "admin_console",
-      correlationId: opts.correlationId ?? null,
-    },
-  });
+};
+
+function auditData(
+  opts: AuditOptions,
+): Prisma.AuditLogUncheckedCreateInput {
+  return {
+    actorType: opts.actor
+      ? opts.actor.role === "AGENT"
+        ? "AGENT"
+        : "STAFF"
+      : "SYSTEM",
+    actorId: opts.actor?.userId ?? null,
+    actorName: opts.actor?.name ?? "system",
+    action: opts.action,
+    entityType: opts.entityType,
+    entityId: opts.entityId,
+    beforeJson: opts.before === undefined ? null : JSON.stringify(opts.before),
+    afterJson: opts.after === undefined ? null : JSON.stringify(opts.after),
+    source: opts.source ?? "admin_console",
+    correlationId: opts.correlationId ?? null,
+  };
+}
+
+/** Write an audit event inside the caller's existing transaction. */
+export async function auditInTx(
+  tx: Prisma.TransactionClient,
+  opts: AuditOptions,
+): Promise<void> {
+  await tx.auditLog.create({ data: auditData(opts) });
+}
+
+/** Standalone audit write for operations without a shared business transaction. */
+export async function audit(opts: AuditOptions): Promise<void> {
+  await db.auditLog.create({ data: auditData(opts) });
 }
 
 let corrCounter = 0;
+
 export function newCorrelationId(prefix = "corr"): string {
   return `${prefix}-${Date.now().toString(36)}-${(++corrCounter).toString(36)}`;
 }

@@ -19,8 +19,8 @@ import { audit, newCorrelationId } from "@/lib/audit";
 import { timingSafeEqual } from "node:crypto";
 import { processAccountingEvent } from "@/lib/network";
 import { activeRolloverMb, remainingMb } from "@/lib/rollover";
+import { decryptReconnectSecret, reconnectSecretMatches } from "@/lib/hotspot-credentials";
 import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
-import { verifyHotspotDeviceCredential } from "@/lib/hotspot-recovery";
 
 // ---------------------------------------------------------------------------
 // Shared-secret authentication for the REST endpoints (SRS §9: protect APIs)
@@ -154,6 +154,13 @@ function canonicalMac(raw: string): string | null {
   return hex.match(/.{2}/g)!.join(":");
 }
 
+/** BR-016 voucher device proof: both sides must be canonical MACs and equal. */
+export function voucherRadiusDeviceMatches(boundIdentity: string | null | undefined, callingStationId: string | null | undefined): boolean {
+  const bound = canonicalMac(boundIdentity ?? "");
+  const presented = canonicalMac(callingStationId ?? "");
+  return Boolean(bound && presented && bound === presented);
+}
+
 export type PppoeDeviceVerdict = "BIND" | "MATCH" | "MISMATCH" | "UNBINDABLE";
 
 /**
@@ -213,10 +220,71 @@ export function splitFreshSessions<T extends PppoeSessionLike>(rows: T[], now: D
 export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<RadiusAuthorizeDecision> {
   if (!req.userName) return { accept: false, reason: "EMPTY_USER_NAME" };
 
+  // --- Revocable hotspot reconnect credential path -------------------------
+  // HFXD identities are random, device/NAS/subscription-bound credentials
+  // created only after verified account recovery. Never fall through to the
+  // subscriber lookup when an HFXD-shaped identity is unknown or revoked.
+  if (req.userName.startsWith("HFXD-")) {
+    const credential = await db.hotspotReconnectCredential.findUnique({ where: { username: req.userName } });
+    const now = new Date();
+    if (!credential || credential.revokedAt || credential.expiresAt <= now) {
+      return { accept: false, reason: "HOTSPOT_CREDENTIAL_INACTIVE" };
+    }
+    if (!voucherRadiusDeviceMatches(credential.deviceMac, req.callingStationId)) {
+      return { accept: false, reason: "HOTSPOT_CREDENTIAL_DEVICE_MISMATCH" };
+    }
+    if (!credential.nasDeviceId) return { accept: false, reason: "HOTSPOT_CREDENTIAL_NAS_UNBOUND" };
+    const nas = await db.nASDevice.findUnique({ where: { id: credential.nasDeviceId }, select: { code: true, status: true } });
+    if (!nas || nas.status !== "ONLINE" || !timingSafeStrEq(req.nasIdentifier, nas.code)) {
+      return { accept: false, reason: "HOTSPOT_CREDENTIAL_NAS_MISMATCH" };
+    }
+    const sub = await db.subscription.findUnique({
+      where: { id: credential.subscriptionId },
+      include: { service: true, account: { include: { customer: { select: { status: true } } } } },
+    });
+    if (!sub || sub.status !== "ACTIVE" || (sub.expiryTime && sub.expiryTime <= now) ||
+        sub.serviceId !== credential.serviceId || sub.service.type !== "HOTSPOT" ||
+        sub.service.status !== "ACTIVE" || sub.service.nasDeviceId !== credential.nasDeviceId ||
+        sub.account.status !== "ACTIVE" || sub.account.customer.status !== "ACTIVE" ||
+        !voucherRadiusDeviceMatches(sub.service.networkIdentity, credential.deviceMac)) {
+      return { accept: false, reason: "HOTSPOT_CREDENTIAL_SUBSCRIPTION_INACTIVE" };
+    }
+
+    let cleartext: string;
+    try {
+      cleartext = decryptReconnectSecret(credential.secretCiphertext, { username: credential.username, subscriptionId: credential.subscriptionId });
+      if (!reconnectSecretMatches(cleartext, credential.secretDigest)) return { accept: false, reason: "HOTSPOT_CREDENTIAL_SECRET_INTEGRITY" };
+    } catch {
+      return { accept: false, reason: "HOTSPOT_CREDENTIAL_KEY_UNAVAILABLE" };
+    }
+    if (req.authMethod !== "CHAP" && (!req.password || !reconnectSecretMatches(req.password, credential.secretDigest))) {
+      return { accept: false, reason: "BAD_PASSWORD" };
+    }
+
+    const attrs = await buildAuthorizationAttributes(sub.id, true);
+    if (!attrs.accept) return { accept: false, reason: attrs.reason };
+    const touched = await db.hotspotReconnectCredential.updateMany({
+      where: { id: credential.id, revokedAt: null, expiresAt: { gt: now } },
+      data: { lastUsedAt: now },
+    });
+    if (touched.count !== 1) return { accept: false, reason: "HOTSPOT_CREDENTIAL_REVOKED" };
+    if (attrs.social) {
+      void ensureSocialRuleset({ subscriptionId: sub.id, apps: attrs.social.apps, nasDeviceId: attrs.social.nasDeviceId, nasIdentifier: req.nasIdentifier }).catch(() => { /* enforcement is data, never breaks auth */ });
+    }
+    return {
+      accept: true,
+      serviceId: sub.serviceId,
+      subscriptionId: sub.id,
+      reply: attrs.reply,
+      control: { "Cleartext-Password": cleartext },
+      social: attrs.social,
+    };
+  }
+
   // --- Voucher credential path (FR-RAD-002: subscribers AND vouchers) ---
   const voucher = await db.voucher.findUnique({
     where: { code: req.userName },
-    include: { subscription: { include: { service: { select: { networkIdentity: true } } } } },
+    include: { subscription: { include: { service: { select: { networkIdentity: true, nasDeviceId: true, nasDevice: { select: { code: true, status: true } } } } } } },
   });
   if (voucher) {
     if (voucher.expiresAt && voucher.expiresAt < new Date()) return { accept: false, reason: "VOUCHER_EXPIRED" };
@@ -233,23 +301,20 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     ) {
       return { accept: false, reason: "BAD_PASSWORD" };
     }
-    // BR-016 device binding on the wire: a redeemed code may only come up on
-    // the device that redeemed it — a used voucher paper picked up by someone
-    // else must not open a session even if it bypasses the portal and hits the
-    // NAS login directly. Enforced when Calling-Station-Id is present and both
-    // identities are MAC-shaped; missing CSID is tolerated (a NAS that omits
-    // the attribute cannot be bound — same tolerance as the NAS-scope binding
-    // below), and `PORTAL-<random>` bound identities (lab direct visits with
-    // no NAS params) have nothing to bind to. The portal gate (connectVoucher)
-    // is the explained-refusal path; this is the enforcement backstop.
-    const boundIdentity = voucher.subscription.service?.networkIdentity ?? "";
-    const csid = macKey(req.callingStationId ?? "");
-    const boundMac = macKey(boundIdentity);
-    if (
-      boundIdentity && !boundIdentity.startsWith("PORTAL-")
-      && /^[0-9A-F]{12}$/.test(csid) && /^[0-9A-F]{12}$/.test(boundMac)
-      && csid !== boundMac
-    ) {
+    // BR-016 wire enforcement is fail-closed: a redeemed voucher must present
+    // the same canonical MAC that was bound at first activation. Missing,
+    // malformed, IP-only and PORTAL-* identities are not proof of possession.
+    // NAS deployments must forward Calling-Station-Id; configure that before
+    // enabling voucher service. This closes the bypass where omission of CSID
+    // or a lab PORTAL-* identity silently skipped the device check.
+    const voucherService = voucher.subscription.service;
+    const boundNas = voucherService?.nasDevice;
+    if (!voucherService?.nasDeviceId || !boundNas || boundNas.status !== "ONLINE" ||
+        !req.nasIdentifier || !timingSafeStrEq(req.nasIdentifier, boundNas.code)) {
+      return { accept: false, reason: "VOUCHER_NAS_MISMATCH" };
+    }
+    const boundIdentity = voucherService.networkIdentity ?? "";
+    if (!voucherRadiusDeviceMatches(boundIdentity, req.callingStationId)) {
       return { accept: false, reason: "VOUCHER_DEVICE_MISMATCH" };
     }
     // Hotspot voucher rail: SOCIAL bundle scopes ride the accept (the scope is
@@ -266,47 +331,6 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
       subscriptionId: voucher.subscription.id,
       reply: attrs.reply,
       control: { "Cleartext-Password": voucher.code },
-      social: attrs.social,
-    };
-  }
-
-  // --- Recovered hotspot device credential path -----------------------------
-  // A recovery credential is random, device-bound and separate from the
-  // original voucher. For PAP we verify the supplied password here; for CHAP
-  // we return the decrypted secret to FreeRADIUS as Cleartext-Password so the
-  // CHAP module performs the challenge/response comparison. The secret is
-  // never returned to the NAS REST caller.
-  if (/^HFXD-[0-9A-F]{36}$/.test(req.userName)) {
-    const recovered = await verifyHotspotDeviceCredential(
-      req.userName,
-      req.authMethod === "CHAP" ? null : (req.password ?? null),
-      req.callingStationId ?? "",
-    );
-    if (!recovered) return { accept: false, reason: "RECOVERY_CREDENTIAL_INVALID" };
-    const boundNas = recovered.service.nasDevice?.code ?? "";
-    if (!boundNas || !req.nasIdentifier || req.nasIdentifier !== boundNas) {
-      await audit({
-        actor: null,
-        action: "RADIUS_AUTH_REJECT",
-        entityType: "Service",
-        entityId: recovered.service.id,
-        after: { reason: "RECOVERY_NAS_MISMATCH", nas: (req.nasIdentifier ?? "").slice(0, 60), boundNas: boundNas.slice(0, 60) },
-        source: "radius_rest",
-        correlationId: newCorrelationId("rad"),
-      });
-      return { accept: false, reason: "RECOVERY_NAS_MISMATCH" };
-    }
-    const attrs = await buildAuthorizationAttributes(recovered.subscriptionId, true);
-    if (!attrs.accept) return { accept: false, reason: attrs.reason };
-    if (attrs.social) {
-      void ensureSocialRuleset({ subscriptionId: recovered.subscriptionId, apps: attrs.social.apps, nasDeviceId: attrs.social.nasDeviceId, nasIdentifier: req.nasIdentifier }).catch(() => { /* enforcement is data (BR-037), never breaks auth */ });
-    }
-    return {
-      accept: true,
-      serviceId: recovered.service.id,
-      subscriptionId: recovered.subscriptionId,
-      reply: attrs.reply,
-      control: { "Cleartext-Password": recovered.password },
       social: attrs.social,
     };
   }
@@ -607,28 +631,20 @@ export type RadiusAccountingPayload = {
   reportedAt?: Date;
 };
 
-/** Resolve or auto-register the reporting NAS (FR-RAD-012: sessions retain NAS identifiers). */
-async function resolveNas(identifier: string, nasIp?: string) {
+/** Resolve only a pre-registered NAS. Accounting must never provision trust. */
+async function resolveNas(identifier: string) {
   if (!identifier) return null;
-  let nas = await db.nASDevice.findUnique({ where: { code: identifier } });
-  if (!nas) {
-    nas = await db.nASDevice.create({
-      data: {
-        code: identifier.slice(0, 60),
-        name: `Auto-registered NAS ${identifier}`,
-        vendor: "OTHER",
-        ipAddress: nasIp ?? "0.0.0.0",
-        site: "UNASSIGNED",
-        status: "ONLINE",
-        lastSeenAt: new Date(),
-      },
-    });
-  } else if (nas.lastSeenAt === null || Date.now() - nas.lastSeenAt.getTime() > 60_000) {
-    await db.nASDevice.update({ where: { id: nas.id }, data: { lastSeenAt: new Date(), status: "ONLINE" } });
-  }
+  const nas = await db.nASDevice.findUnique({ where: { code: identifier } });
+  if (!nas) return null;
+
+  // Delayed STOP packets from a known NAS remain valid accounting, but
+  // accounting traffic must never reactivate an administratively disabled NAS.
+  await db.nASDevice.update({
+    where: { id: nas.id },
+    data: { lastSeenAt: new Date() },
+  });
   return nas;
 }
-
 export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ processed: boolean; anomaly?: string; sessionId?: string }> {
   const corr = newCorrelationId("rad");
   // Defensive length caps — rlm_rest payloads are attacker-shapeable once the
@@ -638,7 +654,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   const userName = p.userName.slice(0, 128);
   if (!sessionKey || !userName || !p.statusType) return { processed: false, anomaly: "VALIDATION" };
 
-  const nas = await resolveNas(p.nasIdentifier.slice(0, 60), p.nasIp?.slice(0, 45));
+  const nas = await resolveNas(p.nasIdentifier.slice(0, 60));
   if (!nas) return { processed: false, anomaly: "UNKNOWN_NAS" };
 
   // Counter assembly incl. gigawords (FR-RAD-011), clamped to the plausibility
@@ -661,6 +677,19 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   // and hotspot usage would never reach FUP (found wiring the captive portal).
   let serviceId: string | null = (await findServiceByUser(p.userName))?.id ?? null;
   let voucherSubId: string | null = null;
+  let reconnectSubId: string | null = null;
+  if (!serviceId && p.userName.startsWith("HFXD-")) {
+    // A revoked/expired credential must still resolve historical STOP packets
+    // so final octet counters are not lost when credentials are rotated.
+    const credential = await db.hotspotReconnectCredential.findUnique({
+      where: { username: p.userName },
+      select: { subscriptionId: true, serviceId: true },
+    });
+    if (credential) {
+      reconnectSubId = credential.subscriptionId;
+      serviceId = credential.serviceId;
+    }
+  }
   if (!serviceId) {
     const voucher = await db.voucher.findUnique({
       where: { code: p.userName },
@@ -671,26 +700,11 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
       serviceId = voucher.subscription.serviceId;
     }
   }
-  // Recovery credentials are deliberately independent of voucher codes and
-  // therefore need an explicit accounting identity mapping. Keep accounting
-  // attached to the same service/subscription so usage, FUP and session history
-  // continue to accrue after a customer reconnects with a recovered device.
-  if (!serviceId && /^HFXD-[0-9A-F]{36}$/.test(p.userName)) {
-    const recovered = await db.hotspotDeviceCredential.findUnique({
-      where: { username: p.userName },
-      select: { serviceId: true },
-    });
-    if (recovered) {
-      serviceId = recovered.serviceId;
-      const subs = await db.subscription.findMany({ where: { serviceId } });
-      voucherSubId = activeSubscriptionOf(subs).sub?.id ?? null;
-    }
-  }
   if (!serviceId) return { processed: false, anomaly: "UNKNOWN_USER" };
 
   let session = await db.radiusSession.findUnique({ where: { sessionKey } });
   if (!session) {
-    let subscriptionId: string | null = voucherSubId;
+    let subscriptionId: string | null = voucherSubId ?? reconnectSubId;
     if (!subscriptionId) {
       const subs = await db.subscription.findMany({ where: { serviceId } });
       const pick = activeSubscriptionOf(subs);

@@ -192,7 +192,7 @@ async function main() {
 
   // ---------- NAS devices & gateway policies ----------
   const nasLkk = await db.nASDevice.create({
-    data: { code: "NAS-LKK-01", name: "Lekki Core Router", vendor: "MIKROTIK", model: "CCR2004-1G-2XS", softwareVersion: "RouterOS 7.14", ipAddress: "10.10.4.1", site: "Lekki POP", status: "ONLINE", capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: true, strictQuota: true }), interimIntervalSec: 300, lastSeenAt: minsAgo(1) },
+    data: { code: "NAS-LKK-01", name: "Lekki Core Router", vendor: "MIKROTIK", model: "CCR2004-1G-2XS", softwareVersion: "RouterOS 7.14", ipAddress: "10.10.4.1", hotspotAddress: "10.32.0.1", site: "Lekki POP", status: "ONLINE", capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: true, strictQuota: true }), interimIntervalSec: 300, lastSeenAt: minsAgo(1) },
   });
   const nasIke = await db.nASDevice.create({
     data: { code: "NAS-IKE-01", name: "Ikeja BNG", vendor: "OPNSENSE", model: "VM-Build", softwareVersion: "24.7", ipAddress: "10.10.8.1", site: "Ikeja POP", status: "ONLINE", capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: true, strictQuota: false }), interimIntervalSec: 300, lastSeenAt: minsAgo(2) },

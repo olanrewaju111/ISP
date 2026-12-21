@@ -73,7 +73,7 @@ const PURPOSE_LEAD: Record<OtpPurpose, string> = {
   REGISTER: "Welcome to Heedfx!",
   CONTACT_VERIFY: "Confirm it's really you.",
   PASSWORD_RESET: "Password reset requested.",
-  HOTSPOT_RECOVERY: "Hotspot device recovery requested.",
+  HOTSPOT_RECOVERY: "Hotspot access recovery requested.",
 };
 
 /**
@@ -87,7 +87,7 @@ export function otpOutboundText(purpose: OtpPurpose, code: string, minutes = OTP
 /** Email subject for the EMAIL leg. */
 export function otpEmailSubject(purpose: OtpPurpose): string {
   if (purpose === "PASSWORD_RESET") return "Your Heedfx password reset code";
-  if (purpose === "HOTSPOT_RECOVERY") return "Your Heedfx hotspot recovery code";
+  if (purpose === "HOTSPOT_RECOVERY") return "Your myWorldConnect hotspot recovery code";
   return "Your Heedfx verification code";
 }
 

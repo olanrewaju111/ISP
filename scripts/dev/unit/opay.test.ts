@@ -9,6 +9,8 @@ import { createHmac } from "node:crypto";
 import {
   sortedJson,
   opayHmac,
+  opayCallbackHmac,
+  opayCallbackSigningString,
   resolveReturnUrl,
   buildCreatePayload,
   mapOpayStatus,
@@ -150,38 +152,116 @@ describe("OPay status mapping", () => {
   });
 });
 
-describe("OPay webhook signature gate", () => {
-  const body = JSON.stringify({ reference: "PAY-000004", orderNo: "OD999", status: "SUCCESS", country: "NG" });
-  const sig = opayHmac(body, PRIV);
-  const sortedSig = opayHmac(sortedJson(JSON.parse(body)), PRIV);
+describe("OPay v1 webhook signature gate", () => {
+  const payload = {
+    amount: "250000",
+    currency: "NGN",
+    reference: "PAY-000004",
+    refunded: false,
+    status: "SUCCESS",
+    timestamp: "2026-12-20T12:00:00Z",
+    token: null,
+    transactionId: "TXN-OPAY-999",
+  };
 
-  test("accepts the header signature over the raw body", () => {
-    for (const h of ["x-opay-signature", "x-opay-encrypted-body", "sign", "signature"]) {
-      expect(opayAdapter.verifyWebhook({ [h]: sig }, body).valid).toBe(true);
+  function signedBody(data: Record<string, unknown> = payload) {
+    return JSON.stringify({
+      type: "transaction-status",
+      payload: data,
+      sha512: opayCallbackHmac(data, PRIV),
+    });
+  }
+
+  test("uses OPay's documented canonical field order", () => {
+    expect(opayCallbackSigningString(payload)).toBe(
+      '{Amount:"250000",Currency:"NGN",Reference:"PAY-000004",Refunded:f,Status:"SUCCESS",Timestamp:"2026-12-20T12:00:00Z",Token:"",TransactionID:"TXN-OPAY-999"}',
+    );
+  });
+
+  test("accepts a correctly signed nested OPay v1 callback", () => {
+    const result = opayAdapter.verifyWebhook({}, signedBody());
+    expect(result.valid).toBe(true);
+    if (result.valid) {
+      expect(result.event).toBe("transaction-status");
+      expect(result.data.reference).toBe("PAY-000004");
     }
   });
-  test("accepts the canonical key-sorted form and a body sign field", () => {
-    expect(opayAdapter.verifyWebhook({ "x-opay-signature": sortedSig }, body).valid).toBe(true);
-    // body `sign` convention: the signature covers the fields EXCLUDING the sign field itself
-    const obj = { reference: "PAY-000004", orderNo: "OD999", status: "SUCCESS", country: "NG" };
-    const signOverFields = opayHmac(sortedJson(obj), PRIV);
-    const signed = JSON.stringify({ ...obj, sign: signOverFields });
-    expect(opayAdapter.verifyWebhook({}, signed).valid).toBe(true);
+
+  test("rejects tampering and an incorrect signature", () => {
+    expect(
+      opayAdapter.verifyWebhook({}, signedBody().replace("250000", "250001")).valid,
+    ).toBe(false);
+
+    const wrong = JSON.stringify({
+      type: "transaction-status",
+      payload,
+      sha512: opayCallbackHmac(payload, "wrong-key"),
+    });
+    expect(opayAdapter.verifyWebhook({}, wrong).valid).toBe(false);
   });
-  test("rejects a tampered body (signature recompute mismatch)", () => {
-    const tampered = body.replace("SUCCESS", "PENDING");
-    expect(opayAdapter.verifyWebhook({ "x-opay-signature": sig }, tampered).valid).toBe(false);
+
+  test("rejects malformed JSON, missing signature and unsupported event", () => {
+    expect(opayAdapter.verifyWebhook({}, "{").valid).toBe(false);
+
+    expect(opayAdapter.verifyWebhook({}, JSON.stringify({
+      type: "other-event",
+      payload,
+      sha512: opayCallbackHmac(payload, PRIV),
+    })).valid).toBe(false);
+
+    expect(opayAdapter.verifyWebhook({}, JSON.stringify({
+      type: "transaction-status",
+      payload,
+    })).valid).toBe(false);
   });
-  test("rejects wrong key, missing signature and missing reference", () => {
-    expect(opayAdapter.verifyWebhook({ "x-opay-signature": opayHmac(body, "wrong-key") }, body).valid).toBe(false);
-    expect(opayAdapter.verifyWebhook({}, body).valid).toBe(false);
-    expect(opayAdapter.verifyWebhook({ "x-opay-signature": opayHmac("{}", PRIV) }, "{}").valid).toBe(false);
+
+  test("rejects malformed signed payload field types and values", () => {
+    const invalidPayloads: Record<string, unknown>[] = [
+      { ...payload, amount: 250000 },
+      { ...payload, amount: "0" },
+      { ...payload, amount: "0250000" },
+      { ...payload, amount: "250.00" },
+      { ...payload, amount: "9007199254740992" },
+      { ...payload, reference: 123 },
+      { ...payload, transactionId: null },
+      { ...payload, currency: "USD" },
+      { ...payload, refunded: "false" },
+      { ...payload, token: { value: "unexpected" } },
+      { ...payload, status: "" },
+      { ...payload, timestamp: " " },
+    ];
+
+    for (const invalid of invalidPayloads) {
+      const body = JSON.stringify({
+        type: "transaction-status",
+        payload: invalid,
+        sha512: "a".repeat(128),
+      });
+      expect(opayAdapter.verifyWebhook({}, body).valid).toBe(false);
+      expect(() => opayCallbackSigningString(invalid)).toThrow();
+    }
   });
-  test("refuses to run without OPAY_PRIVATE_KEY (no silent acceptance)", () => {
+
+  test("does not accept legacy header-signature conventions", () => {
+    const legacyBody = JSON.stringify({
+      reference: "PAY-000004",
+      orderNo: "OD999",
+      status: "SUCCESS",
+      country: "NG",
+    });
+    const legacySignature = opayHmac(legacyBody, PRIV);
+
+    expect(opayAdapter.verifyWebhook(
+      { "x-opay-signature": legacySignature },
+      legacyBody,
+    ).valid).toBe(false);
+  });
+
+  test("refuses to run without OPAY_PRIVATE_KEY", () => {
     setEnv("OPAY_PRIVATE_KEY", undefined);
-    const v = opayAdapter.verifyWebhook({ "x-opay-signature": sig }, body);
-    expect(v.valid).toBe(false);
-    expect(v.reason).toContain("OPAY_PRIVATE_KEY");
+    const result = opayAdapter.verifyWebhook({}, signedBody());
+    expect(result.valid).toBe(false);
+    expect(result.reason).toContain("OPAY_PRIVATE_KEY");
     setEnv("OPAY_PRIVATE_KEY", PRIV);
   });
 });

@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
     noteRadiusSecretFailure(ip);
     return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401 });
   }
-  if (!rateLimit(`auth:${ip}`)) {
+  if (!rateLimit(`auth:${ip}`, 6000)) { // 100 auth requests/sec per RADIUS REST caller
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many auth requests" }, { status: 429 });
   }
   let body: Record<string, unknown>;

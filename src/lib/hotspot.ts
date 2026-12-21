@@ -209,16 +209,16 @@ export function connectMessage(outcome: ConnectOutcome): string {
  *   MAC vs MAC      → compare canonically (separator/case dialects collapse)
  *   IP- vs IP-      → compare verbatim (stable hotspot-subnet address)
  *   anything mixed  → NOT a match (an unverifiable device never gets in)
- *   bound PORTAL-…  → lab direct visit with no NAS identity — nothing to bind
- *                     to, gate stays open (still single-redemption + rate-
- *                     limited); production NAS visits always carry a MAC.
+ *   bound PORTAL-…  → identity was never established by the NAS; fail closed.
+ *                     A random portal identifier is not proof of possession.
  */
 export function voucherDeviceMatches(incomingIdentity: string, boundIdentity: string): boolean {
-  if (boundIdentity.startsWith("PORTAL-")) return true;
+  // Reconnect is only defensible when BOTH identities are real MAC addresses.
+  // IP-… and PORTAL-… are caller-influenced fallbacks, not device credentials;
+  // equality of two such strings must never authorise a redeemed voucher.
   const a = normalizeMac(incomingIdentity);
   const b = normalizeMac(boundIdentity);
-  if (a && b) return a === b;
-  return incomingIdentity === boundIdentity;
+  return Boolean(a && b && a === b);
 }
 
 // ------------------------------------------------------- walk-in provisioning
@@ -284,6 +284,12 @@ export async function ensureWalkinProvision(
     account = await db.customerAccount.findUnique({ where: { customerId: customer!.id } });
   }
 
+  const registeredNas = nasCode
+    ? await db.nASDevice.findFirst({
+        where: { OR: [{ code: nasCode.slice(0, 60) }, { ipAddress: nasCode.slice(0, 60) }] },
+        select: { id: true },
+      })
+    : null;
   const existing = await db.service.findUnique({ where: { networkIdentity: identity } });
   if (existing) {
     // Registration claim: a walk-in-owned device service moves to the real
@@ -296,6 +302,7 @@ export async function ensureWalkinProvision(
         where: { id: existing.id, customerAccountId: account!.id },
         data: {
           customerAccountId: owner.accountId,
+          nasDeviceId: existing.nasDeviceId ?? registeredNas?.id ?? null,
           notes: existing.notes
             ? `${existing.notes} Linked to a customer account via captive-portal self-registration.`
             : "Linked to a customer account via captive-portal self-registration.",
@@ -320,6 +327,15 @@ export async function ensureWalkinProvision(
       }
       // Lost the claim race — the service already belongs to its new owner.
       return { serviceId: existing.id, provisioned: false, claimed: false };
+    }
+    // A public first redemption may bind an unclaimed walk-in device to the
+    // NAS that served it. Never let a public voucher request rebind a service
+    // already owned by a real customer.
+    if (existing.customerAccountId === account!.id && !existing.nasDeviceId && registeredNas) {
+      await db.service.updateMany({
+        where: { id: existing.id, customerAccountId: account!.id, nasDeviceId: null },
+        data: { nasDeviceId: registeredNas.id },
+      });
     }
     return { serviceId: existing.id, provisioned: false, claimed: false };
   }
@@ -351,6 +367,7 @@ export async function ensureWalkinProvision(
           type: "HOTSPOT",
           name: `Hotspot device ${identity}`,
           locationText: nasCode ? `Hotspot zone — ${nasCode}` : "Hotspot zone — unassigned",
+          nasDeviceId: registeredNas?.id ?? null,
           networkIdentity: identity,
           status: "ACTIVE",
           installedAt: new Date(),
@@ -456,6 +473,9 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
   const nas = opts.nas
     ? await db.nASDevice.findFirst({ where: { OR: [{ code: opts.nas.trim().slice(0, 60) }, { ipAddress: opts.nas.trim().slice(0, 60) }] } })
     : null;
+  if (opts.nas && (!nas || nas.status !== "ONLINE" || (nas.vendor === "MIKROTIK" && !nas.hotspotAddress))) {
+    throw Object.assign(new Error("The requested hotspot NAS is not registered and online."), { code: "NAS_NOT_AVAILABLE", status: 422 });
+  }
 
   const voucher = await db.voucher.findUnique({
     where: { code },
@@ -502,9 +522,12 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
     // cannot be redeemed twice; this stops the SECOND device from riding the
     // first device's live subscription.)
     const bound = voucher.subscription?.serviceId
-      ? await db.service.findUnique({ where: { id: voucher.subscription.serviceId }, select: { networkIdentity: true } })
+      ? await db.service.findUnique({
+          where: { id: voucher.subscription.serviceId },
+          include: { nasDevice: true },
+        })
       : null;
-    if (bound && !voucherDeviceMatches(identity, bound.networkIdentity)) {
+    if (!bound || !voucherDeviceMatches(identity, bound.networkIdentity)) {
       await audit({
         actor: null,
         action: "HOTSPOT_DEVICE_MISMATCH",
@@ -512,7 +535,7 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
         entityId: voucher.subscription!.serviceId,
         after: {
           voucher: maskCode(code),
-          boundDevice: bound.networkIdentity,
+          boundDevice: bound?.networkIdentity ?? null,
           attemptedDevice: identity,
           nas: nas?.code ?? null,
           correlationId: correlation,
@@ -520,6 +543,22 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
         source: "captive_portal",
       });
       throw Object.assign(new Error(connectMessage("DEVICE_MISMATCH")), { code: "DEVICE_MISMATCH", status: 422 });
+    }
+    if (!bound.nasDeviceId || !nas || bound.nasDeviceId !== nas.id ||
+        !bound.nasDevice || bound.nasDevice.status !== "ONLINE") {
+      await audit({
+        actor: null,
+        action: "HOTSPOT_NAS_MISMATCH",
+        entityType: "Service",
+        entityId: bound.id,
+        after: {
+          expectedNas: bound.nasDevice?.code ?? null,
+          attemptedNas: nas?.code ?? null,
+          correlationId: correlation,
+        },
+        source: "captive_portal",
+      });
+      throw Object.assign(new Error("This voucher is bound to a different or unavailable hotspot."), { code: "NAS_MISMATCH", status: 422 });
     }
     reconnected = true; // RECONNECT — no state change, BR-015 already consumed the code once
   }

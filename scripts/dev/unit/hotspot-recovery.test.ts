@@ -1,84 +1,80 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import {
-  decryptHotspotDevicePassword,
-  encryptHotspotDevicePassword,
-  hotspotRecoveryCodeDigest,
+  decryptReconnectSecret,
+  digestHotspotRecoveryCode,
+  encryptReconnectSecret,
+  issueReconnectCredential,
+  recoveryCodeMatches,
+} from "../../../src/lib/hotspot-credentials";
+import {
   recoveryChallengeUsable,
   recoveryDeviceMatches,
   recoveryNasEligible,
-} from "@/lib/hotspot-recovery";
+} from "../../../src/lib/hotspot-recovery";
 
-describe("hotspot recovery cryptography", () => {
-  const oldKey = process.env.HOTSPOT_CREDENTIAL_ENCRYPTION_KEY;
-  const oldPepper = process.env.HOTSPOT_RECOVERY_PEPPER;
+describe("hotspot recovery cryptography and policy", () => {
+  const previousKey = process.env.HFX_HOTSPOT_CREDENTIAL_KEY;
+  const previousPepper = process.env.HFX_HOTSPOT_RECOVERY_PEPPER;
 
   afterAll(() => {
-    if (oldKey === undefined) delete process.env.HOTSPOT_CREDENTIAL_ENCRYPTION_KEY;
-    else process.env.HOTSPOT_CREDENTIAL_ENCRYPTION_KEY = oldKey;
-    if (oldPepper === undefined) delete process.env.HOTSPOT_RECOVERY_PEPPER;
-    else process.env.HOTSPOT_RECOVERY_PEPPER = oldPepper;
+    if (previousKey === undefined) delete process.env.HFX_HOTSPOT_CREDENTIAL_KEY;
+    else process.env.HFX_HOTSPOT_CREDENTIAL_KEY = previousKey;
+    if (previousPepper === undefined) delete process.env.HFX_HOTSPOT_RECOVERY_PEPPER;
+    else process.env.HFX_HOTSPOT_RECOVERY_PEPPER = previousPepper;
   });
 
   test("OTP digests are keyed and stable for the same code", () => {
-    process.env.HOTSPOT_RECOVERY_PEPPER = "test-pepper-value-that-is-long-enough-32-bytes";
-    const digest = hotspotRecoveryCodeDigest("123456");
+    process.env.HFX_HOTSPOT_RECOVERY_PEPPER = "test-pepper-value-that-is-long-enough-32-bytes";
+    const digest = digestHotspotRecoveryCode("123456");
     expect(digest).toMatch(/^[a-f0-9]{64}$/);
-    expect(hotspotRecoveryCodeDigest("123456")).toBe(digest);
-    expect(hotspotRecoveryCodeDigest("123457")).not.toBe(digest);
+    expect(digestHotspotRecoveryCode("123456")).toBe(digest);
+    expect(digestHotspotRecoveryCode("123457")).not.toBe(digest);
+    expect(recoveryCodeMatches("123456", digest)).toBe(true);
+    expect(recoveryCodeMatches("123456", digest, "another-test-pepper-that-is-long-enough")).toBe(false);
   });
 
-  test("device passwords use randomized authenticated encryption", () => {
-    process.env.HOTSPOT_CREDENTIAL_ENCRYPTION_KEY = "a".repeat(64);
-    const secret = "random-device-password-that-is-never-returned-again";
-    const first = encryptHotspotDevicePassword(secret);
-    const second = encryptHotspotDevicePassword(secret);
+  test("reconnect secrets use randomized authenticated encryption bound to username and subscription", () => {
+    process.env.HFX_HOTSPOT_CREDENTIAL_KEY = Buffer.alloc(32, 7).toString("base64");
+    const issued = issueReconnectCredential();
+    const context = { username: issued.username, subscriptionId: "sub-test-123" };
+    const first = encryptReconnectSecret(issued.secret, context);
+    const second = encryptReconnectSecret(issued.secret, context);
     expect(first).not.toBe(second);
-    expect(decryptHotspotDevicePassword(first)).toBe(secret);
-    expect(decryptHotspotDevicePassword(second)).toBe(secret);
-    const parts = first.split(":");
-    parts[3] = Buffer.from("tampered").toString("base64");
-    expect(() => decryptHotspotDevicePassword(parts.join(":"))).toThrow();
+    expect(first.startsWith("v2:")).toBe(true);
+    expect(decryptReconnectSecret(first, context)).toBe(issued.secret);
+    expect(() => decryptReconnectSecret(first, { ...context, subscriptionId: "other-sub" })).toThrow();
+    const tampered = first.split(":");
+    const tag = Buffer.from(tampered[2], "base64url");
+    tag[0] ^= 0xff;
+    tampered[2] = tag.toString("base64url");
+    expect(() => decryptReconnectSecret(tampered.join(":"), context)).toThrow();
   });
-});
 
-
-describe("hotspot recovery challenge policy", () => {
-  const now = new Date("2026-12-19T12:00:00.000Z");
-  const base = {
-    expiresAt: new Date(now.getTime() + 60_000),
-    consumedAt: null as Date | null,
-    attempts: 0,
-  };
-
-  test("accepts a live, unconsumed challenge below the attempt ceiling", () => {
+  test("accepts only live unconsumed challenges below the attempt ceiling", () => {
+    const now = new Date("2026-12-19T12:00:00.000Z");
+    const base = { expiresAt: new Date(now.getTime() + 60_000), consumedAt: null as Date | null, attempts: 0 };
     expect(recoveryChallengeUsable(base, now)).toBe(true);
     expect(recoveryChallengeUsable({ ...base, attempts: 4 }, now)).toBe(true);
-  });
-
-  test("rejects expired, consumed and exhausted challenges", () => {
     expect(recoveryChallengeUsable({ ...base, expiresAt: now }, now)).toBe(false);
     expect(recoveryChallengeUsable({ ...base, consumedAt: now }, now)).toBe(false);
     expect(recoveryChallengeUsable({ ...base, attempts: 5 }, now)).toBe(false);
     expect(recoveryChallengeUsable({ ...base, attempts: -1 }, now)).toBe(false);
   });
 
-  test("binds credential identity to the same canonical MAC only", () => {
+  test("binds recovery to the same canonical MAC only", () => {
     expect(recoveryDeviceMatches("AA:BB:CC:DD:EE:FF", "aa-bb-cc-dd-ee-ff")).toBe(true);
     expect(recoveryDeviceMatches("AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE:00")).toBe(false);
     expect(recoveryDeviceMatches("invalid", "AA:BB:CC:DD:EE:FF")).toBe(false);
   });
-});
 
-
-describe("hotspot recovery NAS eligibility", () => {
-  test("requires an online MikroTik with a configured hotspot address", () => {
-    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.10.10.1" })).toBe(true); 
+  test("requires an online MikroTik with a private hotspot address", () => {
+    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.10.10.1" })).toBe(true);
     expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.10.10.1:8080" })).toBe(true);
     expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "OFFLINE", hotspotAddress: "10.10.10.1" })).toBe(false);
     expect(recoveryNasEligible({ vendor: "OTHER", status: "ONLINE", hotspotAddress: "10.10.10.1" })).toBe(false);
-    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: null })).toBe(false); 
-    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "203.0.113.10" })).toBe(false); 
-    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.10.10.999" })).toBe(false); 
+    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: null })).toBe(false);
+    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "203.0.113.10" })).toBe(false);
+    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.10.10.999" })).toBe(false);
     expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.10.10.1:99999" })).toBe(false);
     expect(recoveryNasEligible(null)).toBe(false);
   });

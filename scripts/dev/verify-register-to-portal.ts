@@ -30,6 +30,7 @@ async function api(method: string, path: string, body?: unknown, ip?: string, to
     headers: {
       "content-type": "application/json",
       "x-forwarded-for": ip ?? stepIp(0),
+      "x-real-ip": ip ?? stepIp(0),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
@@ -82,6 +83,13 @@ check("account + dev verification code present", !!acct && /^\d{6}$/.test(devCod
 banner("2. device A redeems the plan");
 const conn = await api("POST", "/api/hotspot/connect", { code, mac: MAC_A, ip: stepIp(2), nas: "NAS-LKK-01" }, stepIp(2));
 check("connect REDEEM", conn.json.data?.outcome === "REDEEM");
+const nasBoundService = await db.service.findUnique({ where: { networkIdentity: MAC_A }, select: { nasDeviceId: true } });
+const registeredNas = await db.nASDevice.findUnique({ where: { code: "NAS-LKK-01" }, select: { id: true } });
+check("new hotspot service is bound to the serving registered NAS", !!nasBoundService?.nasDeviceId && nasBoundService.nasDeviceId === registeredNas?.id);
+const invalidNasConnect = await api("POST", "/api/hotspot/connect", {
+  code, mac: MAC_A, ip: stepIp(2), nas: "NAS-NOT-REGISTERED",
+}, stepIp(2));
+check("voucher reconnection requires its registered NAS", invalidNasConnect.status === 422);
 
 // --- 3. sign in at the CUSTOMER PORTAL with the same credentials ---
 banner("3. sign in at /portal (same /api/mobile/* rail as the app)");
@@ -111,6 +119,197 @@ const home2 = await api("GET", "/api/mobile/home", undefined, stepIp(6), token);
 check("contact NOW verified on the home aggregate", home2.json.data?.customer?.contactVerified === true);
 const custRow = await db.customer.findFirst({ where: { email: EMAIL }, select: { verifiedEmail: true, verifiedPhone: true } });
 check("customer row roll-up (verifiedEmail + verifiedPhone)", custRow?.verifiedEmail === true && custRow?.verifiedPhone === true);
+
+
+// --- 6. lost-voucher recovery: verified contact → single-use OTP → credential ---
+banner("6. lost-voucher recovery and reconnect credential lifecycle");
+const accountRow = await db.customerAccount.findUnique({ where: { accountNumber: acct! } });
+const activeSub = await db.subscription.findFirst({
+  where: { customerAccountId: accountRow!.id, source: "VOUCHER", status: "ACTIVE" },
+  orderBy: { createdAt: "desc" },
+});
+check("active voucher subscription reference available", !!activeSub?.reference);
+const unknownRecovery = await api("POST", "/api/hotspot/recovery/request", {
+  email: "not-the-account@example.invalid", subscriptionReference: activeSub!.reference,
+}, stepIp(7));
+check("recovery request does not disclose account eligibility", unknownRecovery.status === 202 && unknownRecovery.json.data?.accepted === true && unknownRecovery.json.data?.message === "If the account and active hotspot subscription match, use any current verification code sent to its verified contact. If no code is available, request another after the current code expires.");
+const recoveryRequest = await api("POST", "/api/hotspot/recovery/request", {
+  email: EMAIL, subscriptionReference: activeSub!.reference,
+}, stepIp(7));
+check("recovery request returns generic accepted response", recoveryRequest.status === 202 && recoveryRequest.json.data?.accepted === true);
+let recoveryCode = recoveryRequest.json.data?.devVerificationCode as string | undefined;
+check("development OTP echo is six digits", /^\d{6}$/.test(recoveryCode ?? ""));
+const storedChallenge = await db.hotspotRecoveryChallenge.findFirst({
+  where: { subscriptionId: activeSub!.id }, orderBy: { createdAt: "desc" },
+});
+check("recovery OTP is HMAC-digested at rest", !!storedChallenge && /^[a-f0-9]{64}$/.test(storedChallenge.codeDigest) && storedChallenge.codeDigest !== recoveryCode);
+
+await db.hotspotRecoveryChallenge.update({
+  where: { subscriptionId: activeSub!.id },
+  data: { attempts: 5 },
+});
+const exhaustedAttempt = await fetch(`${BASE}/api/hotspot/recovery/verify`, {
+  method: "POST",
+  headers: { "content-type": "application/json", "x-forwarded-for": stepIp(8) },
+  body: JSON.stringify({
+    email: EMAIL, subscriptionReference: activeSub!.reference, code: recoveryCode,
+    mac: MAC_A, nas: "NAS-LKK-01", ip: stepIp(8),
+  }),
+});
+check("challenge refuses verification after five failed attempts", exhaustedAttempt.status === 400);
+const replayRequest = await api("POST", "/api/hotspot/recovery/request", {
+  email: EMAIL, subscriptionReference: activeSub!.reference,
+}, stepIp(8));
+recoveryCode = replayRequest.json.data?.devVerificationCode as string | undefined;
+check("reissuing recovery resets a fresh challenge", replayRequest.status === 202 && /^\d{6}$/.test(recoveryCode ?? ""));
+
+const verifyRecovery = async () => fetch(`${BASE}/api/hotspot/recovery/verify`, {
+  method: "POST",
+  headers: { "content-type": "application/json", "x-forwarded-for": stepIp(8) },
+  body: JSON.stringify({
+    email: EMAIL, subscriptionReference: activeSub!.reference, code: recoveryCode,
+    mac: MAC_A, nas: "NAS-LKK-01", ip: stepIp(8),
+  }),
+});
+const concurrentRecovery = await Promise.all([verifyRecovery(), verifyRecovery()]);
+const successfulRecovery = concurrentRecovery.find((r) => r.status === 200);
+check("OTP is single-use under concurrent replay", concurrentRecovery.filter((r) => r.status === 200).length === 1 && concurrentRecovery.filter((r) => r.status !== 200).length === 1);
+let reconnectCookie = "";
+if (successfulRecovery) reconnectCookie = /mwc_hotspot_reconnect=([^;]+)/.exec(successfulRecovery.headers.get("set-cookie") ?? "")?.[1] ?? "";
+check("reconnect cookie is issued HttpOnly", !!reconnectCookie && /httponly/i.test(successfulRecovery?.headers.get("set-cookie") ?? ""));
+const [reconnectUsername, reconnectSecret] = reconnectCookie.split(".");
+const storedCredential = reconnectUsername
+  ? await db.hotspotReconnectCredential.findUnique({ where: { username: reconnectUsername } })
+  : null;
+check("reconnect secret is not stored in plaintext", !!storedCredential && storedCredential.secretDigest !== reconnectSecret && !storedCredential.secretCiphertext.includes(reconnectSecret));
+check("credential is bound to the redeemed device and NAS", storedCredential?.deviceMac === MAC_A && !!storedCredential.nasDeviceId);
+const forgedRevoke = await fetch(`${BASE}/api/hotspot/reconnect/revoke`, {
+  method: "POST", headers: { Cookie: `mwc_hotspot_reconnect=${reconnectUsername}.not-the-secret` },
+});
+const afterForgedRevoke = reconnectUsername ? await db.hotspotReconnectCredential.findUnique({ where: { username: reconnectUsername } }) : null;
+check("knowing the random RADIUS username alone cannot revoke a credential", forgedRevoke.status === 200 && forgedRevoke.ok && !afterForgedRevoke?.revokedAt);
+
+banner("7. recovered credential hand-back and RADIUS enforcement");
+const chapHandback = await fetch(`${BASE}/api/hotspot/mikrotik/reconnect`, {
+  method: "POST",
+  headers: { "content-type": "application/json", Cookie: `mwc_hotspot_reconnect=${reconnectCookie}` },
+  body: JSON.stringify({ mac: MAC_A, nas: "NAS-LKK-01", chapIdHex: "01", chapChallengeHex: "00112233445566778899aabbccddeeff" }),
+});
+const chapBody = await chapHandback.json();
+check("RouterOS hand-back returns one-time CHAP response", chapHandback.status === 200 && chapBody.data?.username === reconnectUsername && /^[a-f0-9]{32}$/i.test(chapBody.data?.password ?? ""));
+const wrongMacHandback = await fetch(`${BASE}/api/hotspot/mikrotik/reconnect`, {
+  method: "POST",
+  headers: { "content-type": "application/json", Cookie: `mwc_hotspot_reconnect=${reconnectCookie}` },
+  body: JSON.stringify({ mac: "AA:BB:CC:DD:EE:99", nas: "NAS-LKK-01", chapIdHex: "01", chapChallengeHex: "00112233445566778899aabbccddeeff" }),
+});
+check("hand-back rejects a different client MAC", wrongMacHandback.status === 401);
+const radiusHeaders = { "content-type": "application/json", "x-radius-secret": process.env.RADIUS_REST_SECRET ?? "" };
+const unknownNasAccounting = await fetch(`${BASE}/api/aaa/radius/accounting`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ statusType: "START", sessionKey: `unknown-nas-${Date.now()}`, userName: code, nasIdentifier: "NAS-NOT-REGISTERED" }),
+});
+const unknownNasRow = await db.nASDevice.findUnique({ where: { code: "NAS-NOT-REGISTERED" } });
+const unknownNasBody = await unknownNasAccounting.json().catch(() => ({})) as { anomaly?: string };
+check("accounting rejects unknown NAS without auto-registering it", unknownNasAccounting.status === 200 && unknownNasBody.anomaly === "UNKNOWN_NAS" && !unknownNasRow);
+const voucherRadiusAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: code, password: code, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+});
+check("RADIUS accepts voucher on its registered NAS", voucherRadiusAuth.status === 200);
+const wrongNasVoucherAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: code, password: code, authMethod: "PAP", nasIdentifier: "NAS-NOT-REGISTERED", callingStationId: MAC_A }),
+});
+check("RADIUS rejects voucher from a different NAS", wrongNasVoucherAuth.status === 401);
+const radiusAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+});
+check("RADIUS accepts the valid recovered credential", radiusAuth.status === 200);
+const radiusBody = await radiusAuth.json();
+check("RADIUS returns the decrypted cleartext only for FreeRADIUS proof verification", typeof radiusBody["control:Cleartext-Password"] === "string" && radiusBody["control:Cleartext-Password"] === reconnectSecret);
+const chapAuthorize = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: reconnectUsername, password: "", authMethod: "CHAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+});
+check("RADIUS CHAP branch supplies the decrypted secret for local challenge verification", chapAuthorize.status === 200);
+const wrongNasAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-OTHER", callingStationId: MAC_A }),
+});
+check("RADIUS rejects reconnect credential on a different NAS", wrongNasAuth.status === 401);
+const wrongDeviceAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: "AA:BB:CC:DD:EE:99" }),
+});
+check("RADIUS rejects cross-device credential replay", wrongDeviceAuth.status === 401);
+
+banner("8. accounting continuity and explicit revocation");
+const nasRow = await db.nASDevice.findUnique({ where: { code: "NAS-LKK-01" } });
+const sessionKey = `hs-recovery-${Date.now()}`;
+const acctCall = async (statusType: "START" | "INTERIM" | "STOP", inputOctets: number, outputOctets: number) => fetch(`${BASE}/api/aaa/radius/accounting`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({
+    statusType, sessionKey, userName: reconnectUsername, nasIdentifier: "NAS-LKK-01",
+    nasIp: nasRow?.ipAddress, framedIp: stepIp(8), callingStationId: MAC_A,
+    inputOctets, outputOctets, sessionTimeSec: statusType === "START" ? 0 : 60,
+  }),
+});
+const usageBefore = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
+const acctStart = await acctCall("START", 0, 0);
+const liveStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}`, undefined, stepIp(8));
+check("status confirms a fresh session from the same client IP", liveStatus.status === 200 && liveStatus.json.data?.online === true);
+const acctInterim = await acctCall("INTERIM", 1048576, 2097152);
+const acctStop = await acctCall("STOP", 2097152, 4194304);
+const radiusSession = await db.radiusSession.findUnique({ where: { sessionKey } });
+check("RADIUS accounting Start/Interim/Stop resolve the recovered username", acctStart.status === 200 && acctInterim.status === 200 && acctStop.status === 200 && radiusSession?.subscriptionId === activeSub!.id);
+const usageAfter = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
+check("accounting advances the original subscription data balance", !!usageBefore && !!usageAfter && usageAfter.dataUsedMb > usageBefore.dataUsedMb && radiusSession?.status === "STOPPED");
+const stoppedStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}`, undefined, stepIp(8));
+check("status goes offline after Accounting-Stop", stoppedStatus.status === 200 && stoppedStatus.json.data?.online === false);
+// Rotate once more to prove that recovery invalidates the previous credential.
+const recoveryRequest2 = await api("POST", "/api/hotspot/recovery/request", {
+  email: EMAIL, subscriptionReference: activeSub!.reference,
+}, stepIp(9));
+const recoveryCode2 = recoveryRequest2.json.data?.devVerificationCode as string | undefined;
+const verify2 = await fetch(`${BASE}/api/hotspot/recovery/verify`, {
+  method: "POST",
+  headers: { "content-type": "application/json", "x-forwarded-for": stepIp(9) },
+  body: JSON.stringify({
+    email: EMAIL, subscriptionReference: activeSub!.reference, code: recoveryCode2,
+    mac: MAC_A, nas: "NAS-LKK-01", ip: stepIp(9),
+  }),
+});
+const cookie2 = /mwc_hotspot_reconnect=([^;]+)/.exec(verify2.headers.get("set-cookie") ?? "")?.[1] ?? "";
+const [username2, secret2] = cookie2.split(".");
+const credential2 = username2 ? await db.hotspotReconnectCredential.findUnique({ where: { username: username2 } }) : null;
+const credential1AfterRotation = await db.hotspotReconnectCredential.findUnique({ where: { username: reconnectUsername } });
+check("second recovery rotates and revokes the previous credential", verify2.status === 200 && !!credential2 && !!credential1AfterRotation?.revokedAt && credential1AfterRotation.revocationReason === "RECOVERY_ROTATION");
+const oldAfterRotation = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+});
+check("RADIUS rejects previous credential after rotation", oldAfterRotation.status === 401);
+const newAfterRotation = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: username2, password: secret2, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+});
+check("RADIUS accepts only the newly rotated credential", newAfterRotation.status === 200);
+const activeReconnectCookie = cookie2;
+const activeReconnectUsername = username2;
+const activeReconnectSecret = secret2;
+
+const beforeRevoke = await db.hotspotReconnectCredential.findUnique({ where: { username: activeReconnectUsername } });
+const revoke = await fetch(`${BASE}/api/hotspot/reconnect/revoke`, {
+  method: "POST", headers: { Cookie: `mwc_hotspot_reconnect=${activeReconnectCookie}` },
+});
+const afterRevoke = await db.hotspotReconnectCredential.findUnique({ where: { username: activeReconnectUsername } });
+check("customer revoke marks the credential revoked", revoke.status === 200 && !!beforeRevoke && !!afterRevoke?.revokedAt);
+const revokedAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+  method: "POST", headers: radiusHeaders,
+  body: JSON.stringify({ userName: activeReconnectUsername, password: activeReconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+});
+check("RADIUS rejects revoked reconnect credentials", revokedAuth.status === 401);
 
 console.log(`\n${failures === 0 ? "JOURNEY COMPLETE — ALL PASS" : `JOURNEY FINISHED WITH ${failures} FAILURES`}`);
 await db.$disconnect();

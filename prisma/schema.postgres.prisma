@@ -174,7 +174,6 @@ model Service {
   subscriptions Subscription[]
   radiusSessions RadiusSession[]
   hotspotRecoveryChallenges HotspotRecoveryChallenge[]
-  hotspotDeviceCredentials HotspotDeviceCredential[]
 
   @@index([customerAccountId])
   @@index([status])
@@ -375,7 +374,10 @@ model Payment {
   checkoutUrl      String? // hosted checkout link returned by the provider adapter (FR-PAY-001)
   customerAccountId String
   walletId         String?
-  amount           Int // kobo
+  amount           Int // initiated amount; kobo
+  capturedAmount           Int? // provider-verified captured amount; kobo
+  refundedAmount   Int       @default(0) // confirmed refunds only; kobo
+  refundReservedAmount Int  @default(0) // pending/ambiguous refund reservations; kobo
   currency         String    @default("NGN")
   purpose          String    @default("WALLET_FUNDING") // WALLET_FUNDING | SUBSCRIPTION | VOUCHER_PURCHASE
   status           String    @default("INITIATED") // SRS 6.3: INITIATED | PENDING | SUCCESSFUL | FAILED | EXPIRED | REVERSED | REFUNDED
@@ -389,9 +391,63 @@ model Payment {
   account CustomerAccount @relation(fields: [customerAccountId], references: [id])
   wallet  Wallet?         @relation(fields: [walletId], references: [id])
   promoRedemptions PromoRedemption[]
+  refunds          Refund[]
 
   @@index([status])
   @@index([customerAccountId])
+}
+
+
+// Persistent refund lifecycle. Amounts are integer kobo.
+// Destination is mandatory: WALLET or ORIGINAL_METHOD.
+// Status is a validated application string, not a Prisma enum.
+model Refund {
+  id                 String   @id @default(cuid())
+  reference          String   @unique
+  paymentId          String
+  idempotencyKey     String   @unique
+  amount             Int      // kobo; must be positive
+  currency           String   @default("NGN")
+  destination        String   // WALLET | ORIGINAL_METHOD
+  status             String   @default("PENDING")
+  provider           String
+  providerRef        String?
+  reason             String
+  requestedBy        String?
+  failureReason      String?
+  manualReference    String?
+  reconciliationNote String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  submittedAt        DateTime?
+  confirmedAt        DateTime?
+  reconciledAt       DateTime?
+
+  payment Payment       @relation(fields: [paymentId], references: [id])
+  events  RefundEvent[]
+
+  @@index([paymentId, status])
+  @@index([status, createdAt])
+  @@index([provider, providerRef])
+}
+
+// Append-only refund lifecycle/audit events.
+// Do not delete or rewrite events when a refund changes state.
+model RefundEvent {
+  id            String   @id @default(cuid())
+  refundId      String
+  eventType     String
+  actorId       String?
+  source        String
+  detail        String?
+  providerRef   String?
+  correlationId String?
+  createdAt     DateTime @default(now())
+
+  refund Refund @relation(fields: [refundId], references: [id])
+
+  @@index([refundId, createdAt])
+  @@index([eventType, createdAt])
 }
 
 // ============================================================
@@ -860,6 +916,55 @@ model AuditLog {
 }
 
 // ============================================================
+/// Opaque, revocable captive-portal reconnect credential. Voucher codes are
+/// never re-issued or recovered; this independent RADIUS identity is bound to
+/// one redeemed subscription, service, device and NAS.
+model HotspotReconnectCredential {
+  id               String   @id @default(cuid())
+  username         String   @unique
+  secretDigest     String
+  secretCiphertext String
+  subscriptionId   String
+  serviceId        String
+  deviceMac        String
+  nasDeviceId      String?
+  createdAt        DateTime @default(now())
+  expiresAt        DateTime
+  lastUsedAt       DateTime?
+  revokedAt        DateTime?
+  revocationReason String?
+  rotatedFromId    String?
+
+  @@index([subscriptionId])
+  @@index([serviceId])
+  @@index([expiresAt, revokedAt])
+}
+
+/// One-time proof challenge for a verified customer contact. OTP digests are
+/// HMACed with a deployment pepper because six-digit codes are enumerable.
+model HotspotRecoveryChallenge {
+  id              String   @id @default(cuid())
+  portalUserId    String
+  accountId       String
+  subscriptionId  String   @unique
+  serviceId       String
+  deviceMac       String
+  contactHash     String
+  channel         String
+  codeDigest      String
+  expiresAt       DateTime
+  attempts        Int      @default(0)
+  consumedAt      DateTime?
+  createdAt       DateTime @default(now())
+  requesterIpHash String?
+
+  portalUser CustomerPortalUser @relation(fields: [portalUserId], references: [id], onDelete: Cascade)
+  service    Service            @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@index([accountId, createdAt])
+  @@index([portalUserId, serviceId, createdAt])
+  @@index([expiresAt, consumedAt])
+}
 // 13. Advertising (FR-ADV) — isolated domain (FR-ADV-005)
 // BR-042 Stage-8 closure: campaigns carry pricing (CPM/CPC) + targeting + a
 // created-by actor for four-eyes approval; serving is gated by effective
@@ -1032,38 +1137,6 @@ model SystemSetting {
   updatedAt  DateTime @updatedAt
 }
 
-
-model HotspotRecoveryChallenge {
-  id            String   @id @default(cuid())
-  portalUserId  String
-  serviceId     String
-  deviceMac     String
-  codeDigest    String
-  attempts      Int      @default(0)
-  expiresAt     DateTime
-  consumedAt    DateTime?
-  createdAt     DateTime @default(now())
-
-  portalUser CustomerPortalUser @relation(fields: [portalUserId], references: [id], onDelete: Cascade)
-  service    Service            @relation(fields: [serviceId], references: [id], onDelete: Cascade)
-
-  @@index([portalUserId, serviceId, createdAt])
-  @@index([expiresAt])
-}
-
-model HotspotDeviceCredential {
-  id                String   @id @default(cuid())
-  username          String   @unique
-  serviceId         String
-  deviceMac         String
-  encryptedPassword String
-  revokedAt         DateTime?
-  createdAt         DateTime @default(now())
-
-  service Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
-
-  @@index([serviceId, deviceMac, revokedAt])
-}
 
 // ============================================================
 // 15. Customer self-service application (Phase 4, UI-UX §6)

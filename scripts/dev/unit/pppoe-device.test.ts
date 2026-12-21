@@ -5,7 +5,7 @@
 // scripts/dev/verify-pppoe-one-device.ts (Runbook §26).
 import { test, expect, describe } from "bun:test";
 import {
-  pppoeDeviceVerdict, pppoeFreshnessWindowSec, splitFreshSessions,
+  pppoeDeviceVerdict, pppoeFreshnessWindowSec, splitFreshSessions, voucherRadiusDeviceMatches,
 } from "../../../src/lib/aaa/radius";
 
 describe("pppoeDeviceVerdict — BR-043 device decision", () => {
@@ -98,5 +98,25 @@ describe("splitFreshSessions — alive vs silent-drop zombie rows", () => {
     );
     expect(fresh.map((r) => r.id)).toEqual(["alive"]);
     expect(stale.map((r) => r.id)).toEqual(["zombie", "no-report"]);
+  });
+});
+
+
+describe("voucherRadiusDeviceMatches — BR-016 fail-closed wire proof", () => {
+  test("accepts only the same real MAC across supported NAS formatting dialects", () => {
+    expect(voucherRadiusDeviceMatches("AA:BB:CC:DD:EE:F0", "aa-bb-cc-dd-ee-f0")).toBe(true);
+    expect(voucherRadiusDeviceMatches("aabb.ccdd.eef0", "AABBCCDDEEF0")).toBe(true);
+  });
+  test("rejects missing, malformed, IP-only, portal and different-device identities", () => {
+    for (const [bound, presented] of [
+      ["AA:BB:CC:DD:EE:F0", null],
+      ["AA:BB:CC:DD:EE:F0", ""],
+      ["AA:BB:CC:DD:EE:F0", "IP-10.10.20.5"],
+      ["PORTAL-ABC123", "PORTAL-ABC123"],
+      ["IP-10.10.20.5", "IP-10.10.20.5"],
+      ["AA:BB:CC:DD:EE:F0", "AA:BB:CC:DD:EE:F1"],
+    ] as const) {
+      expect(voucherRadiusDeviceMatches(bound, presented)).toBe(false);
+    }
   });
 });

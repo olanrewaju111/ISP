@@ -1,14 +1,15 @@
-// Settlement engine — the ONLY code path that moves money from a provider payment
-// into a wallet (FR-PAY-002/003, FR-WAL-004/006). Used by:
-//   - the Flutterwave webhook (after adapter verification), source "FLW_WEBHOOK"
-//   - the console simulated confirmation, source "CONSOLE_SIMULATION"
-// Idempotent: repeated calls for a settled payment are no-ops (FR-PAY-004).
+// Settlement engine — the only path that moves verified provider payments
+// into customer wallets. Payment claim, wallet ledger and audit are atomic.
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
-import { creditWallet } from "@/lib/wallet";
+import { audit, auditInTx, newCorrelationId } from "@/lib/audit";
+import { creditWalletInTx } from "@/lib/wallet";
 import type { SessionUser } from "@/lib/auth";
 
 export const FINAL_STATUSES = ["SUCCESSFUL", "FAILED", "EXPIRED", "REVERSED", "REFUNDED"] as const;
+
+const MAX_KOBO = 2_147_483_647;
+const FUNDING_PREFIX = "FUND-";
+const PORTAL_PREFIX = "VOUCHER_PURCHASE";
 
 export type SettlementResult = {
   reference: string;
@@ -17,216 +18,419 @@ export type SettlementResult = {
   balanceAfter?: number;
 };
 
+function settlementError(code: string, message: string, status = 400) {
+  return Object.assign(new Error(message), { code, status });
+}
+
+function validateSource(source: string, provider: string, outcome: string) {
+  const allowed: Record<string, string[]> = {
+    FLW_WEBHOOK: ["FLUTTERWAVE"],
+    OPAY_WEBHOOK: ["OPAY"],
+    CONSOLE_SIMULATION: ["BANK_TRANSFER", "MOCK"],
+  };
+
+  if (!allowed[source]?.includes(provider)) {
+    throw settlementError("SETTLEMENT_SOURCE_MISMATCH", `Source ${source} is not authorised to settle provider ${provider}`, 403);
+  }
+
+  if (source !== "CONSOLE_SIMULATION" && outcome !== "SUCCESSFUL") {
+    throw settlementError("UNVERIFIED_PROVIDER_OUTCOME", "Provider webhooks may only settle verified successful payments");
+  }
+}
+
+type FundingLedger = {
+  walletId: string;
+  direction: string;
+  amount: number;
+  type: string;
+  status: string;
+};
+
+function verifyFundingLedger(
+  ledger: FundingLedger | null,
+  payment: {
+    walletId: string | null;
+    amount: number;
+  },
+): asserts ledger is FundingLedger {
+  if (
+    !ledger ||
+    !payment.walletId ||
+    ledger.walletId !== payment.walletId ||
+    ledger.direction !== "CREDIT" ||
+    ledger.amount !== payment.amount ||
+    ledger.type !== "FUNDING" ||
+    ledger.status !== "COMMITTED"
+  ) {
+    throw settlementError(
+      "SETTLEMENT_LEDGER_INTEGRITY",
+      "Payment funding ledger is missing or does not match the payment. Manual reconciliation is required.",
+      409,
+    );
+  }
+}
+
 export async function settlePayment(opts: {
   reference: string;
   outcome: "SUCCESSFUL" | "FAILED" | "EXPIRED";
-  source: string; // FLW_WEBHOOK | CONSOLE_SIMULATION | ...
+  source: string;
   failureReason?: string;
-  providerRef?: string; // real provider transaction id from verification
-  actor?: SessionUser | null; // null for webhook/system paths (actorType SYSTEM)
+  providerRef?: string;
+  capturedAmount?: number; // verified captured amount in kobo
+  actor?: SessionUser | null;
   correlationId?: string;
-  /**
-   * Only paths that VERIFIED the money with the provider server-to-server (the
-   * Flutterwave webhook after verifyTransaction) may rescue a FAILED/EXPIRED
-   * payment. Console confirmation never sets this — a staff button cannot mint
-   * credit for a payment the provider declined (adversarial sweep finding).
-   */
   allowRescue?: boolean;
 }): Promise<SettlementResult> {
-  const payment = await db.payment.findUnique({ where: { reference: opts.reference } });
-  if (!payment) {
-    const e = new Error(`Payment ${opts.reference} not found`) as Error & { code?: string; status?: number };
-    e.code = "NOT_FOUND";
-    e.status = 404;
-    throw e;
+  const reference = typeof opts.reference === "string" ? opts.reference.trim() : "";
+  if (!reference || reference.length > 128) {
+    throw settlementError("INVALID_REFERENCE", "A valid payment reference is required");
   }
 
-  // Terminal dedupe — but a verified SUCCESS may RESCUE a payment a race wrongly
-  // expired/failed (money actually left the provider, so the wallet must be credited;
-  // the FUND-<ref> unique ledger row below makes re-credit impossible). Only
-  // REFUNDED/REVERSED (money already returned) stay hard-deduplicated.
-  if (payment.status === "SUCCESSFUL" || payment.status === "REFUNDED" || payment.status === "REVERSED") {
-    // FR-PAY-004 / FR-WAL-006: duplicate notifications never double-credit
-    return { reference: payment.reference, status: payment.status, deduplicated: true };
+  const correlationId = opts.correlationId ?? newCorrelationId("pay");
+  const providerRef = opts.providerRef?.trim() || undefined;
+
+  const capturedAmount = opts.capturedAmount;
+  if (
+    capturedAmount !== undefined &&
+    (!Number.isSafeInteger(capturedAmount) ||
+      capturedAmount <= 0 ||
+      capturedAmount > MAX_KOBO)
+  ) {
+    throw settlementError(
+      "INVALID_CAPTURED_AMOUNT",
+      "Verified captured amount must be a positive whole-kobo amount",
+    );
   }
 
-  // Adversarial sweep: FAILED/EXPIRED fell through to the credit below, so a
-  // console "confirm" could mint wallet credit for money the provider DECLINED.
-  // Only verified-rescue paths (allowRescue) may settle a terminal-declined
-  // payment to SUCCESSFUL; everything else is refused.
-  if ((payment.status === "FAILED" || payment.status === "EXPIRED") && !opts.allowRescue) {
-    const e = new Error(
-      `A ${payment.status} payment cannot be confirmed — the money was never captured. Only the verified provider webhook may rescue it.`,
-    ) as Error & { code?: string; status?: number };
-    e.code = "INVALID_STATUS";
-    e.status = 400;
-    throw e;
-  }
 
-  if (opts.outcome !== "SUCCESSFUL") {
-    // Guarded terminal write: only a payment still awaiting settlement can be
-    // expired/failed. If a concurrent verified SUCCESS landed between our read and
-    // this write, count is 0 and we surface the settled status (never overwrite a
-    // credited wallet back to FAILED — that re-enabled a double payout).
-    const done = await db.payment.updateMany({
-      where: { id: payment.id, status: { in: ["INITIATED", "PENDING"] } },
+  const txResult = await db.$transaction(async (tx) => {
+    const payment = await tx.payment.findUnique({ where: { reference } });
+    if (!payment) {
+      throw settlementError("NOT_FOUND", `Payment ${reference} not found`, 404);
+    }
+
+    if (
+      capturedAmount !== undefined &&
+      capturedAmount !== payment.amount
+    ) {
+      throw settlementError(
+        "SETTLEMENT_AMOUNT_MISMATCH",
+        "Captured amount differs from initiated amount; refund reconciliation is required",
+        409,
+      );
+    }
+
+    validateSource(opts.source, payment.provider, opts.outcome);
+
+    const isProviderWebhook = opts.source === "FLW_WEBHOOK" || opts.source === "OPAY_WEBHOOK";
+    const allowRescue = opts.allowRescue === true && isProviderWebhook && opts.outcome === "SUCCESSFUL";
+
+    if (opts.allowRescue && !allowRescue) {
+      throw settlementError("RESCUE_NOT_AUTHORISED", "Only a verified provider webhook may rescue a failed or expired payment", 403);
+    }
+
+    if (isProviderWebhook && opts.outcome === "SUCCESSFUL" && !providerRef) {
+      throw settlementError("PROVIDER_REFERENCE_REQUIRED", "Verified provider settlement requires a provider transaction reference");
+    }
+
+    if (
+      !Number.isSafeInteger(payment.amount) ||
+      payment.amount <= 0 ||
+      payment.amount > MAX_KOBO ||
+      payment.currency !== "NGN"
+    ) {
+      throw settlementError("INVALID_PAYMENT_AMOUNT", "Payment amount or currency is invalid", 409);
+    }
+
+    const isPortalCandidate = payment.purpose.startsWith(PORTAL_PREFIX);
+    let productCode: string | null = null;
+
+    if (isPortalCandidate) {
+      const portal = await import("@/lib/hotspot-purchase");
+      productCode = portal.productFromPurpose(payment.purpose);
+      if (!productCode) {
+        throw settlementError("INVALID_PAYMENT_PURPOSE", "Portal purchase purpose is malformed", 409);
+      }
+    }
+
+    const isPortalSale = productCode !== null;
+
+    if (payment.status === "REFUNDED" || payment.status === "REVERSED") {
+      return {
+        result: { reference, status: payment.status, deduplicated: true } as SettlementResult,
+        payment,
+        isPortalSale,
+        settledNow: false,
+      };
+    }
+
+    const ledgerReference = `${FUNDING_PREFIX}${reference}`;
+
+    // A SUCCESSFUL payment must have its matching funding ledger, unless it is
+    // a portal sale. Never silently accept a missing or mismatched ledger.
+    if (payment.status === "SUCCESSFUL") {
+      let balanceAfter: number | undefined;
+      if (!isPortalSale) {
+        const ledger = await tx.walletLedger.findUnique({ where: { reference: ledgerReference } });
+        verifyFundingLedger(ledger, payment);
+        balanceAfter = ledger.balanceAfter;
+      }
+
+      return {
+        result: { reference, status: "SUCCESSFUL", deduplicated: true, balanceAfter } as SettlementResult,
+        payment,
+        isPortalSale,
+        settledNow: false,
+      };
+    }
+
+    if (opts.outcome !== "SUCCESSFUL") {
+      if (payment.status === "FAILED" || payment.status === "EXPIRED") {
+        return {
+          result: { reference, status: payment.status, deduplicated: true } as SettlementResult,
+          payment,
+          isPortalSale,
+          settledNow: false,
+        };
+      }
+
+      const failureReason = (opts.failureReason ?? (
+        opts.outcome === "FAILED" ? "Declined by provider" : "Payment window elapsed"
+      )).slice(0, 300);
+
+      const updated = await tx.payment.updateMany({
+        where: { id: payment.id, status: { in: ["INITIATED", "PENDING"] } },
+        data: {
+          status: opts.outcome,
+          failureReason,
+          providerRef: providerRef ?? payment.providerRef,
+        },
+      });
+
+      if (updated.count !== 1) {
+        const current = await tx.payment.findUnique({ where: { id: payment.id } });
+        return {
+          result: { reference, status: current?.status ?? payment.status, deduplicated: true } as SettlementResult,
+          payment,
+          isPortalSale,
+          settledNow: false,
+        };
+      }
+
+      await auditInTx(tx, {
+        actor: opts.actor ?? null,
+        action: "PAYMENT_CALLBACK",
+        entityType: "Payment",
+        entityId: payment.id,
+        before: { status: payment.status },
+        after: { status: opts.outcome, source: opts.source, failureReason },
+        source: opts.source,
+        correlationId,
+      });
+
+      return {
+        result: { reference, status: opts.outcome, deduplicated: false } as SettlementResult,
+        payment,
+        isPortalSale,
+        settledNow: true,
+      };
+    }
+
+    if ((payment.status === "FAILED" || payment.status === "EXPIRED") && !allowRescue) {
+      throw settlementError(
+        "INVALID_STATUS",
+        `A ${payment.status} payment cannot be confirmed without a verified provider rescue`,
+      );
+    }
+
+    if (!["INITIATED", "PENDING", "FAILED", "EXPIRED"].includes(payment.status)) {
+      throw settlementError("INVALID_STATUS", `Payment status ${payment.status} cannot be settled`, 409);
+    }
+
+    // Claim the payment before crediting. This guarded write serialises competing
+    // settlement attempts; the entire transaction rolls back if later work fails.
+    const claim = await tx.payment.updateMany({
+      where: {
+        id: payment.id,
+        status: allowRescue
+          ? { in: ["INITIATED", "PENDING", "FAILED", "EXPIRED"] }
+          : { in: ["INITIATED", "PENDING"] },
+      },
       data: {
-        status: opts.outcome,
-        failureReason: opts.failureReason ?? (opts.outcome === "FAILED" ? "Declined by provider" : "Payment window elapsed"),
-        providerRef: opts.providerRef ?? payment.providerRef,
+        status: "SUCCESSFUL",
+        confirmedAt: new Date(),
+        capturedAmount: capturedAmount ?? payment.capturedAmount ?? payment.amount,
+        providerRef: providerRef ?? payment.providerRef,
+        failureReason: null,
       },
     });
-    if (done.count === 0) {
-      const current = await db.payment.findUnique({ where: { id: payment.id } });
-      return { reference: payment.reference, status: current?.status ?? payment.status, deduplicated: true };
+
+    if (claim.count !== 1) {
+      const current = await tx.payment.findUnique({ where: { id: payment.id } });
+
+      if (current?.status === "SUCCESSFUL") {
+        let balanceAfter: number | undefined;
+        if (!isPortalSale) {
+          const ledger = await tx.walletLedger.findUnique({ where: { reference: ledgerReference } });
+          verifyFundingLedger(ledger, current);
+          balanceAfter = ledger.balanceAfter;
+        }
+
+        return {
+          result: { reference, status: "SUCCESSFUL", deduplicated: true, balanceAfter } as SettlementResult,
+          payment: current,
+          isPortalSale,
+          settledNow: false,
+        };
+      }
+
+      return {
+        result: { reference, status: current?.status ?? payment.status, deduplicated: true } as SettlementResult,
+        payment: current ?? payment,
+        isPortalSale,
+        settledNow: false,
+      };
     }
-    // Sweep round 3: a portal purchase that never settles releases its
-    // initiation-time stock reservation — the RESERVED unit goes back to
-    // central stock so the next buyer can take it. The walk-in promo
-    // redemption reserved at initiation frees up the same way (the cap
-    // counts against intent; an unpaid intent must not consume it).
-    if (payment.purpose.startsWith("VOUCHER_PURCHASE")) {
-      const { releasePortalReservation, releaseWalkinReservation } = await import("@/lib/hotspot-purchase");
-      await releasePortalReservation(payment.reference).catch(() => {});
-      await releaseWalkinReservation(payment.reference).catch(() => {});
+
+    let balanceAfter: number | undefined;
+
+    if (!isPortalSale) {
+      if (!payment.walletId) {
+        throw settlementError("WALLET_REQUIRED", "Wallet funding payment has no wallet", 409);
+      }
+
+      const wallet = await tx.wallet.findUnique({ where: { id: payment.walletId } });
+
+      if (
+        !wallet ||
+        wallet.customerAccountId !== payment.customerAccountId ||
+        wallet.agentId !== null
+      ) {
+        throw settlementError("WALLET_OWNERSHIP_MISMATCH", "Payment wallet does not belong to the paying customer", 409);
+      }
+
+      if (wallet.status !== "ACTIVE" || wallet.currency !== "NGN") {
+        throw settlementError("WALLET_UNAVAILABLE", "Customer wallet is inactive or has an unsupported currency", 409);
+      }
+
+      const existingLedger = await tx.walletLedger.findUnique({ where: { reference: ledgerReference } });
+
+      if (existingLedger) {
+        verifyFundingLedger(existingLedger, payment);
+        balanceAfter = existingLedger.balanceAfter;
+      } else {
+        const credited = await creditWalletInTx(tx, {
+          walletId: payment.walletId,
+          amount: payment.amount,
+          type: "FUNDING",
+          reference: ledgerReference,
+          note: `Wallet funding via ${payment.provider} (${reference})`,
+        });
+        balanceAfter = credited.balanceAfter;
+      }
     }
-    await audit({
+
+    await auditInTx(tx, {
       actor: opts.actor ?? null,
-      action: "PAYMENT_CALLBACK",
+      action: "PAYMENT_SETTLED",
       entityType: "Payment",
       entityId: payment.id,
       before: { status: payment.status },
-      after: { status: opts.outcome, source: opts.source },
+      after: {
+        status: "SUCCESSFUL",
+        portalSale: isPortalSale,
+        balanceAfter: balanceAfter ?? null,
+        source: opts.source,
+        providerRef: providerRef ?? payment.providerRef ?? null,
+      },
       source: opts.source,
-      correlationId: opts.correlationId,
+      correlationId,
     });
-    return { reference: payment.reference, status: opts.outcome, deduplicated: false };
-  }
 
-  // Trusted + verified confirmation -> atomic idempotent credit (FR-WAL-004/006).
-  // Sweep round 3 (sale-vs-funding): a portal plan purchase (VOUCHER_PURCHASE:…)
-  // is a RETAIL SALE of a voucher, not wallet funding. The old flow credited the
-  // shared walk-in wallet AND sold the voucher — double-booking the value on a
-  // login-less account (unspendable balance, growing funding liability while the
-  // sale was never recognised as revenue). Portal sales settle with NO wallet
-  // credit and no FUND-<ref> ledger row: the refund gate correctly treats them
-  // as sales (reverse via the voucher inventory, not the wallet refund rail).
-  const isPortalSale = payment.purpose.startsWith("VOUCHER_PURCHASE");
-  let result: { balanceAfter: number; ledgerId: string } | null = null;
-  if (!isPortalSale) {
-    try {
-      result = await creditWallet({
-        walletId: payment.walletId!,
-        amount: payment.amount,
-        type: "FUNDING",
-        reference: `FUND-${payment.reference}`,
-        note: `Wallet funding via ${payment.provider} (${payment.reference})`,
-        actor: opts.actor ?? null,
-        correlationId: opts.correlationId,
-      });
-    } catch (err) {
-      // Concurrent duplicate deliveries race here: the first credit wins the unique
-      // FUND-<reference> ledger row (FR-WAL-005) and the loser must surface an
-      // idempotent no-op, not an error (FR-PAY-004). The money moved exactly once.
-      if ((err as { code?: string }).code === "DUPLICATE_REFERENCE") {
-        return { reference: payment.reference, status: "SUCCESSFUL", deduplicated: true };
-      }
-      throw err;
+    return {
+      result: { reference, status: "SUCCESSFUL", deduplicated: false, balanceAfter } as SettlementResult,
+      payment,
+      isPortalSale,
+      settledNow: true,
+    };
+  });
+
+  const { result, payment, isPortalSale, settledNow } = txResult;
+
+  if (!settledNow) return result;
+
+  if (result.status === "FAILED" || result.status === "EXPIRED") {
+    if (isPortalSale) {
+      const { releasePortalReservation, releaseWalkinReservation } = await import("@/lib/hotspot-purchase");
+      await releasePortalReservation(reference).catch(() => {});
+      await releaseWalkinReservation(reference).catch(() => {});
     }
+    return result;
   }
-  const updated = await db.payment.updateMany({
-    where: { id: payment.id, status: { in: ["INITIATED", "PENDING", "FAILED", "EXPIRED"] } },
-    data: { status: "SUCCESSFUL", confirmedAt: new Date(), providerRef: opts.providerRef ?? payment.providerRef },
-  });
-  if (updated.count === 0) {
-    // A concurrent refund flipped the payment to REFUNDED between our credit and
-    // this claim — never resurrect it back to SUCCESSFUL (that re-opened a
-    // refund cycle). Surface the terminal status; the FUND ledger row stays as
-    // the append-only record.
-    const current = await db.payment.findUnique({ where: { id: payment.id } });
-    return { reference: payment.reference, status: current?.status ?? "SUCCESSFUL", deduplicated: true, balanceAfter: result?.balanceAfter };
-  }
-  if (!isPortalSale) {
-    await db.notification
-      .create({
-        data: {
-          audienceType: "CUSTOMER",
-          customerAccountId: payment.customerAccountId,
-          channel: "IN_APP",
-          template: "WALLET_FUNDED",
-          title: "Wallet funded",
-          body: `Your wallet was credited with ₦${(payment.amount / 100).toLocaleString()}. New balance: ₦${(result!.balanceAfter / 100).toLocaleString()}.`,
-          status: "SENT",
-          dedupeKey: `FUND-${payment.reference}`,
-          relatedType: "PAYMENT",
-          relatedId: payment.id,
-        },
-      })
-      .catch(() => {
-        /* duplicate dedupeKey — skip (FR-NTF-006) */
-      });
-  }
-  await audit({
-    actor: opts.actor ?? null,
-    action: "PAYMENT_SETTLED",
-    entityType: "Payment",
-    entityId: payment.id,
-    before: { status: payment.status },
-    after: { status: "SUCCESSFUL", portalSale: isPortalSale, balanceAfter: result?.balanceAfter ?? null, source: opts.source, providerRef: opts.providerRef ?? null },
-    source: opts.source,
-    correlationId: opts.correlationId,
-  });
 
-  // Portal plan purchase (VOUCHER_PURCHASE:<product>): the verified settlement
-  // IS the sale — sell one unit of central stock of the paid plan to the
-  // walk-in account (see src/lib/hotspot-purchase.ts). Best-effort here: a
-  // failure is audited (PORTAL_ACTIVATION_FAILED) and MUST NOT fail the
-  // webhook ack (the provider would retry; settlement itself is already
-  // complete and idempotent). The status poll self-heals any missed activation,
-  // so the buyer can never be stranded between a credit and an entitlement.
-  // Lazy import breaks the static cycle (settle -> hotspot-purchase -> payments/index -> settle).
-  if (payment.purpose.startsWith("VOUCHER_PURCHASE")) {
+  if (!isPortalSale && result.balanceAfter !== undefined) {
+    await db.notification.create({
+      data: {
+        audienceType: "CUSTOMER",
+        customerAccountId: payment.customerAccountId,
+        channel: "IN_APP",
+        template: "WALLET_FUNDED",
+        title: "Wallet funded",
+        body: `Your wallet was credited with ₦${(payment.amount / 100).toLocaleString()}. New balance: ₦${(result.balanceAfter / 100).toLocaleString()}.`,
+        status: "SENT",
+        dedupeKey: `FUND-${reference}`,
+        relatedType: "PAYMENT",
+        relatedId: payment.id,
+      },
+    }).catch(() => {
+      // Notification is best-effort; financial settlement is already committed.
+    });
+  }
+
+  if (isPortalSale) {
     try {
       const { activatePortalVoucher } = await import("@/lib/hotspot-purchase");
-      await activatePortalVoucher(payment.reference);
+      await activatePortalVoucher(reference);
     } catch (err) {
       const code = (err as { code?: string }).code;
-      // Sweep round 3 — honest reversal: with initiation-time reservations this
-      // is a near-impossible edge (the unit was pinned before money moved), but
-      // if the reserved unit vanished (manual meddling, released-rescue race),
-      // the payment MUST NOT sit SUCCESSFUL with neither a code nor a refund
-      // path. REVERSED is a terminal settle status the refund rail and the
-      // finance exception report already understand.
+
       if (code === "NO_STOCK") {
-        await db.payment.updateMany({
-          where: { id: payment.id, status: "SUCCESSFUL" },
-          data: {
-            status: "REVERSED",
-            failureReason: `Central stock exhausted after payment — refund owed to the walk-in (providerRef ${payment.providerRef ?? "n/a"}); reverse at the provider console`,
-          },
+        await db.$transaction(async (tx) => {
+          const changed = await tx.payment.updateMany({
+            where: { id: payment.id, status: "SUCCESSFUL" },
+            data: {
+              status: "REVERSED",
+              failureReason: `Central stock exhausted after payment — refund owed; reverse at provider console (${providerRef ?? payment.providerRef ?? "provider reference unavailable"})`,
+            },
+          });
+
+          if (changed.count === 1) {
+            await auditInTx(tx, {
+              actor: opts.actor ?? null,
+              action: "PAYMENT_VOUCHER_SALE_REVERSED",
+              entityType: "Payment",
+              entityId: payment.id,
+              after: { reference, reason: err instanceof Error ? err.message.slice(0, 300) : "NO_STOCK" },
+              source: opts.source,
+              correlationId,
+            });
+          }
         });
-        await audit({
-          actor: opts.actor ?? null,
-          action: "PAYMENT_VOUCHER_SALE_REVERSED",
-          entityType: "Payment",
-          entityId: payment.id,
-          after: { reference: payment.reference, reason: (err as Error).message.slice(0, 300) },
-          source: opts.source,
-          correlationId: opts.correlationId,
-        }).catch(() => {});
-        return { reference: payment.reference, status: "REVERSED", deduplicated: false };
+
+        return { reference, status: "REVERSED", deduplicated: false };
       }
+
       await audit({
         actor: opts.actor ?? null,
         action: "PORTAL_ACTIVATION_FAILED",
         entityType: "Payment",
         entityId: payment.id,
-        after: { reference: payment.reference, reason: (err as Error).message.slice(0, 300) },
+        after: { reference, reason: err instanceof Error ? err.message.slice(0, 300) : "Unknown activation error" },
         source: opts.source,
-        correlationId: opts.correlationId,
+        correlationId,
       }).catch(() => {});
     }
   }
 
-  return { reference: payment.reference, status: "SUCCESSFUL", deduplicated: false, balanceAfter: result?.balanceAfter };
+  return result;
 }

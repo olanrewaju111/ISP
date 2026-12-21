@@ -128,6 +128,9 @@ describe("classifyVoucher", () => {
   test("active subscription with no fixed expiry remains reconnectable", () => {
     expect(classifyVoucher(shape({ status: "REDEEMED", subscription: { status: "ACTIVE", expiryTime: null, remainingMb: 1024 } })).outcome).toBe("RECONNECT");
   });
+  test("redeemed + active non-expiring subscription remains reconnectable", () => {
+    expect(classifyVoucher(shape({ status: "REDEEMED", subscription: { status: "ACTIVE", expiryTime: null } })).outcome).toBe("RECONNECT");
+  });
   test("redeemed but plan ended — explained message, never a silent success", () => {
     expect(classifyVoucher(shape({ status: "REDEEMED", subscription: { status: "EXPIRED", expiryTime: new Date(Date.now() - 60_000) } })).outcome).toBe("SUBSCRIPTION_ENDED");
     expect(classifyVoucher(shape({ status: "REDEEMED", subscription: null })).outcome).toBe("SUBSCRIPTION_ENDED");
@@ -179,8 +182,8 @@ describe("voucherDeviceMatches — BR-016 device binding", () => {
     expect(voucherDeviceMatches("AA:BB:CC:DD:EE:F1", "AA:BB:CC:DD:EE:F0")).toBe(false);
     expect(voucherDeviceMatches("AA-BB-CC-DD-EE-F1", "AA:BB:CC:DD:EE:F0")).toBe(false);
   });
-  test("IP-bound identities compare verbatim; IP vs MAC is never a match", () => {
-    expect(voucherDeviceMatches("IP-10.5.50.23", "IP-10.5.50.23")).toBe(true);
+  test("IP-only identities never prove device possession, even when identical", () => {
+    expect(voucherDeviceMatches("IP-10.5.50.23", "IP-10.5.50.23")).toBe(false);
     expect(voucherDeviceMatches("IP-10.5.50.24", "IP-10.5.50.23")).toBe(false);
     expect(voucherDeviceMatches("IP-10.5.50.23", "AA:BB:CC:DD:EE:F0")).toBe(false);
     expect(voucherDeviceMatches("AA:BB:CC:DD:EE:F0", "IP-10.5.50.23")).toBe(false);
@@ -188,8 +191,9 @@ describe("voucherDeviceMatches — BR-016 device binding", () => {
   test("unverifiable devices (IP fallback, random portal id) cannot ride a MAC-bound code", () => {
     expect(voucherDeviceMatches("PORTAL-9F3C21AB", "AA:BB:CC:DD:EE:F0")).toBe(false);
   });
-  test("a PORTAL-random bound identity (lab direct visit, no NAS params) leaves the gate open", () => {
-    expect(voucherDeviceMatches("anything-at-all", "PORTAL-9F3C21AB")).toBe(true);
+  test("a PORTAL-random bound identity fails closed because it is not device proof", () => {
+    expect(voucherDeviceMatches("anything-at-all", "PORTAL-9F3C21AB")).toBe(false);
+    expect(voucherDeviceMatches("PORTAL-9F3C21AB", "PORTAL-9F3C21AB")).toBe(false);
   });
   test("DEVICE_MISMATCH explains the one-code-one-device rule", () => {
     const msg = connectMessage("DEVICE_MISMATCH");

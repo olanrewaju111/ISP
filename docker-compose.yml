@@ -105,16 +105,14 @@ services:
       DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
       REDIS_URL: redis://redis:6379
       NODE_ENV: production
-      AUTH_COOKIE_SECURE: "false"
+      AUTH_COOKIE_SECURE: "true"
       HFX_EXPOSE_OTP_IN_RESPONSE: ""   # OTP echo auto-off in production — keep it off
       # AAA REST shared secret — REQUIRED. Must equal the FreeRADIUS REST module
       # header (injected there at boot). Generate per deployment:
       #   openssl rand -hex 24 > .env   # RADIUS_REST_SECRET=...
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
-      # Recovery credentials require a stable, dedicated AES-256-GCM key.
-      HOTSPOT_CREDENTIAL_ENCRYPTION_KEY: ${HOTSPOT_CREDENTIAL_ENCRYPTION_KEY:?set HOTSPOT_CREDENTIAL_ENCRYPTION_KEY in .env}
-      # Optional separate OTP HMAC pepper; falls back to RADIUS_REST_SECRET.
-      HOTSPOT_RECOVERY_PEPPER: ${HOTSPOT_RECOVERY_PEPPER:-}
+      HFX_HOTSPOT_RECOVERY_PEPPER: ${HFX_HOTSPOT_RECOVERY_PEPPER:?set HFX_HOTSPOT_RECOVERY_PEPPER in .env}
+      HFX_HOTSPOT_CREDENTIAL_KEY: ${HFX_HOTSPOT_CREDENTIAL_KEY:?set HFX_HOTSPOT_CREDENTIAL_KEY in .env}
       # Distinct salt for the advertising viewer pseudonym (BR-042) — reusing
       # the RADIUS secret across subsystems widens blast radius on rotation.
       # Unset falls back to RADIUS_REST_SECRET (documented behavior).

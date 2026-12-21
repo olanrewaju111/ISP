@@ -14,15 +14,57 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pin npm version
+        run: npm install --global npm@11.21.3 --no-audit --no-fund
+      - name: Install locked dependencies
+        run: npm ci
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
-      - name: Install dependencies
-        run: bun install
+      - name: Validate Prisma schemas and generated PostgreSQL schema
+        env:
+          DATABASE_URL: file:./.ci-validation.db
+        run: |
+          bun run db:postgres:check
+          bunx prisma validate --schema prisma/schema.prisma
+          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma validate --schema prisma/schema.postgres.prisma
+          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.postgres.prisma --script > /dev/null
       - name: Unit tests
         run: bun run test:unit
       - name: TypeScript check
         run: bunx tsc --noEmit
+      - name: Prepare isolated hotspot recovery integration database
+        env:
+          DATABASE_URL: file:./ci-hotspot-recovery.db
+          HFX_HOTSPOT_RECOVERY_PEPPER: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
+        run: |
+          bunx prisma generate --schema prisma/schema.prisma
+          bunx prisma db push --schema prisma/schema.prisma --accept-data-loss
+          bun prisma/seed.ts
+      - name: Run full hotspot recovery and accounting integration journey
+        env:
+          DATABASE_URL: file:./ci-hotspot-recovery.db
+          RADIUS_REST_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_HOTSPOT_RECOVERY_PEPPER: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
+          HFX_EXPOSE_OTP_IN_RESPONSE: "1"
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          bunx next dev -p 3000 > /tmp/isp-hotspot-recovery-next.log 2>&1 &
+          APP_PID=$!
+          trap 'kill "$APP_PID" 2>/dev/null || true; pkill -f "[n]ext dev -p 3000" 2>/dev/null || true' EXIT
+          READY=0
+          for i in $(seq 1 60); do
+            HTTP_CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/api/payments/config || true)
+            if [ -n "$HTTP_CODE" ] && [ "$HTTP_CODE" != "000" ]; then READY=1; break; fi
+            sleep 1
+          done
+          if [ "$READY" != "1" ]; then cat /tmp/isp-hotspot-recovery-next.log; exit 1; fi
+          bun scripts/dev/verify-register-to-portal.ts
       - name: Production application build
         run: bun run build
 
@@ -40,8 +82,9 @@ jobs:
         env:
           POSTGRES_PASSWORD: test-postgres-password
           RADIUS_REST_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
-          HOTSPOT_CREDENTIAL_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           NAS_RADIUS_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_HOTSPOT_RECOVERY_PEPPER: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
         run: |
           docker compose config --quiet
           docker compose -f infra/production/docker-compose.yml config --quiet
