@@ -2,7 +2,7 @@ name: ISP validation
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "review/**"]
   push:
     branches: [main, "review/**"]
   workflow_dispatch:
