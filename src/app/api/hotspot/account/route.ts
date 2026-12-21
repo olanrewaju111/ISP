@@ -39,7 +39,10 @@ export async function GET(req: NextRequest) {
     }
 
     const caller = clientIp(req);
-    await enforceRateLimit(`hotspot-account:ip:${caller}`, 60, 60_000);
+    // A single Starlink/NAT address may represent many subscribers. Keep the
+    // IP ceiling broad; per-credential limits below provide the user-level
+    // control without throttling an entire hotspot cell.
+    await enforceRateLimit(`hotspot-account:ip:${caller}`, 6000, 60_000);
 
     // Query values are optional selectors for a NAS redirect. The HttpOnly
     // credential is the authority and carries the device/NAS binding, so a
@@ -78,6 +81,11 @@ export async function GET(req: NextRequest) {
       return anonymous();
     }
     const mac = credential.deviceMac;
+    const historyRequested = req.nextUrl.searchParams.get("history") === "1";
+    if (historyRequested) {
+      await enforceRateLimit(`hotspot-account-history:ip:${caller}`, 600, 60_000);
+      await enforceRateLimit(`hotspot-account-history:credential:${username}`, 6, 60_000);
+    }
 
     const [service, credentialSubscription] = await Promise.all([
       db.service.findUnique({
@@ -137,7 +145,6 @@ export async function GET(req: NextRequest) {
     });
 
     const summary = await buildServiceSummary(service.id);
-    const historyRequested = req.nextUrl.searchParams.get("history") === "1";
     const dailyUsage = historyRequested
       ? await buildServiceDailyUsage(service.id, { days: 14 })
       : null;
