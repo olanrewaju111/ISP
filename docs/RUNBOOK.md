@@ -1247,7 +1247,7 @@ any REST-level test.
 | --- | --- |
 | Physical-NAS stand-in: hotspot web (landing 302 → portal with `nas`/`mac`/`ip`, `GET /login` performs the RADIUS round trip itself, Access-Accept attributes applied, Session-Timeout honoured), RFC 2866 accounting Start/Interim(lab-accelerated)/Stop, RFC 5176 CoA listener (validates Message-Authenticator, applies rate limits / disconnects, answers with a Response Authenticator, NAKs unknown sessions with Error-Cause 503), RouterOS REST shim (`/rest/ppp/secret`, `/rest/queue/simple`, `/rest/ppp/active`, `/rest/ip/hotspot/active`, `/rest/ip/firewall/filter`; RouterOS `.id`, `place-before`, and 204 DELETE semantics), `GET /status` bench mirror | `scripts/dev/mikrotik-nas-sim.py` |
 | Per-NAS wiring generator — reads the `NASDevice` row (+ `--register` to create it) and prints the value-interpolated §21 RouterOS paste block, the stock `login.html` redirect, the FreeRADIUS `clients.conf` stanza and the adapter/CoA state; production rows get the go-live checklist | `scripts/dev/nas-wiring.ts` |
-| Bench acceptance driver — 31 checks: landing redirect → agent sale → portal connect → real UDP Access-Request/Access-Accept → accounting Start/Interim → validated CoA speed ACK and unknown-session NAK → CoA disconnect + Accounting-Stop → fail-closed HotSpot PROVISION and untyped REST disconnect negatives → HotSpot MAC and username REST disconnects (without deleting PPP sessions) → PPP speed/disconnect → social rules staged at forward-chain head, read-back-verified and idempotent apply/remove → device-binding refusal and legitimate reconnect | `scripts/dev/verify-nas-wiring.ts` |
+| Bench acceptance driver — 35 checks: RouterOS login.html CHAP challenge → voucher redemption → one-use CHAP hand-back (no credentials in URLs; replay rejected) → NAS POST /login → real UDP CHAP Access-Request/Access-Accept → accounting Start/Interim → validated CoA speed ACK and unknown-session NAK → CoA disconnect + Accounting-Stop → fail-closed HotSpot PROVISION and untyped REST disconnect negatives → HotSpot MAC and username REST disconnects (without deleting PPP sessions) → PPP speed/disconnect → social rules staged at forward-chain head, read-back-verified and idempotent apply/remove → device-binding refusal and legitimate reconnect | `scripts/dev/verify-nas-wiring.ts` |
 | Scratch CoA wire probe | `scripts/dev/coa-probe.py` |
 
 ### Platform fixes the physical wire forced (all invisible to REST-level tests)
@@ -1272,7 +1272,7 @@ bash scripts/dev/boot-portal-lab.sh                                   # app + Fr
 HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS=1 NODE_ENV=development bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 --register \
     --ip 127.0.0.1:8080 --hotspot-address 127.0.0.1:8080 --coa-port 3799 --coa-secret <secret> \
     --api-base http://127.0.0.1:8081 --api-user hfx-api --api-secret <secret>   # local simulator only
-bun scripts/dev/verify-nas-wiring.ts NAS-BENCH-01                     # 31-check gateway + RADIUS + RouterOS acceptance
+bun scripts/dev/verify-nas-wiring.ts NAS-BENCH-01                     # 35-check CHAP + RADIUS + RouterOS acceptance
 # production: PORTAL_BASE_URL=https://portal.heedfx.ng bun scripts/dev/nas-wiring.ts --code NAS-LKK-01
 ```
 
