@@ -42,24 +42,41 @@ export async function grantEntitlement(opts: {
   });
   if (dup) throw Object.assign(new Error("Customer already holds this promotion (FR-NTF-006 duplicate control)"), { code: "ALREADY_ALLOCATED", status: 422 });
 
-  const entitlement = await db.promotionalEntitlement.create({
-    data: {
-      promotionId: promo.id,
-      customerAccountId: opts.accountId,
-      entitlementType: promo.entitlementType === "COMBINED" ? "DATA" : promo.entitlementType,
-      dataMbGranted: (ent.dataMb ?? 0),
-      status: "ACTIVE",
-      grantedBy: opts.actor?.name ?? "AUTO",
-      expiresAt: new Date(Date.now() + (ent.validityDays ?? 14) * 864e5),
-    },
+  const activeSub = await db.subscription.findFirst({
+    where: { customerAccountId: opts.accountId, status: "ACTIVE" },
+    orderBy: { activationTime: "desc" },
+    select: { id: true, status: true },
   });
-  await db.promotion.update({ where: { id: promo.id }, data: { allocatedCount: { increment: 1 } } });
-  // BR-017/BR-008: promotional entitlement is separate from wallet — recorded on subscription if present
-  const activeSub = await db.subscription.findFirst({ where: { customerAccountId: opts.accountId, status: "ACTIVE" } });
-  if (activeSub && ent.dataMb) {
-    await db.subscription.update({ where: { id: activeSub.id }, data: { promoDataMb: { increment: ent.dataMb } } });
-    await db.subscriptionEvent.create({ data: { subscriptionId: activeSub.id, event: "PROMO_GRANTED", toStatus: activeSub.status, actor: opts.actor?.name ?? "AUTO", note: `${promo.code}: +${(ent.dataMb / GB).toFixed(1)}GB promotional data` } });
-  }
+  const entitlement = await db.$transaction(async (tx) => {
+    const created = await tx.promotionalEntitlement.create({
+      data: {
+        promotionId: promo.id,
+        customerAccountId: opts.accountId,
+        subscriptionId: activeSub?.id ?? null,
+        entitlementType: promo.entitlementType === "COMBINED" ? "DATA" : promo.entitlementType,
+        dataMbGranted: (ent.dataMb ?? 0),
+        status: "ACTIVE",
+        grantedBy: opts.actor?.name ?? "AUTO",
+        expiresAt: new Date(Date.now() + (ent.validityDays ?? 14) * 864e5),
+      },
+    });
+    await tx.promotion.update({ where: { id: promo.id }, data: { allocatedCount: { increment: 1 } } });
+    // Keep the subscription aggregate and the entitlement ledger in the same
+    // commit. The RADIUS accounting path consumes both records together.
+    if (activeSub && ent.dataMb) {
+      await tx.subscription.update({
+        where: { id: activeSub.id }, data: { promoDataMb: { increment: ent.dataMb } },
+      });
+      await tx.subscriptionEvent.create({
+        data: {
+          subscriptionId: activeSub.id, event: "PROMO_GRANTED", toStatus: activeSub.status,
+          actor: opts.actor?.name ?? "AUTO",
+          note: `${promo.code}: +${(ent.dataMb / GB).toFixed(1)}GB promotional data`,
+        },
+      });
+    }
+    return created;
+  });
   await notifyAccount({
     customerAccountId: opts.accountId,
     title: "Promotional data granted",
