@@ -196,6 +196,22 @@ export function FinanceView({ me }: ViewProps) {
   };
 
 
+  const retryEnforcement = async (jobId: string) => {
+    try {
+      await post("/api/payments/refund/enforcement/retry", {
+        jobId,
+        reason: "Finance operator requested a retry after reviewing NAS readiness.",
+      });
+      toast.success("Disconnect job returned to the retry queue");
+      if (receiptId) {
+        const d = await api<StaffPaymentReceipt>(`/api/payments/${receiptId}`);
+        setReceipt(d);
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not retry disconnect");
+    }
+  };
+
   const confirmPayment = async (reference: string, outcome: "SUCCESSFUL" | "FAILED") => {
     try {
       const res = await post<{ payment: any; deduplicated?: boolean; walletBalanceNaira?: number }>("/api/payments/confirm", { reference, outcome });
@@ -413,7 +429,12 @@ export function FinanceView({ me }: ViewProps) {
                                         <p className="text-muted-foreground">Attempts {job.attempts}/{job.maxAttempts} · next retry {fmtDateTime(job.nextAttemptAt)}</p>
                                         {job.resolvedAt ? <p className="text-emerald-700">NAS enforcement confirmed {fmtDateTime(job.resolvedAt)}</p> : null}
                                         {job.lastError ? <p className="text-red-700">{job.lastError}</p> : null}
-                                        {job.status === "ESCALATED" ? <p className="font-medium text-red-700">Manual network operations intervention required.</p> : null}
+                                        {job.status === "ESCALATED" ? (
+                                          <div className="space-y-1">
+                                            <p className="font-medium text-red-700">Manual network operations intervention required.</p>
+                                            {canRefund ? <Button size="sm" variant="outline" onClick={() => void retryEnforcement(job.id)}>Retry disconnect</Button> : null}
+                                          </div>
+                                        ) : null}
                                       </div>
                                     ))}
                                     <p className="text-[11px] text-amber-900">A confirmed refund does not itself prove the hotspot session ended. Only a real NAS acknowledgement or verified session absence closes this work item.</p>
