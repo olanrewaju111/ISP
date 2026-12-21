@@ -248,6 +248,10 @@ try {
       && red.url?.startsWith(`http://127.0.0.1:${HTTP_PORT}/login?`)
       && !red.url?.includes("username=") && !red.url?.includes("password=") && red.url?.includes("popup=true"),
     connect.body);
+  const legacyGet = await fetch(`http://127.0.0.1:${HTTP_PORT}/login?username=${encodeURIComponent(code)}&password=${encodeURIComponent(code)}`, {
+    headers: { Accept: "application/json" }, signal: AbortSignal.timeout(10_000),
+  });
+  check("NAS simulator rejects legacy GET login with credentials in the URL", legacyGet.status === 405, legacyGet.status);
   const subRef = connect.body.data?.subscriptionReference as string | null;
 
   // -------------------------------------------------------- 6. the browser computes CHAP and the NAS sends CHAP-Password to RADIUS
@@ -260,8 +264,11 @@ try {
   const login = handbackData ? await submitChapHandback(handbackData) : { status: 0, body: {} };
   const hb = login.body as Record<string, any>;
   check("hand-back POST /login → CHAP Access-Request → Access-Accept (authenticator verified end-to-end)",
-    handback.status === 200 && login.status === 200 && hb.authenticated === true,
+    handback.status === 200 && login.status === 200 && hb.authenticated === true
+      && handback.res.headers.get("cache-control")?.includes("no-store"),
     { handbackStatus: handback.status, status: login.status, body: hb });
+  const replay = handbackData ? await submitChapHandback(handbackData) : { status: 0, body: {} };
+  check("RouterOS CHAP challenge is one-use and cannot be replayed", replay.status === 400, replay.status);
   check("Access-Accept carries the §10.3/§21 attribute set (Session-Timeout, Mikrotik-Rate-Limit, WISPr, welcome)",
     hb.attributes?.["Session-Timeout"] > 0 && hb.attributes?.["Mikrotik-Rate-Limit"] === "4096k/10240k"
       && hb.attributes?.["WISPr-Bandwidth-Max-Down"] === 10240000 && hb.attributes?.["Reply-Message"] === "Welcome to Heedfx ISP",
