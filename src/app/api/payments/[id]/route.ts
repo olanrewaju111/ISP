@@ -34,7 +34,10 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
 
     const payment = await db.payment.findUnique({
       where: { id: paymentId },
-      include: { account: { include: { customer: { select: { name: true, code: true } } } } },
+      include: {
+        account: { include: { customer: { select: { name: true, code: true } } } },
+        refunds: { orderBy: { createdAt: "desc" }, include: { events: { orderBy: { createdAt: "asc" } } } },
+      },
     });
     if (!payment) throw new ApiError("NOT_FOUND", "Payment not found", 404);
 
@@ -65,6 +68,9 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
         provider: payment.provider,
         providerRef: payment.providerRef,
         amountNaira: payment.amount / 100,
+        capturedAmountNaira: (payment.capturedAmount ?? 0) / 100,
+        refundedAmountNaira: payment.refundedAmount / 100,
+        refundReservedAmountNaira: payment.refundReservedAmount / 100,
         currency: payment.currency,
         purpose: payment.purpose,
         status: payment.status,
@@ -81,6 +87,28 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
         type: l.type, note: l.note, createdAt: l.createdAt.toISOString(),
       })),
       ledgerTruncated,
+      refunds: payment.refunds.map((refund) => ({
+        id: refund.id,
+        reference: refund.reference,
+        amountNaira: refund.amount / 100,
+        currency: refund.currency,
+        destination: refund.destination,
+        status: refund.status,
+        provider: refund.provider,
+        providerRef: refund.providerRef,
+        reason: refund.reason,
+        failureReason: refund.failureReason,
+        manualReference: refund.manualReference,
+        reconciliationNote: refund.reconciliationNote,
+        createdAt: refund.createdAt.toISOString(),
+        submittedAt: refund.submittedAt?.toISOString() ?? null,
+        confirmedAt: refund.confirmedAt?.toISOString() ?? null,
+        reconciledAt: refund.reconciledAt?.toISOString() ?? null,
+        events: refund.events.map((event) => ({
+          eventType: event.eventType, source: event.source, detail: event.detail,
+          providerRef: event.providerRef, createdAt: event.createdAt.toISOString(),
+        })),
+      })),
     });
   });
 }
