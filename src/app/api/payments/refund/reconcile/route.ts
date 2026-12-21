@@ -25,6 +25,7 @@ export async function POST(req: NextRequest) {
     }
 
     const disconnectUsers: string[] = [];
+    let unboundActiveSessions = 0;
     const result = await db.$transaction(async (tx) => {
       const refund = await tx.refund.findUnique({ where: { id: refundId }, include: { payment: true } });
       if (!refund) throw new ApiError("NOT_FOUND", "Refund not found", 404);
@@ -100,6 +101,22 @@ export async function POST(req: NextRequest) {
             where: { subscriptionId: subscription.id, revokedAt: null },
             select: { username: true },
           });
+          const activeSessions = await tx.radiusSession.findMany({
+            where: { subscriptionId: subscription.id, status: { in: ["ACTIVE", "STALE"] } },
+            select: { username: true, nasDeviceId: true },
+          });
+          const credentialNames = new Set(credentials.map((row) => row.username));
+          const unbound = activeSessions.filter((row) => !credentialNames.has(row.username));
+          unboundActiveSessions += unbound.length;
+          for (const session of unbound) {
+            await tx.enforcementLog.create({
+              data: {
+                subscriptionId: subscription.id, nasDeviceId: session.nasDeviceId,
+                operation: "DISCONNECT", status: "FAILED", adapter: "RADIUS_COA", attempts: 1,
+                detail: `Confirmed refund ${refund.reference}: active session has no revocable reconnect credential; manual NAS disconnect required.`,
+              },
+            });
+          }
           await tx.hotspotReconnectCredential.updateMany({
             where: { subscriptionId: subscription.id, revokedAt: null },
             data: { revokedAt: new Date(), revocationReason: `Confirmed refund ${refund.reference}` },
@@ -131,6 +148,7 @@ export async function POST(req: NextRequest) {
     if (action === "CONFIRM" && disconnectUsers.length) {
       enforcement = await disconnectHotspotCredentialSessions([...new Set(disconnectUsers)]);
     }
+    enforcement.pending += unboundActiveSessions;
     return ok({
       refund: result,
       serviceEnforcement: enforcement,
