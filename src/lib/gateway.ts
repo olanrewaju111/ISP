@@ -44,6 +44,7 @@ export type EnforcementDispatch = {
 
 // ---------------------------------------------------------------- RADIUS CoA (RFC 5176)
 import { createSocket, type RemoteInfo } from "node:dgram";
+import { isIP } from "node:net";
 import { createHmac, randomBytes } from "node:crypto";
 import { clampAttrValue, coaAckAuthenticatorValid, COA_ACK, COA_NAK, DISCONNECT_ACK, DISCONNECT_NAK } from "@/lib/coa";
 
@@ -96,6 +97,19 @@ function vsaMikrotikRateLimit(dlKbps: number, ulKbps: number): { name: string; t
     Buffer.from(rate, "ascii"),
   ]);
   return { name: "vsa-26", type: 26, value: inner };
+}
+
+function coaHostFromNasAddress(raw: string): string {
+  const value = raw.trim();
+  const withPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(value);
+  if (withPort) {
+    if (isIP(withPort[1]) !== 4) throw new Error("NAS CoA host is not a valid IPv4 address");
+    const port = Number(withPort[2]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("NAS IP address contains an invalid port suffix");
+    return withPort[1];
+  }
+  if (isIP(value) !== 4) throw new Error("NAS CoA requires an IPv4 address; IPv6 and hostnames are not supported");
+  return value;
 }
 
 /**
@@ -574,7 +588,10 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       }
 
       const packet = buildCoaPacket(disconnect ? 40 : 43, device.coaSecret!, attrs);
-      const coaHost = /^([0-9.]+):\d{2,5}$/.exec(device.ipAddress)?.[1] ?? device.ipAddress;
+      const coaHost = coaHostFromNasAddress(device.ipAddress);
+      if (!Number.isInteger(device.coaPort) || device.coaPort < 1 || device.coaPort > 65535) {
+        throw new Error("NAS CoA port must be an integer between 1 and 65535");
+      }
 
       await sendCoa(
         coaHost,
@@ -671,7 +688,10 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       }
 
       const packet = buildCoaPacket(disconnect ? 40 : 43, device.coaSecret, attrs);
-      const coaHost = /^(\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}$/.exec(device.ipAddress)?.[1] ?? device.ipAddress;
+      const coaHost = coaHostFromNasAddress(device.ipAddress);
+      if (!Number.isInteger(device.coaPort) || device.coaPort < 1 || device.coaPort > 65535) {
+        throw new Error("NAS CoA port must be an integer between 1 and 65535");
+      }
 
       await sendCoa(
         coaHost,
