@@ -619,6 +619,17 @@ export function FinanceView({ me }: ViewProps) {
       <FundDialog wallet={fundFor} onClose={() => setFundFor(null)} onDone={() => { setFundFor(null); load(); }} />
       <InitiatePaymentDialog open={payInitOpen} onClose={() => setPayInitOpen(false)} onDone={() => { setPayInitOpen(false); load(); }} providers={providers} />
       <RefundDialog payment={refundFor} onClose={() => setRefundFor(null)} onDone={() => { setRefundFor(null); load(); }} />
+      <RefundReconcileDialog
+        refund={reconcileFor}
+        onClose={() => setReconcileFor(null)}
+        onDone={() => {
+          setReconcileFor(null);
+          receiptIdRef.current = null;
+          setReceiptId(null);
+          setReceipt(null);
+          load();
+        }}
+      />
       <IssueInvoiceDialog open={invoiceOpen} onClose={() => setInvoiceOpen(false)} onDone={() => { setInvoiceOpen(false); load(); }} />
 
       {/* Payment confirm / fail (FR-PAY-002/003) — money moves only on explicit confirmation */}
@@ -664,7 +675,7 @@ function RefundDialog({ payment, onClose, onDone }: { payment: PaymentRow | null
     if (payment) {
       setAmount(String(payment.amountNaira));
       setReason("");
-      setDestination(payment.purpose.startsWith("VOUCHER_PURCHASE:") ? "ORIGINAL_METHOD" : "ORIGINAL_METHOD");
+      setDestination("ORIGINAL_METHOD");
       setIdempotencyKey(crypto.randomUUID().replace(/-/g, ""));
       setError(null);
     }
