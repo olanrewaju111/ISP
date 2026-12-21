@@ -433,7 +433,7 @@ export async function redeemVoucher(opts: {
   await db.$transaction(async (tx) => {
     await tx.subscription.update({ where: { id: result.subscriptionId }, data: { voucherId: sub.id } });
     const sale = await tx.voucherTransaction.findFirst({
-      where: { voucherId: sub.id, type: "SOLD_TO_CUSTOMER", note: { contains: "Portal purchase PAY-" } },
+      where: { voucherId: sub.id, type: "SOLD_TO_CUSTOMER", note: { contains: "Portal purchase #" } },
       orderBy: { createdAt: "desc" },
       select: { note: true },
     });
