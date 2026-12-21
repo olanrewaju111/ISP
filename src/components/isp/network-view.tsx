@@ -383,7 +383,8 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
             <div><Label>Site</Label><Input value={deviceForm.site} onChange={(e) => setDeviceForm((f) => ({ ...f, site: e.target.value }))} placeholder="Lekki" /></div>
             <div className="col-span-2 rounded-lg border border-dashed p-3">
               <p className="text-xs font-medium text-slate-700">Gateway adapter credentials (write-only, real enforcement)</p>
-              <p className="mb-2 text-[10px] text-muted-foreground">RouterOS 7 REST base + credentials for live speed changes/disconnects; CoA secret for RADIUS Change-of-Authorization. Secrets are stored server-side and never returned.</p>
+              <p className="mb-2 text-[10px] text-muted-foreground">RouterOS 7 REST credentials enable live speed changes, disconnects and social rules. The CoA secret enables RADIUS Change-of-Authorization. Secrets are stored server-side and never returned.</p>
+              <p className="mb-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-[10px] text-amber-900">LOG_ONLY means neither adapter is configured, so no live command is sent. CoA can target a private management IP when the RADIUS server can route to it. RouterOS REST currently requires a trusted HTTPS certificate and a public IPv4 endpoint; private RFC1918 REST addresses are blocked by the SSRF guard. Do not expose RouterOS REST publicly to bypass this restriction.</p>
               <div className="grid grid-cols-2 gap-2">
                 <div><Label className="text-[10px]">API base URL</Label><Input className="h-8" value={deviceForm.apiBaseUri} onChange={(e) => setDeviceForm((f) => ({ ...f, apiBaseUri: e.target.value }))} placeholder="https://10.10.0.1" /></div>
                 <div><Label className="text-[10px]">API username</Label><Input className="h-8" value={deviceForm.apiUsername} onChange={(e) => setDeviceForm((f) => ({ ...f, apiUsername: e.target.value }))} /></div>
