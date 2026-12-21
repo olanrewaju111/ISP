@@ -11,6 +11,7 @@ import { audit } from "@/lib/audit";
 import { newCorrelationId } from "@/lib/audit";
 import { opayAdapter } from "@/lib/payments/opay";
 import { settlePayment } from "@/lib/payments/settle";
+import { notifyAccount } from "@/lib/wallet";
 
 export async function POST(req: NextRequest) {
   const correlationId = newCorrelationId("opay");
@@ -263,6 +264,16 @@ export async function POST(req: NextRequest) {
           },
         });
       });
+    }
+
+    if (verification.status === "SUCCESS" && verification.currency === "NGN" && verification.amount !== payment.amount) {
+      await notifyAccount({
+        customerAccountId: payment.customerAccountId,
+        title: "Payment under review",
+        body: "The provider confirmed an amount different from the initiated payment. No wallet credit or voucher access was granted; the captured funds require manual refund reconciliation.",
+        template: "PAYMENT_REFUND_PENDING", relatedType: "PAYMENT", relatedId: payment.id,
+        dedupeKey: `mismatch:${payment.id}`, channels: ["IN_APP", "EMAIL"],
+      }).catch(() => {});
     }
 
     // Do not mark a mismatch as paid or release goods. Verified captured funds
