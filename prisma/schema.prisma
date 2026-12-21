@@ -813,6 +813,33 @@ model EnforcementLog {
   @@index([status])
 }
 
+// Durable hotspot disconnect work. Financial refund confirmation is separate
+// from network enforcement; jobs remain retryable until a real ACK/session
+// termination is observed or they are escalated for operator intervention.
+model HotspotDisconnectJob {
+  id              String   @id @default(cuid())
+  idempotencyKey  String   @unique
+  subscriptionId  String?
+  nasDeviceId     String?
+  username        String
+  acctSessionId   String?
+  deviceMac       String?
+  sourceReference String
+  status          String   @default("PENDING") // PENDING | RETRYING | CONFIRMED | ESCALATED
+  attempts        Int      @default(0)
+  maxAttempts     Int      @default(8)
+  nextAttemptAt   DateTime @default(now())
+  lastAttemptAt   DateTime?
+  resolvedAt      DateTime?
+  lastError       String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([subscriptionId, status])
+  @@index([sourceReference])
+}
+
 // ============================================================
 // 10. Support (FR-SUP)
 // ============================================================
