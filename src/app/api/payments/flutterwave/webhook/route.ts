@@ -152,12 +152,18 @@ export async function POST(req: NextRequest) {
       await db.$transaction(async (tx) => {
         const current = await tx.refund.findUnique({ where: { id: refund!.id } });
         if (!current || current.status !== "UNKNOWN") return;
+        const nextStatus = outcome.status === "REJECTED" ? "MANUAL_REVIEW" : outcome.status;
+        const claimed = await tx.refund.updateMany({
+          where: { id: current.id, status: "UNKNOWN" },
+          data: { status: nextStatus },
+        });
+        if (claimed.count !== 1) return;
         if (outcome.status === "REJECTED") {
-          await tx.refund.update({ where: { id: current.id }, data: { status: "MANUAL_REVIEW", failureReason: outcome.reason ?? "Provider rejected refund" } });
+          await tx.refund.update({ where: { id: current.id }, data: { failureReason: outcome.reason ?? "Provider rejected refund" } });
         } else {
           await tx.refund.update({
             where: { id: current.id },
-            data: { status: outcome.status, providerRef: outcome.providerRef ?? current.providerRef, submittedAt: outcome.status === "SUBMITTED" ? new Date() : null, failureReason: outcome.reason ?? null },
+            data: { providerRef: outcome.providerRef ?? current.providerRef, submittedAt: outcome.status === "SUBMITTED" ? new Date() : null, failureReason: outcome.reason ?? null },
           });
         }
         await tx.refundEvent.create({
