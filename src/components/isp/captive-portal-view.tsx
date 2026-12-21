@@ -41,7 +41,23 @@ type WalkinPromoBanner = {
   discountLabel: string | null; bonusGb: number | null; planCodes: string[];
 };
 
-type DeviceStatus = { online: boolean };
+type DeviceStatus = {
+  online: boolean;
+  authenticated: boolean;
+  subscription: {
+    reference: string; product: string; productCode: string; status: string;
+    expiryTime: string | null; daysRemaining: number | null;
+    allowanceMb: number | null; remainingMb: number | null;
+    usedMb: number; downloadUsedMb: number; uploadUsedMb: number;
+    promoDataMb: number; promoDataUsedMb: number;
+    rolloverMb: number; rolloverUsedMb: number;
+    speed: { downKbps: number | null; upKbps: number | null };
+  } | null;
+  dailyUsage?: {
+    days: { day: string; downMb: number; upMb: number }[];
+    truncated: boolean; timeZone: string; derivedNote: string;
+  };
+};
 
 type Receipt = {
   outcome: "REDEEM" | "RECONNECT";
@@ -307,6 +323,9 @@ export default function CaptivePortalView() {
   const [params, setParams] = useState<PortalParams | null>(null);
   const [plans, setPlans] = useState<{ loading: boolean; error: string | null; data: PlanRow[] | null; promos: WalkinPromoBanner[] }>({ loading: true, error: null, data: null, promos: [] });
   const [status, setStatus] = useState<{ loading: boolean; data: DeviceStatus | null }>({ loading: false, data: null });
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
   const [mode, setMode] = useState<"code" | "buy" | "account">("code");
   const [code, setCode] = useState("");
   const [planSel, setPlanSel] = useState<string>("");
@@ -376,17 +395,47 @@ export default function CaptivePortalView() {
 
   const loadStatus = useCallback(async (p: PortalParams) => {
     if (!p.mac && !p.ip) return;
-    setStatus({ loading: true, data: null });
+    setStatus((current) => ({ loading: true, data: current.data }));
     try {
       const q = new URLSearchParams();
       if (p.mac) q.set("mac", p.mac);
       if (p.ip) q.set("ip", p.ip);
-      const d = await api<DeviceStatus>(`/api/hotspot/status?${q.toString()}`);
-      setStatus({ loading: false, data: d });
+      if (p.nas) q.set("nas", p.nas);
+      const [publicStatus, account] = await Promise.all([
+        api<{ online: boolean }>(`/api/hotspot/status?${q.toString()}`),
+        api<DeviceStatus>(`/api/hotspot/account?${q.toString()}`),
+      ]);
+      setStatus((current) => ({
+        loading: false,
+        data: {
+          ...account,
+          online: account.authenticated ? account.online : publicStatus.online,
+          ...(current.data?.dailyUsage ? { dailyUsage: current.data.dailyUsage } : {}),
+        },
+      }));
     } catch {
-      setStatus({ loading: false, data: null }); // status is a nicety — never blocks the login form
+      setStatus((current) => ({ loading: false, data: current.data }));
     }
   }, []);
+
+  const loadUsageHistory = async () => {
+    if (!params?.mac || !params.nas) return;
+    setHistoryLoading(true);
+    setHistoryError(false);
+    try {
+      const q = new URLSearchParams({ mac: params.mac, nas: params.nas, history: "1" });
+      const d = await api<DeviceStatus>(`/api/hotspot/account?${q.toString()}`);
+      if (!d.authenticated) throw new Error("Reconnect session unavailable");
+      setStatus((current) => ({
+        loading: false,
+        data: current.data ? { ...current.data, ...d } : d,
+      }));
+    } catch {
+      setHistoryError(true);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
 
   useEffect(() => { if (params) { loadPlans(); loadStatus(params); } }, [params, loadPlans, loadStatus]);
 
@@ -627,25 +676,127 @@ export default function CaptivePortalView() {
           </div>
         </div>
 
-        {/* device session status and live allowance */}
-        {status.loading ? (
+        {/* device session, current subscription, balance and history */}
+        {status.loading && !status.data ? (
           <Card><CardContent className="flex items-center gap-2 py-3 text-sm text-muted-foreground"><Spinner label="Checking this device…" /></CardContent></Card>
         ) : status.data ? (
           <Card>
-            <CardContent className="flex items-center gap-3 py-4">
-              {status.data.online
-                ? <CircleCheck className="h-5 w-5 shrink-0 text-emerald-600" />
-                : <CircleAlert className="h-5 w-5 shrink-0 text-amber-600" />}
-              <div className="min-w-0 text-sm">
-                <p className={status.data.online ? "font-medium text-emerald-800" : "font-medium text-amber-800"}>
-                  {status.data.online ? "This device is online" : "This device is not connected yet"}
-                </p>
-                <p className="text-muted-foreground">
-                  {status.data.online
-                    ? "Your hotspot session is active. Sign in to your customer portal to view your plan and data balance."
-                    : "Enter a voucher code below to connect, or recover access to an existing subscription."}
-                </p>
+            <CardContent className="space-y-4 p-4">
+              <div className="flex items-start gap-3">
+                {status.data.online
+                  ? <CircleCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+                  : <CircleAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />}
+                <div className="min-w-0 text-sm">
+                  <p className={status.data.online ? "font-medium text-emerald-800" : "font-medium text-amber-800"}>
+                    {status.data.online ? "This device is online" : status.data.authenticated ? "Subscription available — device offline" : "This device is not connected yet"}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {status.data.authenticated
+                      ? "Your device-bound account view is active. Subscription and usage figures update from network accounting."
+                      : status.data.online
+                        ? "Your session is active. Connect with your voucher or recover access on this device to view its private plan and usage."
+                        : "Enter a voucher code below to connect, or recover access to an existing subscription."}
+                  </p>
+                </div>
+                {status.loading ? <Spinner label="Refreshing…" /> : null}
               </div>
+              {status.data.authenticated && status.data.subscription ? (
+                <div className="space-y-3 border-t pt-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs text-muted-foreground">Current subscription</p>
+                      <p className="font-semibold text-slate-900">{status.data.subscription.product}</p>
+                      <p className="text-[11px] text-muted-foreground">{status.data.subscription.productCode} · {status.data.subscription.reference}</p>
+                    </div>
+                    <Badge variant="outline" className="border-emerald-200 text-emerald-700">{status.data.subscription.status}</Badge>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 rounded-lg border bg-slate-50 p-3 text-xs sm:grid-cols-4">
+                    <div>
+                      <p className="text-muted-foreground">Active data balance</p>
+                      <p className="text-base font-semibold text-emerald-700">{status.data.subscription.remainingMb === null ? "Unlimited" : `${(status.data.subscription.remainingMb / 1024).toFixed(2)} GB`}</p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Bundle allowance</p>
+                      <p className="font-semibold">{status.data.subscription.allowanceMb === null ? "Unlimited" : `${(status.data.subscription.allowanceMb / 1024).toFixed(2)} GB`}</p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Total used</p>
+                      <p className="font-semibold">{(status.data.subscription.usedMb / 1024).toFixed(2)} GB</p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Expires</p>
+                      <p className="font-semibold">{status.data.subscription.expiryTime ? fmtWhen(status.data.subscription.expiryTime) : "No fixed expiry"}</p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Download used</p>
+                      <p className="font-semibold">{(status.data.subscription.downloadUsedMb / 1024).toFixed(2)} GB</p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Upload used</p>
+                      <p className="font-semibold">{(status.data.subscription.uploadUsedMb / 1024).toFixed(2)} GB</p>
+                    </div>
+                    {status.data.subscription.promoDataMb > 0 ? (
+                      <div>
+                        <p className="text-muted-foreground">Promo balance</p>
+                        <p className="font-semibold">{(Math.max(0, status.data.subscription.promoDataMb - status.data.subscription.promoDataUsedMb) / 1024).toFixed(2)} GB</p>
+                      </div>
+                    ) : null}
+                    {status.data.subscription.rolloverMb > 0 ? (
+                      <div>
+                        <p className="text-muted-foreground">Rollover balance</p>
+                        <p className="font-semibold">{(Math.max(0, status.data.subscription.rolloverMb - status.data.subscription.rolloverUsedMb) / 1024).toFixed(2)} GB</p>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : status.data.authenticated ? (
+                <p className="border-t pt-3 text-sm text-muted-foreground">No active subscription is attached to this device. Your previous usage history may still be available below.</p>
+              ) : null}
+              {status.data.authenticated ? (
+                <div className="border-t pt-3">
+                  <Button size="sm" variant="outline" onClick={() => {
+                    const next = !historyOpen;
+                    setHistoryOpen(next);
+                    if (next && !status.data?.dailyUsage) void loadUsageHistory();
+                  }}>
+                    <History className="mr-1.5 h-4 w-4" /> {historyOpen ? "Hide usage history" : "Usage history (last 14 days)"}
+                  </Button>
+                  {historyOpen ? (
+                    <div className="mt-3 space-y-2">
+                      {historyLoading ? <Spinner label="Loading usage history…" /> : null}
+                      {historyError ? (
+                        <div className="space-y-2 text-sm text-red-700">
+                          <p>Usage history could not be loaded. Check your connection and retry.</p>
+                          <Button size="sm" variant="outline" onClick={() => void loadUsageHistory()}>Retry history</Button>
+                        </div>
+                      ) : null}
+                      {status.data.dailyUsage ? (
+                        <>
+                          <div className="overflow-x-auto rounded-lg border">
+                            <table className="w-full text-left text-xs">
+                              <thead className="bg-slate-50 text-muted-foreground">
+                                <tr><th className="px-3 py-2">Date</th><th className="px-3 py-2 text-right">Download</th><th className="px-3 py-2 text-right">Upload</th><th className="px-3 py-2 text-right">Total</th></tr>
+                              </thead>
+                              <tbody>
+                                {status.data.dailyUsage.days.slice().reverse().map((day) => (
+                                  <tr key={day.day} className="border-t">
+                                    <td className="px-3 py-2">{new Date(`${day.day}T12:00:00+01:00`).toLocaleDateString("en-NG")}</td>
+                                    <td className="px-3 py-2 text-right">{(day.downMb / 1024).toFixed(2)} GB</td>
+                                    <td className="px-3 py-2 text-right">{(day.upMb / 1024).toFixed(2)} GB</td>
+                                    <td className="px-3 py-2 text-right font-medium">{((day.downMb + day.upMb) / 1024).toFixed(2)} GB</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                          {status.data.dailyUsage.truncated ? <p className="text-[11px] text-amber-700">Recent activity may be under-counted because the history query reached its safety limit.</p> : null}
+                          <p className="text-[11px] text-muted-foreground">{status.data.dailyUsage.derivedNote}</p>
+                        </>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </CardContent>
           </Card>
         ) : null}
