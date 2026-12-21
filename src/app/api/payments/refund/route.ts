@@ -116,6 +116,15 @@ export async function POST(req: NextRequest) {
 
     let result = created;
     if (providerCanSubmit) {
+      // Claim the one permitted provider dispatch before network I/O. A process
+      // crash after this point is UNKNOWN and requires reconciliation, never a blind resubmit.
+      const dispatch = await db.refund.updateMany({
+        where: { id: created.id, status: "PENDING", submittedAt: null },
+        data: { status: "UNKNOWN", submittedAt: new Date() },
+      });
+      if (dispatch.count !== 1) {
+        result = await db.refund.findUnique({ where: { id: created.id } }) ?? created;
+      } else {
       let outcome: { status: "SUBMITTED" | "REJECTED" | "UNKNOWN"; providerRef?: string; reason?: string };
       try {
         const adapter = getAdapter(provider);
@@ -129,7 +138,7 @@ export async function POST(req: NextRequest) {
       }
       result = await db.$transaction(async (tx) => {
         const current = await tx.refund.findUnique({ where: { id: created.id } });
-        if (!current || current.status !== "PENDING") return current ?? created;
+        if (!current || current.status !== "UNKNOWN") return current ?? created;
         if (outcome.status === "REJECTED") {
           await tx.payment.update({ where: { id: payment.id }, data: { refundReservedAmount: { decrement: amount } } });
           await tx.refundEvent.create({ data: eventData(created.id, "PROVIDER_REJECTED", user.userId, "FLUTTERWAVE", outcome.reason) });
@@ -142,6 +151,7 @@ export async function POST(req: NextRequest) {
           data: { status, providerRef: outcome.providerRef ?? payment.providerRef, submittedAt: status === "SUBMITTED" ? new Date() : null, failureReason: outcome.reason?.slice(0, 500) ?? null },
         });
       });
+      }
     }
 
     await audit({
