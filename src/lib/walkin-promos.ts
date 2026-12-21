@@ -380,55 +380,67 @@ export async function releaseWalkinRedemption(reference: string): Promise<boolea
  * wallet; consumed by the same FUP/entitlement machinery staff grants use).
  */
 export async function confirmWalkinRedemption(reference: string): Promise<{ confirmed: boolean; bonusDataMb: number; entitlementId: string | null }> {
-  const payment = await db.payment.findUnique({ where: { reference }, select: { id: true, customerAccountId: true } });
-  if (!payment) return { confirmed: false, bonusDataMb: 0, entitlementId: null };
-  const row = await db.promoRedemption.findFirst({
-    where: { paymentId: payment.id, status: "RESERVED" },
-    orderBy: { createdAt: "desc" },
-  });
-  if (!row) return { confirmed: false, bonusDataMb: 0, entitlementId: null };
-  const done = await db.promoRedemption.updateMany({
-    where: { id: row.id, status: "RESERVED" },
-    data: { status: "CONFIRMED" },
-  });
-  if (done.count !== 1) return { confirmed: false, bonusDataMb: 0, entitlementId: null };
-
-  let entitlementId: string | null = null;
-  if (row.bonusDataMb > 0) {
-    const promo = await db.promotion.findUnique({ where: { id: row.promotionId }, select: { id: true, name: true, code: true, entitlementJson: true } });
-    if (promo) {
-      let validityDays = 14;
-      try {
-        const ent = JSON.parse(promo.entitlementJson || "{}") as { validityDays?: number };
-        if (typeof ent.validityDays === "number" && ent.validityDays > 0 && ent.validityDays <= 365) validityDays = Math.floor(ent.validityDays);
-      } catch { /* default stands */ }
-      // Duplicate guard beyond the state machine: a confirmed row's bonus is
-      // granted exactly once (the transition above is the idempotency gate).
-      const dup = await db.promotionalEntitlement.findFirst({
-        where: { promotionId: promo.id, customerAccountId: row.customerAccountId, grantedBy: `WALKIN:${row.id}`, status: { in: ["ALLOCATED", "ACTIVE"] } },
+  const result = await db.$transaction(async (tx) => {
+    const payment = await tx.payment.findUnique({ where: { reference }, select: { id: true, customerAccountId: true, status: true, refundedAmount: true, refundReservedAmount: true } });
+    if (!payment || payment.status !== "SUCCESSFUL" || payment.refundedAmount > 0 || payment.refundReservedAmount > 0) {
+      return { confirmed: false, bonusDataMb: 0, entitlementId: null, promotionId: null, redemptionId: null };
+    }
+    const row = await tx.promoRedemption.findFirst({
+      where: { paymentId: payment.id, status: { in: ["RESERVED", "CONFIRMED"] } },
+      orderBy: { createdAt: "desc" },
+    });
+    if (!row) return { confirmed: false, bonusDataMb: 0, entitlementId: null, promotionId: null, redemptionId: null };
+    let redemptionChanged = false;
+    if (row.status === "RESERVED") {
+      const changed = await tx.promoRedemption.updateMany({
+        where: { id: row.id, status: "RESERVED" }, data: { status: "CONFIRMED" },
       });
-      if (!dup) {
-        const ent = await db.promotionalEntitlement.create({
-          data: {
-            promotionId: promo.id,
-            customerAccountId: row.customerAccountId,
-            entitlementType: "DATA",
-            dataMbGranted: row.bonusDataMb,
-            status: "ACTIVE",
-            grantedBy: `WALKIN:${row.id}`,
-            expiresAt: new Date(Date.now() + validityDays * 864e5),
-          },
+      if (changed.count !== 1) throw new Error("PROMO_REDEMPTION_CONCURRENT_CHANGE");
+      redemptionChanged = true;
+    }
+    let entitlementId: string | null = null;
+    let entitlementCreated = false;
+    if (row.bonusDataMb > 0) {
+      const promo = await tx.promotion.findUnique({ where: { id: row.promotionId }, select: { id: true, entitlementJson: true } });
+      if (promo) {
+        let validityDays = 14;
+        try {
+          const ent = JSON.parse(promo.entitlementJson || "{}") as { validityDays?: number };
+          if (typeof ent.validityDays === "number" && ent.validityDays > 0 && ent.validityDays <= 365) validityDays = Math.floor(ent.validityDays);
+        } catch { /* safe default */ }
+        const grantKey = `WALKIN:${row.id}`;
+        const existing = await tx.promotionalEntitlement.findFirst({
+          where: { grantKey },
+          select: { id: true },
         });
-        entitlementId = ent.id;
+        if (existing) entitlementId = existing.id;
+        else {
+          const ent = await tx.promotionalEntitlement.create({
+            data: {
+              promotionId: promo.id, customerAccountId: row.customerAccountId,
+              entitlementType: "DATA", dataMbGranted: row.bonusDataMb,
+              status: "ACTIVE", grantedBy: grantKey, grantKey,
+              expiresAt: new Date(Date.now() + validityDays * 864e5),
+            },
+          });
+          entitlementId = ent.id;
+          entitlementCreated = true;
+        }
       }
     }
-  }
-  await audit({
-    actor: null, action: "PROMO_WALKIN_CONFIRMED", entityType: "Promotion", entityId: row.promotionId,
-    after: { redemption: row.id, reference, bonusDataMb: row.bonusDataMb, entitlementId },
-    source: "captive_portal",
-  }).catch(() => {});
-  return { confirmed: true, bonusDataMb: row.bonusDataMb, entitlementId };
+    if (redemptionChanged || entitlementCreated) {
+      await tx.auditLog.create({
+        data: {
+          actorType: "SYSTEM", actorId: null, actorName: "captive_portal",
+          action: "PROMO_WALKIN_CONFIRMED", entityType: "Promotion", entityId: row.promotionId,
+          afterJson: JSON.stringify({ redemption: row.id, reference, bonusDataMb: row.bonusDataMb, entitlementId, redemptionChanged, entitlementCreated }),
+          source: "captive_portal",
+        },
+      });
+    }
+    return { confirmed: true, bonusDataMb: row.bonusDataMb, entitlementId, promotionId: row.promotionId, redemptionId: row.id };
+  });
+  return { confirmed: result.confirmed, bonusDataMb: result.bonusDataMb, entitlementId: result.entitlementId };
 }
 
 export { PromoError, errorOf };

@@ -35,7 +35,8 @@ type WalletDetail = {
 };
 type PaymentRow = {
   id: string; reference: string; provider: string; providerRef?: string;
-  customer: string; customerCode: string; amountNaira: number; purpose: string; status: string;
+  customer: string; customerCode: string; amountNaira: number; capturedAmountNaira?: number;
+  refundedAmountNaira?: number; refundReservedAmountNaira?: number; purpose: string; status: string;
   failureReason?: string; initiatedAt: string; confirmedAt?: string; walletBalanceNaira?: number | null;
 };
 // §34 round 3: folded-in staff receipt — one payment's money-proof (FUND-/REF-
@@ -43,12 +44,23 @@ type PaymentRow = {
 type StaffPaymentReceipt = {
   payment: {
     id: string; reference: string; provider: string; providerRef: string | null;
-    amountNaira: number; currency: string; purpose: string; status: string;
+    amountNaira: number; capturedAmountNaira: number; refundedAmountNaira: number; refundReservedAmountNaira: number;
+    currency: string; purpose: string; status: string;
     failureReason: string | null; initiatedAt: string; confirmedAt: string | null;
     customer: string; customerCode: string; accountNumber: string; linkedToWallet: boolean;
   };
   ledger: { reference: string; direction: string; amountNaira: number; type: string; note: string | null; createdAt: string }[];
   ledgerTruncated: boolean;
+  serviceEnforcement: {
+    id: string; refundReference: string; status: string; attempts: number; maxAttempts: number;
+    nextAttemptAt: string; lastAttemptAt: string | null; resolvedAt: string | null;
+    lastError: string | null; updatedAt: string;
+  }[];
+  refunds: {
+    id: string; reference: string; amountNaira: number; destination: string; status: string;
+    provider: string; reason: string; failureReason: string | null; manualReference: string | null;
+    events: { eventType: string; source: string; detail: string | null; createdAt: string }[];
+  }[];
 };
 
 type InvoiceRow = {
@@ -77,6 +89,7 @@ export function FinanceView({ me }: ViewProps) {
   const [invoicesError, setInvoicesError] = useState<string | null>(null);
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [refundFor, setRefundFor] = useState<PaymentRow | null>(null);
+  const [reconcileFor, setReconcileFor] = useState<StaffPaymentReceipt["refunds"][number] | null>(null);
   const [confirmPay, setConfirmPay] = useState<{ payment: PaymentRow; outcome: "SUCCESSFUL" | "FAILED" } | null>(null);
   // §34 round 3 — folded-in payment receipt state (tri-state + stale guard,
   // same pattern as the portal receipt): one receipt open at a time, fetched
@@ -182,6 +195,22 @@ export function FinanceView({ me }: ViewProps) {
     }
   };
 
+
+  const retryEnforcement = async (jobId: string) => {
+    try {
+      await post("/api/payments/refund/enforcement/retry", {
+        jobId,
+        reason: "Finance operator requested a retry after reviewing NAS readiness.",
+      });
+      toast.success("Disconnect job returned to the retry queue");
+      if (receiptId) {
+        const d = await api<StaffPaymentReceipt>(`/api/payments/${receiptId}`);
+        setReceipt(d);
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not retry disconnect");
+    }
+  };
 
   const confirmPayment = async (reference: string, outcome: "SUCCESSFUL" | "FAILED") => {
     try {
@@ -333,8 +362,8 @@ export function FinanceView({ me }: ViewProps) {
                       ) : null}
                       {canRefund ? (
                         <TableCell className="text-right">
-                          {["SUCCESSFUL", "FAILED", "EXPIRED"].includes(p.status) ? (
-                            <Button size="sm" variant="outline" className="h-7 border-amber-200 text-amber-700 hover:bg-amber-50" title="Refund to customer wallet (audited)" onClick={() => setRefundFor(p)}>
+                          {(p.status === "SUCCESSFUL" || (p.status === "FAILED" && (p.capturedAmountNaira ?? 0) > 0)) ? (
+                            <Button size="sm" variant="outline" className="h-7 border-amber-200 text-amber-700 hover:bg-amber-50" title={p.status === "FAILED" ? "Reconcile a verified captured-amount mismatch" : "Start a captured-payment refund"} onClick={() => setRefundFor(p)}>
                               <Undo2 className="h-3.5 w-3.5" /> Refund
                             </Button>
                           ) : null}
@@ -359,12 +388,58 @@ export function FinanceView({ me }: ViewProps) {
                                   <span className="text-muted-foreground">Customer</span><span>{receipt.payment.customer} ({receipt.payment.customerCode})</span>
                                   <span className="text-muted-foreground">Account</span><span>{receipt.payment.accountNumber}</span>
                                   <span className="text-muted-foreground">Currency</span><span>{receipt.payment.currency}</span>
+                                  <span className="text-muted-foreground">Captured</span><span>{naira(receipt.payment.capturedAmountNaira, false)}</span>
+                                  <span className="text-muted-foreground">Refunded / reserved</span><span>{naira(receipt.payment.refundedAmountNaira, false)} / {naira(receipt.payment.refundReservedAmountNaira, false)}</span>
                                   <span className="text-muted-foreground">Purpose</span><span>{receipt.payment.purpose.replace(/_/g, " ").toLowerCase()}</span>
                                   <span className="text-muted-foreground">Initiated</span><span>{fmtDateTime(receipt.payment.initiatedAt)}</span>
                                   <span className="text-muted-foreground">Confirmed</span><span>{receipt.payment.confirmedAt ? fmtDateTime(receipt.payment.confirmedAt) : "not yet"}</span>
                                   <span className="text-muted-foreground">Status</span><span><StatusBadge status={receipt.payment.status} /></span>
                                 </div>
                                 {receipt.payment.failureReason ? <p className="text-red-600">Provider note: {receipt.payment.failureReason}</p> : null}
+                                {receipt.refunds?.length ? (
+                                  <div className="space-y-2">
+                                    <p className="font-semibold text-slate-700">Refund lifecycle</p>
+                                    {receipt.refunds.map((refund) => (
+                                      <div key={refund.id} className="rounded border bg-white p-2 text-xs space-y-1">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <span className="font-mono">{refund.reference} · {naira(refund.amountNaira, false)} · {refund.destination}</span>
+                                          <span className="font-semibold">{refund.status}</span>
+                                        </div>
+                                        <p>{refund.reason}</p>
+                                        {refund.failureReason ? <p className="text-amber-700">{refund.failureReason}</p> : null}
+                                        {refund.events.map((event, index) => (
+                                          <p key={index} className="text-muted-foreground">{fmtDateTime(event.createdAt)} · {event.eventType} · {event.detail ?? event.source}</p>
+                                        ))}
+                                        {canRefund && ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW"].includes(refund.status) ? (
+                                          <Button size="sm" variant="outline" onClick={() => setReconcileFor(refund)}>Reconcile evidence</Button>
+                                        ) : null}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : null}
+                                {receipt.serviceEnforcement?.length ? (
+                                  <div className="space-y-2 rounded border border-amber-200 bg-amber-50 p-2">
+                                    <p className="font-semibold text-amber-900">Hotspot service enforcement</p>
+                                    {receipt.serviceEnforcement.map((job) => (
+                                      <div key={job.id} className="rounded border bg-white p-2 space-y-1">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <span className="font-mono">{job.refundReference}</span>
+                                          <span className="font-semibold">{job.status}</span>
+                                        </div>
+                                        <p className="text-muted-foreground">Attempts {job.attempts}/{job.maxAttempts} · next retry {fmtDateTime(job.nextAttemptAt)}</p>
+                                        {job.resolvedAt ? <p className="text-emerald-700">NAS enforcement confirmed {fmtDateTime(job.resolvedAt)}</p> : null}
+                                        {job.lastError ? <p className="text-red-700">{job.lastError}</p> : null}
+                                        {job.status === "ESCALATED" ? (
+                                          <div className="space-y-1">
+                                            <p className="font-medium text-red-700">Manual network operations intervention required.</p>
+                                            {canRefund ? <Button size="sm" variant="outline" onClick={() => void retryEnforcement(job.id)}>Retry disconnect</Button> : null}
+                                          </div>
+                                        ) : null}
+                                      </div>
+                                    ))}
+                                    <p className="text-[11px] text-amber-900">A confirmed refund does not itself prove the hotspot session ended. Only a real NAS acknowledgement or verified session absence closes this work item.</p>
+                                  </div>
+                                ) : null}
                                 {receipt.ledger.length > 0 ? (
                                   <div className="space-y-1">
                                     <p className="font-semibold text-slate-700">Wallet ledger rows for this payment</p>
@@ -592,6 +667,17 @@ export function FinanceView({ me }: ViewProps) {
       <FundDialog wallet={fundFor} onClose={() => setFundFor(null)} onDone={() => { setFundFor(null); load(); }} />
       <InitiatePaymentDialog open={payInitOpen} onClose={() => setPayInitOpen(false)} onDone={() => { setPayInitOpen(false); load(); }} providers={providers} />
       <RefundDialog payment={refundFor} onClose={() => setRefundFor(null)} onDone={() => { setRefundFor(null); load(); }} />
+      <RefundReconcileDialog
+        refund={reconcileFor}
+        onClose={() => setReconcileFor(null)}
+        onDone={() => {
+          setReconcileFor(null);
+          receiptIdRef.current = null;
+          setReceiptId(null);
+          setReceipt(null);
+          load();
+        }}
+      />
       <IssueInvoiceDialog open={invoiceOpen} onClose={() => setInvoiceOpen(false)} onDone={() => { setInvoiceOpen(false); load(); }} />
 
       {/* Payment confirm / fail (FR-PAY-002/003) — money moves only on explicit confirmation */}
@@ -625,26 +711,39 @@ export function FinanceView({ me }: ViewProps) {
   );
 }
 
-/** FR-PAY-008 refund dialog — provider rail + wallet credit, audited (BR-039). */
+/** Refund request dialog — explicit destination and stable idempotency across retries. */
 function RefundDialog({ payment, onClose, onDone }: { payment: PaymentRow | null; onClose: () => void; onDone: () => void }) {
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
+  const [destination, setDestination] = useState<"WALLET" | "ORIGINAL_METHOD">("ORIGINAL_METHOD");
+  const [idempotencyKey, setIdempotencyKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { if (payment) setAmount(String(payment.amountNaira)); }, [payment]);
+  useEffect(() => {
+    if (payment) {
+      setAmount("");
+      setReason("");
+      setDestination("ORIGINAL_METHOD");
+      setIdempotencyKey(crypto.randomUUID().replace(/-/g, ""));
+      setError(null);
+    }
+  }, [payment]);
   if (!payment) return null;
 
+  const isPortalSale = payment.purpose.startsWith("VOUCHER_PURCHASE:");
+  const isCapturedMismatch = payment.status === "FAILED" && (payment.capturedAmountNaira ?? 0) > 0;
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const res = await post<{ reference: string; amountNaira: number; providerOutcome: string }>("/api/payments/refund", {
-        paymentId: payment.id, amountNaira: Number(amount), reason,
+      const res = await post<{ refund: { reference: string; status: string }; message: string }>("/api/payments/refund", {
+        paymentId: payment.id, ...(amount.trim() ? { amountNaira: Number(amount) } : {}), reason, destination, idempotencyKey,
       });
-      toast.success(`Refund ${res.reference} credited to wallet (${res.providerOutcome})`);
+      if (res.refund.status === "CONFIRMED") toast.success(res.message);
+      else toast.warning(res.message);
       onDone();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Refund failed");
+      setError(e instanceof Error ? e.message : "Refund request failed");
     } finally {
       setBusy(false);
     }
@@ -656,24 +755,85 @@ function RefundDialog({ payment, onClose, onDone }: { payment: PaymentRow | null
         <DialogHeader><DialogTitle>Refund payment {payment.reference} — {payment.customer}</DialogTitle></DialogHeader>
         <div className="space-y-3">
           <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-            The provider refund rail is attempted first when configured, then the wallet is credited
-            with a REFUND ledger row. Append-only — the original ledger row is never rewritten.
+            A provider submission is not proof of repayment. External refunds remain reserved until staff reconcile evidence. Wallet refunds are credited atomically.
           </p>
           <div className="space-y-1.5">
-            <Label htmlFor="refund-amount">Refund amount (₦, max {payment.amountNaira})</Label>
-            <Input id="refund-amount" type="number" value={amount} onChange={(e) => setAmount(e.target.value)} />
+            <Label htmlFor="refund-destination">Refund destination</Label>
+            <Select value={destination} onValueChange={(v) => setDestination(v as "WALLET" | "ORIGINAL_METHOD")}>
+              <SelectTrigger id="refund-destination"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {!isPortalSale && !isCapturedMismatch ? <SelectItem value="WALLET">Customer wallet (instant internal credit)</SelectItem> : null}
+                <SelectItem value="ORIGINAL_METHOD">Original payment method / manual reconciliation</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="refund-amount">Refund amount in ₦</Label>
+            <Input id="refund-amount" type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} disabled={isPortalSale || isCapturedMismatch} placeholder="Leave blank for full remaining captured amount" />
+            {isCapturedMismatch ? <p className="text-xs text-amber-700">Provider-confirmed captured amount: {naira(payment.capturedAmountNaira ?? 0, false)}. This case requires a full original-method refund; the payment was not credited to a wallet.</p> : null}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="refund-reason">Reason (audited)</Label>
-            <Input id="refund-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Service outage compensation" />
+            <Input id="refund-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="Service outage compensation" />
           </div>
         </div>
         <ErrorNote message={error} />
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !amount} onClick={submit}>
-            {busy ? "Refunding..." : "Refund"}
+          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !reason.trim() || !idempotencyKey} onClick={submit}>
+            {busy ? "Submitting..." : "Submit refund"}
           </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Staff evidence capture for provider/manual refund reconciliation. */
+function RefundReconcileDialog({ refund, onClose, onDone }: { refund: StaffPaymentReceipt["refunds"][number] | null; onClose: () => void; onDone: () => void }) {
+  const [action, setAction] = useState<"CONFIRM" | "FAIL">("CONFIRM");
+  const [evidenceReference, setEvidenceReference] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { if (refund) { setAction("CONFIRM"); setEvidenceReference(""); setNote(""); setError(null); } }, [refund]);
+  if (!refund) return null;
+  const submit = async () => {
+    setBusy(true); setError(null);
+    try {
+      await post("/api/payments/refund/reconcile", { refundId: refund.id, action, evidenceReference, note });
+      toast.success(action === "CONFIRM" ? "Refund reconciliation confirmed" : "Refund marked failed; reservation released");
+      onDone();
+    } catch (e) { setError(e instanceof Error ? e.message : "Reconciliation failed"); }
+    finally { setBusy(false); }
+  };
+  return (
+    <Dialog open={!!refund} onOpenChange={(v) => { if (!v) onClose(); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader><DialogTitle>Reconcile {refund.reference}</DialogTitle></DialogHeader>
+        <div className="space-y-3 text-sm">
+          <p>{naira(refund.amountNaira, false)} · {refund.destination} · {refund.status}</p>
+          <div className="space-y-1.5">
+            <Label>Outcome</Label>
+            <Select value={action} onValueChange={(v) => setAction(v as "CONFIRM" | "FAIL")}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="CONFIRM">Confirm funds returned</SelectItem><SelectItem value="FAIL">Confirm refund failed</SelectItem></SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Provider / bank evidence reference {action === "CONFIRM" ? "(required)" : "(optional)"}</Label>
+            <Input value={evidenceReference} onChange={(e) => setEvidenceReference(e.target.value)} maxLength={128} />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Evidence / reconciliation note (minimum 12 characters)</Label>
+            <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} />
+          </div>
+          {action === "CONFIRM" ? <p className="text-amber-700">Only confirm after independently verifying the provider/bank statement. Portal vouchers are revoked on confirmation.</p> : null}
+        </div>
+        <ErrorNote message={error} />
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button disabled={busy || note.trim().length < 12 || (action === "CONFIRM" && !evidenceReference.trim())} onClick={submit}>{busy ? "Saving..." : "Record reconciliation"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

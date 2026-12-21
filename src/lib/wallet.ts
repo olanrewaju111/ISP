@@ -90,7 +90,7 @@ export async function debitWallet(opts: {
  *  itself is the append-only financial record. */
 export async function debitWalletInTx(
   tx: Prisma.TransactionClient,
-  opts: { walletId: string; amount: number; type: LedgerType; reference: string; note?: string },
+  opts: { walletId: string; amount: number; type: LedgerType; reference: string; note?: string; countAsSpend?: boolean },
 ): Promise<{ balanceAfter: number; ledgerId: string }> {
   assertKoboAmount(opts.amount);
   if (!opts.reference.trim()) {
@@ -108,11 +108,11 @@ export async function debitWalletInTx(
       status: "ACTIVE",
       currency: "NGN",
       balance: { gte: opts.amount },
-      totalSpent: { lte: MAX_WALLET_KOBO - opts.amount },
+      ...(opts.countAsSpend === false ? {} : { totalSpent: { lte: MAX_WALLET_KOBO - opts.amount } }),
     },
     data: {
       balance: { decrement: opts.amount },
-      totalSpent: { increment: opts.amount },
+      ...(opts.countAsSpend === false ? {} : { totalSpent: { increment: opts.amount } }),
     },
   });
 
@@ -129,7 +129,7 @@ export async function debitWalletInTx(
         `Insufficient funds: balance ${(w.balance / 100).toFixed(2)} < required ${(opts.amount / 100).toFixed(2)}`,
       );
     }
-    if (w.totalSpent > MAX_WALLET_KOBO - opts.amount) {
+    if (opts.countAsSpend !== false && w.totalSpent > MAX_WALLET_KOBO - opts.amount) {
       throw new WalletError("TOTAL_SPENT_LIMIT", "Wallet totalSpent limit would be exceeded");
     }
     throw new WalletError("WALLET_UPDATE_FAILED", "Wallet debit could not be applied");

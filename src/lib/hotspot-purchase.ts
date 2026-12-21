@@ -26,6 +26,7 @@ import { flutterwaveAdapter } from "@/lib/payments/flutterwave";
 import { mockAdapter } from "@/lib/payments/simulated";
 import { maxNumericSuffix } from "@/lib/sequence";
 import type { PaymentProviderAdapter } from "@/lib/payments/types";
+import { portalRefundAccessState } from "@/lib/payments/refund-lifecycle";
 import {
   isWalkinPromo, walkinConfigOf, evaluateWalkinEligibility, bestWalkinPromo,
   discountKoboFor, discountLabel, reserveWalkinRedemption, releaseWalkinRedemption,
@@ -490,9 +491,33 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
   if (!payment) throw Object.assign(new Error("Payment not found"), { code: "NOT_FOUND", status: 404 });
   const productCode = productFromPurpose(payment.purpose);
   if (!productCode) throw Object.assign(new Error("Payment is not a portal plan purchase"), { code: "NOT_PORTAL_PURCHASE", status: 422 });
+  if (payment.status !== "SUCCESSFUL" || payment.refundedAmount > 0 || payment.refundReservedAmount > 0) {
+    throw Object.assign(new Error("Payment is not eligible for voucher activation"), { code: "REFUND_OR_UNSETTLED", status: 409 });
+  }
+  const refundRows = await db.refund.findMany({ where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } }, select: { status: true }, take: 1 });
+  if (refundRows.length) throw Object.assign(new Error("Voucher activation is blocked by a refund or reconciliation"), { code: "REFUND_OR_UNSETTLED", status: 409 });
+  // Serialize activation against refund reservation on the Payment row. The
+  // refund endpoint uses the same row as its compare-and-swap boundary.
+  const activationClaim = await db.payment.updateMany({
+    where: { id: payment.id, status: "SUCCESSFUL", refundedAmount: 0, refundReservedAmount: 0 },
+    data: { updatedAt: new Date() },
+  });
+  if (activationClaim.count !== 1) throw Object.assign(new Error("Voucher activation is blocked by a refund or unsettled payment"), { code: "REFUND_OR_UNSETTLED", status: 409 });
 
   const existing = await findActivation(reference);
-  if (existing) return { activated: true, alreadyActivated: true, code: existing };
+  if (existing) {
+    // Retry promo confirmation on every idempotent activation poll. A previous
+    // process may have committed the voucher sale but crashed before granting
+    // the bonus entitlement.
+    await confirmWalkinRedemption(reference).catch((err) => {
+      audit({
+        actor: null, action: "PROMO_WALKIN_CONFIRM_RETRY_FAILED", entityType: "Payment", entityId: payment.id,
+        after: { reference, reason: err instanceof Error ? err.message.slice(0, 300) : "confirm retry failed" },
+        source: "captive_portal",
+      }).catch(() => {});
+    });
+    return { activated: true, alreadyActivated: true, code: existing };
+  }
 
   const product = await db.product.findUnique({ where: { code: productCode } });
   if (!product) throw Object.assign(new Error(`Plan ${productCode} vanished — operator must refund ${reference}`), { code: "PRODUCT_NOT_FOUND", status: 500 });
@@ -507,6 +532,11 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const sold = await db.$transaction(async (tx) => {
+        const currentPayment = await tx.payment.updateMany({
+          where: { id: payment.id, status: "SUCCESSFUL", refundedAmount: 0, refundReservedAmount: 0 },
+          data: { updatedAt: new Date() },
+        });
+        if (currentPayment.count !== 1) throw Object.assign(new Error("Payment refund state changed before voucher activation"), { code: "REFUND_OR_UNSETTLED", status: 409 });
         // Sweep round 3 — claim THIS payment's reserved unit first: initiation
         // pinned one central unit (AVAILABLE → RESERVED) so a paid buyer can
         // never race another visitor for the last stock. Fall back to any
@@ -588,12 +618,43 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
 }
 
 async function findActivation(reference: string): Promise<string | null> {
-  const tx = await db.voucherTransaction.findFirst({
-    where: { type: "SOLD_TO_CUSTOMER", note: { contains: activationNote(reference) } },
-    orderBy: { createdAt: "desc" },
-    select: { voucher: { select: { code: true } } },
+  // This helper is a disclosure boundary, not merely an activation lookup.
+  // Historical sale markers survive revocation for audit, so always re-check
+  // the authoritative payment/refund state before selecting or returning code.
+  const payment = await db.payment.findUnique({
+    where: { reference },
+    select: { id: true, status: true, refundedAmount: true, refundReservedAmount: true, capturedAmount: true },
   });
-  return tx?.voucher.code ?? null;
+  if (!payment || payment.status !== "SUCCESSFUL" || payment.refundedAmount > 0 || payment.refundReservedAmount > 0) return null;
+  const blockingRefund = await db.refund.findFirst({
+    where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } },
+    select: { id: true },
+  });
+  if (blockingRefund) return null;
+  const tx = await db.voucherTransaction.findFirst({
+    where: {
+      type: "SOLD_TO_CUSTOMER",
+      note: { contains: activationNote(reference) },
+      voucher: { status: { in: ["SOLD", "REDEEMED"] } },
+    },
+    orderBy: { createdAt: "desc" },
+    select: { voucher: { select: { code: true, status: true } } },
+  });
+  // Re-read the payment after finding the marker to narrow the race with
+  // concurrent refund reservation. The caller's portal poll performs another
+  // state check before emitting the code.
+  const [current, currentRefund] = await Promise.all([
+    db.payment.findUnique({
+      where: { id: payment.id },
+      select: { status: true, refundedAmount: true, refundReservedAmount: true },
+    }),
+    db.refund.findFirst({
+      where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } },
+      select: { id: true },
+    }),
+  ]);
+  if (!tx || !current || currentRefund || current.status !== "SUCCESSFUL" || current.refundedAmount > 0 || current.refundReservedAmount > 0) return null;
+  return tx.voucher.status === "SOLD" || tx.voucher.status === "REDEEMED" ? tx.voucher.code : null;
 }
 
 // ---------------------------------------------------------------- poll status
@@ -601,7 +662,8 @@ async function findActivation(reference: string): Promise<string | null> {
 export type PortalPurchaseStatus =
   | { status: "PENDING" | "INITIATED"; provider: string; providerMode: string; plan: string; amountNaira: number }
   | { status: "SUCCESSFUL"; provider: string; providerMode: string; plan: string; amountNaira: number; code: string }
-  | { status: "FAILED" | "EXPIRED" | "REVERSED"; provider: string; providerMode: string; plan: string; amountNaira: number; failureReason: string };
+  | { status: "FAILED" | "EXPIRED" | "REVERSED"; provider: string; providerMode: string; plan: string; amountNaira: number; failureReason: string }
+  | { status: "REFUND_PENDING" | "REFUNDED"; provider: string; providerMode: string; plan: string; amountNaira: number; message: string };
 
 /** Provider mode projection for the poll — LIVE/TEST for real rails, SIMULATED otherwise. */
 function modeOf(provider: string): string {
@@ -618,9 +680,9 @@ function modeOf(provider: string): string {
 export function buyerSafeFailureReason(raw: string | null | undefined): string {
   const v = (raw ?? "").trim();
   if (!v) return "The payment did not complete";
-  // The webhook writes `Amount mismatch: provider X vs initiated Y`.
-  if (/^Amount mismatch[: ]/.test(v)) return "The payment amount did not match the plan price — the provider returned your money.";
-  if (/^Fully refunded |^Partially refunded /.test(v)) return v;
+  // Never promise a return of funds from a mismatch or a provider submission.
+  if (/^Amount mismatch[: ]/.test(v)) return "The payment amount did not match the plan price. Your payment is under review; contact the hotspot agent with your reference.";
+  if (/^(?:Fully|Partially) refunded\b/i.test(v)) return "A refund has been recorded for this purchase. Voucher access is unavailable; contact the hotspot agent with your payment reference.";
   if (/^Provider status /.test(v)) return "The payment was cancelled or declined at the payment provider.";
   if (v === "Payment window elapsed") return v;
   if (/Central stock exhausted/.test(v)) return "Your payment arrived just as stock ran out — the operator at this hotspot owes you a refund or a code. Please contact the Heedfx agent.";
@@ -646,9 +708,49 @@ export async function portalPurchaseStatus(opts: { reference: string; token: str
   }
   const plan = productFromPurpose(payment.purpose) ?? "plan";
   const base = { provider: payment.provider, providerMode: modeOf(payment.provider), plan, amountNaira: payment.amount / 100 };
+  const refundRows = await db.refund.findMany({
+    where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } },
+    orderBy: { createdAt: "desc" }, select: { status: true }, take: 1,
+  });
+  const accessState = portalRefundAccessState({
+    paymentStatus: payment.status,
+    captured: payment.capturedAmount ?? 0,
+    refunded: payment.refundedAmount,
+    reserved: payment.refundReservedAmount,
+    refundStatuses: refundRows.map((row) => row.status),
+  });
+  if (accessState === "REFUNDED") {
+    return { status: "REFUNDED", ...base, message: "This purchase has been refunded. The voucher is no longer available." };
+  }
+  if (accessState === "REFUND_PENDING") {
+    return { status: "REFUND_PENDING", ...base, message: "This purchase is under refund review. Voucher access is temporarily blocked." };
+  }
 
-  if (payment.status === "SUCCESSFUL") {
+  if (accessState === "AVAILABLE") {
     const act = await activatePortalVoucher(reference); // idempotent — self-heal path
+    // A refund may be reserved immediately after activation commits. Re-check
+    // before disclosing the bearer voucher secret to the browser.
+    const latest = await db.payment.findUnique({
+      where: { id: payment.id },
+      select: { status: true, capturedAmount: true, refundedAmount: true, refundReservedAmount: true },
+    });
+    const latestRefund = await db.refund.findFirst({
+      where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } },
+      select: { status: true },
+    });
+    const latestState = portalRefundAccessState({
+      paymentStatus: latest?.status ?? "FAILED",
+      captured: latest?.capturedAmount ?? 0,
+      refunded: latest?.refundedAmount ?? 0,
+      reserved: latest?.refundReservedAmount ?? 0,
+      refundStatuses: latestRefund ? [latestRefund.status] : [],
+    });
+    if (latestState === "REFUNDED") {
+      return { status: "REFUNDED", ...base, message: "This purchase has been refunded. The voucher is no longer available." };
+    }
+    if (latestState !== "AVAILABLE") {
+      return { status: "REFUND_PENDING", ...base, message: "This purchase is under refund review. Voucher access is temporarily blocked." };
+    }
     return { status: "SUCCESSFUL", ...base, code: act.code };
   }
   if (["FAILED", "EXPIRED", "REVERSED"].includes(payment.status)) {

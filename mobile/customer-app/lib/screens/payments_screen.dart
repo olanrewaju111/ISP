@@ -51,13 +51,20 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                       separatorBuilder: (_, __) => const SizedBox(height: 8),
                       itemBuilder: (_, i) {
                         final p = payments[i];
+                        final refunded = (p['refundedAmountNaira'] as num?)?.toDouble() ?? 0;
+                        final reserved = (p['refundReservedAmountNaira'] as num?)?.toDouble() ?? 0;
+                        final refundLine = reserved > 0
+                            ? 'Refund under review: ₦${reserved.toStringAsFixed(2)} reserved'
+                            : refunded > 0
+                                ? 'Refunded: ₦${refunded.toStringAsFixed(2)}'
+                                : '';
                         return Card(
                           child: ListTile(
                             leading: Icon(Icons.receipt_long, color: statusColor(p['status'] as String)),
                             title: Text('₦${p['amountNaira']} · ${p['reference']}',
                                 style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                             subtitle: Text(
-                                '${p['provider']} · ${p['purpose'].toString().toLowerCase().replaceAll('_', ' ')}\n${_fmt(p['initiatedAt'])}${p['failureReason'] != null ? ' · ${p['failureReason']}' : ''}',
+                                '${p['provider']} · ${p['purpose'].toString().toLowerCase().replaceAll('_', ' ')}\n${_fmt(p['initiatedAt'])}${p['failureReason'] != null ? ' · ${p['failureReason']}' : ''}${refundLine.isNotEmpty ? '\n' + refundLine : ''}',
                                 style: const TextStyle(fontSize: 11)),
                             isThreeLine: true,
                             trailing: statusChip(p['status'] as String),

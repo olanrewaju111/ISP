@@ -206,24 +206,26 @@ class FlutterwaveAdapter implements PaymentProviderAdapter {
     };
   }
 
-  /** FR-PAY-008: provider-side refund against the FLW transaction id. */
+  /** Submit a provider refund. A successful HTTP response is only SUBMITTED, never CONFIRMED. */
   async refundTransaction(reference: string, amountKobo?: number): Promise<RefundResult> {
     if (!this.isConfigured()) {
-      return { refunded: false, reason: "Flutterwave secret key not configured" };
+      return { status: "REJECTED", reason: "Flutterwave secret key not configured" };
     }
-    // FLW refunds address the numeric transaction id captured at settlement
     const txId = /^\d+$/.test(reference) ? reference : null;
     if (!txId) {
-      return { refunded: false, reason: "Flutterwave refund needs the numeric transaction id (captured at webhook settlement)" };
+      return { status: "REJECTED", reason: "Flutterwave refund requires the numeric captured transaction id" };
     }
+    // Network errors/timeouts are deliberately thrown: the caller records UNKNOWN
+    // and keeps the amount reserved because the provider may have accepted it.
     const res = await flwFetch(`/v3/transactions/${txId}/refund`, {
       method: "POST",
-      body: JSON.stringify(amountKobo ? { amount: amountKobo / 100 } : {}),
+      body: JSON.stringify(amountKobo !== undefined ? { amount: amountKobo / 100 } : {}),
     });
-    if (!res.ok || res.body.status !== "success") {
-      return { refunded: false, reason: String(res.body.message ?? `HTTP ${res.status}`) };
-    }
-    return { refunded: true, providerRef: String((res.body.data as Record<string, unknown> | undefined)?.id ?? txId) };
+    const detail = String(res.body.message ?? `HTTP ${res.status}`).slice(0, 240);
+    if (res.status >= 500) return { status: "UNKNOWN", reason: detail };
+    if (!res.ok || res.body.status !== "success") return { status: "REJECTED", reason: detail };
+    const data = (res.body.data ?? {}) as Record<string, unknown>;
+    return { status: "SUBMITTED", providerRef: String(data.id ?? txId) };
   }
 }
 

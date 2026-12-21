@@ -45,15 +45,15 @@ describe("refund ledger reference sequencing", () => {
 describe("buyerSafeFailureReason", () => {
   test("amount mismatch translates to payer copy", () => {
     expect(buyerSafeFailureReason("Amount mismatch: provider 50000 vs initiated 25000")).toBe(
-      "The payment amount did not match the plan price — the provider returned your money.",
+      "The payment amount did not match the plan price. Your payment is under review; contact the hotspot agent with your reference.",
     );
   });
   test("provider status prefixes never leak the raw provider string", () => {
     expect(buyerSafeFailureReason("Provider status \"abandoned\"")).toBe("The payment was cancelled or declined at the payment provider.");
   });
-  test("refund bookkeeping rows pass through verbatim", () => {
+  test("refund bookkeeping copy never leaks internal notes or promises repayment", () => {
     expect(buyerSafeFailureReason("Partially refunded ₦300.00 of ₦500.00 — good will (Ada")).toBe(
-      "Partially refunded ₦300.00 of ₦500.00 — good will (Ada",
+      "A refund has been recorded for this purchase. Voucher access is unavailable; contact the hotspot agent with your payment reference.",
     );
   });
   test("stock exhaustion gives the buyer an actionable contact path", () => {

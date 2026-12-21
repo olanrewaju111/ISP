@@ -1,6 +1,7 @@
 // Network/AAA helpers — FR-GW-001..008, FR-RAD-001..014, BR-020..025
 import { db } from "@/lib/db";
 import { audit, newCorrelationId } from "@/lib/audit";
+import { allocatePromoUsage } from "@/lib/promo-accounting";
 
 export { recordEnforcement } from "@/lib/enforcement";
 
@@ -93,18 +94,66 @@ export async function processAccountingEvent(opts: {
         // fresh data. dataUsedMb stays TOTAL usage so FUP thresholds keep counting
         // everything; paid-allowance consumption = dataUsedMb − rolloverUsedMb.
         const now = new Date();
-        const rollAvail = sub.rolloverExpiresAt && sub.rolloverExpiresAt.getTime() > now.getTime()
-          ? Math.max(0, sub.rolloverMb - sub.rolloverUsedMb)
-          : 0;
-        const rollDraw = Math.min(deltaIn + deltaOut, rollAvail);
-        await db.subscription.update({
-          where: { id: sub.id },
-          data: {
-            downloadUsedMb: { increment: deltaIn },
-            uploadUsedMb: { increment: deltaOut },
-            dataUsedMb: { increment: deltaIn + deltaOut },
-            ...(rollDraw > 0 ? { rolloverUsedMb: { increment: rollDraw } } : {}),
-          },
+        const totalDelta = deltaIn + deltaOut;
+        // Promo balances are consumed before rollover and paid allowance. The
+        // subscription aggregate and each entitlement row are updated in one
+        // transaction. CAS on the aggregate counters serializes simultaneous
+        // accounting updates so two NAS sessions cannot spend the same bonus.
+        await db.$transaction(async (tx) => {
+          let committed = false;
+          for (let attempt = 0; attempt < 5 && !committed; attempt++) {
+            const current = await tx.subscription.findUnique({ where: { id: sub.id } });
+            if (!current) throw new Error("SUBSCRIPTION_NOT_FOUND_DURING_ACCOUNTING");
+            const entitlements = await tx.promotionalEntitlement.findMany({
+              where: {
+                subscriptionId: current.id, entitlementType: "DATA", status: "ACTIVE",
+                OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+              },
+              orderBy: [{ grantedAt: "asc" }, { id: "asc" }],
+            });
+            const promoAllocation = allocatePromoUsage(
+              totalDelta,
+              Math.max(0, current.promoDataMb - current.promoDataUsedMb),
+              entitlements.map((ent) => ({ id: ent.id, grantedMb: ent.dataMbGranted, usedMb: ent.dataMbUsed })),
+            );
+            const promoDraw = promoAllocation.totalMb;
+            const promoDownloadDraw = totalDelta > 0 ? Number((promoDraw * deltaIn / totalDelta).toFixed(6)) : 0;
+            const promoUploadDraw = Number((promoDraw - promoDownloadDraw).toFixed(6));
+            const rollAvail = current.rolloverExpiresAt && current.rolloverExpiresAt.getTime() > now.getTime()
+              ? Math.max(0, current.rolloverMb - current.rolloverUsedMb)
+              : 0;
+            const rollDraw = Math.min(Math.max(0, totalDelta - promoDraw), rollAvail);
+            const changed = await tx.subscription.updateMany({
+              where: {
+                id: current.id, dataUsedMb: current.dataUsedMb,
+                promoDataUsedMb: current.promoDataUsedMb,
+                rolloverUsedMb: current.rolloverUsedMb,
+              },
+              data: {
+                downloadUsedMb: { increment: deltaIn },
+                uploadUsedMb: { increment: deltaOut },
+                dataUsedMb: { increment: totalDelta },
+                ...(promoDraw > 0 ? {
+                  promoDataUsedMb: { increment: promoDraw },
+                  promoDownloadUsedMb: { increment: promoDownloadDraw },
+                  promoUploadUsedMb: { increment: promoUploadDraw },
+                } : {}),
+                ...(rollDraw > 0 ? { rolloverUsedMb: { increment: rollDraw } } : {}),
+              },
+            });
+            if (changed.count !== 1) continue;
+            for (const draw of promoAllocation.draws) {
+              const entitlement = entitlements.find((row) => row.id === draw.id);
+              if (!entitlement) throw new Error("PROMOTIONAL_ENTITLEMENT_NOT_FOUND");
+              const applied = await tx.promotionalEntitlement.updateMany({
+                where: { id: entitlement.id, status: "ACTIVE", dataMbUsed: entitlement.dataMbUsed },
+                data: { dataMbUsed: { increment: draw.amountMb } },
+              });
+              if (applied.count !== 1) throw new Error("PROMOTIONAL_ENTITLEMENT_CONCURRENT_CHANGE");
+            }
+            committed = true;
+          }
+          if (!committed) throw new Error("CONCURRENT_SUBSCRIPTION_USAGE_UPDATE");
         });
         // FUP evaluation runs after usage updates (BR-020 prompt processing)
         // Runtime import avoids the network <-> fup module cycle

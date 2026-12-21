@@ -11,6 +11,7 @@ import { audit } from "@/lib/audit";
 import { newCorrelationId } from "@/lib/audit";
 import { opayAdapter } from "@/lib/payments/opay";
 import { settlePayment } from "@/lib/payments/settle";
+import { notifyAccount } from "@/lib/wallet";
 
 export async function POST(req: NextRequest) {
   const correlationId = newCorrelationId("opay");
@@ -215,7 +216,68 @@ export async function POST(req: NextRequest) {
       correlationId,
     });
 
-    // Do not mark FAILED or release goods: the provider may have captured the money.
+    // A verified NGN capture with a different amount is real money but must
+    // not activate the purchased service or credit the requested amount. OPay
+    // has no refund API here, so persist a manual refund reservation.
+    if (
+      verification.status === "SUCCESS" &&
+      verification.currency === "NGN" &&
+      Number.isSafeInteger(verification.amount) &&
+      (verification.amount ?? 0) > 0 &&
+      (verification.amount ?? 0) <= 2_147_483_647 &&
+      verification.amount !== payment.amount
+    ) {
+      await db.$transaction(async (tx) => {
+        const existing = await tx.refund.findUnique({ where: { idempotencyKey: `mismatch:${payment.id}` } });
+        if (existing) return;
+        const claimed = await tx.payment.updateMany({
+          where: { id: payment.id, status: { in: ["INITIATED", "PENDING"] }, capturedAmount: null },
+          data: {
+            status: "FAILED",
+            capturedAmount: verification.amount!,
+            providerRef: verification.providerRef ?? payment.providerRef,
+            refundReservedAmount: { increment: verification.amount! },
+            failureReason: `Verified OPay captured amount mismatch: captured ${verification.amount} kobo; initiated ${payment.amount} kobo. Manual refund required.`,
+          },
+        });
+        if (claimed.count !== 1) return;
+        const refund = await tx.refund.create({
+          data: {
+            reference: `RFD-MISMATCH-${payment.reference}`,
+            paymentId: payment.id,
+            idempotencyKey: `mismatch:${payment.id}`,
+            amount: verification.amount!,
+            currency: "NGN",
+            destination: "ORIGINAL_METHOD",
+            status: "MANUAL_REVIEW",
+            provider: "OPAY",
+            providerRef: verification.providerRef ?? payment.providerRef,
+            reason: "Verified OPay capture differs from initiated amount; OPay refund must be reconciled manually",
+            requestedBy: null,
+          },
+        });
+        await tx.refundEvent.create({
+          data: {
+            refundId: refund.id, eventType: "CAPTURE_AMOUNT_MISMATCH",
+            source: "OPAY_WEBHOOK", detail: `Captured ${verification.amount} kobo; initiated ${payment.amount} kobo`,
+            providerRef: verification.providerRef ?? payment.providerRef, correlationId,
+          },
+        });
+      });
+    }
+
+    if (verification.status === "SUCCESS" && verification.currency === "NGN" && Number.isSafeInteger(verification.amount) && (verification.amount ?? 0) > 0 && verification.amount !== payment.amount) {
+      await notifyAccount({
+        customerAccountId: payment.customerAccountId,
+        title: "Payment under review",
+        body: "The provider confirmed an amount different from the initiated payment. No wallet credit or voucher access was granted; the captured funds require manual refund reconciliation.",
+        template: "PAYMENT_REFUND_PENDING", relatedType: "PAYMENT", relatedId: payment.id,
+        dedupeKey: `mismatch:${payment.id}`, channels: ["IN_APP", "EMAIL"],
+      }).catch(() => {});
+    }
+
+    // Do not mark a mismatch as paid or release goods. Verified captured funds
+    // remain reserved for manual reconciliation; other mismatches stay pending.
     return NextResponse.json({
       ok: true,
       data: {

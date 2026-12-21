@@ -8,6 +8,7 @@ import { NextRequest } from "next/server";
 import { handle, ok, ApiError } from "@/lib/api";
 import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
+import { isRefRowFor } from "@/lib/payments/refund-math";
 
 export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   return handle(async () => {
@@ -15,7 +16,10 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     const { id } = await ctx.params;
     const payment = await db.payment.findFirst({
       where: { id, customerAccountId: caller.account.id },
-      include: { account: { select: { accountNumber: true } } },
+      include: {
+        account: { select: { accountNumber: true } },
+        refunds: { take: 21, orderBy: { createdAt: "desc" }, include: { events: { take: 50, orderBy: { createdAt: "asc" } } } },
+      },
     });
     if (!payment) throw new ApiError("NOT_FOUND", "Payment not found", 404);
     // Wallet ledger rows of THIS payment that the customer may see: the
@@ -26,6 +30,9 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     // receipt would under-show without saying so. Fetch one past the cap and
     // disclose `ledgerTruncated` honestly.
     const LEDGER_CAP = 20;
+    const refundLedgerReferences = payment.refunds.flatMap((refund) => [
+      `REFUND-${refund.reference}`, `REV-${refund.reference}`, `RESTORE-${refund.reference}`,
+    ]);
     const ledger = payment.walletId
       ? await db.walletLedger.findMany({
           where: {
@@ -33,15 +40,21 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
             OR: [
               { reference: `FUND-${payment.reference}` },
               { reference: { startsWith: `REF-${payment.reference}` } },
+              { reference: { in: refundLedgerReferences } },
             ],
           },
           orderBy: { createdAt: "asc" },
-          take: LEDGER_CAP + 1,
+          take: 401,
           select: { reference: true, direction: true, amount: true, type: true, note: true, createdAt: true },
         })
       : [];
-    const ledgerTruncated = ledger.length > LEDGER_CAP;
-    const ledgerRows = ledgerTruncated ? ledger.slice(0, LEDGER_CAP) : ledger;
+    const ownedLedger = ledger.filter((row) =>
+      row.reference === `FUND-${payment.reference}` ||
+      isRefRowFor(payment.reference, row.reference) ||
+      refundLedgerReferences.includes(row.reference)
+    );
+    const ledgerTruncated = ownedLedger.length > LEDGER_CAP;
+    const ledgerRows = ledgerTruncated ? ownedLedger.slice(0, LEDGER_CAP) : ownedLedger;
     return ok({
       payment: {
         id: payment.id,
@@ -49,6 +62,9 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
         provider: payment.provider,
         providerRef: payment.providerRef,
         amountNaira: payment.amount / 100,
+        capturedAmountNaira: (payment.capturedAmount ?? (payment.status === "SUCCESSFUL" ? payment.amount : 0)) / 100,
+        refundedAmountNaira: payment.refundedAmount / 100,
+        refundReservedAmountNaira: payment.refundReservedAmount / 100,
         currency: payment.currency,
         purpose: payment.purpose,
         status: payment.status,
@@ -66,6 +82,17 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
         type: l.type, note: l.note, createdAt: l.createdAt.toISOString(),
       })),
       ledgerTruncated,
+      refundsTruncated: payment.refunds.length > 20,
+      refunds: payment.refunds.slice(0, 20).map((refund) => ({
+        reference: refund.reference, amountNaira: refund.amount / 100,
+        destination: refund.destination, status: refund.status,
+        createdAt: refund.createdAt.toISOString(),
+        submittedAt: refund.submittedAt?.toISOString() ?? null,
+        confirmedAt: refund.confirmedAt?.toISOString() ?? null,
+        events: refund.events.map((event) => ({
+          eventType: event.eventType, createdAt: event.createdAt.toISOString(),
+        })),
+      })),
     });
   });
 }

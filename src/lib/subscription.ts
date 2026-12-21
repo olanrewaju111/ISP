@@ -219,22 +219,20 @@ export async function purchaseSubscription(opts: {
 
 /** Transition with validation + event + audit (validated by the subscription service, SRS 6.1). */
 export async function transition(subId: string, expectedFrom: SubStatus | null, to: SubStatus, actor: string, note?: string, correlationId?: string): Promise<void> {
-  const sub = await db.subscription.findUnique({ where: { id: subId } });
-  if (!sub) throw new SubError("NOT_FOUND", "Subscription not found", 404);
-  if (expectedFrom && sub.status !== expectedFrom) {
-    throw new SubError("CONCURRENT_MODIFICATION", `Expected status ${expectedFrom}, found ${sub.status}`);
-  }
-  validateTransition(sub.status as SubStatus, to);
-  // Guarded write: the status check above is read-time only — a concurrent writer
-  // (cancel during a renewal, sweep during a suspend) must not be overwritten. A
-  // count of 0 means the state moved on: surface CONCURRENT_MODIFICATION instead of
-  // blindly writing (e.g. resurrecting a terminal CANCELLED subscription).
-  const done = await db.subscription.updateMany({ where: { id: subId, status: sub.status }, data: { status: to } });
-  if (done.count === 0) {
-    throw new SubError("CONCURRENT_MODIFICATION", `Subscription state changed concurrently — expected ${sub.status}`);
-  }
-  await db.subscriptionEvent.create({
-    data: { subscriptionId: subId, event: `TO_${to}`, fromStatus: sub.status, toStatus: to, actor, note, correlationId },
+  await db.$transaction(async (tx) => {
+    const sub = await tx.subscription.findUnique({ where: { id: subId } });
+    if (!sub) throw new SubError("NOT_FOUND", "Subscription not found", 404);
+    if (expectedFrom && sub.status !== expectedFrom) {
+      throw new SubError("CONCURRENT_MODIFICATION", `Expected status ${expectedFrom}, found ${sub.status}`);
+    }
+    validateTransition(sub.status as SubStatus, to);
+    // Status CAS and lifecycle event share one transaction. An event-write
+    // failure rolls back the state transition rather than losing its history.
+    const done = await tx.subscription.updateMany({ where: { id: subId, status: sub.status }, data: { status: to } });
+    if (done.count !== 1) throw new SubError("CONCURRENT_MODIFICATION", `Subscription state changed concurrently — expected ${sub.status}`);
+    await tx.subscriptionEvent.create({
+      data: { subscriptionId: subId, event: `TO_${to}`, fromStatus: sub.status, toStatus: to, actor, note, correlationId },
+    });
   });
 }
 

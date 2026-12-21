@@ -198,13 +198,24 @@ async function mikrotikApplySpeed(device: Parameters<typeof mikrotikFetch>[0], i
 }
 
 async function mikrotikDisconnect(device: Parameters<typeof mikrotikFetch>[0], identity: string): Promise<string> {
-  const active = await mikrotikFetch(device, `/rest/ppp/active?name=${encodeURIComponent(identity)}`);
-  const rows = Array.isArray(active.body) ? (active.body as MikrotikRecord[]) : [];
-  if (rows.length === 0) throw new Error(`No active PPPoE session for "${identity}" on RouterOS`);
-  for (const row of rows) {
+  // Support both PPPoE identities and RouterOS HotSpot users. A refund
+  // enforcement retry must not silently search only the PPP active table.
+  const ppp = await mikrotikFetch(device, `/rest/ppp/active?name=${encodeURIComponent(identity)}`);
+  const pppRows = Array.isArray(ppp.body) ? (ppp.body as MikrotikRecord[]) : [];
+  for (const row of pppRows) {
     await mikrotikFetch(device, `/rest/ppp/active/${row.id}`, { method: "DELETE" });
   }
-  return `Disconnected ${rows.length} active session(s) of ${identity} via RouterOS REST`;
+  const hotspot = await mikrotikFetch(device, `/rest/ip/hotspot/active?user=${encodeURIComponent(identity)}`);
+  const hotspotRows = Array.isArray(hotspot.body) ? (hotspot.body as MikrotikRecord[]) : [];
+  for (const row of hotspotRows) {
+    await mikrotikFetch(device, `/rest/ip/hotspot/active/${row.id}`, { method: "DELETE" });
+  }
+  const total = pppRows.length + hotspotRows.length;
+  // Empty tables are a positive RouterOS observation that no matching session
+  // remains, making retries idempotent after a successful earlier DELETE.
+  return total
+    ? `Disconnected ${pppRows.length} PPPoE and ${hotspotRows.length} HotSpot session(s) for ${identity} via RouterOS REST`
+    : `Verified no active PPPoE or HotSpot session remains for ${identity} via RouterOS REST`;
 }
 
 
