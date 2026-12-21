@@ -52,7 +52,7 @@ export default function Page() {
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-100">
-        <Spinner label="Loading Heedfx ISP platform..." />
+        <Spinner label="Loading MyWorldConnect..." />
       </div>
     );
   }
