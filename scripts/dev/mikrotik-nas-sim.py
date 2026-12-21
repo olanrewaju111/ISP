@@ -148,9 +148,9 @@ class NasState:
         # RouterOS REST mirror (MIKROTIK_API adapter): one ppp secret, one
         # queue, one active session named after the device identity.
         ident = args.client_mac.upper()
-        self.ppp_secret = {"id": "sec-bench-1", "name": ident, "rate-limit": "4096k/10240k"}
-        self.queue = {"id": "q-bench-1", "name": ident, "max-limit": f"{4096 * 1000}/{10240 * 1000}"}
-        self.ppp_active = {"id": "act-bench-1", "name": ident, "address": args.client_ip, "uptime": "0s"}
+        self.ppp_secret = {".id": "sec-bench-1", "name": ident, "rate-limit": "4096k/10240k"}
+        self.queue = {".id": "q-bench-1", "name": ident, "max-limit": f"{4096 * 1000}/{10240 * 1000}"}
+        self.ppp_active = {".id": "act-bench-1", "name": ident, "address": args.client_ip, "uptime": "0s"}
         self.rest_auth = (
             "Basic " + base64.b64encode(b"hfx-api:hfx-api-secret-2026").decode()
         )
@@ -303,7 +303,7 @@ def open_session(user: str, reply_attrs: dict):
     with STATE.lock:
         STATE.sessions[sid] = s
         STATE.hotspot_active[sid] = {
-            "id": f"hs-{sid}",
+            ".id": f"hs-{sid}",
             "session-id": sid,
             "user": user,
             "mac-address": a.client_mac.upper(),
@@ -611,10 +611,10 @@ class RestHandler(BaseHTTPRequestHandler):
         uid = urlparse(self.path).path.rsplit("/", 1)[-1]
         applied = None
         with STATE.lock:
-            if uid == STATE.ppp_secret["id"] and "rate-limit" in body:
+            if uid == STATE.ppp_secret[".id"] and "rate-limit" in body:
                 STATE.ppp_secret["rate-limit"] = body["rate-limit"]
                 applied = ("ppp secret", STATE.ppp_secret)
-            elif uid == STATE.queue["id"] and "max-limit" in body:
+            elif uid == STATE.queue[".id"] and "max-limit" in body:
                 STATE.queue["max-limit"] = body["max-limit"]
                 applied = ("queue", STATE.queue)
         if applied:
@@ -638,11 +638,11 @@ class RestHandler(BaseHTTPRequestHandler):
             return self._json({"message": "invalid firewall rule"}, 400)
         before = body.pop("place-before", None)
         with STATE.lock:
-            row = {"id": f"*fw{STATE.firewall_next_id}", "disabled": "false", **body}
+            row = {".id": f"*fw{STATE.firewall_next_id}", "disabled": "false", **body}
             STATE.firewall_next_id += 1
-            index = next((i for i, existing in enumerate(STATE.firewall_rules) if existing["id"] == before), len(STATE.firewall_rules))
+            index = next((i for i, existing in enumerate(STATE.firewall_rules) if existing[".id"] == before), len(STATE.firewall_rules))
             STATE.firewall_rules.insert(index, row)
-        STATE.log(f"REST: firewall filter rule {row['id']} inserted at {index}")
+        STATE.log(f"REST: firewall filter rule {row['.id']} inserted at {index}")
         return self._json(row, 201)
 
     def do_DELETE(self):
@@ -653,18 +653,18 @@ class RestHandler(BaseHTTPRequestHandler):
         removed = None
         close_sid = None
         with STATE.lock:
-            if STATE.ppp_active and uid == STATE.ppp_active["id"] and u.path.startswith("/rest/ppp/active/"):
+            if STATE.ppp_active and uid == STATE.ppp_active[".id"] and u.path.startswith("/rest/ppp/active/"):
                 removed = f"ppp active {STATE.ppp_active['name']}"
                 STATE.ppp_active = None
             else:
                 for sid, row in list(STATE.hotspot_active.items()):
-                    if u.path.startswith("/rest/ip/hotspot/active/") and uid == row["id"]:
+                    if u.path.startswith("/rest/ip/hotspot/active/") and uid == row[".id"]:
                         close_sid = sid
                         removed = f"hotspot active {row['user']} {row['mac-address']}"
                         break
                 if removed is None and u.path.startswith("/rest/ip/firewall/filter/"):
                     before = len(STATE.firewall_rules)
-                    STATE.firewall_rules = [row for row in STATE.firewall_rules if row["id"] != uid]
+                    STATE.firewall_rules = [row for row in STATE.firewall_rules if row[".id"] != uid]
                     if len(STATE.firewall_rules) != before:
                         removed = f"firewall filter rule {uid}"
         if close_sid:
