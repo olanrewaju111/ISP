@@ -12,7 +12,7 @@
 import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
 import { connectVoucher } from "@/lib/hotspot";
-import { ensureHotspotPortalCredential } from "@/lib/hotspot-portal";
+import { ensureHotspotPortalCredential, type HotspotPortalCredential } from "@/lib/hotspot-portal";
 import {
   HOTSPOT_RECONNECT_COOKIE_OPTIONS,
 } from "@/lib/hotspot-credentials";
@@ -48,7 +48,7 @@ export async function POST(req: NextRequest) {
     // A successful voucher connect is also the proof needed to establish the
     // device's private usage-view session. The credential is never returned
     // in JSON and does not replace the NAS/RADIUS login hand-back.
-    let portalCredential = null;
+    let portalCredential: HotspotPortalCredential | null = null;
     try {
       portalCredential = await ensureHotspotPortalCredential({
         subscriptionReference: result.subscriptionReference,
