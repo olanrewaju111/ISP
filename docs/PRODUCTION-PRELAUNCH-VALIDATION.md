@@ -163,7 +163,7 @@ Perform with a dedicated test device and the real MikroTik:
 - Exercise the three typed REST disconnect paths independently: PPPoE username, HotSpot username, and HotSpot MAC. Confirm a HotSpot MAC disconnect cannot delete a PPP session with a coincidentally matching identity.
 - Confirm RADIUS CoA uses the actual `User-Name` plus `Acct-Session-Id`; never substitute a device MAC for the RADIUS username.
 - For SOCIAL bundles, confirm the managed IPv4 rules are read-back verified at the head of the RouterOS `forward` chain before existing accept/fasttrack rules. Disable IPv6 on that subscriber path or deploy and verify equivalent IPv6 policy; the current ruleset does not constrain IPv6 and TLS SNI filtering remains best-effort where ECH/CDN behaviour applies.
-- Confirm the configured NAS API URL is an origin only (no embedded credentials, path, query, or fragment) and is reachable through the approved public/VPN network design.
+- Confirm the configured NAS API URL is an HTTPS origin only (no embedded credentials, path, query, or fragment), has a certificate trusted by the application host, and is reachable through the approved public/VPN network design. HTTP Basic credentials must never traverse public plaintext HTTP.
 
 No customer launch while any disconnect path can silently report success without confirmed NAS session termination, or while a SOCIAL bundle is sold as exclusive access on an IPv6-capable path without equivalent IPv6 enforcement.
 
