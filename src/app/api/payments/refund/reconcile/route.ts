@@ -27,7 +27,7 @@ export async function POST(req: NextRequest) {
     const result = await db.$transaction(async (tx) => {
       const refund = await tx.refund.findUnique({ where: { id: refundId }, include: { payment: true } });
       if (!refund) throw new ApiError("NOT_FOUND", "Refund not found", 404);
-      if (!["SUBMITTED", "UNKNOWN", "MANUAL_REVIEW"].includes(refund.status)) {
+      if (!["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW"].includes(refund.status)) {
         throw new ApiError("INVALID_STATUS", `Refund in ${refund.status} state cannot be reconciled`, 409);
       }
       const payment = refund.payment;
