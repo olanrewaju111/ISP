@@ -500,11 +500,12 @@ export default function CaptivePortalView() {
     manualConnectStarted.current = true;
     const theCode = (codeArg ?? code).trim().toUpperCase();
     if (!theCode) return;
+    const connectionParams = params;
     setError(null);
     // Do not consume a voucher until a RouterOS CHAP challenge is available.
     // Previously the code was redeemed first, then the missing challenge was
     // detected, leaving the customer activated but unable to log in.
-    if (params?.nas && !params.uamip && (!params.chapIdHex || !params.chapChallengeHex)) {
+    if (connectionParams?.nas && !connectionParams?.uamip && (!connectionParams?.chapIdHex || !connectionParams?.chapChallengeHex)) {
       setError("The MikroTik hotspot did not provide its CHAP challenge. Reconnect to the Wi-Fi network and try again; your voucher has not been used.");
       return;
     }
@@ -512,21 +513,22 @@ export default function CaptivePortalView() {
     try {
       const d = await post<Receipt>("/api/hotspot/connect", {
         code: theCode,
-        ...(params ?? {}),
+        ...(connectionParams ?? {}),
       });
       setPurchase(null);
       setPayPhase(null);
       savePendingPurchase(null);
       setReceipt(d);
       if (d.redirect.adapter === "MIKROTIK") {
+        if (!connectionParams) throw new Error("Missing RouterOS connection parameters; reconnect to the Wi-Fi network and try again.");
         const handback = await post<{ actionUrl: string; username: string; password: string; dst: string; popup: string }>("/api/hotspot/mikrotik/handback", {
           code: theCode,
-          mac: params.mac,
-          ip: params.ip,
-          nas: params.nas,
-          dst: params.dst,
-          chapIdHex: params.chapIdHex,
-          chapChallengeHex: params.chapChallengeHex,
+          mac: connectionParams.mac,
+          ip: connectionParams.ip,
+          nas: connectionParams.nas,
+          dst: connectionParams.dst,
+          chapIdHex: connectionParams?.chapIdHex,
+          chapChallengeHex: connectionParams?.chapChallengeHex,
         });
         const form = document.createElement("form");
         form.method = "POST";
