@@ -216,8 +216,9 @@ async function mikrotikApplySpeed(
   ulKbps: number,
 ): Promise<string> {
   if (!identity.trim()) throw new Error("Speed enforcement requires a network identity");
-  if (!Number.isSafeInteger(dlKbps) || !Number.isSafeInteger(ulKbps) || dlKbps <= 0 || ulKbps <= 0) {
-    throw new Error("Speed enforcement requires positive integer download/upload kbps");
+  if (!Number.isSafeInteger(dlKbps) || !Number.isSafeInteger(ulKbps) ||
+      dlKbps <= 0 || ulKbps <= 0 || dlKbps > 10_000_000 || ulKbps > 10_000_000) {
+    throw new Error("Speed enforcement requires positive integer download/upload kbps (maximum 10,000,000 each)");
   }
 
   const rateLimit = `${ulKbps}k/${dlKbps}k`;
@@ -228,8 +229,10 @@ async function mikrotikApplySpeed(
   );
   const rows = Array.isArray(found.body) ? found.body as MikrotikRecord[] : [];
 
-  if (rows.length > 0) {
+  if (rows.length > 1) throw new Error(`RouterOS returned multiple PPP secrets named "${identity}"; refusing ambiguous speed update`);
+  if (rows.length === 1) {
     const target = rows[0];
+    if (target.name !== identity) throw new Error("RouterOS PPP secret lookup returned a different identity");
     const targetId = routerOsRecordPathId(target.id);
 
     await mikrotikFetch(device, `/rest/ppp/secret/${targetId}`, {
@@ -242,7 +245,7 @@ async function mikrotikApplySpeed(
       `/rest/ppp/secret?name=${encodeURIComponent(identity)}`,
     );
     const verified = Array.isArray(verify.body) ? verify.body as MikrotikRecord[] : [];
-    if (!verified.some(row => row["rate-limit"] === rateLimit)) {
+    if (!verified.some(row => row.id === targetId && row.name === identity && row["rate-limit"] === rateLimit)) {
       throw new Error(`RouterOS did not confirm PPP rate-limit ${rateLimit} for ${identity}`);
     }
     return `PPP secret ${identity} rate-limit verified as ${rateLimit} via RouterOS REST`;
@@ -254,11 +257,18 @@ async function mikrotikApplySpeed(
   );
   const qrows = Array.isArray(q.body) ? q.body as MikrotikRecord[] : [];
 
-  if (qrows.length > 0) {
+  if (qrows.length > 1) throw new Error(`RouterOS returned multiple simple queues named "${identity}"; refusing ambiguous speed update`);
+  if (qrows.length === 1) {
     const target = qrows[0];
+    if (target.name !== identity) throw new Error("RouterOS queue lookup returned a different identity");
     const targetId = routerOsRecordPathId(target.id);
 
-    const maxLimit = `${ulKbps * 1000}/${dlKbps * 1000}`;
+    const maxDown = dlKbps * 1000;
+    const maxUp = ulKbps * 1000;
+    if (!Number.isSafeInteger(maxDown) || !Number.isSafeInteger(maxUp)) {
+      throw new Error("Queue max-limit exceeds the safe integer range");
+    }
+    const maxLimit = `${maxUp}/${maxDown}`;
     await mikrotikFetch(device, `/rest/queue/simple/${targetId}`, {
       method: "PATCH",
       body: JSON.stringify({ "max-limit": maxLimit }),
@@ -269,7 +279,7 @@ async function mikrotikApplySpeed(
       `/rest/queue/simple?name=${encodeURIComponent(identity)}`,
     );
     const verified = Array.isArray(verify.body) ? verify.body as MikrotikRecord[] : [];
-    if (!verified.some(row => row["max-limit"] === maxLimit)) {
+    if (!verified.some(row => row.id === targetId && row.name === identity && row["max-limit"] === maxLimit)) {
       throw new Error(`RouterOS did not confirm queue max-limit ${maxLimit} for ${identity}`);
     }
     return `Queue ${identity} max-limit verified as ${maxLimit} via RouterOS REST`;
