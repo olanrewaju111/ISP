@@ -28,6 +28,7 @@ Description=myWorldConnect FreeRADIUS LAN ingress allowlist
 Wants=network-online.target
 After=network-online.target docker.service
 Requires=docker.service
+PartOf=docker.service
 
 [Service]
 Type=oneshot
