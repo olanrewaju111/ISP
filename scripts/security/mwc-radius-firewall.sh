@@ -70,6 +70,17 @@ ip6tables -w -A MWC-RADIUS6-IN -p udp -m multiport --dports "$PORTS" -j DROP
 ip6tables -w -C INPUT -p udp -m multiport --dports "$PORTS" -j MWC-RADIUS6-IN 2>/dev/null ||
   ip6tables -w -I INPUT 1 -p udp -m multiport --dports "$PORTS" -j MWC-RADIUS6-IN
 
+# If Docker has an IPv6 forwarding chain, guard that path as well.
+if ip6tables -w -nL DOCKER-USER >/dev/null 2>&1; then
+  ip6tables -w -N MWC-RADIUS6-DOCKER 2>/dev/null || true
+  ip6tables -w -F MWC-RADIUS6-DOCKER
+  for port in 1812 1813; do
+    ip6tables -w -A MWC-RADIUS6-DOCKER -p udp -m conntrack --ctorigdstport "$port" -j DROP
+  done
+  ip6tables -w -C DOCKER-USER -j MWC-RADIUS6-DOCKER 2>/dev/null ||
+    ip6tables -w -I DOCKER-USER 1 -j MWC-RADIUS6-DOCKER
+fi
+
 echo "myWorldConnect RADIUS ingress policy applied."
 echo "Allowed NAS source(s): $NAS_IPV4S"
 echo "Destination: $BIND_IPV4 UDP 1812,1813"
