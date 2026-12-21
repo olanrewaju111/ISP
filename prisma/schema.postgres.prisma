@@ -374,7 +374,10 @@ model Payment {
   checkoutUrl      String? // hosted checkout link returned by the provider adapter (FR-PAY-001)
   customerAccountId String
   walletId         String?
-  amount           Int // kobo
+  amount           Int // initiated amount; kobo
+  capturedAmount           Int? // provider-verified captured amount; kobo
+  refundedAmount   Int       @default(0) // confirmed refunds only; kobo
+  refundReservedAmount Int  @default(0) // pending/ambiguous refund reservations; kobo
   currency         String    @default("NGN")
   purpose          String    @default("WALLET_FUNDING") // WALLET_FUNDING | SUBSCRIPTION | VOUCHER_PURCHASE
   status           String    @default("INITIATED") // SRS 6.3: INITIATED | PENDING | SUCCESSFUL | FAILED | EXPIRED | REVERSED | REFUNDED
@@ -388,9 +391,63 @@ model Payment {
   account CustomerAccount @relation(fields: [customerAccountId], references: [id])
   wallet  Wallet?         @relation(fields: [walletId], references: [id])
   promoRedemptions PromoRedemption[]
+  refunds          Refund[]
 
   @@index([status])
   @@index([customerAccountId])
+}
+
+
+// Persistent refund lifecycle. Amounts are integer kobo.
+// Destination is mandatory: WALLET or ORIGINAL_METHOD.
+// Status is a validated application string, not a Prisma enum.
+model Refund {
+  id                 String   @id @default(cuid())
+  reference          String   @unique
+  paymentId          String
+  idempotencyKey     String   @unique
+  amount             Int      // kobo; must be positive
+  currency           String   @default("NGN")
+  destination        String   // WALLET | ORIGINAL_METHOD
+  status             String   @default("PENDING")
+  provider           String
+  providerRef        String?
+  reason             String
+  requestedBy        String?
+  failureReason      String?
+  manualReference    String?
+  reconciliationNote String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  submittedAt        DateTime?
+  confirmedAt        DateTime?
+  reconciledAt       DateTime?
+
+  payment Payment       @relation(fields: [paymentId], references: [id])
+  events  RefundEvent[]
+
+  @@index([paymentId, status])
+  @@index([status, createdAt])
+  @@index([provider, providerRef])
+}
+
+// Append-only refund lifecycle/audit events.
+// Do not delete or rewrite events when a refund changes state.
+model RefundEvent {
+  id            String   @id @default(cuid())
+  refundId      String
+  eventType     String
+  actorId       String?
+  source        String
+  detail        String?
+  providerRef   String?
+  correlationId String?
+  createdAt     DateTime @default(now())
+
+  refund Refund @relation(fields: [refundId], references: [id])
+
+  @@index([refundId, createdAt])
+  @@index([eventType, createdAt])
 }
 
 // ============================================================

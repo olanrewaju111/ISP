@@ -1,6 +1,6 @@
 // GET/POST /api/wallets — FR-WAL-001..015 (list + funding via payment simulation)
 import { NextRequest } from "next/server";
-import { requirePermission, handle, ok, ApiError } from "@/lib/api";
+import { requirePermission, handle, ok, ApiError, moneySigned2dp } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 
@@ -55,8 +55,13 @@ export async function POST(req: NextRequest) {
     const user = await requirePermission(req, "finance.fund");
     const body = await req.json();
     if (!body.walletId || body.amountNaira === undefined) throw new ApiError("VALIDATION", "walletId and amountNaira are required");
-    const signed = Math.round(Number(body.amountNaira) * 100);
-    if (!Number.isFinite(signed) || signed === 0) throw new ApiError("VALIDATION", "Amount must be a non-zero number");
+    const signed = moneySigned2dp(body.amountNaira);
+    if (signed === null) {
+      throw new ApiError(
+        "VALIDATION",
+        "Amount must be non-zero, have at most 2 decimal places, and fit the wallet storage limit",
+      );
+    }
     const wallet = await db.wallet.findUnique({ where: { id: String(body.walletId) } });
     if (!wallet) throw new ApiError("NOT_FOUND", "Wallet not found", 404);
 

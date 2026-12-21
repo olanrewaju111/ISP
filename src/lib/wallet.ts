@@ -8,7 +8,7 @@
 // for subscribers, agentId for agents — exactly one owner per wallet.
 import { randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
-import { audit, newCorrelationId } from "@/lib/audit";
+import { auditInTx, newCorrelationId } from "@/lib/audit";
 import type { SessionUser } from "@/lib/auth";
 import type { Prisma } from "@prisma/client";
 
@@ -19,6 +19,24 @@ export class WalletError extends Error {
   constructor(code: string, message: string) {
     super(message);
     this.code = code;
+  }
+}
+
+
+// Prisma Int fields are signed 32-bit integers. Wallet amounts and counters
+// are stored in kobo, so every persisted value must remain within this range.
+export const MAX_WALLET_KOBO = 2_147_483_647;
+
+function assertKoboAmount(amount: number): void {
+  if (
+    !Number.isSafeInteger(amount) ||
+    amount <= 0 ||
+    amount > MAX_WALLET_KOBO
+  ) {
+    throw new WalletError(
+      "INVALID_AMOUNT",
+      `Amount must be a positive whole-kobo value no greater than ${MAX_WALLET_KOBO}`,
+    );
   }
 }
 
@@ -39,16 +57,28 @@ export async function debitWallet(opts: {
   actor?: SessionUser | null;
   correlationId?: string;
 }): Promise<{ balanceAfter: number; ledgerId: string }> {
-  if (opts.amount <= 0) throw new WalletError("INVALID_AMOUNT", "Debit amount must be positive");
+  assertKoboAmount(opts.amount);
   const correlation = opts.correlationId ?? newCorrelationId("wal");
-  const result = await db.$transaction(async (tx) => debitWalletInTx(tx, opts));
 
-  await audit({
-    actor: opts.actor ?? null, action: `WALLET_${opts.type}`, entityType: "Wallet", entityId: opts.walletId,
-    after: { amount: opts.amount, type: opts.type, reference: opts.reference, balanceAfter: result.balanceAfter },
-    correlationId: correlation,
+  return db.$transaction(async (tx) => {
+    const result = await debitWalletInTx(tx, opts);
+
+    await auditInTx(tx, {
+      actor: opts.actor ?? null,
+      action: `WALLET_${opts.type}`,
+      entityType: "Wallet",
+      entityId: opts.walletId,
+      after: {
+        amount: opts.amount,
+        type: opts.type,
+        reference: opts.reference,
+        balanceAfter: result.balanceAfter,
+      },
+      correlationId: correlation,
+    });
+
+    return result;
   });
-  return result;
 }
 
 /** Transaction-scoped debit core — shared by debitWallet and multi-step money
@@ -62,31 +92,65 @@ export async function debitWalletInTx(
   tx: Prisma.TransactionClient,
   opts: { walletId: string; amount: number; type: LedgerType; reference: string; note?: string },
 ): Promise<{ balanceAfter: number; ledgerId: string }> {
-  if (opts.amount <= 0) throw new WalletError("INVALID_AMOUNT", "Debit amount must be positive");
-  // Duplicate-reference guard (FR-WAL-005)
-  const existing = await tx.walletLedger.findUnique({ where: { reference: opts.reference } });
-  if (existing) throw new WalletError("DUPLICATE_REFERENCE", `Ledger reference ${opts.reference} already exists`);
+  assertKoboAmount(opts.amount);
+  if (!opts.reference.trim()) {
+    throw new WalletError("INVALID_REFERENCE", "Ledger reference is required");
+  }
 
-  // Guarded atomic debit: update only if balance sufficient
+  const existing = await tx.walletLedger.findUnique({ where: { reference: opts.reference } });
+  if (existing) {
+    throw new WalletError("DUPLICATE_REFERENCE", `Ledger reference ${opts.reference} already exists`);
+  }
+
   const updated = await tx.wallet.updateMany({
-    where: { id: opts.walletId, balance: { gte: opts.amount }, status: "ACTIVE" },
-    data: { balance: { decrement: opts.amount }, totalSpent: { increment: opts.amount } },
+    where: {
+      id: opts.walletId,
+      status: "ACTIVE",
+      currency: "NGN",
+      balance: { gte: opts.amount },
+      totalSpent: { lte: MAX_WALLET_KOBO - opts.amount },
+    },
+    data: {
+      balance: { decrement: opts.amount },
+      totalSpent: { increment: opts.amount },
+    },
   });
-  if (updated.count === 0) {
+
+  if (updated.count !== 1) {
     const w = await tx.wallet.findUnique({ where: { id: opts.walletId } });
     if (!w) throw new WalletError("WALLET_NOT_FOUND", "Wallet not found");
     if (w.status !== "ACTIVE") throw new WalletError("WALLET_INACTIVE", "Wallet is not active");
-    throw new WalletError("INSUFFICIENT_FUNDS", `Insufficient funds: balance ${(w.balance / 100).toFixed(2)} < required ${(opts.amount / 100).toFixed(2)}`);
+    if (w.currency !== "NGN") {
+      throw new WalletError("UNSUPPORTED_CURRENCY", "Only NGN wallets are supported");
+    }
+    if (w.balance < opts.amount) {
+      throw new WalletError(
+        "INSUFFICIENT_FUNDS",
+        `Insufficient funds: balance ${(w.balance / 100).toFixed(2)} < required ${(opts.amount / 100).toFixed(2)}`,
+      );
+    }
+    if (w.totalSpent > MAX_WALLET_KOBO - opts.amount) {
+      throw new WalletError("TOTAL_SPENT_LIMIT", "Wallet totalSpent limit would be exceeded");
+    }
+    throw new WalletError("WALLET_UPDATE_FAILED", "Wallet debit could not be applied");
   }
+
   const w = await tx.wallet.findUnique({ where: { id: opts.walletId } });
-  const balanceAfter = w!.balance;
+  if (!w) throw new WalletError("WALLET_NOT_FOUND", "Wallet disappeared after debit");
+
   const ledger = await tx.walletLedger.create({
     data: {
-      walletId: opts.walletId, direction: "DEBIT", amount: opts.amount, balanceAfter,
-      type: opts.type, reference: opts.reference, note: opts.note ?? null,
+      walletId: opts.walletId,
+      direction: "DEBIT",
+      amount: opts.amount,
+      balanceAfter: w.balance,
+      type: opts.type,
+      reference: opts.reference,
+      note: opts.note ?? null,
     },
   });
-  return { balanceAfter, ledgerId: ledger.id };
+
+  return { balanceAfter: w.balance, ledgerId: ledger.id };
 }
 
 /** Wallet credit — used by funding confirmation, refunds and approved adjustments. */
@@ -99,15 +163,28 @@ export async function creditWallet(opts: {
   actor?: SessionUser | null;
   correlationId?: string;
 }): Promise<{ balanceAfter: number; ledgerId: string }> {
-  if (opts.amount <= 0) throw new WalletError("INVALID_AMOUNT", "Credit amount must be positive");
+  assertKoboAmount(opts.amount);
   const correlation = opts.correlationId ?? newCorrelationId("wal");
-  const result = await db.$transaction(async (tx) => creditWalletInTx(tx, opts));
-  await audit({
-    actor: opts.actor ?? null, action: `WALLET_${opts.type}`, entityType: "Wallet", entityId: opts.walletId,
-    after: { amount: opts.amount, type: opts.type, reference: opts.reference, balanceAfter: result.balanceAfter },
-    correlationId: correlation,
+
+  return db.$transaction(async (tx) => {
+    const result = await creditWalletInTx(tx, opts);
+
+    await auditInTx(tx, {
+      actor: opts.actor ?? null,
+      action: `WALLET_${opts.type}`,
+      entityType: "Wallet",
+      entityId: opts.walletId,
+      after: {
+        amount: opts.amount,
+        type: opts.type,
+        reference: opts.reference,
+        balanceAfter: result.balanceAfter,
+      },
+      correlationId: correlation,
+    });
+
+    return result;
   });
-  return result;
 }
 
 /** Transaction-scoped credit core — see debitWalletInTx. */
@@ -115,20 +192,68 @@ export async function creditWalletInTx(
   tx: Prisma.TransactionClient,
   opts: { walletId: string; amount: number; type: LedgerType; reference: string; note?: string },
 ): Promise<{ balanceAfter: number; ledgerId: string }> {
-  if (opts.amount <= 0) throw new WalletError("INVALID_AMOUNT", "Credit amount must be positive");
+  assertKoboAmount(opts.amount);
+  if (!opts.reference.trim()) {
+    throw new WalletError("INVALID_REFERENCE", "Ledger reference is required");
+  }
+
   const existing = await tx.walletLedger.findUnique({ where: { reference: opts.reference } });
-  if (existing) throw new WalletError("DUPLICATE_REFERENCE", `Ledger reference ${opts.reference} already exists`);
-  const updated = await tx.wallet.update({
-    where: { id: opts.walletId },
-    data: { balance: { increment: opts.amount }, totalFunded: opts.type === "FUNDING" || opts.type === "AGENT_FUNDING" ? { increment: opts.amount } : undefined },
-  });
-  const ledger = await tx.walletLedger.create({
+  if (existing) {
+    throw new WalletError("DUPLICATE_REFERENCE", `Ledger reference ${opts.reference} already exists`);
+  }
+
+  const countsAsFunding = opts.type === "FUNDING" || opts.type === "AGENT_FUNDING";
+
+  const updated = await tx.wallet.updateMany({
+    where: {
+      id: opts.walletId,
+      status: "ACTIVE",
+      currency: "NGN",
+      balance: { lte: MAX_WALLET_KOBO - opts.amount },
+      ...(countsAsFunding
+        ? { totalFunded: { lte: MAX_WALLET_KOBO - opts.amount } }
+        : {}),
+    },
     data: {
-      walletId: opts.walletId, direction: "CREDIT", amount: opts.amount, balanceAfter: updated.balance,
-      type: opts.type, reference: opts.reference, note: opts.note ?? null,
+      balance: { increment: opts.amount },
+      ...(countsAsFunding
+        ? { totalFunded: { increment: opts.amount } }
+        : {}),
     },
   });
-  return { balanceAfter: updated.balance, ledgerId: ledger.id };
+
+  if (updated.count !== 1) {
+    const w = await tx.wallet.findUnique({ where: { id: opts.walletId } });
+    if (!w) throw new WalletError("WALLET_NOT_FOUND", "Wallet not found");
+    if (w.status !== "ACTIVE") throw new WalletError("WALLET_INACTIVE", "Wallet is not active");
+    if (w.currency !== "NGN") {
+      throw new WalletError("UNSUPPORTED_CURRENCY", "Only NGN wallets are supported");
+    }
+    if (w.balance > MAX_WALLET_KOBO - opts.amount) {
+      throw new WalletError("BALANCE_LIMIT", "Wallet balance limit would be exceeded");
+    }
+    if (countsAsFunding && w.totalFunded > MAX_WALLET_KOBO - opts.amount) {
+      throw new WalletError("TOTAL_FUNDED_LIMIT", "Wallet totalFunded limit would be exceeded");
+    }
+    throw new WalletError("WALLET_UPDATE_FAILED", "Wallet credit could not be applied");
+  }
+
+  const w = await tx.wallet.findUnique({ where: { id: opts.walletId } });
+  if (!w) throw new WalletError("WALLET_NOT_FOUND", "Wallet disappeared after credit");
+
+  const ledger = await tx.walletLedger.create({
+    data: {
+      walletId: opts.walletId,
+      direction: "CREDIT",
+      amount: opts.amount,
+      balanceAfter: w.balance,
+      type: opts.type,
+      reference: opts.reference,
+      note: opts.note ?? null,
+    },
+  });
+
+  return { balanceAfter: w.balance, ledgerId: ledger.id };
 }
 
 /** FR-WAL-012/FR-WAL-013: adjustments require permission (checked by caller) and audit. */
@@ -141,7 +266,12 @@ export async function adjustWallet(opts: {
   reference?: string;
 }): Promise<{ balanceAfter: number }> {
   const correlation = newCorrelationId("adj");
-  if (opts.amount >= 0) {
+  if (!Number.isSafeInteger(opts.amount) || opts.amount === 0) {
+    throw new WalletError("INVALID_AMOUNT", "Adjustment must be a non-zero safe integer number of kobo");
+  }
+  assertKoboAmount(Math.abs(opts.amount));
+
+  if (opts.amount > 0) {
     const r = await creditWallet({
       walletId: opts.walletId, amount: opts.amount, type: "ADJUSTMENT",
       reference: opts.reference ?? ledRef(opts.walletId), note: opts.note, actor: opts.actor, correlationId: correlation,

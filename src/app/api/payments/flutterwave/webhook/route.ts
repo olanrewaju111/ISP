@@ -55,17 +55,9 @@ export async function POST(req: NextRequest) {
   const verification = await flutterwaveAdapter.verifyTransaction(reference);
   if (!verification.verified) {
     const providerStatus = String(data.status ?? verification.status ?? "unknown");
-    if (["cancelled", "failed", "abandoned", "reversed"].includes(providerStatus)) {
-      const settled = await settlePayment({
-        reference,
-        outcome: "FAILED",
-        source: "FLW_WEBHOOK",
-        failureReason: `Provider status "${providerStatus}"`,
-        providerRef: flwTxId,
-        correlationId,
-      });
-      return NextResponse.json({ ok: true, data: settled });
-    }
+
+    // A signed callback is not sufficient proof of a failed/expired transaction.
+    // Leave the payment unchanged until provider verification establishes its state.
     await audit({
       actor: null,
       action: "PAYMENT_WEBHOOK_UNVERIFIED",
@@ -75,7 +67,11 @@ export async function POST(req: NextRequest) {
       source: "FLW_WEBHOOK",
       correlationId,
     });
-    return NextResponse.json({ ok: true, data: { matched: true, settled: false, reason: verification.reason ?? "not verified" } });
+
+    return NextResponse.json({
+      ok: true,
+      data: { matched: true, settled: false, reason: verification.reason ?? "not verified" },
+    });
   }
 
   // 4. Amount reconciliation (FR-PAY-007): provider amount must match the initiated amount.

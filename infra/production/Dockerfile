@@ -4,8 +4,9 @@
 # against the PostgreSQL schema variant.
 FROM node:22-alpine AS deps
 WORKDIR /app
-COPY package.json ./
-RUN --mount=type=cache,target=/root/.npm npm install --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 --fetch-timeout=600000
+RUN npm install --global npm@11.21.3 --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 --fetch-timeout=600000
 
 # One-shot migration target (compose `migrate` service): Prisma CLI + the
 # prisma/ tree (schema.postgres.prisma + migrations/) — no Next build needed.

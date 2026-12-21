@@ -93,9 +93,99 @@ export function opayHmac(payload: string, key: string): string {
 }
 
 function timingSafeHexEqual(a: string, b: string): boolean {
-  const ba = Buffer.from(String(a).toLowerCase());
-  const bb = Buffer.from(String(b).toLowerCase());
+  if (!/^[a-f0-9]{128}$/i.test(a) || !/^[a-f0-9]{128}$/i.test(b)) {
+    return false;
+  }
+
+  const ba = Buffer.from(a, "hex");
+  const bb = Buffer.from(b, "hex");
+
   return ba.length === bb.length && timingSafeEqual(ba, bb);
+}
+
+/**
+ * OPay v1 callback authentication string.
+ * This is separate from HMAC-SHA512 API request signing.
+ */
+function isPositiveIntegerString(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 15) return false;
+  if (value.charCodeAt(0) === 48) return false;
+  if (!Number.isSafeInteger(Number(value))) return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
+function isNonEmptyCallbackString(value: unknown, maxLength: number): value is string {
+  return typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= maxLength &&
+    value.trim() === value;
+}
+
+function validateOpayCallbackPayload(payload: Record<string, unknown>): string | null {
+  const required = [
+    "amount", "currency", "reference", "refunded",
+    "status", "timestamp", "token", "transactionId",
+  ];
+
+  for (const key of required) {
+    if (!Object.prototype.hasOwnProperty.call(payload, key)) {
+      return `OPay callback missing ${key}`;
+    }
+  }
+
+  if (!isPositiveIntegerString(payload.amount)) return "Invalid OPay callback amount";
+  if (payload.currency !== "NGN") return "Invalid OPay callback currency";
+  if (!isNonEmptyCallbackString(payload.reference, 128)) return "Invalid OPay callback reference";
+  if (!isNonEmptyCallbackString(payload.status, 32)) return "Invalid OPay callback status";
+  if (!isNonEmptyCallbackString(payload.timestamp, 128)) return "Invalid OPay callback timestamp";
+  if (!isNonEmptyCallbackString(payload.transactionId, 128)) return "Invalid OPay callback transactionId";
+
+  if (typeof payload.refunded !== "boolean") {
+    return "Invalid OPay callback refunded flag";
+  }
+
+  if (
+    payload.token !== null &&
+    payload.token !== "" &&
+    !isNonEmptyCallbackString(payload.token, 2048)
+  ) {
+    return "Invalid OPay callback token";
+  }
+
+  return null;
+}
+
+export function opayCallbackSigningString(
+  payload: Record<string, unknown>,
+): string {
+  const validationError = validateOpayCallbackPayload(payload);
+  if (validationError) throw new Error(validationError);
+
+  const fields = [
+    `Amount:${JSON.stringify(payload.amount)}`,
+    `Currency:${JSON.stringify(payload.currency)}`,
+    `Reference:${JSON.stringify(payload.reference)}`,
+    `Refunded:${payload.refunded ? "t" : "f"}`,
+    `Status:${JSON.stringify(payload.status)}`,
+    `Timestamp:${JSON.stringify(payload.timestamp)}`,
+    `Token:${JSON.stringify(payload.token === null ? "" : payload.token)}`,
+    `TransactionID:${JSON.stringify(payload.transactionId)}`,
+  ];
+
+  return `{${fields.join(",")}}`;
+}
+
+export function opayCallbackHmac(
+  payload: Record<string, unknown>,
+  key: string,
+): string {
+  return createHmac("sha3-512", key)
+    .update(opayCallbackSigningString(payload))
+    .digest("hex");
 }
 
 /**
@@ -139,30 +229,46 @@ export function buildCreatePayload(ctx: {
   return payload;
 }
 
-/** Map the OPay status taxonomy onto the platform's verification verdict. */
-export function mapOpayStatus(status: string, amountTotalKobo?: number, currency?: string, orderNo?: string): VerificationResult {
+/** Map OPay status only when the successful response has complete evidence. */
+export function mapOpayStatus(
+  status: string,
+  amountTotalKobo?: number,
+  currency?: string,
+  orderNo?: string,
+): VerificationResult {
   const s = String(status ?? "").toUpperCase();
-  const base = {
-    amount: typeof amountTotalKobo === "number" ? Math.round(amountTotalKobo) : undefined,
-    currency: currency ?? undefined,
-    providerRef: orderNo,
-  };
+  const base = { amount: amountTotalKobo, currency, providerRef: orderNo };
+
   if (s === "SUCCESS") {
-    const ok = (base.amount ?? 0) > 0 && (!base.currency || base.currency === "NGN");
+    const validAmount =
+      typeof amountTotalKobo === "number" &&
+      Number.isSafeInteger(amountTotalKobo) &&
+      amountTotalKobo > 0;
+    const validOrderNo = typeof orderNo === "string" && orderNo.trim().length > 0;
+    const ok = validAmount && currency === "NGN" && validOrderNo;
+
     return {
       verified: ok,
       status: s,
       ...base,
-      reason: ok ? undefined : `Provider status "${s}" but amount/currency not payable (${base.amount ?? "-"} ${base.currency ?? "?"})`,
+      reason: ok ? undefined : "OPay SUCCESS response is missing a valid amount, NGN currency or order number",
     };
   }
+
   if (["PENDING", "INITIAL"].includes(s)) {
     return { verified: false, status: "PENDING", ...base, reason: "OPay has not confirmed this payment yet" };
   }
+
   if (["FAIL", "CLOSE", "CANCEL", "FAILED"].includes(s)) {
     return { verified: false, status: s, ...base, reason: `OPay reported "${s}"` };
   }
-  return { verified: false, status: s || "UNKNOWN", ...base, reason: `Unknown OPay status "${status}"` };
+
+  return {
+    verified: false,
+    status: s || "UNKNOWN",
+    ...base,
+    reason: `Unknown OPay status "${status}"`,
+  };
 }
 
 async function opayFetch(path: string, bodyJson: string, bearer: string): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
@@ -175,6 +281,7 @@ async function opayFetch(path: string, bodyJson: string, bearer: string): Promis
     },
     body: bodyJson,
     cache: "no-store",
+    signal: AbortSignal.timeout(15000),
   });
   let body: Record<string, unknown> = {};
   try {
@@ -185,7 +292,7 @@ async function opayFetch(path: string, bodyJson: string, bearer: string): Promis
   return { ok: res.ok, status: res.status, body };
 }
 
-const SIGNATURE_HEADERS = ["x-opay-encrypted-body", "x-opay-signature", "x-opay-sign", "sign", "signature"];
+// OPay v1 callback signatures are carried in the JSON sha512 property.
 
 class OpayAdapter implements PaymentProviderAdapter {
   readonly code = "OPAY";
@@ -246,13 +353,23 @@ class OpayAdapter implements PaymentProviderAdapter {
     }
     const data = (res.body.data ?? {}) as Record<string, unknown>;
     const cashierUrl = typeof data.cashierUrl === "string" ? data.cashierUrl : "";
-    if (!cashierUrl) {
-      const e = new Error("OPay returned no cashierUrl") as Error & { code?: string };
+    const orderNo = typeof data.orderNo === "string" ? data.orderNo.trim() : "";
+
+    let validCashierUrl = false;
+    try {
+      validCashierUrl = new URL(cashierUrl).protocol === "https:";
+    } catch {
+      validCashierUrl = false;
+    }
+
+    if (!validCashierUrl || !orderNo) {
+      const e = new Error("OPay returned an invalid cashierUrl or missing orderNo") as Error & { code?: string };
       e.code = "PROVIDER_MALFORMED";
       throw e;
     }
+
     return {
-      providerRef: String(data.orderNo ?? ctx.reference), // OPay orderNo; our reference travels with the order
+      providerRef: orderNo,
       checkoutUrl: cashierUrl,
       mode: modeFor(baseUrl()),
       raw: { reference: ctx.reference, orderNo: data.orderNo ?? null, cashierUrl, evokeOpay: evokeApp() },
@@ -260,43 +377,72 @@ class OpayAdapter implements PaymentProviderAdapter {
   }
 
   /**
-   * FR-PAY-002: validate the notification before trusting it. OPay's documented
-   * scheme is HMAC-SHA512 over the payload with the merchant private key; the
-   * signature arrives in a header (x-opay-encrypted-body / x-opay-signature /
-   * sign / signature) or — on some merchant configs — in a body `sign` field.
-   * We accept any of the known transports but ONLY against OPAY_PRIVATE_KEY.
+   * FR-PAY-002: validate OPay v1 callback notifications using the JSON sha512
+   * field and HMAC-SHA3-512 over the documented canonical payload.
    */
-  verifyWebhook(headers: Record<string, string>, rawBody: string): WebhookVerdict {
+  verifyWebhook(
+    _headers: Record<string, string>,
+    rawBody: string,
+  ): WebhookVerdict {
     const key = privateKey();
-    if (!key) return { valid: false, reason: "OPAY_PRIVATE_KEY not configured — OPay callbacks are rejected" };
-    const lowered: Record<string, string> = {};
-    for (const [k, v] of Object.entries(headers)) lowered[k.toLowerCase()] = String(v);
-    let parsed: Record<string, unknown> = {};
+
+    if (!key) {
+      return {
+        valid: false,
+        reason: "OPAY_PRIVATE_KEY not configured — OPay callbacks are rejected",
+      };
+    }
+
+    let parsed: Record<string, unknown>;
+
     try {
       parsed = JSON.parse(rawBody) as Record<string, unknown>;
     } catch {
       return { valid: false, reason: "OPay callback body is not valid JSON" };
     }
-    // Candidate signed payloads: the raw delivery bytes, the canonical
-    // key-sorted re-serialization (OPay signs the sorted form), and — for the
-    // body `sign` field convention — the sorted form WITHOUT the sign field
-    // (a signature cannot cover itself).
-    const candidates = [rawBody, sortedJson(parsed)];
-    if (parsed && typeof parsed === "object" && "sign" in parsed) {
-      const { sign: _drop, ...rest } = parsed;
-      candidates.push(sortedJson(rest));
+
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      parsed.type !== "transaction-status"
+    ) {
+      return { valid: false, reason: "Unsupported OPay callback event" };
     }
-    const signatures = SIGNATURE_HEADERS.map((h) => lowered[h]).filter((v) => v && v.length > 0);
-    if (typeof parsed.sign === "string" && parsed.sign) signatures.push(parsed.sign);
-    if (signatures.length === 0) return { valid: false, reason: "OPay callback carried no signature header or sign field" };
-    const expected = candidates.map((c) => opayHmac(c, key));
-    const matched = signatures.some((sig) => expected.some((exp) => timingSafeHexEqual(exp, sig)));
-    if (!matched) return { valid: false, reason: "OPay callback signature mismatch" };
-    // The status query is the money-movement gate (FR-PAY-003); the callback
-    // itself only needs reference + status context for routing and audit.
-    const reference = String(parsed.reference ?? "");
-    if (!reference) return { valid: false, reason: "OPay callback body missing reference" };
-    return { valid: true, event: String(parsed.type ?? "payment"), data: parsed };
+
+    const payload = parsed.payload;
+
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return { valid: false, reason: "OPay callback payload missing or invalid" };
+    }
+
+    const data = payload as Record<string, unknown>;
+    const signature = typeof parsed.sha512 === "string" ? parsed.sha512 : "";
+
+    if (!/^[a-f0-9]{128}$/i.test(signature)) {
+      return { valid: false, reason: "Invalid or missing OPay SHA3-512 signature" };
+    }
+
+    try {
+      const expected = opayCallbackHmac(data, key);
+
+      if (!timingSafeHexEqual(expected, signature)) {
+        return { valid: false, reason: "OPay callback signature mismatch" };
+      }
+    } catch (error) {
+      return {
+        valid: false,
+        reason: error instanceof Error ? error.message : "Invalid OPay callback",
+      };
+    }
+
+    const validationError = validateOpayCallbackPayload(data);
+    if (validationError) return { valid: false, reason: validationError };
+
+    return {
+      valid: true,
+      event: "transaction-status",
+      data,
+    };
   }
 
   /**
@@ -308,19 +454,77 @@ class OpayAdapter implements PaymentProviderAdapter {
     if (!this.isConfigured()) {
       return { verified: false, status: "UNCONFIGURED", reason: "OPay keys not configured" };
     }
-    const body = { country: country(), reference };
-    const res = await opayFetch("/cashier/status", sortedJson(body), opayHmac(sortedJson(body), privateKey()));
-    if (!res.ok || res.body.code !== "00000") {
-      return { verified: false, status: "ERROR", reason: String((res.body.message as string) ?? `HTTP ${res.status}`) };
+
+    if (typeof reference !== "string" || !reference.trim()) {
+      return { verified: false, status: "INVALID_REFERENCE", reason: "Payment reference is required" };
     }
-    const data = (res.body.data ?? {}) as Record<string, unknown>;
-    const amount = (data.amount ?? {}) as Record<string, unknown>;
-    return mapOpayStatus(
-      String(data.status ?? ""),
-      typeof amount.total === "number" ? amount.total : Number(amount.total ?? NaN) || undefined,
-      typeof amount.currency === "string" ? amount.currency : undefined,
-      typeof data.orderNo === "string" ? data.orderNo : undefined,
+
+    const requestedReference = reference.trim();
+    const body = { country: country(), reference: requestedReference };
+    const res = await opayFetch(
+      "/cashier/status",
+      sortedJson(body),
+      opayHmac(sortedJson(body), privateKey()),
     );
+
+    if (!res.ok || res.body.code !== "00000") {
+      return {
+        verified: false,
+        status: "ERROR",
+        reason: String(res.body.message ?? `HTTP ${res.status}`),
+        raw: res.body,
+      };
+    }
+
+    const data = res.body.data;
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return { verified: false, status: "MALFORMED", reason: "OPay status response data is invalid", raw: res.body };
+    }
+
+    const record = data as Record<string, unknown>;
+    if (record.reference !== requestedReference) {
+      return {
+        verified: false,
+        status: "REFERENCE_MISMATCH",
+        reason: "OPay returned a different payment reference",
+        raw: res.body,
+      };
+    }
+
+    const amountValue = record.amount;
+    const amountRecord =
+      amountValue && typeof amountValue === "object" && !Array.isArray(amountValue)
+        ? amountValue as Record<string, unknown>
+        : {};
+
+    const amount = amountRecord.total;
+    const currency = amountRecord.currency;
+    const orderNo = typeof record.orderNo === "string" ? record.orderNo.trim() : "";
+
+    if (
+      typeof amount !== "number" ||
+      !Number.isSafeInteger(amount) ||
+      amount <= 0 ||
+      currency !== "NGN" ||
+      !orderNo
+    ) {
+      return {
+        verified: false,
+        status: typeof record.status === "string" ? record.status.toUpperCase() : "MALFORMED",
+        reason: "OPay status response has invalid amount, currency or order number",
+        raw: res.body,
+      };
+    }
+
+    return {
+      ...mapOpayStatus(
+        typeof record.status === "string" ? record.status : "",
+        amount,
+        currency,
+        orderNo,
+      ),
+      raw: res.body,
+    };
   }
 
   // NOTE: OPay refunds run from the merchant dashboard (their refund API is

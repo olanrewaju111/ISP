@@ -109,8 +109,12 @@ export async function POST(req: NextRequest) {
       // silently accepted 3-decimal input as a DIFFERENT amount than typed
       // (100.999 → ₦100.99); money-in deserves the same integer-kobo discipline.
       const amount = money2dp(body.amountNaira);
-      if (!amount) throw new ApiError("VALIDATION", "Amount must be a positive number with at most 2 decimal places");
-      if (amount > 5_000_000_000) throw new ApiError("VALIDATION", "Funding exceeds the single-entry cap (₦50,000,000)");
+      if (amount === null) {
+        throw new ApiError(
+          "VALIDATION",
+          "Amount must be positive, have at most 2 decimal places, and fit the wallet storage limit",
+        );
+      }
       // Upsert (not findUnique→create): two concurrent fundings against a
       // wallet-less agent both created a wallet and one died on the unique
       // agentId with a 500.

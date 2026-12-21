@@ -2,10 +2,10 @@
 // ISSUED → PAID (settled from the customer wallet with a full-or-nothing debit,
 // or recorded as EXTERNAL) | VOID. Permission: finance.invoice.
 import { NextRequest } from "next/server";
-import { requirePermission, handle, ok, ApiError } from "@/lib/api";
+import { requirePermission, handle, ok, ApiError, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
-import { debitWallet, WalletError, ledRef, notifyAccount } from "@/lib/wallet";
+import { audit, auditInTx } from "@/lib/audit";
+import { debitWalletInTx, WalletError, ledRef, notifyAccount } from "@/lib/wallet";
 import { maxNumericSuffix } from "@/lib/sequence";
 
 let invSeq: number | null = null;
@@ -58,8 +58,13 @@ export async function POST(req: NextRequest) {
       include: { customer: { select: { name: true } } },
     });
     if (!account) throw new ApiError("NOT_FOUND", "Customer account not found", 404);
-    const amount = Math.round(Number(body.amountNaira) * 100);
-    if (!Number.isFinite(amount) || amount <= 0) throw new ApiError("VALIDATION", "Amount must be a positive number");
+    const amount = money2dp(body.amountNaira);
+    if (amount === null) {
+      throw new ApiError(
+        "VALIDATION",
+        "Amount must be positive, have at most 2 decimal places, and fit the invoice storage limit",
+      );
+    }
     const invoice = await db.invoice.create({
       data: {
         reference: await nextInvoiceRef(),
@@ -94,61 +99,220 @@ export async function PATCH(req: NextRequest) {
   return handle(async () => {
     const user = await requirePermission(req, "finance.invoice");
     const body = await req.json();
+
     const invoice = await db.invoice.findUnique({
       where: { id: String(body.invoiceId ?? "") },
-      include: { account: { include: { wallet: true, customer: { select: { name: true } } } } },
+      include: {
+        account: {
+          include: {
+            wallet: true,
+            customer: { select: { name: true } },
+          },
+        },
+      },
     });
-    if (!invoice) throw new ApiError("NOT_FOUND", "Invoice not found", 404);
-    if (invoice.status !== "ISSUED") throw new ApiError("INVALID_STATUS", `Invoice is ${invoice.status} — only ISSUED invoices can be settled`);
+
+    if (!invoice) {
+      throw new ApiError("NOT_FOUND", "Invoice not found", 404);
+    }
+
+    if (invoice.status !== "ISSUED") {
+      throw new ApiError(
+        "INVALID_STATUS",
+        `Invoice is ${invoice.status} — only ISSUED invoices can be settled`,
+      );
+    }
 
     const action = String(body.action ?? "");
+
     if (action === "VOID") {
-      await db.invoice.update({ where: { id: invoice.id }, data: { status: "VOID" } });
-      await audit({ actor: user, action: "INVOICE_VOID", entityType: "Invoice", entityId: invoice.id, before: { status: "ISSUED" }, after: { status: "VOID" } });
+      await db.$transaction(async (tx) => {
+        const claimed = await tx.invoice.updateMany({
+          where: { id: invoice.id, status: "ISSUED" },
+          data: { status: "VOID" },
+        });
+
+        if (claimed.count !== 1) {
+          throw new ApiError(
+            "INVALID_STATUS",
+            "Invoice is no longer available for voiding",
+          );
+        }
+
+        await auditInTx(tx, {
+          actor: user,
+          action: "INVOICE_VOID",
+          entityType: "Invoice",
+          entityId: invoice.id,
+          before: { status: "ISSUED" },
+          after: { status: "VOID" },
+        });
+      });
+
       return ok({ id: invoice.id, status: "VOID" });
     }
-    if (action !== "MARK_PAID") throw new ApiError("VALIDATION", "action must be MARK_PAID or VOID");
+
+    if (action !== "MARK_PAID") {
+      throw new ApiError("VALIDATION", "action must be MARK_PAID or VOID");
+    }
 
     if (body.method === "WALLET") {
-      if (!invoice.account.wallet) throw new ApiError("NO_WALLET", "Customer account has no wallet");
+      if (!invoice.account.wallet) {
+        throw new ApiError("NO_WALLET", "Customer account has no wallet");
+      }
+
       try {
-        const ref = `INV-${invoice.reference}`;
-        const result = await debitWallet({
-          walletId: invoice.account.wallet.id,
-          amount: invoice.amount,
-          type: "PURCHASE",
-          reference: ref,
-          note: `Invoice ${invoice.reference} settled from wallet`,
-          actor: user,
+        const result = await db.$transaction(async (tx) => {
+          // Claim the invoice first. A failed debit or audit rolls this back.
+          const paidAt = new Date();
+
+          const claimed = await tx.invoice.updateMany({
+            where: { id: invoice.id, status: "ISSUED" },
+            data: {
+              status: "PAID",
+              paidAt,
+              settledBy: "WALLET",
+              settlementRef: null,
+            },
+          });
+
+          if (claimed.count !== 1) {
+            throw new ApiError(
+              "INVALID_STATUS",
+              "Invoice has already been settled or changed",
+            );
+          }
+
+          const ledger = await debitWalletInTx(tx, {
+            walletId: invoice.account.wallet!.id,
+            amount: invoice.amount,
+            type: "PURCHASE",
+            reference: `INV-${invoice.reference}`,
+            note: `Invoice ${invoice.reference} settled from wallet`,
+          });
+
+          await tx.invoice.update({
+            where: { id: invoice.id },
+            data: { settlementRef: ledger.ledgerId },
+          });
+
+          // Audit the wallet movement and invoice settlement in the same
+          // transaction as the balance, ledger and invoice updates.
+          await auditInTx(tx, {
+            actor: user,
+            action: "WALLET_PURCHASE",
+            entityType: "Wallet",
+            entityId: invoice.account.wallet!.id,
+            after: {
+              amount: invoice.amount,
+              type: "PURCHASE",
+              reference: `INV-${invoice.reference}`,
+              balanceAfter: ledger.balanceAfter,
+              ledgerId: ledger.ledgerId,
+            },
+          });
+
+          await auditInTx(tx, {
+            actor: user,
+            action: "INVOICE_SETTLE",
+            entityType: "Invoice",
+            entityId: invoice.id,
+            before: { status: "ISSUED" },
+            after: {
+              status: "PAID",
+              method: "WALLET",
+              settlementRef: ledger.ledgerId,
+              balanceAfter: ledger.balanceAfter,
+            },
+          });
+
+          return {
+            balanceAfter: ledger.balanceAfter,
+            ledgerId: ledger.ledgerId,
+          };
         });
-        await db.invoice.update({
-          where: { id: invoice.id },
-          data: { status: "PAID", paidAt: new Date(), settledBy: "WALLET", settlementRef: result.ledgerId },
+
+        // Notifications are deliberately outside the financial transaction.
+        try {
+          await notifyAccount({
+            customerAccountId: invoice.customerAccountId,
+            title: `Invoice ${invoice.reference} paid`,
+            body: `Your invoice of ₦${(invoice.amount / 100).toFixed(2)} was settled from your wallet. Thank you.`,
+            template: "INVOICE_PAID",
+            relatedType: "INVOICE",
+            relatedId: invoice.id,
+            dedupeKey: `INV-PAID-${invoice.id}`,
+          });
+        } catch (notificationError) {
+          console.error(
+            "[invoice] Payment committed but notification failed",
+            {
+              invoiceId: invoice.id,
+              error: notificationError,
+            },
+          );
+        }
+
+        return ok({
+          id: invoice.id,
+          status: "PAID",
+          settledBy: "WALLET",
+          balanceAfter: result.balanceAfter,
         });
-        await audit({ actor: user, action: "INVOICE_SETTLE", entityType: "Invoice", entityId: invoice.id, after: { method: "WALLET", balanceAfter: result.balanceAfter } });
-        await notifyAccount({
-          customerAccountId: invoice.customerAccountId,
-          title: `Invoice ${invoice.reference} paid`,
-          body: `Your invoice of ₦${(invoice.amount / 100).toFixed(2)} was settled from your wallet. Thank you.`,
-          template: "INVOICE_PAID", relatedType: "INVOICE", relatedId: invoice.id,
-          dedupeKey: `INV-PAID-${invoice.id}`,
-        });
-        return ok({ id: invoice.id, status: "PAID", settledBy: "WALLET" });
       } catch (err) {
         if (err instanceof WalletError && err.code === "INSUFFICIENT_FUNDS") {
-          throw new ApiError("INSUFFICIENT_FUNDS", "Wallet balance cannot cover this invoice — full amount or nothing (BR-010)");
+          throw new ApiError(
+            "INSUFFICIENT_FUNDS",
+            "Wallet balance cannot cover this invoice — full amount or nothing (BR-010)",
+          );
         }
         throw err;
       }
     }
+
     if (body.method === "EXTERNAL") {
-      await db.invoice.update({
-        where: { id: invoice.id },
-        data: { status: "PAID", paidAt: new Date(), settledBy: "EXTERNAL", settlementRef: ledRef(invoice.id), description: `${invoice.description ? invoice.description + " — " : ""}external settlement recorded by ${user.name}` },
+      await db.$transaction(async (tx) => {
+        const claimed = await tx.invoice.updateMany({
+          where: { id: invoice.id, status: "ISSUED" },
+          data: {
+            status: "PAID",
+            paidAt: new Date(),
+            settledBy: "EXTERNAL",
+            settlementRef: ledRef(invoice.id),
+            description: `${
+              invoice.description ? invoice.description + " — " : ""
+            }external settlement recorded by ${user.name}`,
+          },
+        });
+
+        if (claimed.count !== 1) {
+          throw new ApiError(
+            "INVALID_STATUS",
+            "Invoice has already been settled or changed",
+          );
+        }
+
+        await auditInTx(tx, {
+          actor: user,
+          action: "INVOICE_SETTLE",
+          entityType: "Invoice",
+          entityId: invoice.id,
+          before: { status: "ISSUED" },
+          after: {
+            status: "PAID",
+            method: "EXTERNAL",
+            note: String(body.note ?? "external settlement"),
+          },
+        });
       });
-      await audit({ actor: user, action: "INVOICE_SETTLE", entityType: "Invoice", entityId: invoice.id, after: { method: "EXTERNAL", note: String(body.note ?? "external settlement") } });
-      return ok({ id: invoice.id, status: "PAID", settledBy: "EXTERNAL" });
+
+      return ok({
+        id: invoice.id,
+        status: "PAID",
+        settledBy: "EXTERNAL",
+      });
     }
+
     throw new ApiError("VALIDATION", "method must be WALLET or EXTERNAL");
   });
 }

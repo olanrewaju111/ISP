@@ -6,7 +6,7 @@ import { buyerSafeFailureReason } from "../../../src/lib/hotspot-purchase";
 import { chilliHandbackTrusted, safeDst } from "../../../src/lib/hotspot";
 import { safeBrowsingTarget } from "../../../src/lib/portal-url";
 import { stripSecretsDeep } from "../../../src/lib/redact";
-import { takeCap, dateParam, money2dp } from "../../../src/lib/api";
+import { takeCap, dateParam, money2dp, moneySigned2dp } from "../../../src/lib/api";
 import { hashSessionToken, isSessionDigest } from "../../../src/lib/session-token";
 
 // ---------------------------------------------------------------- refund ledger
@@ -170,6 +170,31 @@ describe("api input guards", () => {
     expect(money2dp(0)).toBeNull();
     expect(money2dp(-5)).toBeNull();
     expect(money2dp("abc")).toBeNull();
+    expect(money2dp(" 100.50 ")).toBe(10050);
+    expect(money2dp("1e3")).toBeNull();
+    expect(money2dp(true)).toBeNull();
+    expect(money2dp("21474836.47")).toBe(2147483647);
+    expect(money2dp("21474836.48")).toBeNull();
+    expect(money2dp("9007199254740991")).toBeNull();
+  });
+
+  test("moneySigned2dp accepts signed 2-decimal adjustments within Prisma Int", () => {
+    expect(moneySigned2dp(100)).toBe(10000);
+    expect(moneySigned2dp("100.50")).toBe(10050);
+    expect(moneySigned2dp("-100.50")).toBe(-10050);
+    expect(moneySigned2dp("-0.01")).toBe(-1);
+    expect(moneySigned2dp("0")).toBeNull();
+    expect(moneySigned2dp("-0.00")).toBeNull();
+    expect(moneySigned2dp("100.999")).toBeNull();
+    expect(moneySigned2dp("21474836.47")).toBe(2147483647);
+    expect(moneySigned2dp("-21474836.47")).toBe(-2147483647);
+    expect(moneySigned2dp("21474836.48")).toBeNull();
+    expect(moneySigned2dp("-21474836.48")).toBeNull();
+    expect(moneySigned2dp("--1")).toBeNull();
+    expect(moneySigned2dp("-")).toBeNull();
+    expect(moneySigned2dp("1e3")).toBeNull();
+    expect(moneySigned2dp(true)).toBeNull();
+    expect(moneySigned2dp(Number.NaN)).toBeNull();
   });
 });
 

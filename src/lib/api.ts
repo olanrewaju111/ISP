@@ -87,11 +87,60 @@ export function dateParam(v: string | null | undefined): Date | null {
  * Returns null when the value is not a finite positive 2-decimal number.
  */
 export function money2dp(v: unknown): number | null {
-  const n = Number(v);
-  if (!Number.isFinite(n) || n <= 0) return null;
-  const kobo = n * 100;
-  if (Math.abs(Math.round(kobo) - kobo) > 1e-6) return null;
-  return Math.round(kobo);
+  if (typeof v !== "string" && typeof v !== "number") return null;
+  if (typeof v === "number" && !Number.isFinite(v)) return null;
+
+  const raw = String(v).trim();
+  if (!/^\d+(?:\.\d{1,2})?$/.test(raw)) return null;
+
+  const [nairaPart, koboPart = ""] = raw.split(".");
+  const nairaValue = Number(nairaPart);
+  const koboValue = Number((koboPart + "00").slice(0, 2));
+
+  if (!Number.isSafeInteger(nairaValue)) return null;
+
+  const totalKobo = nairaValue * 100 + koboValue;
+  if (
+    !Number.isSafeInteger(totalKobo) ||
+    totalKobo <= 0 ||
+    totalKobo > 2_147_483_647
+  ) {
+    return null;
+  }
+
+  return totalKobo;
+}
+
+/**
+ * Strict signed money parser for explicitly signed finance adjustments.
+ * Positive values credit; negative values debit.
+ * Returns integer kobo and rejects zero, excess precision and Int overflow.
+ */
+export function moneySigned2dp(v: unknown): number | null {
+  if (typeof v !== "string" && typeof v !== "number") return null;
+  if (typeof v === "number" && !Number.isFinite(v)) return null;
+
+  const raw = String(v).trim();
+  if (!/^-?\d+(?:\.\d{1,2})?$/.test(raw)) return null;
+
+  const negative = raw.startsWith("-");
+  const unsigned = negative ? raw.slice(1) : raw;
+  const [nairaPart, koboPart = ""] = unsigned.split(".");
+  const nairaValue = Number(nairaPart);
+  const koboValue = Number((koboPart + "00").slice(0, 2));
+
+  if (!Number.isSafeInteger(nairaValue)) return null;
+
+  const absoluteKobo = nairaValue * 100 + koboValue;
+  if (
+    !Number.isSafeInteger(absoluteKobo) ||
+    absoluteKobo <= 0 ||
+    absoluteKobo > 2_147_483_647
+  ) {
+    return null;
+  }
+
+  return negative ? -absoluteKobo : absoluteKobo;
 }
 
 // Central list-pagination guard (adversarial deepening round 2):

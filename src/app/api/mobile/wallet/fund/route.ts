@@ -3,7 +3,7 @@
 // (Flutterwave); simulated providers create a console-confirmable PENDING payment.
 // Settlement happens ONLY after a verified provider callback (FR-PAY-002/003).
 import { NextRequest } from "next/server";
-import { handle, ok, ApiError } from "@/lib/api";
+import { handle, ok, ApiError, money2dp } from "@/lib/api";
 import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
@@ -21,16 +21,23 @@ export async function POST(req: NextRequest) {
     await enforceRateLimit(`fund-ip:${clientIp(req)}`, 10);
     await enforceRateLimit(`fund-acct:${ctx.account.id}`, 5);
     const body = await req.json();
-    const amountNaira = Number(body.amountNaira);
-    if (!Number.isFinite(amountNaira) || amountNaira <= 0) throw new ApiError("VALIDATION", "amountNaira must be positive");
-    if (amountNaira < 100) throw new ApiError("VALIDATION", "Minimum funding amount is ₦100");
-    if (amountNaira > MAX_FUND_NAIRA) throw new ApiError("VALIDATION", `Maximum funding amount is ₦${MAX_FUND_NAIRA.toLocaleString()} per transaction`);
-    // Sweep round 3: fractional-naira entries (100.999) silently rounded to a
-    // DIFFERENT amount than the user typed — an invitation to cent-drift
-    // disputes. Amounts are 2-decimal money or rejected.
-    if (Math.abs(Math.round(amountNaira * 100) - amountNaira * 100) > 1e-6) {
-      throw new ApiError("VALIDATION", "amountNaira supports at most 2 decimal places (kobo)");
+    const amountKobo = money2dp(body.amountNaira);
+    if (amountKobo === null) {
+      throw new ApiError(
+        "VALIDATION",
+        "amountNaira must be positive and have at most 2 decimal places",
+      );
     }
+    if (amountKobo < 10_000) {
+      throw new ApiError("VALIDATION", "Minimum funding amount is ₦100");
+    }
+    if (amountKobo > MAX_FUND_NAIRA * 100) {
+      throw new ApiError(
+        "VALIDATION",
+        `Maximum funding amount is ₦${MAX_FUND_NAIRA.toLocaleString()} per transaction`,
+      );
+    }
+    const amountNaira = amountKobo / 100;
 
     const wallet = await db.wallet.findUnique({ where: { customerAccountId: ctx.account.id } });
     if (!wallet) throw new ApiError("NO_WALLET", "Account has no wallet", 400);
@@ -62,7 +69,7 @@ export async function POST(req: NextRequest) {
             provider: adapter.code,
             customerAccountId: ctx.account.id,
             walletId: wallet.id,
-            amount: Math.round(amountNaira * 100),
+            amount: amountKobo,
             purpose: "WALLET_FUNDING",
             status: "INITIATED",
             idempotencyKey: idem,
