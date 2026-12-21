@@ -12,6 +12,10 @@ import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
 import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
 
 const SESSION_FRESHNESS_MS = 15 * 60_000;
+const statusResult = (online: boolean) => ok({ online }, 200, {
+  "Cache-Control": "no-store, private",
+  "Pragma": "no-cache",
+});
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -21,7 +25,7 @@ export async function GET(req: NextRequest) {
     const mac = normalizeMac(req.nextUrl.searchParams.get("mac"));
     const clientAddress = (req.nextUrl.searchParams.get("ip") ?? "").trim();
     const nasCode = (req.nextUrl.searchParams.get("nas") ?? "").trim().slice(0, 60);
-    if (!mac || !isIP(clientAddress) || !nasCode) return ok({ online: false });
+    if (!mac || !isIP(clientAddress) || !nasCode) return statusResult(false);
 
     const service = await db.service.findUnique({
       where: { networkIdentity: mac },
@@ -74,9 +78,6 @@ export async function GET(req: NextRequest) {
     });
 
     // This endpoint intentionally returns no account, plan, balance or history.
-    return ok({ online }, 200, {
-      "Cache-Control": "no-store, private",
-      "Pragma": "no-cache",
-    });
+    return statusResult(online);
   });
 }
