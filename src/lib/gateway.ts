@@ -420,7 +420,11 @@ function socialRuleFromRecord(r: MikrotikRecord): string {
 async function readSocialRules(device: Parameters<typeof mikrotikFetch>[0], comment: string): Promise<MikrotikRecord[]> {
   const found = await mikrotikFetch(device, `/rest/ip/firewall/filter?comment=${encodeURIComponent(comment)}`);
   if (!Array.isArray(found.body)) throw new Error("RouterOS returned an invalid firewall-filter response");
-  return found.body as MikrotikRecord[];
+  const rows = found.body as MikrotikRecord[];
+  if (rows.some(row => row.comment !== comment)) {
+    throw new Error("RouterOS comment filter returned an unmanaged firewall row; refusing mutation");
+  }
+  return rows;
 }
 
 async function readAllFirewallRules(device: Parameters<typeof mikrotikFetch>[0]): Promise<MikrotikRecord[]> {
