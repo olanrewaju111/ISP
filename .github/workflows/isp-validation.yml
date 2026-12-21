@@ -55,8 +55,20 @@ jobs:
           HFX_EXPOSE_OTP_IN_RESPONSE: "1"
           NEXT_TELEMETRY_DISABLED: "1"
         run: |
-          # Run FreeRADIUS on the runner host network so the RouterOS simulator
-          # exercises the real UDP 1812/1813 + rlm_rest path.
+          APP_PID=""
+          trap 'if [ -n "$APP_PID" ]; then kill "$APP_PID" 2>/dev/null || true; fi; pkill -f "[n]ext dev -p 3000" 2>/dev/null || true; docker rm -f isp-validation-freeradius >/dev/null 2>&1 || true' EXIT
+          bunx next dev -p 3000 > /tmp/isp-hotspot-recovery-next.log 2>&1 &
+          APP_PID=$!
+          READY=0
+          for i in $(seq 1 60); do
+            HTTP_CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/api/payments/config || true)
+            if [ -n "$HTTP_CODE" ] && [ "$HTTP_CODE" != "000" ]; then READY=1; break; fi
+            sleep 1
+          done
+          if [ "$READY" != "1" ]; then cat /tmp/isp-hotspot-recovery-next.log; exit 1; fi
+
+          # Start FreeRADIUS only after the app is listening: rlm_rest opens
+          # its connection pool during module initialization.
           mkdir -p "$RUNNER_TEMP/isp-raddb"
           cp -a infra/freeradius/etc/. "$RUNNER_TEMP/isp-raddb/"
           docker run -d --name isp-validation-freeradius --network host \
@@ -71,23 +83,13 @@ jobs:
               sed -i "s|connect_uri = .*|connect_uri = \"http://127.0.0.1:3000\"|" /etc/raddb/mods-enabled/rest
               exec freeradius -X
             '
-          APP_PID=""
-          trap 'if [ -n "$APP_PID" ]; then kill "$APP_PID" 2>/dev/null || true; fi; pkill -f "[n]ext dev -p 3000" 2>/dev/null || true; docker rm -f isp-validation-freeradius >/dev/null 2>&1 || true' EXIT
           RADIUS_READY=0
           for i in $(seq 1 30); do
             if docker logs isp-validation-freeradius 2>&1 | grep -q "Ready to process requests"; then RADIUS_READY=1; break; fi
             sleep 1
           done
           if [ "$RADIUS_READY" != "1" ]; then docker logs isp-validation-freeradius; exit 1; fi
-          bunx next dev -p 3000 > /tmp/isp-hotspot-recovery-next.log 2>&1 &
-          APP_PID=$!
-          READY=0
-          for i in $(seq 1 60); do
-            HTTP_CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/api/payments/config || true)
-            if [ -n "$HTTP_CODE" ] && [ "$HTTP_CODE" != "000" ]; then READY=1; break; fi
-            sleep 1
-          done
-          if [ "$READY" != "1" ]; then cat /tmp/isp-hotspot-recovery-next.log; exit 1; fi
+
           bun scripts/dev/verify-register-to-portal.ts
           bun scripts/dev/verify-nas-wiring.ts
       - name: Production application build
