@@ -101,8 +101,9 @@ const anonymousHotspotView = await api("GET", hotspotAccountPath, undefined, ste
 check("hotspot account endpoint returns no subscriber data without the HttpOnly credential",
   anonymousHotspotView.status === 200 && anonymousHotspotView.json.data?.authenticated === false
     && anonymousHotspotView.json.data?.subscription === undefined);
-const [portalUsername, portalSecret] = portalCookie.split(".");
-const forgedPortalCookie = `${portalUsername}.${portalSecret.slice(0, -1)}${portalSecret.endsWith("A") ? "B" : "A"}`;
+const forgedPortalCookie = portalCookie
+  ? `${portalCookie.slice(0, -1)}${portalCookie.endsWith("A") ? "B" : "A"}`
+  : "invalid-reconnect-cookie";
 const forgedHotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(2), undefined, forgedPortalCookie);
 check("a forged reconnect-cookie secret cannot read hotspot account data",
   forgedHotspotView.json.data?.authenticated === false && forgedHotspotView.json.data?.subscription === undefined);
