@@ -15,7 +15,10 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     const { id } = await ctx.params;
     const payment = await db.payment.findFirst({
       where: { id, customerAccountId: caller.account.id },
-      include: { account: { select: { accountNumber: true } } },
+      include: {
+        account: { select: { accountNumber: true } },
+        refunds: { take: 20, orderBy: { createdAt: "desc" }, include: { events: { take: 50, orderBy: { createdAt: "asc" } } } },
+      },
     });
     if (!payment) throw new ApiError("NOT_FOUND", "Payment not found", 404);
     // Wallet ledger rows of THIS payment that the customer may see: the
@@ -26,6 +29,9 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     // receipt would under-show without saying so. Fetch one past the cap and
     // disclose `ledgerTruncated` honestly.
     const LEDGER_CAP = 20;
+    const refundLedgerReferences = payment.refunds.flatMap((refund) => [
+      `REFUND-${refund.reference}`, `REV-${refund.reference}`, `RESTORE-${refund.reference}`,
+    ]);
     const ledger = payment.walletId
       ? await db.walletLedger.findMany({
           where: {
@@ -33,6 +39,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
             OR: [
               { reference: `FUND-${payment.reference}` },
               { reference: { startsWith: `REF-${payment.reference}` } },
+              { reference: { in: refundLedgerReferences } },
             ],
           },
           orderBy: { createdAt: "asc" },
@@ -49,6 +56,9 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
         provider: payment.provider,
         providerRef: payment.providerRef,
         amountNaira: payment.amount / 100,
+        capturedAmountNaira: (payment.capturedAmount ?? 0) / 100,
+        refundedAmountNaira: payment.refundedAmount / 100,
+        refundReservedAmountNaira: payment.refundReservedAmount / 100,
         currency: payment.currency,
         purpose: payment.purpose,
         status: payment.status,
@@ -66,6 +76,19 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
         type: l.type, note: l.note, createdAt: l.createdAt.toISOString(),
       })),
       ledgerTruncated,
+      refunds: payment.refunds.map((refund) => ({
+        reference: refund.reference, amountNaira: refund.amount / 100,
+        destination: refund.destination, status: refund.status, provider: refund.provider,
+        providerRef: refund.providerRef, reason: refund.reason, failureReason: refund.failureReason,
+        manualReference: refund.manualReference,
+        createdAt: refund.createdAt.toISOString(),
+        submittedAt: refund.submittedAt?.toISOString() ?? null,
+        confirmedAt: refund.confirmedAt?.toISOString() ?? null,
+        events: refund.events.map((event) => ({
+          eventType: event.eventType, source: event.source, detail: event.detail,
+          createdAt: event.createdAt.toISOString(),
+        })),
+      })),
     });
   });
 }
