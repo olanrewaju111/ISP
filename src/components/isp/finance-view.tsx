@@ -49,6 +49,11 @@ type StaffPaymentReceipt = {
   };
   ledger: { reference: string; direction: string; amountNaira: number; type: string; note: string | null; createdAt: string }[];
   ledgerTruncated: boolean;
+  refunds: {
+    id: string; reference: string; amountNaira: number; destination: string; status: string;
+    provider: string; reason: string; failureReason: string | null; manualReference: string | null;
+    events: { eventType: string; source: string; detail: string | null; createdAt: string }[];
+  }[];
 };
 
 type InvoiceRow = {
@@ -77,6 +82,7 @@ export function FinanceView({ me }: ViewProps) {
   const [invoicesError, setInvoicesError] = useState<string | null>(null);
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [refundFor, setRefundFor] = useState<PaymentRow | null>(null);
+  const [reconcileFor, setReconcileFor] = useState<StaffPaymentReceipt["refunds"][number] | null>(null);
   const [confirmPay, setConfirmPay] = useState<{ payment: PaymentRow; outcome: "SUCCESSFUL" | "FAILED" } | null>(null);
   // §34 round 3 — folded-in payment receipt state (tri-state + stale guard,
   // same pattern as the portal receipt): one receipt open at a time, fetched
@@ -365,6 +371,27 @@ export function FinanceView({ me }: ViewProps) {
                                   <span className="text-muted-foreground">Status</span><span><StatusBadge status={receipt.payment.status} /></span>
                                 </div>
                                 {receipt.payment.failureReason ? <p className="text-red-600">Provider note: {receipt.payment.failureReason}</p> : null}
+                                {receipt.refunds?.length ? (
+                                  <div className="space-y-2">
+                                    <p className="font-semibold text-slate-700">Refund lifecycle</p>
+                                    {receipt.refunds.map((refund) => (
+                                      <div key={refund.id} className="rounded border bg-white p-2 text-xs space-y-1">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <span className="font-mono">{refund.reference} · {naira(refund.amountNaira, false)} · {refund.destination}</span>
+                                          <span className="font-semibold">{refund.status}</span>
+                                        </div>
+                                        <p>{refund.reason}</p>
+                                        {refund.failureReason ? <p className="text-amber-700">{refund.failureReason}</p> : null}
+                                        {refund.events.map((event, index) => (
+                                          <p key={index} className="text-muted-foreground">{fmtDateTime(event.createdAt)} · {event.eventType} · {event.detail ?? event.source}</p>
+                                        ))}
+                                        {canRefund && ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW"].includes(refund.status) ? (
+                                          <Button size="sm" variant="outline" onClick={() => setReconcileFor(refund)}>Reconcile evidence</Button>
+                                        ) : null}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : null}
                                 {receipt.ledger.length > 0 ? (
                                   <div className="space-y-1">
                                     <p className="font-semibold text-slate-700">Wallet ledger rows for this payment</p>
@@ -695,6 +722,57 @@ function RefundDialog({ payment, onClose, onDone }: { payment: PaymentRow | null
           <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !amount || !reason.trim() || !idempotencyKey} onClick={submit}>
             {busy ? "Submitting..." : "Submit refund"}
           </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Staff evidence capture for provider/manual refund reconciliation. */
+function RefundReconcileDialog({ refund, onClose, onDone }: { refund: StaffPaymentReceipt["refunds"][number] | null; onClose: () => void; onDone: () => void }) {
+  const [action, setAction] = useState<"CONFIRM" | "FAIL">("CONFIRM");
+  const [evidenceReference, setEvidenceReference] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { if (refund) { setAction("CONFIRM"); setEvidenceReference(""); setNote(""); setError(null); } }, [refund]);
+  if (!refund) return null;
+  const submit = async () => {
+    setBusy(true); setError(null);
+    try {
+      await post("/api/payments/refund/reconcile", { refundId: refund.id, action, evidenceReference, note });
+      toast.success(action === "CONFIRM" ? "Refund reconciliation confirmed" : "Refund marked failed; reservation released");
+      onDone();
+    } catch (e) { setError(e instanceof Error ? e.message : "Reconciliation failed"); }
+    finally { setBusy(false); }
+  };
+  return (
+    <Dialog open={!!refund} onOpenChange={(v) => { if (!v) onClose(); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader><DialogTitle>Reconcile {refund.reference}</DialogTitle></DialogHeader>
+        <div className="space-y-3 text-sm">
+          <p>{naira(refund.amountNaira, false)} · {refund.destination} · {refund.status}</p>
+          <div className="space-y-1.5">
+            <Label>Outcome</Label>
+            <Select value={action} onValueChange={(v) => setAction(v as "CONFIRM" | "FAIL")}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="CONFIRM">Confirm funds returned</SelectItem><SelectItem value="FAIL">Confirm refund failed</SelectItem></SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Provider / bank evidence reference {action === "CONFIRM" ? "(required)" : "(optional)"}</Label>
+            <Input value={evidenceReference} onChange={(e) => setEvidenceReference(e.target.value)} maxLength={128} />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Evidence / reconciliation note (minimum 12 characters)</Label>
+            <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} />
+          </div>
+          {action === "CONFIRM" ? <p className="text-amber-700">Only confirm after independently verifying the provider/bank statement. Portal vouchers are revoked on confirmation.</p> : null}
+        </div>
+        <ErrorNote message={error} />
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button disabled={busy || note.trim().length < 12 || (action === "CONFIRM" && !evidenceReference.trim())} onClick={submit}>{busy ? "Saving..." : "Record reconciliation"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
