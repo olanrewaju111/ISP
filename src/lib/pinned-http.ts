@@ -23,7 +23,26 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const family = isIP(host);
   if (family === 6) throw new Error("IPv6 NAS adapter targets are not supported by the pinned public-IPv4 transport");
-  const addresses = family ? [{ address: host, family }] : await lookup(host, { all: true, verbatim: true });
+  // One deadline covers DNS resolution, connect, and response streaming.
+  const timeoutSignal = AbortSignal.timeout(8000);
+  const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
+  if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Target request aborted");
+  let addresses: Awaited<ReturnType<typeof lookup>>;
+  if (family) {
+    addresses = [{ address: host, family }];
+  } else {
+    let onDnsAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      onDnsAbort = () => reject(signal.reason instanceof Error ? signal.reason : new Error("Target DNS lookup aborted"));
+      signal.addEventListener("abort", onDnsAbort, { once: true });
+      if (signal.aborted) onDnsAbort();
+    });
+    try {
+      addresses = await Promise.race([lookup(host, { all: true, verbatim: true }), aborted]);
+    } finally {
+      if (onDnsAbort) signal.removeEventListener("abort", onDnsAbort);
+    }
+  }
   const ipv4Addresses = addresses.filter((address) => address.family === 4);
   if (!ipv4Addresses.length) throw new Error("Target host has no IPv4 address supported by the pinned transport");
   // The local RouterOS simulator is bound to loopback. Permit that exact
@@ -47,13 +66,10 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
 
   return new Promise<Response>((resolve, reject) => {
     let settled = false;
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    const signal = init.signal;
     let req: ReturnType<typeof httpRequest> | ReturnType<typeof httpsRequest>;
 
     const cleanup = () => {
-      if (deadline) clearTimeout(deadline);
-      signal?.removeEventListener("abort", onAbort);
+      signal.removeEventListener("abort", onAbort);
     };
     const fail = (error: Error) => {
       if (settled) return;
@@ -112,20 +128,21 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
         }
       });
       res.on("error", fail);
+      res.on("aborted", () => fail(new Error("Target response was aborted before completion")));
     });
 
     const timeoutMs = 8000;
-    // setTimeout is an inactivity timeout; this independent deadline also
-    // bounds slow-drip responses that continuously keep the socket active.
-    deadline = setTimeout(() => req.destroy(new Error("Target request exceeded 8 second deadline")), timeoutMs);
+    // The combined AbortSignal above is the total deadline; setTimeout also
+    // protects against a socket that becomes inactive before that deadline.
     req.setTimeout(timeoutMs, () => req.destroy(new Error("Target request timed out")));
     req.on("error", fail);
+    res?.on?.("error", fail);
 
-    if (signal?.aborted) {
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) {
       onAbort();
       return;
     }
-    signal?.addEventListener("abort", onAbort, { once: true });
     if (body !== undefined && body !== null) req.write(body);
     req.end();
   });
