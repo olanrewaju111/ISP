@@ -23,22 +23,10 @@ export function validateAdapterBaseUriShape(raw: string): string {
   } catch {
     throw new ApiError("VALIDATION", "apiBaseUri must be an absolute URL (e.g. https://nas.example.com)");
   }
-  const testLoopbackHttp = process.env.NODE_ENV !== "production" &&
-    process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS === "1" &&
-    url.protocol === "http:" && url.hostname === "127.0.0.1";
-  if (url.protocol !== "https:" && !testLoopbackHttp) {
-    throw new ApiError("VALIDATION", "apiBaseUri must use HTTPS; HTTP is permitted only for the explicit local simulator");
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new ApiError("VALIDATION", "apiBaseUri must use http or https");
   }
-  if (url.username || url.password) {
-    throw new ApiError("VALIDATION", "apiBaseUri must not contain embedded credentials; use the dedicated username and secret fields");
-  }
-  if (!url.hostname || url.hostname.includes(":")) {
-    throw new ApiError("VALIDATION", "apiBaseUri must use a supported hostname or IPv4 address (IPv6 is not supported by this adapter)");
-  }
-  if (url.pathname !== "/" || url.search || url.hash) {
-    throw new ApiError("VALIDATION", "apiBaseUri must be an origin only, without a path, query or fragment");
-  }
-  return url.origin;
+  return raw.trim();
 }
 
 /** Full validation: shape + resolved-IP public check (async — DNS resolution). */
@@ -273,17 +261,31 @@ export async function POST(req: NextRequest) {
           await audit({ actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id, after: { ok: res.ok, http: res.status } });
           return ok({
             reachable: res.ok,
+            configured: true,
+            state: res.ok ? "REACHABLE" : "UNREACHABLE",
             adapter: "MIKROTIK_API",
             detail: res.ok ? `RouterOS REST answered — RouterOS ${String(info.version ?? "?")} on ${device.code}` : `HTTP ${res.status} from RouterOS REST`,
           });
         } catch (err) {
-          return ok({ reachable: false, adapter: "MIKROTIK_API", detail: `Unreachable: ${err instanceof Error ? err.message : "error"}` });
+          return ok({ reachable: false, configured: true, state: "UNREACHABLE", adapter: "MIKROTIK_API", detail: `Unreachable: ${err instanceof Error ? err.message : "error"}` });
         }
       }
       if (device.coaSecret) {
-        return ok({ reachable: false, adapter: "RADIUS_COA", detail: `CoA configured for ${device.ipAddress}:${device.coaPort} — live CoA dispatch is exercised by FUP enforcement, not by this probe` });
+        return ok({
+          reachable: null,
+          configured: true,
+          state: "CONFIGURED_NOT_PROBED",
+          adapter: "RADIUS_COA",
+          detail: `RADIUS CoA credentials are configured for ${device.ipAddress}:${device.coaPort}. This safe probe does not send a live CoA/Disconnect packet; actual ACK validation occurs during a controlled enforcement test.`,
+        });
       }
-      return ok({ reachable: false, adapter: "LOG_ONLY", detail: "No adapter credentials configured on this device — enforcement stays log-only" });
+      return ok({
+        reachable: false,
+        configured: false,
+        state: "NOT_CONFIGURED",
+        adapter: "LOG_ONLY",
+        detail: "No RouterOS API credentials or RADIUS CoA secret are saved. No live gateway command can be sent. Edit this NAS and configure RouterOS REST (base URL, username, secret) or a matching RADIUS CoA secret.",
+      });
     }
 
     throw new ApiError("VALIDATION", `Unknown action '${action}'`);
