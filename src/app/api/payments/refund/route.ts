@@ -37,7 +37,6 @@ export async function POST(req: NextRequest) {
 
     const payment = await db.payment.findUnique({
       where: { id: paymentId },
-      include: { account: { include: { wallet: true } } },
     });
     if (!payment) throw new ApiError("NOT_FOUND", "Payment not found", 404);
     const captured = payment.capturedAmount ?? (payment.status === "SUCCESSFUL" ? payment.amount : 0);
