@@ -182,10 +182,33 @@ export async function POST(req: NextRequest) {
         });
         if (redemption) {
           await tx.promoRedemption.updateMany({ where: { id: redemption.id, status: "CONFIRMED" }, data: { status: "REVERSED" } });
-          await tx.promotionalEntitlement.updateMany({
-            where: { grantedBy: `WALKIN:${redemption.id}`, status: { in: ["ALLOCATED", "ACTIVE"] } },
-            data: { status: "REVOKED" },
+          const grants = await tx.promotionalEntitlement.findMany({
+            where: { grantKey: `WALKIN:${redemption.id}`, status: { in: ["ALLOCATED", "ACTIVE"] } },
+            select: { id: true, subscriptionId: true, dataMbGranted: true, dataMbUsed: true, entitlementType: true },
           });
+          for (const grant of grants) {
+            const revoked = await tx.promotionalEntitlement.updateMany({
+              where: { id: grant.id, status: { in: ["ALLOCATED", "ACTIVE"] } },
+              data: { status: "REVOKED" },
+            });
+            if (revoked.count === 1 && grant.subscriptionId && grant.entitlementType === "DATA") {
+              // Remove only the unused portion. Already-consumed bonus data
+              // remains in the historical usage totals; no negative balance.
+              const unusedMb = Math.max(0, grant.dataMbGranted - grant.dataMbUsed);
+              if (unusedMb > 0) {
+                await tx.subscription.update({
+                  where: { id: grant.subscriptionId },
+                  data: { promoDataMb: { decrement: unusedMb } },
+                });
+              }
+              await tx.subscriptionEvent.create({
+                data: {
+                  subscriptionId: grant.subscriptionId, event: "PROMO_REVOKED", toStatus: "CANCELLED",
+                  actor: `refund:${user.userId}`, note: `Refund ${refund.reference}: revoked ${unusedMb}MB unused promotional data`,
+                },
+              });
+            }
+          }
         }
       }
       await auditInTx(tx, {
