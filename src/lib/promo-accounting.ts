@@ -39,5 +39,5 @@ export function allocatePromoUsage(
     draws.push({ id: grant.id, amountMb });
     remaining = Math.max(0, remaining - amountMb);
   }
-  return { totalMb: Math.min(trafficDeltaMb, aggregateAvailableMb, entitlementAvailable) - remaining, draws };
+  return { totalMb: draws.reduce((sum, draw) => sum + draw.amountMb, 0), draws };
 }
