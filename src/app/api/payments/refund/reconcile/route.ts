@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
 import { auditInTx } from "@/lib/audit";
 import { disconnectHotspotCredentialSessions } from "@/lib/hotspot-recovery";
 import { paymentStatusAfterRefund } from "@/lib/payments/refund-lifecycle";
-import { creditWalletInTx, WalletError } from "@/lib/wallet";
+import { creditWalletInTx, WalletError, notifyAccount } from "@/lib/wallet";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
@@ -175,6 +175,21 @@ export async function POST(req: NextRequest) {
       }
     }
     enforcement.pending += unboundActiveSessions;
+    const paymentForNotice = await db.payment.findUnique({
+      where: { id: result.paymentId }, select: { customerAccountId: true },
+    });
+    if (paymentForNotice) {
+      await notifyAccount({
+        customerAccountId: paymentForNotice.customerAccountId,
+        title: action === "CONFIRM" ? "Refund confirmed" : "Refund request marked failed",
+        body: action === "CONFIRM"
+          ? "Your refund has been confirmed against provider/bank evidence."
+          : "The refund was not completed. Any wallet funds reserved for the original-method refund have been restored where applicable.",
+        template: action === "CONFIRM" ? "PAYMENT_REFUND_CONFIRMED" : "PAYMENT_REFUND_FAILED",
+        relatedType: "PAYMENT", relatedId: result.paymentId,
+        dedupeKey: `${result.reference}:${result.status}`, channels: ["IN_APP", "EMAIL"],
+      }).catch(() => {});
+    }
     return ok({
       refund: result,
       serviceEnforcement: enforcement,
