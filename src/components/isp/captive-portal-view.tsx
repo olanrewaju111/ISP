@@ -65,9 +65,9 @@ type PurchaseStart = {
 };
 
 type PurchasePoll = {
-  status: "PENDING" | "INITIATED" | "SUCCESSFUL" | "FAILED" | "EXPIRED" | "REVERSED";
+  status: "PENDING" | "INITIATED" | "SUCCESSFUL" | "FAILED" | "EXPIRED" | "REVERSED" | "REFUND_PENDING" | "REFUNDED";
   provider: string; providerMode: string; plan: string; amountNaira: number;
-  code?: string; failureReason?: string;
+  code?: string; failureReason?: string; message?: string;
 };
 
 type RegisterResult = {
@@ -558,6 +558,19 @@ export default function CaptivePortalView() {
           savePendingPurchase(null);
           setPayPhase("Payment received — connecting you…");
           void connect(d.code); // reuse the ordinary redeem/connect rail (RADIUS)
+          return;
+        }
+        if (d.status === "REFUND_PENDING") {
+          stopPolling();
+          setPayPhase(d.message ?? "This payment is under refund review. Voucher access is temporarily blocked; check again later.");
+          return;
+        }
+        if (d.status === "REFUNDED") {
+          stopPolling();
+          setPurchase(null);
+          setPayPhase(null);
+          savePendingPurchase(null);
+          setError(d.message ?? "This purchase has been refunded. No voucher is available.");
           return;
         }
         if (d.status === "FAILED" || d.status === "EXPIRED" || d.status === "REVERSED") {
