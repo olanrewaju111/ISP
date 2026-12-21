@@ -76,7 +76,7 @@ export function DashboardView({ me, goto }: ViewProps) {
         <div>
           <h1 className="text-lg font-semibold text-slate-900">Welcome back, {me.name.split(" ")[0]}</h1>
           <p className="text-sm text-muted-foreground">
-            {me.role.replace(/_/g, " ")} view · Heedfx ISP · {new Date().toLocaleDateString("en-NG", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+            {me.role.replace(/_/g, " ")} view · MyWorldConnect · {new Date().toLocaleDateString("en-NG", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
           </p>
         </div>
       </div>
