@@ -113,7 +113,7 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
           operation: "DISCONNECT",
           adapter: "MIKROTIK_API",
           detail: "Disconnect recently authorized hotspot device after credential revocation",
-          networkIdentity: credential.deviceMac,
+          disconnectTarget: { kind: "HOTSPOT_MAC", value: credential.deviceMac },
         });
         if (outcome.status === "SUCCESS" && outcome.adapter !== "SIMULATED") disconnected++;
         else pending++;
@@ -159,7 +159,9 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
         detail: "Disconnect active session after hotspot reconnect credential revocation",
         radiusUserName: coaReady ? session.username : undefined,
         acctSessionId: coaReady ? session.acctSessionId ?? undefined : undefined,
-        networkIdentity: credential.deviceMac,
+        disconnectTarget: coaReady
+          ? undefined
+          : { kind: "HOTSPOT_USERNAME", value: session.username },
       });
       if (outcome.status === "SUCCESS" && outcome.adapter !== "SIMULATED") disconnected++;
       else pending++;
@@ -241,7 +243,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
         outcome = await dispatchEnforcement({
           subscriptionId: job.subscriptionId ?? undefined, nasDeviceId: job.nasDeviceId,
           operation: "DISCONNECT", adapter: "MIKROTIK_API",
-          networkIdentity: job.username,
+          disconnectTarget: { kind: "HOTSPOT_USERNAME", value: job.username },
           detail: `Refund ${job.sourceReference}: retry RouterOS HotSpot disconnect`,
         });
       } else {
