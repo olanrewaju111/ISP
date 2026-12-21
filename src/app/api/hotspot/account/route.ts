@@ -81,7 +81,7 @@ export async function GET(req: NextRequest) {
     const [service, credentialSubscription] = await Promise.all([
       db.service.findUnique({
         where: { id: credential.serviceId },
-        include: { nasDevice: { select: { id: true, code: true } } },
+        include: { nasDevice: { select: { id: true, code: true, ipAddress: true } } },
       }),
       db.subscription.findUnique({
         where: { id: credential.subscriptionId },
@@ -97,7 +97,7 @@ export async function GET(req: NextRequest) {
       service.nasDeviceId !== credential.nasDeviceId ||
       !service.nasDevice ||
       service.nasDevice.id !== credential.nasDeviceId ||
-      service.nasDevice.code !== nasCode ||
+      service.nasDevice.code !== nasCode && service.nasDevice.ipAddress !== nasCode ||
       credential.serviceId !== service.id ||
       !credentialSubscription ||
       credentialSubscription.serviceId !== service.id ||
