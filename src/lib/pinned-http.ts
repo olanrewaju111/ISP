@@ -42,7 +42,33 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
   const request = url.protocol === "https:" ? httpsRequest : httpRequest;
 
   return new Promise<Response>((resolve, reject) => {
-    const req = request(url, {
+    let settled = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const signal = init.signal;
+    let req: ReturnType<typeof httpRequest> | ReturnType<typeof httpsRequest>;
+
+    const cleanup = () => {
+      if (deadline) clearTimeout(deadline);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    const succeed = (response: Response) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(response);
+    };
+    const onAbort = () => {
+      const reason = signal?.reason;
+      req?.destroy(reason instanceof Error ? reason : new Error("Target request aborted"));
+    };
+
+    req = request(url, {
       method,
       headers,
       // Keep the original hostname for Host and TLS SNI while pinning DNS to
@@ -67,24 +93,35 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
         chunks.push(part);
       });
       res.on("end", () => {
-        resolve(new Response(Buffer.concat(chunks), {
-          status: res.statusCode ?? 502,
-          statusText: res.statusMessage,
-          headers: res.headers as HeadersInit,
-        }));
+        const status = res.statusCode ?? 502;
+        // Fetch Response forbids bodies for these status codes, including an
+        // empty Buffer. RouterOS DELETE commonly returns 204 No Content.
+        const noBody = status === 204 || status === 205 || status === 304;
+        try {
+          succeed(new Response(noBody ? null : Buffer.concat(chunks), {
+            status,
+            statusText: res.statusMessage,
+            headers: res.headers as HeadersInit,
+          }));
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error("Unable to construct target response"));
+        }
       });
-      res.on("error", reject);
+      res.on("error", fail);
     });
 
     const timeoutMs = 8000;
+    // setTimeout is an inactivity timeout; this independent deadline also
+    // bounds slow-drip responses that continuously keep the socket active.
+    deadline = setTimeout(() => req.destroy(new Error("Target request exceeded 8 second deadline")), timeoutMs);
     req.setTimeout(timeoutMs, () => req.destroy(new Error("Target request timed out")));
-    const signal = init.signal;
+    req.on("error", fail);
+
     if (signal?.aborted) {
-      req.destroy(new Error("Target request aborted"));
+      onAbort();
       return;
     }
-    signal?.addEventListener("abort", () => req.destroy(new Error("Target request aborted")), { once: true });
-    req.on("error", reject);
+    signal?.addEventListener("abort", onAbort, { once: true });
     if (body !== undefined && body !== null) req.write(body);
     req.end();
   });
