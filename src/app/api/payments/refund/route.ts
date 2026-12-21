@@ -116,7 +116,7 @@ export async function POST(req: NextRequest) {
       }
       if (destination === "WALLET") {
         const credit = await creditWalletInTx(tx, {
-          walletId: payment.account.wallet!.id, amount, type: "REFUND", reference: `REFUND-${refund.reference}`,
+          walletId: funding!.walletId!, amount, type: "REFUND", reference: `REFUND-${refund.reference}`,
           note: `Refund of ${payment.reference}: ${reason}`,
         });
         await tx.payment.update({
