@@ -759,6 +759,7 @@ model RadiusSession {
   username       String // network identity
   nasDeviceId    String
   framedIp       String?
+  callingStationId String? // NAS-reported client MAC for trusted hotspot device observation
   status         String    @default("ACTIVE") // ACTIVE | STOPPED | STALE
   startedAt      DateTime  @default(now())
   lastUpdateAt   DateTime?
@@ -946,6 +947,26 @@ model AuditLog {
 }
 
 // ============================================================
+/// Short-lived, one-time claim issued only after an audited support device rebind.
+model HotspotDeviceRebindClaim {
+  id                String   @id @default(cuid())
+  codeDigest        String   @unique
+  subscriptionId   String
+  serviceId         String
+  deviceMac         String
+  nasDeviceId       String
+  createdBy         String
+  reason            String
+  evidenceReference String
+  expiresAt         DateTime
+  attempts          Int      @default(0)
+  consumedAt        DateTime?
+  createdAt         DateTime @default(now())
+
+  @@index([subscriptionId, createdAt])
+  @@index([expiresAt, consumedAt])
+}
+
 /// Opaque, revocable captive-portal reconnect credential. Voucher codes are
 /// never re-issued or recovered; this independent RADIUS identity is bound to
 /// one redeemed subscription, service, device and NAS.
