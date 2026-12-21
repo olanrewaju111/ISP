@@ -419,7 +419,8 @@ function VerifyContactCard({ email, reload }: { email: string; reload: () => voi
 
 function PortalHome({ home, reload, go }: { home: HomeData | null; reload: () => void; go: (t: PortalTab) => void }) {
   if (!home) return <Spinner />;
-  const activeCount = home.services.filter((s) => s.activeSubscription).length;
+  const activeServices = home.services.filter((s) => s.activeSubscription);
+  const activeCount = activeServices.length;
   return (
     <div className="space-y-4">
       {!home.customer.contactVerified && home.customer.email ? <VerifyContactCard email={home.customer.email} reload={reload} /> : null}
@@ -441,6 +442,52 @@ function PortalHome({ home, reload, go }: { home: HomeData | null; reload: () =>
           {home.promotions.map((p) => `${p.promotion}: ${(p.dataMb / 1024).toFixed(1)}GB (${p.status.toLowerCase()})`).join(" · ")}
         </CardContent></Card>
       ) : null}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-800">Current subscriptions &amp; data balance</h2>
+            <p className="text-xs text-muted-foreground">Your active plans, remaining allowance and recent network usage.</p>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => go("services")}>All services</Button>
+        </div>
+        {activeServices.length ? activeServices.map((service) => {
+          const sub = service.activeSubscription!;
+          return (
+            <Card key={service.id}>
+              <CardContent className="space-y-3 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-slate-800">{service.name}</p>
+                    <p className="text-xs text-muted-foreground">{sub.product} · {sub.productCode} · {sub.reference}</p>
+                  </div>
+                  <StatusBadge status={service.status} />
+                </div>
+                <div className="grid grid-cols-2 gap-2 rounded-lg border bg-slate-50 p-3 text-xs sm:grid-cols-4">
+                  <div>
+                    <p className="text-muted-foreground">Data balance</p>
+                    <p className="text-base font-semibold text-emerald-700">{sub.remainingMb === null ? "Unlimited" : `${(sub.remainingMb / 1024).toFixed(2)} GB`}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">Bundle allowance</p>
+                    <p className="font-semibold">{sub.allowanceMb === null ? "Unlimited" : `${(sub.allowanceMb / 1024).toFixed(2)} GB`}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">Total used</p>
+                    <p className="font-semibold">{(sub.usedMb / 1024).toFixed(2)} GB</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">Expires</p>
+                    <p className="font-semibold">{sub.expiryTime ? new Date(sub.expiryTime).toLocaleString() : "No fixed expiry"}</p>
+                  </div>
+                </div>
+                <UsageHistoryPanel serviceId={service.id} />
+              </CardContent>
+            </Card>
+          );
+        }) : (
+          <Card><CardContent className="p-4 text-sm text-muted-foreground">No active subscription yet. Choose a plan from Buy internet to get connected.</CardContent></Card>
+        )}
+      </section>
       <DevicesCard />
       <AdSlot />
       <PortalNotifications onRefreshHome={reload} />
