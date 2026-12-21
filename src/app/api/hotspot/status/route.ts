@@ -20,7 +20,9 @@ const statusResult = (online: boolean) => ok({ online }, 200, {
 export async function GET(req: NextRequest) {
   return handle(async () => {
     const callerIp = clientIp(req);
-    await enforceRateLimit(`hotspot-status:${callerIp}`, 60, 60_000);
+    // Hotspot clients commonly share one Starlink/NAT egress IP. Apply a
+    // broad source ceiling, then the tighter limit to the actual NAS+MAC pair.
+    await enforceRateLimit(`hotspot-status:ip:${callerIp}`, 6000, 60_000);
 
     const mac = normalizeMac(req.nextUrl.searchParams.get("mac"));
     const clientAddress = (req.nextUrl.searchParams.get("ip") ?? "").trim();
@@ -47,8 +49,10 @@ export async function GET(req: NextRequest) {
       service.nasDevice.id !== service.nasDeviceId ||
       (service.nasDevice.code !== nasCode && service.nasDevice.ipAddress !== nasCode)
     ) {
-      return ok({ online: false });
+      return statusResult(false);
     }
+
+    await enforceRateLimit(`hotspot-status:device:${service.nasDeviceId}:${mac}`, 60, 60_000);
 
     const entitlement = selectActiveEntitlement(service.subscriptions).sub;
     if (!entitlement || (entitlement.dataAllowanceMb !== null && remainingMb(entitlement) <= 0)) {
