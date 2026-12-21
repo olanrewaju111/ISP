@@ -42,7 +42,7 @@ for nas in "${NAS_ARRAY[@]}"; do
   nas="$(echo "$nas" | xargs)"
   iptables -w -A MWC-RADIUS-IN -s "$nas/32" -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j ACCEPT
 done
-iptables -w -A MWC-RADIUS-IN -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j DROP
+iptables -w -A MWC-RADIUS-IN -p udp -m multiport --dports "$PORTS" -j DROP
 iptables -w -C INPUT -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j MWC-RADIUS-IN 2>/dev/null ||
   iptables -w -I INPUT 1 -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j MWC-RADIUS-IN
 
@@ -57,7 +57,7 @@ for nas in "${NAS_ARRAY[@]}"; do
 done
 for port in 1812 1813; do
   iptables -w -A MWC-RADIUS-DOCKER -p udp \
-    -m conntrack --ctorigdst "$BIND_IPV4" --ctorigdstport "$port" -j DROP
+    -m conntrack --ctorigdstport "$port" -j DROP
 done
 iptables -w -C DOCKER-USER -j MWC-RADIUS-DOCKER 2>/dev/null ||
   iptables -w -I DOCKER-USER 1 -j MWC-RADIUS-DOCKER
@@ -73,4 +73,4 @@ ip6tables -w -C INPUT -p udp -m multiport --dports "$PORTS" -j MWC-RADIUS6-IN 2>
 echo "myWorldConnect RADIUS ingress policy applied."
 echo "Allowed NAS source(s): $NAS_IPV4S"
 echo "Destination: $BIND_IPV4 UDP 1812,1813"
-echo "IPv4 other sources and IPv6: DROP"
+echo "All other IPv4 sources/destinations and all IPv6 ingress: DROP"
