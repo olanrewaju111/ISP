@@ -270,8 +270,10 @@ model Subscription {
   uploadUsedMb    Float     @default(0)
   fupPolicyId     String?
   fupState        String    @default("NOT_APPLICABLE") // SRS 6.4: NOT_APPLICABLE | NORMAL | APPROACHING | THRESHOLD_REACHED | ENFORCEMENT_PENDING | RESTRICTED | RESTORED | EXCEPTION_APPLIED
-  promoDataMb     Float     @default(0) // BR-008/BR-017 separate from paid allowance
-  promoDataUsedMb Float     @default(0)
+  promoDataMb          Float     @default(0) // BR-008/BR-017 separate from paid allowance
+  promoDataUsedMb      Float     @default(0) // total promotional usage (subset of total session traffic)
+  promoDownloadUsedMb  Float     @default(0)
+  promoUploadUsedMb    Float     @default(0)
   // Data rollover pool (banked unused paid data). Usage draws the pool first
   // (rolloverUsedMb) before the paid allowance (dataUsedMb); unused pool data
   // forfeits when rolloverExpiresAt (cycle boundary + configurable grace) passes.
