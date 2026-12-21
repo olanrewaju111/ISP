@@ -27,7 +27,13 @@ export async function POST(req: NextRequest) {
         lastUpdateAt: { gte: new Date(now.getTime() - 10 * 60_000) }, callingStationId: { in: variants } },
       orderBy: { lastUpdateAt: "desc" },
     });
-    if (!session) return fail("CONNECT_TO_MY_WORLDCONNECT_AND_RETRY", 409);
+    if (!session) {
+      await db.hotspotDeviceRebindClaim.updateMany({
+        where: { id: claim.id, consumedAt: null, expiresAt: { gt: new Date() }, attempts: { lt: 5 } },
+        data: { attempts: { increment: 1 } },
+      });
+      return fail("CONNECT_TO_MY_WORLDCONNECT_AND_RETRY", 409);
+    }
     const sub = await db.subscription.findUnique({ where: { id: claim.subscriptionId },
       select: { reference: true, status: true, expiryTime: true, service: { select: { nasDevice: { select: { code: true, status: true } } } } } });
     if (!sub || sub.status !== "ACTIVE" || (sub.expiryTime && sub.expiryTime <= now) || !sub.service.nasDevice || sub.service.nasDevice.status !== "ONLINE") return fail("SUBSCRIPTION_NOT_ELIGIBLE", 409);
