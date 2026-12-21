@@ -166,9 +166,15 @@ export async function POST(req: NextRequest) {
     if (providerCanSubmit) {
       // Claim the one permitted provider dispatch before network I/O. A process
       // crash after this point is UNKNOWN and requires reconciliation, never a blind resubmit.
-      const dispatch = await db.refund.updateMany({
-        where: { id: created.id, status: "PENDING", submittedAt: null },
-        data: { status: "UNKNOWN", submittedAt: new Date() },
+      const dispatch = await db.$transaction(async (tx) => {
+        const claimed = await tx.refund.updateMany({
+          where: { id: created.id, status: "PENDING", submittedAt: null },
+          data: { status: "UNKNOWN", submittedAt: new Date() },
+        });
+        if (claimed.count === 1) {
+          await tx.refundEvent.create({ data: eventData(created.id, "PROVIDER_DISPATCH_CLAIMED", user.userId, "FLUTTERWAVE", "At-most-once provider dispatch claimed") });
+        }
+        return claimed;
       });
       if (dispatch.count !== 1) {
         result = await db.refund.findUnique({ where: { id: created.id } }) ?? created;
