@@ -437,7 +437,7 @@ export async function redeemVoucher(opts: {
       orderBy: { createdAt: "desc" },
       select: { note: true },
     });
-    const ref = sale?.note?.match(/Portal purchase (PAY-[0-9]{6})/)?.[1];
+    const ref = sale?.note?.match(/Portal purchase #(PAY-[0-9]{6})#/)?.[1];
     if (!ref) return; // agent/wholesale voucher; no walk-in entitlement to attach
     const payment = await tx.payment.findUnique({ where: { reference: ref }, select: { id: true, customerAccountId: true } });
     if (!payment) return;
