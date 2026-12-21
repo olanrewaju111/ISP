@@ -64,7 +64,7 @@ export async function POST(req: NextRequest) {
         select: { sessionKey: true, username: true, acctSessionId: true, nasDeviceId: true, callingStationId: true },
       });
       for (const session of oldSessions) {
-        if (!session.callingStationId || macOf(session.callingStationId) === mac) continue;
+        if (session.callingStationId && macOf(session.callingStationId) === mac) continue;
         await tx.hotspotDisconnectJob.upsert({
           where: { idempotencyKey: `DEVICE-REBIND:${fresh.serviceId}:${session.sessionKey}`.slice(0, 180) },
           create: {
