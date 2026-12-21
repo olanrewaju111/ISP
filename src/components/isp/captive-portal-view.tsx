@@ -63,6 +63,7 @@ type Receipt = {
   outcome: "REDEEM" | "RECONNECT";
   message: string; reconnected: boolean; code: string; device: string;
   subscriptionReference: string | null;
+  portalAccessAvailable?: boolean;
   plan: {
     product: string; priceNaira: number; validityLabel: string;
     speedDownMbps: number | null; speedUpMbps: number | null; dataGb: number | null; expiresAt: string | null;
@@ -1204,6 +1205,11 @@ export default function CaptivePortalView() {
                   </div>
                   {receipt.subscriptionReference ? <p className="text-[10px] text-muted-foreground">Activation ref {receipt.subscriptionReference}</p> : null}
                 </div>
+                {receipt.portalAccessAvailable === false ? (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                    Your voucher activation is preserved, but this device's private usage view could not be enabled. Internet login can still proceed; ask the network operator to verify the hotspot credential-encryption configuration.
+                  </p>
+                ) : null}
                 {browsingTarget ? (
                   <>
                     <Button className="w-full bg-emerald-600 hover:bg-emerald-700" onClick={() => { window.location.href = browsingTarget; }}>
