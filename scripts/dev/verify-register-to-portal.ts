@@ -95,17 +95,13 @@ check("hotspot account endpoint returns no subscriber data without the HttpOnly 
   anonymousHotspotView.status === 200 && anonymousHotspotView.json.data?.authenticated === false
     && anonymousHotspotView.json.data?.subscription === undefined);
 const hotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(2), undefined, portalCookie);
-check("hotspot page can retrieve the active subscription and live data balance with its device credential",
-  hotspotView.status === 200 && hotspotView.json.data?.authenticated === true
-    && hotspotView.json.data?.subscription?.product === dayPass.name
-    && hotspotView.json.data?.subscription?.remainingMb !== undefined
-    && hotspotView.json.data?.subscription?.allowanceMb !== undefined,
-  JSON.stringify(hotspotView.json.data?.subscription).slice(0, 240));
+check("a valid cookie cannot expose subscriber data before a successful RADIUS accounting session",
+  hotspotView.status === 200 && hotspotView.json.data?.authenticated === false
+    && hotspotView.json.data?.pendingAccounting === true
+    && hotspotView.json.data?.subscription === undefined);
 const hotspotHistory = await api("GET", `${hotspotAccountPath}&history=1`, undefined, stepIp(2), undefined, portalCookie);
-check("hotspot usage history is available only to the bound device credential",
-  hotspotHistory.json.data?.authenticated === true
-    && hotspotHistory.json.data?.dailyUsage?.days?.length === 14
-    && hotspotHistory.json.data?.dailyUsage?.timeZone === "Africa/Lagos");
+check("usage history also remains hidden until NAS accounting proves a successful login",
+  hotspotHistory.json.data?.authenticated === false && hotspotHistory.json.data?.dailyUsage === undefined);
 const wrongDeviceView = await api("GET",
   `/api/hotspot/account?mac=AA:BB:CC:DD:EE:FF&nas=NAS-LKK-01`,
   undefined, stepIp(2), undefined, portalCookie);
@@ -210,6 +206,9 @@ check("OTP is single-use under concurrent replay", concurrentRecovery.filter((r)
 let reconnectCookie = "";
 if (successfulRecovery) reconnectCookie = /mwc_hotspot_reconnect=([^;]+)/.exec(successfulRecovery.headers.get("set-cookie") ?? "")?.[1] ?? "";
 check("reconnect cookie is issued HttpOnly", !!reconnectCookie && /httponly/i.test(successfulRecovery?.headers.get("set-cookie") ?? ""));
+const rotatedOldPortalView = await api("GET", hotspotAccountPath, undefined, stepIp(8), undefined, portalCookie);
+check("recovery rotation revokes the initial voucher-connect portal cookie",
+  rotatedOldPortalView.json.data?.authenticated === false && rotatedOldPortalView.json.data?.subscription === undefined);
 const [reconnectUsername, reconnectSecret] = reconnectCookie.split(".");
 const storedCredential = reconnectUsername
   ? await db.hotspotReconnectCredential.findUnique({ where: { username: reconnectUsername } })
@@ -290,6 +289,18 @@ const acctCall = async (statusType: "START" | "INTERIM" | "STOP", inputOctets: n
 });
 const usageBefore = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
 const acctStart = await acctCall("START", 0, 0);
+const authenticatedHotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(8), undefined, reconnectCookie);
+check("after RADIUS Accounting-Start the device sees its current plan and active balance",
+  authenticatedHotspotView.json.data?.authenticated === true
+    && authenticatedHotspotView.json.data?.subscription?.product === dayPass.name
+    && authenticatedHotspotView.json.data?.subscription?.remainingMb !== undefined
+    && authenticatedHotspotView.json.data?.subscription?.allowanceMb !== undefined,
+  JSON.stringify(authenticatedHotspotView.json.data?.subscription).slice(0, 240));
+const authenticatedHotspotHistory = await api("GET", `${hotspotAccountPath}&history=1`, undefined, stepIp(8), undefined, reconnectCookie);
+check("after RADIUS Accounting-Start the device can load its 14-day usage history",
+  authenticatedHotspotHistory.json.data?.authenticated === true
+    && authenticatedHotspotHistory.json.data?.dailyUsage?.days?.length === 14
+    && authenticatedHotspotHistory.json.data?.dailyUsage?.timeZone === "Africa/Lagos");
 const liveStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}&ip=${encodeURIComponent(stepIp(8))}&nas=NAS-LKK-01`, undefined, stepIp(8));
 check("status confirms a fresh session from the same client IP", liveStatus.status === 200 && liveStatus.json.data?.online === true);
 const acctInterim = await acctCall("INTERIM", 1048576, 2097152);
@@ -298,6 +309,10 @@ const radiusSession = await db.radiusSession.findUnique({ where: { sessionKey } 
 check("RADIUS accounting Start/Interim/Stop resolve the recovered username", acctStart.status === 200 && acctInterim.status === 200 && acctStop.status === 200 && radiusSession?.subscriptionId === activeSub!.id);
 const usageAfter = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
 check("accounting advances the original subscription data balance", !!usageBefore && !!usageAfter && usageAfter.dataUsedMb > usageBefore.dataUsedMb && radiusSession?.status === "STOPPED");
+const offlineHotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(8), undefined, reconnectCookie);
+check("the device-bound portal keeps authorized plan/history access after Accounting-Stop",
+  offlineHotspotView.json.data?.authenticated === true && offlineHotspotView.json.data?.online === false
+    && offlineHotspotView.json.data?.subscription?.product === dayPass.name);
 const stoppedStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}&ip=${encodeURIComponent(stepIp(8))}&nas=NAS-LKK-01`, undefined, stepIp(8));
 check("status goes offline after Accounting-Stop", stoppedStatus.status === 200 && stoppedStatus.json.data?.online === false);
 // Rotate once more to prove that recovery invalidates the previous credential.
