@@ -118,7 +118,7 @@ describe("otpOutboundText / otpEmailSubject — the outbound copy", () => {
   });
   test("purpose shapes the lead sentence", () => {
     expect(otpOutboundText("PASSWORD_RESET", "111111")).toContain("Password reset requested.");
-    expect(otpOutboundText("REGISTER", "111111")).toContain("Welcome to Heedfx!");
+    expect(otpOutboundText("REGISTER", "111111")).toContain("Welcome to MyWorldConnect!");
     expect(otpOutboundText("CONTACT_VERIFY", "111111")).toContain("Confirm it's really you.");
   });
   test("email subject distinguishes reset from verify", () => {
