@@ -52,8 +52,10 @@ check("(core) freeradius entrypoint rewrites connect_uri to the bridge upstream"
       "committed lab tree targets 127.0.0.1 (host net) — dead in bridge mode")
 check("(core) freeradius entrypoint ends with exec freeradius -f", fr_entry.rstrip().endswith("exec freeradius -f"))
 check("(core) OTP echo forced off in production", app_env.get("HFX_EXPOSE_OTP_IN_RESPONSE") == "")
-check("(core) ports 3000/tcp + 1812-1813/udp only",
-      svcs["app"]["ports"] == ["3000:3000"] and svcs["freeradius"]["ports"] == ["1812:1812/udp", "1813:1813/udp"])
+check("(core) ports 3000/tcp + LAN-bound 1812-1813/udp only",
+      svcs["app"]["ports"] == ["3000:3000"] and svcs["freeradius"]["ports"] ==
+      ["${HFX_RADIUS_BIND_IP:-10.22.32.10}:1812:1812/udp",
+       "${HFX_RADIUS_BIND_IP:-10.22.32.10}:1813:1813/udp"])
 check("(core) named volumes pgdata/redisdata", sorted(d["volumes"]) == ["pgdata", "redisdata"])
 
 # ── B. root docker-compose.yml — unified full stack
@@ -90,9 +92,11 @@ check("(unified) freeradius entrypoint: quote-safe secret swap + bridge URI sed 
       and 'X-RADIUS-SECRET: [^\\"]*$' in rs["freeradius"]["entrypoint"][2]
       and r'connect_uri = \"http://app:3000\"' in rs["freeradius"]["entrypoint"][2]
       and rs["freeradius"]["entrypoint"][2].rstrip().endswith("exec freeradius -f"))
-check("(unified) parameterized host ports (app/radius/adminer)",
+check("(unified) parameterized app/adminer ports + LAN-bound RADIUS ports",
       rs["app"]["ports"] == ["${HFX_APP_PORT:-3000}:3000"]
-      and rs["freeradius"]["ports"] == ["${HFX_RADIUS_AUTH_PORT:-1812}:1812/udp", "${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"]
+      and rs["freeradius"]["ports"] ==
+      ["${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_AUTH_PORT:-1812}:1812/udp",
+       "${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"]
       and rs["adminer"]["ports"] == ["${HFX_ADMINER_PORT:-8081}:8080"])
 check("(unified) named volumes pgdata/redisdata",
       sorted(r["volumes"]) == ["pgdata", "redisdata"])
