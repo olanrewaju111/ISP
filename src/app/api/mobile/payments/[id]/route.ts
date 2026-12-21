@@ -8,6 +8,7 @@ import { NextRequest } from "next/server";
 import { handle, ok, ApiError } from "@/lib/api";
 import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
+import { isRefRowFor } from "@/lib/payments/refund-math";
 
 export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   return handle(async () => {
@@ -47,8 +48,13 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
           select: { reference: true, direction: true, amount: true, type: true, note: true, createdAt: true },
         })
       : [];
-    const ledgerTruncated = ledger.length > LEDGER_CAP;
-    const ledgerRows = ledgerTruncated ? ledger.slice(0, LEDGER_CAP) : ledger;
+    const ownedLedger = ledger.filter((row) =>
+      row.reference === `FUND-${payment.reference}` ||
+      isRefRowFor(payment.reference, row.reference) ||
+      refundLedgerReferences.includes(row.reference)
+    );
+    const ledgerTruncated = ownedLedger.length > LEDGER_CAP;
+    const ledgerRows = ledgerTruncated ? ownedLedger.slice(0, LEDGER_CAP) : ownedLedger;
     return ok({
       payment: {
         id: payment.id,
