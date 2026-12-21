@@ -15,6 +15,29 @@ function eventData(refundId: string, eventType: string, actorId: string | null, 
   return { refundId, eventType, actorId, source, detail: detail?.slice(0, 500) ?? null, providerRef: providerRef ?? null };
 }
 
+function refundPayload(refund: {
+  id: string; reference: string; amount: number; currency: string; destination: string;
+  status: string; provider: string; providerRef: string | null; reason: string;
+  failureReason: string | null; manualReference: string | null; reconciliationNote: string | null;
+  createdAt: Date; submittedAt: Date | null; confirmedAt: Date | null; reconciledAt: Date | null;
+  events?: { eventType: string; source: string; detail: string | null; providerRef: string | null; createdAt: Date }[];
+}) {
+  return {
+    id: refund.id, reference: refund.reference, amountNaira: refund.amount / 100,
+    currency: refund.currency, destination: refund.destination, status: refund.status,
+    provider: refund.provider, providerRef: refund.providerRef, reason: refund.reason,
+    failureReason: refund.failureReason, manualReference: refund.manualReference,
+    reconciliationNote: refund.reconciliationNote, createdAt: refund.createdAt.toISOString(),
+    submittedAt: refund.submittedAt?.toISOString() ?? null,
+    confirmedAt: refund.confirmedAt?.toISOString() ?? null,
+    reconciledAt: refund.reconciledAt?.toISOString() ?? null,
+    events: refund.events?.map((event) => ({
+      eventType: event.eventType, source: event.source, detail: event.detail,
+      providerRef: event.providerRef, createdAt: event.createdAt.toISOString(),
+    })) ?? [],
+  };
+}
+
 export async function POST(req: NextRequest) {
   return handle(async () => {
     const user = await requirePermission(req, "finance.refund");
@@ -54,7 +77,7 @@ export async function POST(req: NextRequest) {
     }
     const idem = `refund:${payment.id}:${idempotencyKey}`;
     const existing = await db.refund.findUnique({ where: { idempotencyKey: idem }, include: { events: { orderBy: { createdAt: "asc" } } } });
-    if (existing) return ok({ refund: existing, deduplicated: true });
+    if (existing) return ok({ refund: refundPayload(existing), deduplicated: true });
 
     const isPortalSale = payment.purpose.startsWith("VOUCHER_PURCHASE:");
     const remainingCapture = availableCapture;
@@ -192,7 +215,7 @@ export async function POST(req: NextRequest) {
     }).catch(() => {});
 
     return ok({
-      refund: result,
+      refund: refundPayload(result),
       deduplicated: false,
       message: result.status === "CONFIRMED"
         ? "Refund credited to the customer wallet."
