@@ -503,63 +503,94 @@ class HotspotHandler(BaseHTTPRequestHandler):
             return self._json(STATE.status())
 
         if u.path == "/":
-            # stock login.html: unauthenticated clients are redirected to the
-            # captive portal with the NAS identity params
+            # Mirror the installed RouterOS login.html template: each client
+            # receives a one-use CHAP ID/challenge, forwarded to the portal.
+            mac = (q.get("mac") or [a.client_mac])[0].upper().replace("-", ":")
+            chap_id_hex = os.urandom(1).hex()
+            chap_challenge_hex = os.urandom(16).hex()
+            with STATE.lock:
+                STATE.pending_challenges[mac] = {
+                    "chap_id_hex": chap_id_hex,
+                    "chap_challenge_hex": chap_challenge_hex,
+                    "created_at": time.time(),
+                }
             loc = (f"{a.portal}/hotspot?nas={a.nas_code}"
-                   f"&mac={a.client_mac.upper().replace(':', '-')}&ip={a.client_ip}")
+                   f"&mac={mac.replace(':', '-')}&ip={a.client_ip}"
+                   f"&chapIdHex={chap_id_hex}&chapChallengeHex={chap_challenge_hex}")
             return self._html("<html><body>Redirecting to the Heedfx portal…</body></html>",
                               302, {"Location": loc})
 
         if u.path == "/login":
-            user = (q.get("username") or [""])[0]
-            password = (q.get("password") or [""])[0]
-            dst = (q.get("dst") or [""])[0]
-            # mac= override simulates a SECOND physical device presenting the
-            # same code — the BR-016 bench leg relies on it.
-            mac = (q.get("mac") or [None])[0]
-            if not user or not password:
-                return self._json({"authenticated": False, "error": "missing credentials"}, 400)
-            STATE.log(f"hotspot /login user={user} dst={dst or '-'} mac={mac or 'default'} — sending RADIUS Access-Request")
-            reply = nas_access_request(user, password, calling_mac=mac)
-            if reply is None:
-                STATE.rejects += 1
-                return self._json({"authenticated": False, "error": "no reply from the RADIUS server"}, 502)
-            code, attrs = reply["code"], reply["attrs"]
-            if code != 2 or not reply["auth_ok"]:
-                STATE.rejects += 1
-                STATE.log(f"  → Access-Reject (code={code} auth_ok={reply['auth_ok']})")
-                return self._json({"authenticated": False, "radius": "reject"}, 403)
-
-            STATE.accepts += 1
-            # numeric reply attributes are 4-byte big-endian integers; text
-            # attributes decode — raw bytes in, no hex round-trip
-            parsed = {}
-            for k, name in {
-                f"attr-{SESSION_TIMEOUT}": "Session-Timeout",
-                f"attr-{IDLE_TIMEOUT}": "Idle-Timeout",
-                f"attr-{ACCT_INTERIM}": "Acct-Interim-Interval",
-                f"WISPr-{7}": "WISPr-Bandwidth-Max-Up",
-                f"WISPr-{8}": "WISPr-Bandwidth-Max-Down",
-            }.items():
-                v = attrs.get(k)
-                if v and len(v) == 4:
-                    parsed[name] = int.from_bytes(v, "big")
-            for k, name in {f"Mikrotik-{8}": "Mikrotik-Rate-Limit", "attr-18": "Reply-Message"}.items():
-                v = attrs.get(k)
-                if v is not None:
-                    parsed[name] = v.decode("utf-8", "replace")
-            s = open_session(user, attrs)
-            STATE.log(f"  → Access-Accept session={s['sid']} rate-limit={s['rate_limit']} "
-                      f"session-timeout={s['session_timeout']} acct started")
-            if self.headers.get("Accept") == "application/json":
-                return self._json({"authenticated": True, "attributes": parsed,
-                                   "session_id": s["sid"], "dst": dst})
-            meta = f'<meta http-equiv="refresh" content="2;url={dst}">' if dst else ""
-            return self._html(f"<html><head>{meta}</head><body>"
-                              "<h1>You are online</h1><p>MikroTik bench NAS — RADIUS accepted the code.</p>"
-                              "</body></html>")
+            # Never accept cleartext credentials in a GET URL. RouterOS HTTP-CHAP
+            # handback must POST the challenge response in the request body.
+            return self._json({"authenticated": False, "error": "POST with RouterOS HTTP-CHAP is required"}, 405)
 
         return self._json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        if u.path != "/login":
+            return self._json({"error": "not found"}, 404)
+        length = int(self.headers.get("Content-Length") or 0)
+        if length < 1 or length > 8192:
+            return self._json({"authenticated": False, "error": "invalid login form size"}, 400)
+        form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+        user = (form.get("username") or [""])[0].strip()
+        chap_response = (form.get("password") or [""])[0].strip()
+        dst = (form.get("dst") or [""])[0]
+        mac = (q.get("mac") or [STATE.args.client_mac])[0].upper().replace("-", ":")
+        with STATE.lock:
+            challenge = STATE.pending_challenges.pop(mac, None)
+        if not user or not re.fullmatch(r"[0-9a-fA-F]{32}", chap_response):
+            return self._json({"authenticated": False, "error": "missing or invalid CHAP credentials"}, 400)
+        if not challenge or time.time() - challenge["created_at"] > 120:
+            return self._json({"authenticated": False, "error": "CHAP challenge missing, expired or already used"}, 400)
+
+        STATE.log(f"hotspot /login POST user={user} mac={mac} — sending CHAP Access-Request")
+        try:
+            reply = nas_access_request(
+                user, chap_response, calling_mac=mac,
+                chap_id_hex=challenge["chap_id_hex"],
+                chap_challenge_hex=challenge["chap_challenge_hex"],
+            )
+        except ValueError:
+            return self._json({"authenticated": False, "error": "invalid CHAP response"}, 400)
+        if reply is None:
+            STATE.rejects += 1
+            return self._json({"authenticated": False, "error": "no reply from the RADIUS server"}, 502)
+        code, attrs = reply["code"], reply["attrs"]
+        if code != 2 or not reply["auth_ok"]:
+            STATE.rejects += 1
+            STATE.log(f"  → Access-Reject (code={code} auth_ok={reply['auth_ok']})")
+            return self._json({"authenticated": False, "radius": "reject"}, 403)
+
+        STATE.accepts += 1
+        parsed = {}
+        for k, name in {
+            f"attr-{SESSION_TIMEOUT}": "Session-Timeout",
+            f"attr-{IDLE_TIMEOUT}": "Idle-Timeout",
+            f"attr-{ACCT_INTERIM}": "Acct-Interim-Interval",
+            f"WISPr-{7}": "WISPr-Bandwidth-Max-Up",
+            f"WISPr-{8}": "WISPr-Bandwidth-Max-Down",
+        }.items():
+            v = attrs.get(k)
+            if v and len(v) == 4:
+                parsed[name] = int.from_bytes(v, "big")
+        for k, name in {f"Mikrotik-{8}": "Mikrotik-Rate-Limit", "attr-18": "Reply-Message"}.items():
+            v = attrs.get(k)
+            if v is not None:
+                parsed[name] = v.decode("utf-8", "replace")
+        session = open_session(user, attrs)
+        STATE.log(f"  → Access-Accept session={session['sid']} rate-limit={session['rate_limit']} "
+                  f"session-timeout={session['session_timeout']} acct started")
+        if self.headers.get("Accept") == "application/json":
+            return self._json({"authenticated": True, "attributes": parsed,
+                               "session_id": session["sid"], "dst": dst})
+        meta = f'<meta http-equiv="refresh" content="2;url={dst}">' if dst else ""
+        return self._html(f"<html><head>{meta}</head><body>"
+                          "<h1>You are online</h1><p>MikroTik bench NAS — RADIUS accepted the code.</p>"
+                          "</body></html>")
 
 
 # ------------------------------------------------------- RouterOS REST shim
