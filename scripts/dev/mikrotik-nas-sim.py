@@ -8,14 +8,14 @@ proven end to end before the hardware lands).
 What a physical MikroTik hotspot NAS does on the wire, this does too:
 
   1. This simulator models the RADIUS/CoA/REST NAS side for lab acceptance.
-     Its legacy HTTP login shim is not the RouterOS HTTP-CHAP browser flow.
-     Physical RouterOS portal hand-back is implemented by
-     infra/mikrotik/hotspot/login.html and /api/hotspot/mikrotik/handback;
-     validate that separately on a real RouterOS device.
-  2. RADIUS Access-Request (UDP 1812, RFC 2865): PAP User-Password, the full
-     MikroTik hotspot attribute set (NAS-IP-Address, NAS-Port, Service-Type
-     Framed-User, Called/Calling-Station-Id, NAS-Identifier,
-     Message-Authenticator). Access-Accept attributes (Session-Timeout,
+     GET / creates a one-use RouterOS CHAP challenge; POST /login accepts
+     the browser's challenge response and never accepts credentials in a URL.
+     This mirrors infra/mikrotik/hotspot/login.html and
+     /api/hotspot/mikrotik/handback.
+  2. RADIUS Access-Request (UDP 1812, RFC 2865): CHAP-Password and
+     CHAP-Challenge, the full MikroTik hotspot attribute set (NAS-IP-Address,
+     NAS-Port, Service-Type Framed-User, Called/Calling-Station-Id,
+     NAS-Identifier, Message-Authenticator). Access-Accept attributes (Session-Timeout,
      Idle-Timeout, Acct-Interim-Interval, WISPr bandwidth VSAs,
      Mikrotik-Rate-Limit, Reply-Message) are parsed and applied like RouterOS
      would — including honoring Session-Timeout on the session.
@@ -50,6 +50,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import socket
 import struct
 import sys
