@@ -400,11 +400,11 @@ export default function CaptivePortalView() {
         const handback = await post<{
           actionUrl: string; username: string; password: string; dst: string; popup: string;
         }>("/api/hotspot/mikrotik/reconnect", {
-          mac: params.mac,
-          nas: params.nas,
-          dst: params.dst,
-          chapIdHex: params.chapIdHex,
-          chapChallengeHex: params.chapChallengeHex,
+          mac: params?.mac,
+          nas: params?.nas,
+          dst: params?.dst,
+          chapIdHex: params?.chapIdHex,
+          chapChallengeHex: params?.chapChallengeHex,
         });
         // Manual voucher entry wins if the customer starts it while this
         // request is in flight. Never submit competing NAS login forms.
@@ -522,7 +522,7 @@ export default function CaptivePortalView() {
         const handback = await post<{ actionUrl: string; username: string; password: string; dst: string; popup: string }>("/api/hotspot/mikrotik/handback", {
           code: theCode,
           mac: params.mac,
-          ip: params.ip,
+          ip: params?.ip,
           nas: params.nas,
           dst: params.dst,
           chapIdHex: params.chapIdHex,
