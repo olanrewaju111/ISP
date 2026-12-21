@@ -129,7 +129,7 @@ export async function POST(req: NextRequest) {
         // Prevent a card/bank refund and the original wallet credit coexisting.
         // If the external refund later fails, reconciliation restores this debit.
         const reversal = await debitWalletInTx(tx, {
-          walletId: funding.walletId, amount, type: "REVERSAL",
+          walletId: funding.walletId, amount, type: "REVERSAL", countAsSpend: false,
           reference: `REV-${refund.reference}`,
           note: `Reserve wallet funds for original-method refund ${refund.reference}`,
         });
