@@ -57,14 +57,14 @@ export async function POST(req: NextRequest) {
           fresh.service.status !== "ACTIVE" || fresh.service.nasDeviceId !== sub.service.nasDeviceId || fresh.service.nasDevice?.status !== "ONLINE") throw new Error("REBIND_STATE_CHANGED");
       const collision = await tx.service.findFirst({ where: { networkIdentity: mac, id: { not: fresh.serviceId } }, select: { id: true } });
       if (collision) throw new Error("DEVICE_IDENTITY_IN_USE");
-      const recent = await tx.radiusSession.findMany({ where: { serviceId: fresh.serviceId, nasDeviceId: fresh.service.nasDeviceId, status: "ACTIVE", lastUpdateAt: { gte: observedSince }, callingStationId: { not: null } }, take: 40, select: { callingStationId: true } });
-      if (!recent.some(x => macOf(x.callingStationId) === mac)) throw new Error("DEVICE_OBSERVATION_STALE");
+      const recent = await tx.radiusSession.findMany({ where: { serviceId: fresh.serviceId, nasDeviceId: fresh.service.nasDeviceId, status: "ACTIVE", lastUpdateAt: { gte: observedSince },  }, take: 40, select: { callingStationId: true } });
+      if (!recent.some(x => x.callingStationId && macOf(x.callingStationId) === mac)) throw new Error("DEVICE_OBSERVATION_STALE");
       const oldSessions = await tx.radiusSession.findMany({
-        where: { serviceId: fresh.serviceId, nasDeviceId: fresh.service.nasDeviceId, status: "ACTIVE", callingStationId: { not: null } },
+        where: { serviceId: fresh.serviceId, nasDeviceId: fresh.service.nasDeviceId, status: "ACTIVE" },
         select: { sessionKey: true, username: true, acctSessionId: true, nasDeviceId: true, callingStationId: true },
       });
       for (const session of oldSessions) {
-        if (macOf(session.callingStationId) === mac) continue;
+        if (!session.callingStationId || macOf(session.callingStationId) === mac) continue;
         await tx.hotspotDisconnectJob.upsert({
           where: { idempotencyKey: `DEVICE-REBIND:${fresh.serviceId}:${session.sessionKey}`.slice(0, 180) },
           create: {
