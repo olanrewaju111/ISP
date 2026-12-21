@@ -11,6 +11,10 @@ import { PrismaClient } from "@prisma/client";
 import { dispatchEnforcement } from "@/lib/gateway";
 import { buildSocialRuleset } from "@/lib/social-bundles";
 
+// This integration harness is the only caller that may target its own local
+// simulator. Production code never receives this opt-in from the app config.
+process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS = "1";
+
 const db = new PrismaClient();
 const BASE = "http://127.0.0.1:3000";
 const NAS_CODE = process.argv[2] ?? "NAS-BENCH-01";
