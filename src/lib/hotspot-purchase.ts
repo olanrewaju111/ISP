@@ -490,6 +490,11 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
   if (!payment) throw Object.assign(new Error("Payment not found"), { code: "NOT_FOUND", status: 404 });
   const productCode = productFromPurpose(payment.purpose);
   if (!productCode) throw Object.assign(new Error("Payment is not a portal plan purchase"), { code: "NOT_PORTAL_PURCHASE", status: 422 });
+  if (payment.status !== "SUCCESSFUL" || payment.refundedAmount > 0 || payment.refundReservedAmount > 0) {
+    throw Object.assign(new Error("Payment is not eligible for voucher activation"), { code: "REFUND_OR_UNSETTLED", status: 409 });
+  }
+  const refundRows = await db.refund.findMany({ where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } }, select: { status: true }, take: 1 });
+  if (refundRows.length) throw Object.assign(new Error("Voucher activation is blocked by a refund or reconciliation"), { code: "REFUND_OR_UNSETTLED", status: 409 });
 
   const existing = await findActivation(reference);
   if (existing) return { activated: true, alreadyActivated: true, code: existing };
@@ -589,7 +594,7 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
 
 async function findActivation(reference: string): Promise<string | null> {
   const tx = await db.voucherTransaction.findFirst({
-    where: { type: "SOLD_TO_CUSTOMER", note: { contains: activationNote(reference) } },
+    where: { type: "SOLD_TO_CUSTOMER", note: { contains: activationNote(reference) }, voucher: { status: { in: ["SOLD", "REDEEMED"] } } },
     orderBy: { createdAt: "desc" },
     select: { voucher: { select: { code: true } } },
   });
@@ -601,7 +606,8 @@ async function findActivation(reference: string): Promise<string | null> {
 export type PortalPurchaseStatus =
   | { status: "PENDING" | "INITIATED"; provider: string; providerMode: string; plan: string; amountNaira: number }
   | { status: "SUCCESSFUL"; provider: string; providerMode: string; plan: string; amountNaira: number; code: string }
-  | { status: "FAILED" | "EXPIRED" | "REVERSED"; provider: string; providerMode: string; plan: string; amountNaira: number; failureReason: string };
+  | { status: "FAILED" | "EXPIRED" | "REVERSED"; provider: string; providerMode: string; plan: string; amountNaira: number; failureReason: string }
+  | { status: "REFUND_PENDING" | "REFUNDED"; provider: string; providerMode: string; plan: string; amountNaira: number; message: string };
 
 /** Provider mode projection for the poll — LIVE/TEST for real rails, SIMULATED otherwise. */
 function modeOf(provider: string): string {
@@ -618,9 +624,8 @@ function modeOf(provider: string): string {
 export function buyerSafeFailureReason(raw: string | null | undefined): string {
   const v = (raw ?? "").trim();
   if (!v) return "The payment did not complete";
-  // The webhook writes `Amount mismatch: provider X vs initiated Y`.
-  if (/^Amount mismatch[: ]/.test(v)) return "The payment amount did not match the plan price — the provider returned your money.";
-  if (/^Fully refunded |^Partially refunded /.test(v)) return v;
+  // Never promise a return of funds from a mismatch or a provider submission.
+  if (/^Amount mismatch[: ]/.test(v)) return "The payment amount did not match the plan price. Your payment is under review; contact the hotspot agent with your reference.";
   if (/^Provider status /.test(v)) return "The payment was cancelled or declined at the payment provider.";
   if (v === "Payment window elapsed") return v;
   if (/Central stock exhausted/.test(v)) return "Your payment arrived just as stock ran out — the operator at this hotspot owes you a refund or a code. Please contact the Heedfx agent.";
@@ -646,6 +651,16 @@ export async function portalPurchaseStatus(opts: { reference: string; token: str
   }
   const plan = productFromPurpose(payment.purpose) ?? "plan";
   const base = { provider: payment.provider, providerMode: modeOf(payment.provider), plan, amountNaira: payment.amount / 100 };
+  const refundRows = await db.refund.findMany({
+    where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } },
+    orderBy: { createdAt: "desc" }, select: { status: true }, take: 1,
+  });
+  if (refundRows.some((r) => r.status === "CONFIRMED") || payment.status === "REFUNDED" || payment.refundedAmount >= (payment.capturedAmount ?? payment.amount)) {
+    return { status: "REFUNDED", ...base, message: "This purchase has been refunded. The voucher is no longer available." };
+  }
+  if (payment.refundReservedAmount > 0 || refundRows.length > 0) {
+    return { status: "REFUND_PENDING", ...base, message: "This purchase is under refund review. Voucher access is temporarily blocked." };
+  }
 
   if (payment.status === "SUCCESSFUL") {
     const act = await activatePortalVoucher(reference); // idempotent — self-heal path
