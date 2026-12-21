@@ -145,6 +145,14 @@ function sendCoa(nasIp: string, port: number, secret: string, packet: Buffer, ex
 // ---------------------------------------------------------------- Mikrotik REST
 type MikrotikRecord = { id: string; name?: string; "rate-limit"?: string; [k: string]: unknown };
 
+// RouterOS record IDs commonly look like "*1". Its REST server does not decode
+// "%2A", so validate the ID and preserve the literal asterisk in path segments.
+function routerOsRecordPathId(raw: unknown): string {
+  if (typeof raw !== "string" || !/^(?:\*[A-Za-z0-9_-]+|[A-Za-z0-9_-]+)$/.test(raw)) {
+    throw new Error("RouterOS returned an invalid record ID");
+  }
+  return raw;
+}
 
 async function mikrotikFetch(
   device: { apiBaseUri: string | null; apiUsername: string | null; apiSecret: string | null },
@@ -222,9 +230,9 @@ async function mikrotikApplySpeed(
 
   if (rows.length > 0) {
     const target = rows[0];
-    if (!target.id) throw new Error("RouterOS PPP secret response has no row ID");
+    const targetId = routerOsRecordPathId(target.id);
 
-    await mikrotikFetch(device, `/rest/ppp/secret/${encodeURIComponent(target.id)}`, {
+    await mikrotikFetch(device, `/rest/ppp/secret/${targetId}`, {
       method: "PATCH",
       body: JSON.stringify({ "rate-limit": rateLimit }),
     });
@@ -248,10 +256,10 @@ async function mikrotikApplySpeed(
 
   if (qrows.length > 0) {
     const target = qrows[0];
-    if (!target.id) throw new Error("RouterOS queue response has no row ID");
+    const targetId = routerOsRecordPathId(target.id);
 
     const maxLimit = `${ulKbps * 1000}/${dlKbps * 1000}`;
-    await mikrotikFetch(device, `/rest/queue/simple/${encodeURIComponent(target.id)}`, {
+    await mikrotikFetch(device, `/rest/queue/simple/${targetId}`, {
       method: "PATCH",
       body: JSON.stringify({ "max-limit": maxLimit }),
     });
@@ -321,9 +329,9 @@ async function mikrotikDisconnect(
 
   const before = await readMatching();
   for (const row of before) {
-    if (!row.id) throw new Error("RouterOS active-session row has no ID; refusing unverified deletion");
+    const rowId = routerOsRecordPathId(row.id);
     const resource = target.kind === "PPPOE_USERNAME" ? "/rest/ppp/active" : "/rest/ip/hotspot/active";
-    await mikrotikFetch(device, `${resource}/${encodeURIComponent(row.id)}`, { method: "DELETE" });
+    await mikrotikFetch(device, `${resource}/${rowId}`, { method: "DELETE" });
   }
 
   // Verify only the exact service/identity queried. Do not infer that an empty
@@ -402,7 +410,7 @@ async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFet
       ...(rule.tlsHost ? { "tls-host": rule.tlsHost } : {}),
       comment: rule.comment,
     };
-    if (firstOldId) payload["place-before"] = firstOldId;
+    if (firstOldId) payload["place-before"] = routerOsRecordPathId(firstOldId);
     await mikrotikFetch(device, "/rest/ip/firewall/filter", {
       method: "PUT",
       body: JSON.stringify(payload),
@@ -418,8 +426,8 @@ async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFet
   // The first expected.length rows are now a complete, ordered, active ruleset.
   // Removing the old suffix is safe: the replacement is already enforcing.
   for (const row of rows.slice(expected.length)) {
-    if (!row.id) throw new Error("RouterOS managed firewall rule has no ID; refusing deletion");
-    await mikrotikFetch(device, `/rest/ip/firewall/filter/${encodeURIComponent(row.id)}`, { method: "DELETE" });
+    const rowId = routerOsRecordPathId(row.id);
+    await mikrotikFetch(device, `/rest/ip/firewall/filter/${rowId}`, { method: "DELETE" });
   }
 
   const finalRows = await readSocialRules(device, comment);
@@ -434,8 +442,8 @@ async function mikrotikRemoveSocialRuleset(device: Parameters<typeof mikrotikFet
   const comment = socialRuleComment(listName);
   const rows = await readSocialRules(device, comment);
   for (const row of rows) {
-    if (!row.id) throw new Error("RouterOS managed firewall rule has no ID; refusing deletion");
-    await mikrotikFetch(device, `/rest/ip/firewall/filter/${encodeURIComponent(row.id)}`, { method: "DELETE" });
+    const rowId = routerOsRecordPathId(row.id);
+    await mikrotikFetch(device, `/rest/ip/firewall/filter/${rowId}`, { method: "DELETE" });
   }
   const remaining = await readSocialRules(device, comment);
   if (remaining.length) throw new Error(`RouterOS social ruleset ${listName} removal not confirmed; ${remaining.length} rule(s) remain`);
