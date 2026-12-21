@@ -51,6 +51,11 @@ type StaffPaymentReceipt = {
   };
   ledger: { reference: string; direction: string; amountNaira: number; type: string; note: string | null; createdAt: string }[];
   ledgerTruncated: boolean;
+  serviceEnforcement: {
+    id: string; refundReference: string; status: string; attempts: number; maxAttempts: number;
+    nextAttemptAt: string; lastAttemptAt: string | null; resolvedAt: string | null;
+    lastError: string | null; updatedAt: string;
+  }[];
   refunds: {
     id: string; reference: string; amountNaira: number; destination: string; status: string;
     provider: string; reason: string; failureReason: string | null; manualReference: string | null;
@@ -394,6 +399,24 @@ export function FinanceView({ me }: ViewProps) {
                                         ) : null}
                                       </div>
                                     ))}
+                                  </div>
+                                ) : null}
+                                {receipt.serviceEnforcement?.length ? (
+                                  <div className="space-y-2 rounded border border-amber-200 bg-amber-50 p-2">
+                                    <p className="font-semibold text-amber-900">Hotspot service enforcement</p>
+                                    {receipt.serviceEnforcement.map((job) => (
+                                      <div key={job.id} className="rounded border bg-white p-2 space-y-1">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <span className="font-mono">{job.refundReference}</span>
+                                          <span className="font-semibold">{job.status}</span>
+                                        </div>
+                                        <p className="text-muted-foreground">Attempts {job.attempts}/{job.maxAttempts} · next retry {fmtDateTime(job.nextAttemptAt)}</p>
+                                        {job.resolvedAt ? <p className="text-emerald-700">NAS enforcement confirmed {fmtDateTime(job.resolvedAt)}</p> : null}
+                                        {job.lastError ? <p className="text-red-700">{job.lastError}</p> : null}
+                                        {job.status === "ESCALATED" ? <p className="font-medium text-red-700">Manual network operations intervention required.</p> : null}
+                                      </div>
+                                    ))}
+                                    <p className="text-[11px] text-amber-900">A confirmed refund does not itself prove the hotspot session ended. Only a real NAS acknowledgement or verified session absence closes this work item.</p>
                                   </div>
                                 ) : null}
                                 {receipt.ledger.length > 0 ? (
