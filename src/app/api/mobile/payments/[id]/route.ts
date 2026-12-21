@@ -18,7 +18,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       where: { id, customerAccountId: caller.account.id },
       include: {
         account: { select: { accountNumber: true } },
-        refunds: { take: 20, orderBy: { createdAt: "desc" }, include: { events: { take: 50, orderBy: { createdAt: "asc" } } } },
+        refunds: { take: 21, orderBy: { createdAt: "desc" }, include: { events: { take: 50, orderBy: { createdAt: "asc" } } } },
       },
     });
     if (!payment) throw new ApiError("NOT_FOUND", "Payment not found", 404);
@@ -44,7 +44,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
             ],
           },
           orderBy: { createdAt: "asc" },
-          take: LEDGER_CAP + 1,
+          take: 401,
           select: { reference: true, direction: true, amount: true, type: true, note: true, createdAt: true },
         })
       : [];
@@ -82,7 +82,8 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
         type: l.type, note: l.note, createdAt: l.createdAt.toISOString(),
       })),
       ledgerTruncated,
-      refunds: payment.refunds.map((refund) => ({
+      refundsTruncated: payment.refunds.length > 20,
+      refunds: payment.refunds.slice(0, 20).map((refund) => ({
         reference: refund.reference, amountNaira: refund.amount / 100,
         destination: refund.destination, status: refund.status,
         createdAt: refund.createdAt.toISOString(),
