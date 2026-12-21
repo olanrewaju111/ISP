@@ -59,7 +59,7 @@ const bench = await db.nASDevice.upsert({
     model: "hAP ax² (sim)",
     softwareVersion: "7.14 (sim)",
     ipAddress: `127.0.0.1:${HTTP_PORT}`,
-    hotspotAddress: `http://127.0.0.1:${HTTP_PORT}`,
+    hotspotAddress: `127.0.0.1:${HTTP_PORT}`,
     site: "LAB",
     status: "ONLINE",
     capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: true, strictQuota: false, benchSim: true }),
@@ -72,7 +72,7 @@ const bench = await db.nASDevice.upsert({
     lastSeenAt: new Date(),
   },
   update: {
-    ipAddress: `127.0.0.1:${HTTP_PORT}`, hotspotAddress: `http://127.0.0.1:${HTTP_PORT}`,
+    ipAddress: `127.0.0.1:${HTTP_PORT}`, hotspotAddress: `127.0.0.1:${HTTP_PORT}`,
     coaPort: COA_PORT, coaSecret: COA_SECRET,
     apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: "hfx-api-secret-2026",
     status: "ONLINE", lastSeenAt: new Date(),
