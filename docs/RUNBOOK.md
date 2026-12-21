@@ -1030,9 +1030,10 @@ and builds the hand-back URL — it never opens access directly.
 | --- | --- |
 | Portal core: MAC canonicalisation, device identity, `classifyVoucher` lifecycle map, NAS redirect adapters (MIKROTIK / CHILLI / NONE), walk-in provisioning, `connectVoucher`, retail-only `planBoardRow` | `src/lib/hotspot.ts` |
 | `GET /api/hotspot/plans` — public plan board, retail storefront fields only (no wholesale, no retail bounds, no margins); lists exactly the plans codes are sold for (ACTIVE + wholesale-priced, BR-012) | `src/app/api/hotspot/plans/route.ts` |
-| `GET /api/hotspot/status?mac=` — "this device is online — Day Pass 24h, until …" returning-visitor card; own-device state only | `src/app/api/hotspot/status/route.ts` |
-| `POST /api/hotspot/connect` — public voucher connect: shape validation before any DB read, rate limits (10/min per caller IP + 5/min per (IP, code) prefix), lifecycle outcomes as explained messages | `src/app/api/hotspot/connect/route.ts` |
-| The portal page — brand header, device status card, voucher form, online receipt (plan, speeds, validity, code reminder, activation ref), plan board; NAS hand-back with 2.5 s auto-redirect + fallback button | `src/app/hotspot/page.tsx` + `src/components/isp/captive-portal-view.tsx` |
+| `GET /api/hotspot/status?mac=&ip=&nas=` — public liveness boolean only; matches the NAS-observed client IP + MAC + registered NAS code/IP to a fresh RADIUS session (does not use the app server Starlink/NAT egress IP) | `src/app/api/hotspot/status/route.ts` |
+| `POST /api/hotspot/connect` — public voucher connect: shape validation before DB reads, rate limits (10/min per caller IP + 5/min per (IP, code) prefix), lifecycle outcomes as explained messages; reuses/issues a 30-day device-bound HttpOnly reconnect credential without returning its secret | `src/app/api/hotspot/connect/route.ts` + `src/lib/hotspot-portal.ts` |
+| `GET /api/hotspot/account[?mac=&nas=][&history=1]` — private plan/balance projection; the HttpOnly reconnect cookie is authoritative, and a RADIUS Accounting session for the same subscription/service/NAS is required before disclosure. Optional MAC/NAS values are selectors only. Daily history is lazy and bounded to 14 days | `src/app/api/hotspot/account/route.ts` |
+| The portal page — brand header, device status, voucher form, current subscription and active data balance, lazy 14-day download/upload history, online receipt and plan board; RouterOS hand-back still posts directly to the NAS | `src/app/hotspot/page.tsx` + `src/components/isp/captive-portal-view.tsx` |
 | Accounting fix (below) | `src/lib/aaa/radius.ts` |
 
 **Accounting gap the portal exposed**: `ingestAccounting()` resolved session
@@ -1687,6 +1688,12 @@ auto-renew off on that subscription (exactly the portal's toggle semantics;
 audited `SUBSCRIPTION_AUTORENEW_DISABLED`). The suite is deterministic again.
 
 ### Follow-up: per-service usage history panel (same day)
+
+The `/portal` Home tab now projects each active service current plan, remaining
+paid data, allowance, total usage and expiry alongside the wallet summary. The
+same per-service Usage history panel is available from Home and Services & usage;
+its lazy 14-day and monthly views remain backed by the authenticated
+`/api/mobile/services/[id]` endpoint.
 
 **Ask**: "…see usage history" per service. The detail endpoint
 (`GET /api/mobile/services/[id]`) already projected the last 10 RADIUS
@@ -4174,12 +4181,21 @@ be recovered until the customer claims the device through the existing
   senders are rejected; accounting packets never auto-create NAS records or
   change an administratively OFFLINE/MAINTENANCE NAS back to ONLINE.
 - The unauthenticated captive-portal status probe returns only an online
-  boolean and requires a fresh RADIUS session whose framed IP matches the
-  request source IP. Nginx Proxy Manager must overwrite `X-Real-IP` with the
-  actual client address; do not expose the application directly or trust a
-  client-supplied `X-Real-IP`. Plan, allowance and usage details remain behind
-  the authenticated customer portal; do not restore public MAC/IP-based balance
-  disclosure.
+  boolean. It matches the NAS-provided client IP + MAC + NAS code/IP to a fresh
+  RADIUS session; it does not compare a private HotSpot framed IP with the
+  portal server public Starlink/NAT source IP. MAC/IP query values never
+  authorize plan or balance disclosure.
+- The private `/api/hotspot/account` projection requires the HttpOnly
+  `mwc_hotspot_reconnect` bearer cookie, its stored digest, unexpired and
+  unrevoked credential, exact device MAC/service/NAS binding, active customer
+  account, and a RADIUS Accounting session for the same subscription/service/NAS.
+  Voucher connect reuses or issues the cookie before the NAS login, but the
+  account endpoint discloses no plan/history until Accounting-Start proves a
+  successful NAS authentication; while waiting it returns only a pending flag.
+  Recovery rotates the credential. The credential secret is encrypted at rest
+  and is never returned in JSON, URLs, logs or browser JavaScript. `history=1`
+  is opt-in and performs the bounded 14-day accounting rollup only when the
+  customer expands history. Do not restore public MAC/IP-only balance/history disclosure.
 - Authenticated RADIUS REST traffic is budgeted at 6,000 authorize requests and
   12,000 accounting events per minute per application process. Invalid shared
   secrets have separate per-source and global failure gates. These counters
