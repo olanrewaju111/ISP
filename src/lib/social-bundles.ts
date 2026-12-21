@@ -6,16 +6,19 @@
 //   • Validation: a SOCIAL product MUST carry a non-empty appScope subset and
 //     MUST be restricted to HOTSPOT customers only; appScope on a non-SOCIAL
 //     product is rejected. Enforced at the products API, re-checked here.
-//   • Enforcement shape (RouterOS 7, best-effort by nature — apps share CDNs
-//     and only HTTPS is visible): the RADIUS Access-Accept for a social session
-//     carries ONE Mikrotik-Address-List attribute whose list name is derived
-//     from the bundle's app set (hfx-social-<hash8>), and the NAS holds a
-//     managed firewall ruleset for that list: DNS/NTP accepted, QUIC dropped
-//     (forces the TLS fallback so tls-host can see the SNI), per-app tls-host
-//     accepts, everything else dropped. A session without the attribute is
-//     untouched — the feature fails open to a normal session, never to a
-//     hostage customer. Dynamic list membership is added on auth and removed
-//     by RouterOS itself when the hotspot session ends.
+//   • Enforcement shape (RouterOS 7, best-effort by nature — apps share CDNs,
+//     TLS SNI can be hidden by ECH, and only IPv4 /ip/firewall/filter rules are
+//     installed): the RADIUS Access-Accept for a social session carries ONE
+//     Mikrotik-Address-List attribute whose list name is derived from the
+//     bundle's app set (hfx-social-<hash>), and the NAS holds a managed,
+//     forward-chain-head ruleset: DNS/NTP accepted, QUIC dropped (forces the
+//     TLS fallback so tls-host can see SNI), per-app tls-host accepts, and
+//     everything else dropped. IPv6 is NOT constrained by this ruleset; before
+//     selling a SOCIAL bundle as exclusive access, operators must disable IPv6
+//     on that subscriber path or deploy and verify equivalent IPv6 firewall
+//     policy. A session without the attribute is untouched — the feature fails
+//     open to a normal session, never to a hostage customer. Dynamic list
+//     membership is added on auth and removed by RouterOS when the session ends.
 // The module is dependency-free (no node imports) so the app catalog is also
 // importable from client components (product editor, captive portal).
 
