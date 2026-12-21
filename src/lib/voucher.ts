@@ -428,31 +428,118 @@ export async function redeemVoucher(opts: {
     throw err;
   });
   // Bind the anonymous walk-in bonus to the actual subscription that redeems
-  // the purchased voucher. The account-level grant is transferred exactly once
-  // so quota display/enforcement and the entitlement ledger cannot diverge.
-  await db.$transaction(async (tx) => {
-    await tx.subscription.update({ where: { id: result.subscriptionId }, data: { voucherId: sub.id } });
+  // the purchased voucher. The payment row is also the serialization boundary
+  // with refund reservation: whichever transaction wins determines whether
+  // this redemption can activate or must be compensated.
+  const finalization = await db.$transaction(async (tx) => {
     const sale = await tx.voucherTransaction.findFirst({
       where: { voucherId: sub.id, type: "SOLD_TO_CUSTOMER", note: { contains: "Portal purchase #" } },
       orderBy: { createdAt: "desc" },
       select: { note: true },
     });
     const ref = sale?.note?.match(/Portal purchase #(PAY-[0-9]{6})#/)?.[1];
-    if (!ref) return; // agent/wholesale voucher; no walk-in entitlement to attach
-    const payment = await tx.payment.findUnique({ where: { reference: ref }, select: { id: true, customerAccountId: true } });
-    if (!payment) return;
+    if (!ref) {
+      await tx.subscription.update({ where: { id: result.subscriptionId }, data: { voucherId: sub.id } });
+      return { blocked: false };
+    }
+
+    const payment = await tx.payment.findUnique({
+      where: { reference: ref },
+      select: { id: true, status: true, refundedAmount: true, refundReservedAmount: true },
+    });
+    const paymentClaim = payment ? await tx.payment.updateMany({
+      where: { id: payment.id, status: "SUCCESSFUL", refundedAmount: 0, refundReservedAmount: 0 },
+      data: { updatedAt: new Date() },
+    }) : { count: 0 };
+    const blockingRefund = payment ? await tx.refund.findFirst({
+      where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } },
+      orderBy: { createdAt: "desc" },
+      select: { reference: true, status: true },
+    }) : null;
+    if (!payment || paymentClaim.count !== 1 || blockingRefund) {
+      const confirmed = payment?.status === "REFUNDED" || (payment?.refundedAmount ?? 0) > 0 || blockingRefund?.status === "CONFIRMED";
+      const currentVoucher = await tx.voucher.findUnique({ where: { id: sub.id }, select: { status: true } });
+      if (currentVoucher?.status === "REDEEMED") {
+        const nextVoucherStatus = confirmed ? "REVOKED" : "SOLD";
+        const changed = await tx.voucher.updateMany({
+          where: { id: sub.id, status: "REDEEMED" }, data: { status: nextVoucherStatus },
+        });
+        if (changed.count === 1) {
+          await tx.voucherTransaction.create({
+            data: {
+              voucherId: sub.id, type: confirmed ? "REVOKED" : "REDEEM_FAILED",
+              actor: "refund-guard",
+              note: confirmed
+                ? `Payment ${ref} was refunded before voucher redemption completed; voucher retired`
+                : `Payment ${ref} is under refund review; redemption rolled back to SOLD pending reconciliation`,
+            },
+          });
+        }
+      }
+      const currentSubscription = await tx.subscription.findUnique({
+        where: { id: result.subscriptionId }, select: { status: true },
+      });
+      if (currentSubscription && !["CANCELLED", "EXPIRED", "FAILED"].includes(currentSubscription.status)) {
+        const cancelled = await tx.subscription.updateMany({
+          where: { id: result.subscriptionId, status: { notIn: ["CANCELLED", "EXPIRED", "FAILED"] } },
+          data: { status: "CANCELLED", autoRenew: false },
+        });
+        if (cancelled.count === 1) {
+          await tx.subscriptionEvent.create({
+            data: {
+              subscriptionId: result.subscriptionId, event: "CANCELLED",
+              fromStatus: currentSubscription.status, toStatus: "CANCELLED",
+              actor: "refund-guard", note: `Voucher ${ref} redemption blocked by refund state`,
+              correlationId: correlation,
+            },
+          });
+        }
+      }
+      const credentials = await tx.hotspotReconnectCredential.findMany({
+        where: { subscriptionId: result.subscriptionId, revokedAt: null },
+        select: { username: true, nasDeviceId: true },
+      });
+      await tx.hotspotReconnectCredential.updateMany({
+        where: { subscriptionId: result.subscriptionId, revokedAt: null },
+        data: { revokedAt: new Date(), revocationReason: `Voucher ${ref} redemption blocked by refund state` },
+      });
+      const sessions = await tx.radiusSession.findMany({
+        where: { subscriptionId: result.subscriptionId, status: { in: ["ACTIVE", "STALE"] } },
+        select: { id: true, username: true, nasDeviceId: true, acctSessionId: true },
+      });
+      const sourceReference = blockingRefund?.reference ?? ref;
+      for (const session of sessions) {
+        const idempotencyKey = `REFUND:${sourceReference}:SESSION:${session.id}`.slice(0, 190);
+        await tx.hotspotDisconnectJob.upsert({
+          where: { idempotencyKey },
+          create: {
+            idempotencyKey, subscriptionId: result.subscriptionId,
+            nasDeviceId: session.nasDeviceId ?? credentials.find((item) => item.username === session.username)?.nasDeviceId ?? null,
+            username: session.username, acctSessionId: session.acctSessionId,
+            sourceReference, status: "PENDING",
+          },
+          update: {},
+        });
+      }
+      return { blocked: true, confirmed, reference: ref };
+    }
+
+    await tx.subscription.update({ where: { id: result.subscriptionId }, data: { voucherId: sub.id } });
     const redemption = await tx.promoRedemption.findFirst({
       where: { paymentId: payment.id, status: "CONFIRMED" },
       orderBy: { createdAt: "desc" },
       select: { id: true },
     });
-    if (!redemption) return;
+    if (!redemption) return { blocked: false };
     const grantKey = `WALKIN:${redemption.id}`;
     const entitlement = await tx.promotionalEntitlement.findUnique({ where: { grantKey } });
-    if (!entitlement || entitlement.status !== "ACTIVE" || entitlement.subscriptionId) return;
+    if (!entitlement || entitlement.status !== "ACTIVE" || entitlement.subscriptionId) return { blocked: false };
+    const targetAccount = await tx.subscription.findUniqueOrThrow({
+      where: { id: result.subscriptionId }, select: { customerAccountId: true },
+    });
     const attached = await tx.promotionalEntitlement.updateMany({
       where: { id: entitlement.id, grantKey, subscriptionId: null, status: "ACTIVE" },
-      data: { customerAccountId: (await tx.subscription.findUniqueOrThrow({ where: { id: result.subscriptionId }, select: { customerAccountId: true } })).customerAccountId, subscriptionId: result.subscriptionId },
+      data: { customerAccountId: targetAccount.customerAccountId, subscriptionId: result.subscriptionId },
     });
     if (attached.count === 1 && entitlement.entitlementType === "DATA" && entitlement.dataMbGranted > 0) {
       await tx.subscription.update({
@@ -467,7 +554,17 @@ export async function redeemVoucher(opts: {
         },
       });
     }
+    return { blocked: false };
   });
+  if (finalization.blocked) {
+    throw new VoucherError(
+      "VOUCHER_REFUND_BLOCKED",
+      finalization.confirmed
+        ? "This voucher purchase was refunded and cannot activate service."
+        : "This voucher purchase is under refund review. Service activation is temporarily blocked; retry after reconciliation.",
+      409,
+    );
+  }
   const created = await db.subscription.findUnique({ where: { id: result.subscriptionId }, include: { product: true } });
   await audit({ actor: opts.actor ?? null, action: "VOUCHER_REDEEM", entityType: "Voucher", entityId: sub.id, after: { subscription: result.reference }, correlationId: correlation });
   return { subscriptionId: result.subscriptionId, reference: result.reference, product: created?.product.name ?? "", expiresAt: created?.expiryTime ?? null };
