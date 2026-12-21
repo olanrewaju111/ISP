@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { allocatePromoUsage } from "@/lib/promo-accounting";
 import {
   remainingRefundableKobo,
   refundDispatchClaimable,
@@ -41,5 +42,35 @@ describe("persistent refund lifecycle invariants", () => {
     expect(portalRefundAccessState({
       paymentStatus: "PENDING", captured: 0, refunded: 0, reserved: 0, refundStatuses: [],
     })).toBe("UNAVAILABLE");
+  });
+});
+
+
+describe("promotional entitlement accounting", () => {
+  test("allocates actual traffic FIFO across grants without exceeding aggregate or grant balances", () => {
+    const result = allocatePromoUsage(900, 700, [
+      { id: "oldest", grantedMb: 400, usedMb: 350 },
+      { id: "next", grantedMb: 500, usedMb: 0 },
+    ]);
+    expect(result.totalMb).toBe(550);
+    expect(result.draws).toEqual([
+      { id: "oldest", amountMb: 50 },
+      { id: "next", amountMb: 500 },
+    ]);
+  });
+
+  test("never consumes beyond the sum of active entitlement balances", () => {
+    const result = allocatePromoUsage(1_000, 2_000, [
+      { id: "grant-a", grantedMb: 100, usedMb: 100 },
+      { id: "grant-b", grantedMb: 250, usedMb: 25 },
+    ]);
+    expect(result.totalMb).toBe(225);
+    expect(result.draws).toEqual([{ id: "grant-b", amountMb: 225 }]);
+  });
+
+  test("rejects corrupt negative or over-consumed entitlement balances", () => {
+    expect(() => allocatePromoUsage(-1, 10, [])).toThrow("INVALID_PROMO_USAGE_INPUT");
+    expect(() => allocatePromoUsage(10, 10, [{ id: "bad", grantedMb: 10, usedMb: 11 }]))
+      .toThrow("INVALID_PROMO_GRANT_BALANCE");
   });
 });
