@@ -35,7 +35,8 @@ type WalletDetail = {
 };
 type PaymentRow = {
   id: string; reference: string; provider: string; providerRef?: string;
-  customer: string; customerCode: string; amountNaira: number; purpose: string; status: string;
+  customer: string; customerCode: string; amountNaira: number; capturedAmountNaira?: number;
+  refundedAmountNaira?: number; refundReservedAmountNaira?: number; purpose: string; status: string;
   failureReason?: string; initiatedAt: string; confirmedAt?: string; walletBalanceNaira?: number | null;
 };
 // §34 round 3: folded-in staff receipt — one payment's money-proof (FUND-/REF-
@@ -340,8 +341,8 @@ export function FinanceView({ me }: ViewProps) {
                       ) : null}
                       {canRefund ? (
                         <TableCell className="text-right">
-                          {p.status === "SUCCESSFUL" ? (
-                            <Button size="sm" variant="outline" className="h-7 border-amber-200 text-amber-700 hover:bg-amber-50" title="Start a captured-payment refund" onClick={() => setRefundFor(p)}>
+                          {(p.status === "SUCCESSFUL" || (p.status === "FAILED" && (p.capturedAmountNaira ?? 0) > 0)) ? (
+                            <Button size="sm" variant="outline" className="h-7 border-amber-200 text-amber-700 hover:bg-amber-50" title={p.status === "FAILED" ? "Reconcile a verified captured-amount mismatch" : "Start a captured-payment refund"} onClick={() => setRefundFor(p)}>
                               <Undo2 className="h-3.5 w-3.5" /> Refund
                             </Button>
                           ) : null}
@@ -686,6 +687,7 @@ function RefundDialog({ payment, onClose, onDone }: { payment: PaymentRow | null
   if (!payment) return null;
 
   const isPortalSale = payment.purpose.startsWith("VOUCHER_PURCHASE:");
+  const isCapturedMismatch = payment.status === "FAILED" && (payment.capturedAmountNaira ?? 0) > 0;
   const submit = async () => {
     setBusy(true);
     setError(null);
@@ -716,14 +718,15 @@ function RefundDialog({ payment, onClose, onDone }: { payment: PaymentRow | null
             <Select value={destination} onValueChange={(v) => setDestination(v as "WALLET" | "ORIGINAL_METHOD")}>
               <SelectTrigger id="refund-destination"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {!isPortalSale ? <SelectItem value="WALLET">Customer wallet (instant internal credit)</SelectItem> : null}
+                {!isPortalSale && !isCapturedMismatch ? <SelectItem value="WALLET">Customer wallet (instant internal credit)</SelectItem> : null}
                 <SelectItem value="ORIGINAL_METHOD">Original payment method / manual reconciliation</SelectItem>
               </SelectContent>
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="refund-amount">Refund amount in ₦ (optional; leave blank for remaining captured amount)</Label>
-            <Input id="refund-amount" type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />
+            <Label htmlFor="refund-amount">Refund amount in ₦</Label>
+            <Input id="refund-amount" type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} disabled={isPortalSale || isCapturedMismatch} placeholder="Leave blank for full remaining captured amount" />
+            {isCapturedMismatch ? <p className="text-xs text-amber-700">Provider-confirmed captured amount: {naira(payment.capturedAmountNaira ?? 0, false)}. This case requires a full original-method refund; the payment was not credited to a wallet.</p> : null}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="refund-reason">Reason (audited)</Label>
