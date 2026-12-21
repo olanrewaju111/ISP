@@ -407,9 +407,33 @@ async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFet
     return `Social ruleset ${listName} already verified (${rules.length} rules) via RouterOS REST`;
   }
 
+  // Establish a catch-all drop before modifying an absent or previously
+  // partial ruleset. This closes the initial-install window where the address
+  // list could otherwise be present before its final drop rule exists.
+  const catchAllSignature = expected[expected.length - 1];
+  if (!current.includes(catchAllSignature)) {
+    const catchAll = rules[rules.length - 1];
+    const payload: Record<string, string> = {
+      chain: catchAll.chain,
+      action: catchAll.action,
+      "src-address-list": catchAll.srcAddressList,
+      comment: catchAll.comment,
+    };
+    if (rows[0]) payload["place-before"] = routerOsRecordId(rows[0]);
+    await mikrotikFetch(device, "/rest/ip/firewall/filter", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    rows = await readSocialRules(device, comment);
+    current = rows.map(socialRuleFromRecord);
+    if (!current.includes(catchAllSignature)) {
+      throw new Error(`RouterOS did not confirm the fail-closed catch-all for social ruleset ${listName}`);
+    }
+  }
+
   // Stage the replacement BEFORE the old rules, using RouterOS' documented
-  // place-before property. The old catch-all drop remains active until the
-  // complete new ordered ruleset is present and read back successfully.
+  // place-before property. A complete old ruleset or the catch-all staged
+  // above remains active until the new ordered set has been read back.
   let prefixLength = 0;
   while (prefixLength < Math.min(current.length, expected.length) && current[prefixLength] === expected[prefixLength]) {
     prefixLength++;
