@@ -101,6 +101,7 @@ export async function GET(req: NextRequest) {
       credential.serviceId !== service.id ||
       !credentialSubscription ||
       credentialSubscription.serviceId !== service.id ||
+      ["REFUNDED", "CANCELLED", "CANCELED", "TERMINATED"].includes(credentialSubscription.status) ||
       credentialSubscription.source !== "VOUCHER" ||
       !credentialSubscription.voucherId ||
       credentialSubscription.account.status !== "ACTIVE" ||
