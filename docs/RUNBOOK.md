@@ -4183,7 +4183,13 @@ be recovered until the customer claims the device through the existing
 - The unauthenticated captive-portal status probe returns only an online
   boolean. It matches the NAS-provided client IP + MAC + NAS code/IP to a fresh
   RADIUS session; it does not compare a private HotSpot framed IP with the
-  portal server public Starlink/NAT source IP. MAC/IP query values never
+  portal server public Starlink/NAT source IP. The liveness query selects only
+  active/renewal-grace entitlement fields rather than loading full subscription
+  rows, and every response path (including rate-limit and internal errors) is
+  marked `Cache-Control: no-store, private`. A session timestamp may be at most
+  two minutes ahead of the application clock; older-than-15-minute or
+  implausibly future-dated accounting updates are treated as offline. Keep NAS,
+  RADIUS and application clocks synchronized (NTP). MAC/IP query values never
   authorize plan or balance disclosure.
 - The private `/api/hotspot/account` projection requires the HttpOnly
   `mwc_hotspot_reconnect` bearer cookie, its stored digest, unexpired and
