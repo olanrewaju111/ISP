@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { allocatePromoUsage } from "@/lib/promo-accounting";
+import { baseUsedMb } from "@/lib/rollover";
 import {
   remainingRefundableKobo,
   refundDispatchClaimable,
@@ -72,5 +73,13 @@ describe("promotional entitlement accounting", () => {
     expect(() => allocatePromoUsage(-1, 10, [])).toThrow("INVALID_PROMO_USAGE_INPUT");
     expect(() => allocatePromoUsage(10, 10, [{ id: "bad", grantedMb: 10, usedMb: 11 }]))
       .toThrow("INVALID_PROMO_GRANT_BALANCE");
+  });
+});
+
+
+describe("promotional versus paid allowance accounting", () => {
+  test("paid usage excludes both consumed promo data and rollover", () => {
+    expect(baseUsedMb({ dataUsedMb: 900, promoDataUsedMb: 300, rolloverUsedMb: 200 })).toBe(400);
+    expect(baseUsedMb({ dataUsedMb: 100, promoDataUsedMb: 150, rolloverUsedMb: 20 })).toBe(0);
   });
 });
