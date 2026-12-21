@@ -947,9 +947,6 @@ model AuditLog {
 }
 
 // ============================================================
-/// Opaque, revocable captive-portal reconnect credential. Voucher codes are
-/// never re-issued or recovered; this independent RADIUS identity is bound to
-/// one redeemed subscription, service, device and NAS.
 /// Short-lived, one-time claim issued only after an audited support device rebind.
 model HotspotDeviceRebindClaim {
   id                String   @id @default(cuid())
@@ -970,6 +967,9 @@ model HotspotDeviceRebindClaim {
   @@index([expiresAt, consumedAt])
 }
 
+/// Opaque, revocable captive-portal reconnect credential. Voucher codes are
+/// never re-issued or recovered; this independent RADIUS identity is bound to
+/// one redeemed subscription, service, device and NAS.
 model HotspotReconnectCredential {
   id               String   @id @default(cuid())
   username         String   @unique
