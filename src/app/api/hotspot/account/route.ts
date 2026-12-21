@@ -91,7 +91,8 @@ export async function GET(req: NextRequest) {
       service.status !== "ACTIVE" ||
       normalizeMac(service.networkIdentity) !== mac ||
       service.nasDeviceId !== credential.nasDeviceId ||
-      service.nasDevice?.id !== credential.nasDeviceId ||
+      !service.nasDevice ||
+      service.nasDevice.id !== credential.nasDeviceId ||
       service.nasDevice.code !== nasCode ||
       credential.serviceId !== service.id ||
       !credentialSubscription ||
