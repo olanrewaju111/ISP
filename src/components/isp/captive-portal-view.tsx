@@ -669,6 +669,7 @@ export default function CaptivePortalView() {
             </div>
             <div className="min-w-0">
               <h1 className="text-xl font-bold tracking-tight">MyWorldConnect</h1>
+              <p className="mt-0.5 text-xs font-medium tracking-wide text-emerald-100/80">Connect. Access. Thrive.</p>
               <p className="text-xs text-sky-100">Fast, secure internet — connect in seconds</p>
             </div>
           </div>
@@ -1281,7 +1282,7 @@ export default function CaptivePortalView() {
               </div>
             ) : !plans.data || plans.data.length === 0 ? (
               <p className="py-2 text-sm text-muted-foreground">
-                No plans are currently sold as codes — ask a Heedfx agent about availability.
+                No plans are currently sold as codes — ask a MyWorldConnect agent about availability.
               </p>
             ) : (
               <div className="space-y-2">
