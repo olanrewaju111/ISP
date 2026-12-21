@@ -6,7 +6,6 @@ import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { auditInTx } from "@/lib/audit";
 import { disconnectHotspotCredentialSessions } from "@/lib/hotspot-recovery";
-import { paymentStatusAfterRefund } from "@/lib/payments/refund-lifecycle";
 import { creditWalletInTx, WalletError, notifyAccount } from "@/lib/wallet";
 
 export async function POST(req: NextRequest) {
@@ -47,11 +46,21 @@ export async function POST(req: NextRequest) {
           ? {
               refundReservedAmount: { decrement: refund.amount },
               refundedAmount: { increment: refund.amount },
-              status: paymentStatusAfterRefund(payment.status, payment.capturedAmount ?? payment.amount, payment.refundedAmount, refund.amount),
             }
           : { refundReservedAmount: { decrement: refund.amount } },
       });
       if (reserved.count !== 1) throw new ApiError("REFUND_RESERVATION_MISMATCH", "Payment refund reservation is missing or inconsistent; manual database reconciliation is required", 409);
+      if (action === "CONFIRM") {
+        // Read the post-increment total, not the stale payment snapshot. Two
+        // different partial refunds may reconcile concurrently; status must
+        // reflect the aggregate total after both atomic increments.
+        const totals = await tx.payment.findUnique({ where: { id: payment.id }, select: { refundedAmount: true, capturedAmount: true, amount: true } });
+        if (!totals) throw new ApiError("NOT_FOUND", "Payment disappeared during refund reconciliation", 404);
+        const nextStatus = totals.refundedAmount >= (totals.capturedAmount ?? totals.amount)
+          ? "REFUNDED"
+          : payment.status === "FAILED" ? "FAILED" : "SUCCESSFUL";
+        await tx.payment.update({ where: { id: payment.id }, data: { status: nextStatus } });
+      }
       if (action === "FAIL" && refund.destination === "ORIGINAL_METHOD" && !payment.purpose.startsWith("VOUCHER_PURCHASE:")) {
         const reversal = await tx.walletLedger.findUnique({ where: { reference: `REV-${refund.reference}` } });
         if (reversal) {
