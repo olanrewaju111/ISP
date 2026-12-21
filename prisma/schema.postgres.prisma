@@ -827,7 +827,7 @@ model HotspotDisconnectJob {
   acctSessionId   String?
   deviceMac       String?
   sourceReference String
-  status          String   @default("PENDING") // PENDING | RETRYING | CONFIRMED | ESCALATED
+  status          String   @default("PENDING") // PENDING | RETRYING | PROCESSING | CONFIRMED | ESCALATED
   attempts        Int      @default(0)
   maxAttempts     Int      @default(8)
   nextAttemptAt   DateTime @default(now())
