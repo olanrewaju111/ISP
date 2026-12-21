@@ -159,8 +159,13 @@ Perform with a dedicated test device and the real MikroTik:
 - Capture and verify a real Disconnect-ACK and confirm the session disappears from RouterOS.
 - Exercise Disconnect-NAK, timeout, unreachable NAS, retry, lease recovery after worker restart, and escalation/manual retry.
 - Confirm the platform never marks a disconnect successful solely because a job was queued or an HTTP request was accepted.
+- Verify RouterOS REST mutations against the real device: returned record IDs use `.id`, literal `*` is preserved in item paths, and successful DELETE/204 is followed by a fresh read proving the exact session/rule is absent.
+- Exercise the three typed REST disconnect paths independently: PPPoE username, HotSpot username, and HotSpot MAC. Confirm a HotSpot MAC disconnect cannot delete a PPP session with a coincidentally matching identity.
+- Confirm RADIUS CoA uses the actual `User-Name` plus `Acct-Session-Id`; never substitute a device MAC for the RADIUS username.
+- For SOCIAL bundles, confirm the managed IPv4 rules are read-back verified at the head of the RouterOS `forward` chain before existing accept/fasttrack rules. Disable IPv6 on that subscriber path or deploy and verify equivalent IPv6 policy; the current ruleset does not constrain IPv6 and TLS SNI filtering remains best-effort where ECH/CDN behaviour applies.
+- Confirm the configured NAS API URL is an origin only (no embedded credentials, path, query, or fragment) and is reachable through the approved public/VPN network design.
 
-No customer launch while any disconnect path can silently report success without confirmed NAS session termination.
+No customer launch while any disconnect path can silently report success without confirmed NAS session termination, or while a SOCIAL bundle is sold as exclusive access on an IPv6-capable path without equivalent IPv6 enforcement.
 
 ## Gate 8 — security, resilience, and operational readiness
 
