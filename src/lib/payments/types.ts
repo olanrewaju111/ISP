@@ -39,7 +39,8 @@ export type VerificationResult = {
 };
 
 export type RefundResult = {
-  refunded: boolean;
+  /** SUBMITTED means the provider accepted the request, not that money was returned. */
+  status: "SUBMITTED" | "REJECTED" | "UNKNOWN";
   providerRef?: string;
   reason?: string;
 };
@@ -54,6 +55,6 @@ export interface PaymentProviderAdapter {
   initiate(ctx: InitiateContext): Promise<ProviderInitiation>;
   verifyWebhook(headers: Record<string, string>, rawBody: string): WebhookVerdict;
   verifyTransaction(reference: string): Promise<VerificationResult>;
-  /** Optional FR-PAY-008 refund rail — real providers implement it; simulations record locally. */
+  /** Optional refund rail. SUBMITTED is not proof of settlement; UNKNOWN must remain reserved for reconciliation. */
   refundTransaction?(reference: string, amountKobo?: number): Promise<RefundResult>;
 }
