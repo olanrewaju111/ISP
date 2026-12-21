@@ -112,15 +112,20 @@ export async function POST(req: NextRequest) {
           }
         }
         const subscription = marker?.voucher.subscription;
-        if (subscription && !["CANCELLED", "EXPIRED", "FAILED"].includes(subscription.status)) {
-          const changed = await tx.subscription.updateMany({
-            where: { id: subscription.id, status: { notIn: ["CANCELLED", "EXPIRED", "FAILED"] } },
-            data: { status: "CANCELLED", autoRenew: false },
-          });
-          if (changed.count === 1) {
-            await tx.subscriptionEvent.create({
-              data: { subscriptionId: subscription.id, event: "CANCELLED", fromStatus: subscription.status, toStatus: "CANCELLED", actor: `refund:${user.userId}`, note: `Confirmed refund ${refund.reference}` },
+        if (subscription) {
+          // Cancel only when non-terminal, but always inspect/revoke credentials
+          // and queue active NAS sessions. A previously cancelled subscription
+          // can still have a live NAS session after an earlier enforcement failure.
+          if (!["CANCELLED", "EXPIRED", "FAILED"].includes(subscription.status)) {
+            const changed = await tx.subscription.updateMany({
+              where: { id: subscription.id, status: { notIn: ["CANCELLED", "EXPIRED", "FAILED"] } },
+              data: { status: "CANCELLED", autoRenew: false },
             });
+            if (changed.count === 1) {
+              await tx.subscriptionEvent.create({
+                data: { subscriptionId: subscription.id, event: "CANCELLED", fromStatus: subscription.status, toStatus: "CANCELLED", actor: `refund:${user.userId}`, note: `Confirmed refund ${refund.reference}` },
+              });
+            }
           }
           const credentials = await tx.hotspotReconnectCredential.findMany({
             where: { subscriptionId: subscription.id, revokedAt: null },
