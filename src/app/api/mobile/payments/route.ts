@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
         id: p.id, // receipt-detail anchor (GET /api/mobile/payments/[id])
         reference: p.reference,
         amountNaira: p.amount / 100,
-        capturedAmountNaira: (p.capturedAmount ?? 0) / 100,
+        capturedAmountNaira: (p.capturedAmount ?? (p.status === "SUCCESSFUL" ? p.amount : 0)) / 100,
         refundedAmountNaira: p.refundedAmount / 100,
         refundReservedAmountNaira: p.refundReservedAmount / 100,
         refunds: p.refunds.map((refund) => ({
