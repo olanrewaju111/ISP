@@ -127,7 +127,7 @@ export async function POST(req: NextRequest) {
           provider, providerRef: current.providerRef, reason, requestedBy: user.userId,
         },
       });
-      await tx.refundEvent.create({ data: eventData(refund.id, "REQUESTED", user.userId, "STAFF_API", reason, current.providerRef) });
+      await tx.refundEvent.create({ data: eventData(refund.id, "REQUESTED", user.userId, "STAFF_API", reason, current.providerRef ?? undefined) });
       if (destination === "ORIGINAL_METHOD" && !isPortalSale && !isCapturedMismatch && funding?.walletId) {
         // Prevent a card/bank refund and the original wallet credit coexisting.
         // If the external refund later fails, reconciliation restores this debit.
