@@ -214,11 +214,20 @@ async function mikrotikFetch(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const res = await fetchPinnedPublicHttp(url, {
+      const requestInit: RequestInit = {
         ...init,
         headers,
         signal: AbortSignal.timeout(8000),
-      });
+        cache: "no-store",
+        redirect: "manual",
+      };
+      // The explicit loopback simulator is not a public NAS target. Use the
+      // runtime fetch implementation for that isolated HTTP test endpoint;
+      // production and every non-loopback target continue through DNS-pinned
+      // transport with public-address validation.
+      const res = testLoopbackHttp
+        ? await fetch(url, requestInit)
+        : await fetchPinnedPublicHttp(url, requestInit);
 
       let body: unknown = null;
       const raw = await res.text();
