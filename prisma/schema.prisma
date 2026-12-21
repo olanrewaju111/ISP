@@ -627,6 +627,7 @@ model PromotionalEntitlement {
   dataMbUsed       Float    @default(0)
   status           String   @default("ALLOCATED") // ALLOCATED | ACTIVE | CONSUMED | EXPIRED | REVOKED
   grantedBy        String // AUTO | staff user
+  grantKey         String?  @unique // durable idempotency key for system grants (e.g. WALKIN:<redemptionId>)
   grantedAt        DateTime @default(now())
   expiresAt        DateTime?
 
