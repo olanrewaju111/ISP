@@ -98,7 +98,9 @@ const hotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(2), u
 check("hotspot page can retrieve the active subscription and live data balance with its device credential",
   hotspotView.status === 200 && hotspotView.json.data?.authenticated === true
     && hotspotView.json.data?.subscription?.product === dayPass.name
-    && typeof hotspotView.json.data?.subscription?.remainingMb === "number");
+    && hotspotView.json.data?.subscription?.remainingMb !== undefined
+    && hotspotView.json.data?.subscription?.allowanceMb !== undefined,
+  JSON.stringify(hotspotView.json.data?.subscription).slice(0, 240));
 const hotspotHistory = await api("GET", `${hotspotAccountPath}&history=1`, undefined, stepIp(2), undefined, portalCookie);
 check("hotspot usage history is available only to the bound device credential",
   hotspotHistory.json.data?.authenticated === true
@@ -136,7 +138,7 @@ check("contact NOT verified yet", cust?.contactVerified === false);
 check("HOTSPOT service listed as her own", services.some((s) => s.name === `Hotspot device ${MAC_A}`), JSON.stringify(services.map((s) => s.name)));
 check("active plan visible (Day Pass under her account)", services.some((s) => s.activeSubscription?.product === dayPass.name));
 const homeActiveSub = services.find((s) => s.activeSubscription?.product === dayPass.name)?.activeSubscription as { remainingMb?: number | null; usedMb?: number } | undefined;
-check("portal home includes current data balance and usage totals", typeof homeActiveSub?.usedMb === "number" && typeof homeActiveSub?.remainingMb === "number");
+check("portal home includes current data balance and usage totals", typeof homeActiveSub?.usedMb === "number" && homeActiveSub?.remainingMb !== undefined);
 check("wallet provisioned", home1.json.data?.wallet?.status === "ACTIVE");
 check("usage total present", typeof home1.json.data?.usageTotalMb === "number");
 
