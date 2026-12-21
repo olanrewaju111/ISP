@@ -330,6 +330,10 @@ export default function CaptivePortalView() {
   const [historyError, setHistoryError] = useState(false);
   const [mode, setMode] = useState<"code" | "buy" | "account">("code");
   const [code, setCode] = useState("");
+  const [rebindClaimCode, setRebindClaimCode] = useState("");
+  const [rebindClaimBusy, setRebindClaimBusy] = useState(false);
+  const [rebindClaimMessage, setRebindClaimMessage] = useState<string | null>(null);
+  const [rebindClaimError, setRebindClaimError] = useState<string | null>(null);
   const [planSel, setPlanSel] = useState<string>("");
   // Plan search on both surfaces that show plans: the buy-tab picker (replaces
   // the raw <select> dropdown, which could not be searched once the board
@@ -548,6 +552,24 @@ export default function CaptivePortalView() {
       setError(err instanceof Error ? err.message : "Could not connect — try again");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const redeemDeviceRebindClaim = async () => {
+    const claimCode = rebindClaimCode.trim();
+    if (!claimCode) return;
+    setRebindClaimBusy(true);
+    setRebindClaimMessage(null);
+    setRebindClaimError(null);
+    try {
+      const result = await post<{ ok: boolean; message: string }>("/api/hotspot/device-rebind/claim", { claimCode });
+      setRebindClaimCode("");
+      setRebindClaimMessage(result.message);
+      if (params) await loadStatus(params);
+    } catch (err) {
+      setRebindClaimError(err instanceof Error ? err.message : "Could not recover this device. Check the code and try again.");
+    } finally {
+      setRebindClaimBusy(false);
     }
   };
 
@@ -944,6 +966,21 @@ export default function CaptivePortalView() {
                     className={portalLinkClass}
                   >Recover access securely</a>
                 </p>
+                <div className="space-y-2 rounded-lg border border-sky-200 bg-sky-50/60 p-3">
+                  <Label htmlFor="device-rebind-claim" className="text-sm font-medium">Have a device recovery code from support?</Label>
+                  <p className="text-xs text-muted-foreground">Connect to this MyWorldConnect Wi-Fi first, then enter the one-time code provided by an authorised support officer.</p>
+                  <div className="flex gap-2">
+                    <Input id="device-rebind-claim" value={rebindClaimCode} onChange={(e) => setRebindClaimCode(e.target.value)}
+                      placeholder="Paste one-time recovery code" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                      className="min-w-0 font-mono" disabled={rebindClaimBusy} />
+                    <Button type="button" variant="outline" onClick={() => void redeemDeviceRebindClaim()}
+                      disabled={rebindClaimBusy || rebindClaimCode.trim().length < 30}>
+                      {rebindClaimBusy ? "Verifying…" : "Recover"}
+                    </Button>
+                  </div>
+                  {rebindClaimMessage ? <p role="status" className="text-xs text-emerald-700">{rebindClaimMessage}</p> : null}
+                  {rebindClaimError ? <p role="alert" className="text-xs text-red-600">{rebindClaimError}</p> : null}
+                </div>
                 <p className="text-xs text-muted-foreground flex items-start gap-2">
                   <LogIn className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>
