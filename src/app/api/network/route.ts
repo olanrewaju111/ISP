@@ -26,7 +26,16 @@ export function validateAdapterBaseUriShape(raw: string): string {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new ApiError("VALIDATION", "apiBaseUri must use http or https");
   }
-  return raw.trim();
+  if (url.username || url.password) {
+    throw new ApiError("VALIDATION", "apiBaseUri must not contain embedded credentials; use the dedicated username and secret fields");
+  }
+  if (!url.hostname || url.hostname.includes(":")) {
+    throw new ApiError("VALIDATION", "apiBaseUri must use a supported hostname or IPv4 address (IPv6 is not supported by this adapter)");
+  }
+  if (url.pathname !== "/" || url.search || url.hash) {
+    throw new ApiError("VALIDATION", "apiBaseUri must be an origin only, without a path, query or fragment");
+  }
+  return url.origin;
 }
 
 /** Full validation: shape + resolved-IP public check (async — DNS resolution). */
