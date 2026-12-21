@@ -333,8 +333,8 @@ export function FinanceView({ me }: ViewProps) {
                       ) : null}
                       {canRefund ? (
                         <TableCell className="text-right">
-                          {["SUCCESSFUL", "FAILED", "EXPIRED"].includes(p.status) ? (
-                            <Button size="sm" variant="outline" className="h-7 border-amber-200 text-amber-700 hover:bg-amber-50" title="Refund to customer wallet (audited)" onClick={() => setRefundFor(p)}>
+                          {p.status === "SUCCESSFUL" ? (
+                            <Button size="sm" variant="outline" className="h-7 border-amber-200 text-amber-700 hover:bg-amber-50" title="Start a captured-payment refund" onClick={() => setRefundFor(p)}>
                               <Undo2 className="h-3.5 w-3.5" /> Refund
                             </Button>
                           ) : null}
@@ -625,26 +625,38 @@ export function FinanceView({ me }: ViewProps) {
   );
 }
 
-/** FR-PAY-008 refund dialog — provider rail + wallet credit, audited (BR-039). */
+/** Refund request dialog — explicit destination and stable idempotency across retries. */
 function RefundDialog({ payment, onClose, onDone }: { payment: PaymentRow | null; onClose: () => void; onDone: () => void }) {
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
+  const [destination, setDestination] = useState<"WALLET" | "ORIGINAL_METHOD">("ORIGINAL_METHOD");
+  const [idempotencyKey, setIdempotencyKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { if (payment) setAmount(String(payment.amountNaira)); }, [payment]);
+  useEffect(() => {
+    if (payment) {
+      setAmount(String(payment.amountNaira));
+      setReason("");
+      setDestination(payment.purpose.startsWith("VOUCHER_PURCHASE:") ? "ORIGINAL_METHOD" : "ORIGINAL_METHOD");
+      setIdempotencyKey(crypto.randomUUID().replace(/-/g, ""));
+      setError(null);
+    }
+  }, [payment]);
   if (!payment) return null;
 
+  const isPortalSale = payment.purpose.startsWith("VOUCHER_PURCHASE:");
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const res = await post<{ reference: string; amountNaira: number; providerOutcome: string }>("/api/payments/refund", {
-        paymentId: payment.id, amountNaira: Number(amount), reason,
+      const res = await post<{ refund: { reference: string; status: string }; message: string }>("/api/payments/refund", {
+        paymentId: payment.id, amountNaira: Number(amount), reason, destination, idempotencyKey,
       });
-      toast.success(`Refund ${res.reference} credited to wallet (${res.providerOutcome})`);
+      if (res.refund.status === "CONFIRMED") toast.success(res.message);
+      else toast.warning(res.message);
       onDone();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Refund failed");
+      setError(e instanceof Error ? e.message : "Refund request failed");
     } finally {
       setBusy(false);
     }
@@ -656,23 +668,32 @@ function RefundDialog({ payment, onClose, onDone }: { payment: PaymentRow | null
         <DialogHeader><DialogTitle>Refund payment {payment.reference} — {payment.customer}</DialogTitle></DialogHeader>
         <div className="space-y-3">
           <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-            The provider refund rail is attempted first when configured, then the wallet is credited
-            with a REFUND ledger row. Append-only — the original ledger row is never rewritten.
+            A provider submission is not proof of repayment. External refunds remain reserved until staff reconcile evidence. Wallet refunds are credited atomically.
           </p>
           <div className="space-y-1.5">
+            <Label htmlFor="refund-destination">Refund destination</Label>
+            <Select value={destination} onValueChange={(v) => setDestination(v as "WALLET" | "ORIGINAL_METHOD")}>
+              <SelectTrigger id="refund-destination"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {!isPortalSale ? <SelectItem value="WALLET">Customer wallet (instant internal credit)</SelectItem> : null}
+                <SelectItem value="ORIGINAL_METHOD">Original payment method / manual reconciliation</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
             <Label htmlFor="refund-amount">Refund amount (₦, max {payment.amountNaira})</Label>
-            <Input id="refund-amount" type="number" value={amount} onChange={(e) => setAmount(e.target.value)} />
+            <Input id="refund-amount" type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="refund-reason">Reason (audited)</Label>
-            <Input id="refund-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Service outage compensation" />
+            <Input id="refund-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="Service outage compensation" />
           </div>
         </div>
         <ErrorNote message={error} />
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !amount} onClick={submit}>
-            {busy ? "Refunding..." : "Refund"}
+          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !amount || !reason.trim() || !idempotencyKey} onClick={submit}>
+            {busy ? "Submitting..." : "Submit refund"}
           </Button>
         </DialogFooter>
       </DialogContent>
