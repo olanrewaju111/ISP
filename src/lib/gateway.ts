@@ -185,7 +185,20 @@ async function mikrotikFetch(
 
   const method = (init?.method ?? "GET").toUpperCase();
   const auth = Buffer.from(`${device.apiUsername}:${device.apiSecret}`).toString("base64");
-  const url = `${device.apiBaseUri.replace(/\/$/, "")}${path}`;
+  let base: URL;
+  try {
+    base = new URL(device.apiBaseUri);
+  } catch {
+    throw new Error("MikroTik API base URI is not a valid absolute URL");
+  }
+  if ((base.protocol !== "http:" && base.protocol !== "https:") || base.username || base.password ||
+      base.pathname !== "/" || base.search || base.hash) {
+    throw new Error("MikroTik API base URI must be a clean HTTP(S) origin without credentials, path, query or fragment");
+  }
+  if (!path.startsWith("/") || path.startsWith("//")) {
+    throw new Error("MikroTik REST path must be a single-origin absolute path");
+  }
+  const url = new URL(path, base.origin).toString();
   const headers = new Headers(init?.headers);
   // Credentials are authoritative and cannot be replaced by a caller-supplied header.
   headers.set("Authorization", `Basic ${auth}`);
