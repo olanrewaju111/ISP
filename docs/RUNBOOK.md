@@ -4187,9 +4187,12 @@ be recovered until the customer claims the device through the existing
   authorize plan or balance disclosure.
 - The private `/api/hotspot/account` projection requires the HttpOnly
   `mwc_hotspot_reconnect` bearer cookie, its stored digest, unexpired and
-  unrevoked credential, exact device MAC/service/NAS binding, and an active
-  customer account. Voucher connect reuses or issues this credential; recovery
-  rotates it. The credential secret is encrypted at rest and is never returned
+  unrevoked credential, exact device MAC/service/NAS binding, active customer
+  account, and a RADIUS Accounting session for the same subscription/service/NAS.
+  Voucher connect reuses or issues the cookie before the NAS login, but the
+  account endpoint discloses no plan/history until Accounting-Start proves a
+  successful NAS authentication; while waiting it returns only a pending flag.
+  Recovery rotates the credential. The credential secret is encrypted at rest and is never returned
   in JSON, URLs, logs or browser JavaScript. `history=1` is opt-in and performs
   the bounded 14-day accounting rollup only when the customer expands history.
   Do not restore public MAC/IP-only balance or history disclosure.
