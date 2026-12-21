@@ -23,8 +23,11 @@ export function validateAdapterBaseUriShape(raw: string): string {
   } catch {
     throw new ApiError("VALIDATION", "apiBaseUri must be an absolute URL (e.g. https://nas.example.com)");
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new ApiError("VALIDATION", "apiBaseUri must use http or https");
+  const testLoopbackHttp = process.env.NODE_ENV !== "production" &&
+    process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS === "1" &&
+    url.protocol === "http:" && url.hostname === "127.0.0.1";
+  if (url.protocol !== "https:" && !testLoopbackHttp) {
+    throw new ApiError("VALIDATION", "apiBaseUri must use HTTPS; HTTP is permitted only for the explicit local simulator");
   }
   if (url.username || url.password) {
     throw new ApiError("VALIDATION", "apiBaseUri must not contain embedded credentials; use the dedicated username and secret fields");
