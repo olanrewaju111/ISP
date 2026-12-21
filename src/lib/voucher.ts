@@ -457,7 +457,7 @@ export async function redeemVoucher(opts: {
       select: { reference: true, status: true },
     }) : null;
     if (!payment || paymentClaim.count !== 1 || blockingRefund) {
-      const confirmed = payment?.status === "REFUNDED" || (payment?.refundedAmount ?? 0) > 0 || blockingRefund?.status === "CONFIRMED";
+      const confirmed = !payment || payment.status !== "SUCCESSFUL" || payment.refundedAmount > 0 || blockingRefund?.status === "CONFIRMED";
       const currentVoucher = await tx.voucher.findUnique({ where: { id: sub.id }, select: { status: true } });
       if (currentVoucher?.status === "REDEEMED") {
         const nextVoucherStatus = confirmed ? "REVOKED" : "SOLD";
@@ -559,7 +559,7 @@ export async function redeemVoucher(opts: {
   if (finalization.blocked) {
     throw new VoucherError(
       "VOUCHER_REFUND_BLOCKED",
-      finalization.confirmed
+      ("confirmed" in finalization && finalization.confirmed)
         ? "This voucher purchase was refunded and cannot activate service."
         : "This voucher purchase is under refund review. Service activation is temporarily blocked; retry after reconciliation.",
       409,
