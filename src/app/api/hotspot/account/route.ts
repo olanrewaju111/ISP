@@ -27,13 +27,10 @@ const SESSION_FRESHNESS_MS = 15 * 60_000;
  */
 export async function GET(req: NextRequest) {
   return handle(async () => {
-    const origin = req.headers.get("origin");
-    if (origin && origin !== req.nextUrl.origin) {
-      return ok({ authenticated: false, online: false }, 200, {
-        "Cache-Control": "no-store, private",
-        "Pragma": "no-cache",
-      });
-    }
+    // GET is read-only; browsers enforce same-origin response isolation.
+    // Reject cross-site fetches explicitly, but do not compare Origin to
+    // req.nextUrl.origin because TLS-terminating reverse proxies can change
+    // the internal scheme seen by Next.js.
     if (req.headers.get("sec-fetch-site") === "cross-site") {
       return ok({ authenticated: false, online: false }, 200, {
         "Cache-Control": "no-store, private",
