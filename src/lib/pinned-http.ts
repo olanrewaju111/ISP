@@ -109,7 +109,7 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
         const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         size += part.length;
         if (size > 1024 * 1024) {
-          req.destroy(new Error("Target response exceeded 1 MiB"));
+          req?.destroy(new Error("Target response exceeded 1 MiB"));
           return;
         }
         chunks.push(part);
