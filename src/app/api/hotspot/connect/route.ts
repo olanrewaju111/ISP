@@ -12,6 +12,10 @@
 import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
 import { connectVoucher } from "@/lib/hotspot";
+import { ensureHotspotPortalCredential, type HotspotPortalCredential } from "@/lib/hotspot-portal";
+import {
+  HOTSPOT_RECONNECT_COOKIE_OPTIONS,
+} from "@/lib/hotspot-credentials";
 import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
 
 function str(v: unknown, max: number): string | null {
@@ -29,15 +33,48 @@ export async function POST(req: NextRequest) {
     // Tighter per-code bucket: an attacker cycling guessed codes burns the
     // 10/min IP bucket anyway, but a repeated single code stalls after 5.
     await enforceRateLimit(`hotspot-conn:${ip}:${code.slice(0, 9)}`, 5, 60_000);
+    const mac = str(body.mac, 40) ?? "";
+    const nas = str(body.nas, 60);
     const result = await connectVoucher({
       code,
-      mac: str(body.mac, 40),
+      mac,
       ip: str(body.ip, 45),
-      nas: str(body.nas, 60),
+      nas,
       dst: str(body.dst, 512),
       uamip: str(body.uamip, 45),
       uamport: str(body.uamport, 5),
     });
-    return ok(result);
+
+    // A successful voucher connect is also the proof needed to establish the
+    // device's private usage-view session. The credential is never returned
+    // in JSON and does not replace the NAS/RADIUS login hand-back.
+    let portalCredential: HotspotPortalCredential | null = null;
+    try {
+      portalCredential = await ensureHotspotPortalCredential({
+        subscriptionReference: result.subscriptionReference,
+        deviceMac: result.device,
+        nasCode: nas,
+      });
+    } catch {
+      // Preserve successful network access if the optional usage-view key or
+      // its storage is unavailable. The response makes the limitation visible.
+      console.error("[hotspot] device portal credential could not be issued");
+    }
+
+    const response = ok({
+      ...result,
+      portalAccessAvailable: Boolean(portalCredential),
+    }, 200, {
+      "Cache-Control": "no-store, private",
+      "Pragma": "no-cache",
+    });
+    if (portalCredential) {
+      response.cookies.set(portalCredential.cookieName, portalCredential.cookieValue, {
+        ...HOTSPOT_RECONNECT_COOKIE_OPTIONS,
+        expires: portalCredential.expiresAt,
+        maxAge: Math.max(0, Math.floor((portalCredential.expiresAt.getTime() - Date.now()) / 1000)),
+      });
+    }
+    return response;
   });
 }
