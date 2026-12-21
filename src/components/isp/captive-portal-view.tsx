@@ -44,6 +44,7 @@ type WalkinPromoBanner = {
 type DeviceStatus = {
   online: boolean;
   authenticated: boolean;
+  pendingAccounting?: boolean;
   subscription: {
     reference: string; product: string; productCode: string; status: string;
     expiryTime: string | null; daysRemaining: number | null;
@@ -517,10 +518,14 @@ export default function CaptivePortalView() {
   // Live session card: while the device is online, refresh its expiry/plan
   // every 60 s so the countdown stays honest without a manual reload.
   useEffect(() => {
-    if (!params || !status.data?.online) return;
-    const t = setInterval(() => { void loadStatus(params); }, 60_000);
+    if (!params || (!status.data?.online && !status.data?.pendingAccounting)) return;
+    // A fresh voucher login may take a short moment to produce the NAS
+    // Accounting-Start. Poll the lightweight summary more frequently while
+    // waiting; once authorized, fall back to the normal 60-second refresh.
+    const intervalMs = status.data.pendingAccounting ? 15_000 : 60_000;
+    const t = setInterval(() => { void loadStatus(params); }, intervalMs);
     return () => clearInterval(t);
-  }, [params, status.data?.online, loadStatus]);
+  }, [params, status.data?.online, status.data?.pendingAccounting, loadStatus]);
 
   // ---- online purchase: initiate at the SERVER price, then watch settlement ----
   const startPurchase = async () => {
@@ -689,14 +694,22 @@ export default function CaptivePortalView() {
                   : <CircleAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />}
                 <div className="min-w-0 text-sm">
                   <p className={status.data.online ? "font-medium text-emerald-800" : "font-medium text-amber-800"}>
-                    {status.data.online ? "This device is online" : status.data.authenticated ? "Subscription available — device offline" : "This device is not connected yet"}
+                    {status.data.pendingAccounting
+                      ? "Connection detected — waiting for NAS accounting"
+                      : status.data.online
+                        ? "This device is online"
+                        : status.data.authenticated
+                          ? "Subscription available — device offline"
+                          : "This device is not connected yet"}
                   </p>
                   <p className="text-muted-foreground">
-                    {status.data.authenticated
-                      ? "Your device-bound account view is active. Subscription and usage figures update from network accounting."
-                      : status.data.online
-                        ? "Your session is active. Connect with your voucher or recover access on this device to view its private plan and usage."
-                        : "Enter a voucher code below to connect, or recover access to an existing subscription."}
+                    {status.data.pendingAccounting
+                      ? "Your voucher was accepted. The private plan and balance will appear as soon as the NAS sends its first accounting record."
+                      : status.data.authenticated
+                        ? "Your device-bound account view is active. Subscription and usage figures update from network accounting."
+                        : status.data.online
+                          ? "Your session is active. Recover access on this device to view its private plan and usage."
+                          : "Enter a voucher code below to connect, or recover access to an existing subscription."}
                   </p>
                 </div>
                 {status.loading ? <Spinner label="Refreshing…" /> : null}
