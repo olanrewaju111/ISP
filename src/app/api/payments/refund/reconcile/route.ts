@@ -5,6 +5,7 @@ import { NextRequest } from "next/server";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { auditInTx } from "@/lib/audit";
+import { disconnectHotspotCredentialSessions } from "@/lib/hotspot-recovery";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
@@ -22,6 +23,7 @@ export async function POST(req: NextRequest) {
       throw new ApiError("VALIDATION", "A provider/bank evidence reference is required to confirm a refund");
     }
 
+    const disconnectUsers: string[] = [];
     const result = await db.$transaction(async (tx) => {
       const refund = await tx.refund.findUnique({ where: { id: refundId }, include: { payment: true } });
       if (!refund) throw new ApiError("NOT_FOUND", "Refund not found", 404);
@@ -32,7 +34,13 @@ export async function POST(req: NextRequest) {
       const reserved = await tx.payment.updateMany({
         where: { id: payment.id, refundReservedAmount: { gte: refund.amount } },
         data: action === "CONFIRM"
-          ? { refundReservedAmount: { decrement: refund.amount }, refundedAmount: { increment: refund.amount }, status: payment.refundedAmount + refund.amount >= (payment.capturedAmount ?? payment.amount) ? "REFUNDED" : "SUCCESSFUL" }
+          ? {
+              refundReservedAmount: { decrement: refund.amount },
+              refundedAmount: { increment: refund.amount },
+              status: payment.refundedAmount + refund.amount >= (payment.capturedAmount ?? payment.amount)
+                ? "REFUNDED"
+                : payment.status === "FAILED" ? "FAILED" : "SUCCESSFUL",
+            }
           : { refundReservedAmount: { decrement: refund.amount } },
       });
       if (reserved.count !== 1) throw new ApiError("REFUND_RESERVATION_MISMATCH", "Payment refund reservation is missing or inconsistent; manual database reconciliation is required", 409);
@@ -52,6 +60,58 @@ export async function POST(req: NextRequest) {
           providerRef: evidenceReference || refund.providerRef,
         },
       });
+      if (action === "CONFIRM" && payment.purpose.startsWith("VOUCHER_PURCHASE:")) {
+        // A confirmed portal-sale refund revokes the exact voucher and any
+        // derived service entitlement. No stock is returned to AVAILABLE.
+        const marker = await tx.voucherTransaction.findFirst({
+          where: { type: "SOLD_TO_CUSTOMER", note: { contains: `Portal purchase #${payment.reference}#` } },
+          orderBy: { createdAt: "desc" },
+          include: { voucher: { include: { subscription: true } } },
+        });
+        if (marker && ["SOLD", "REDEEMED"].includes(marker.voucher.status)) {
+          const changed = await tx.voucher.updateMany({
+            where: { id: marker.voucherId, status: { in: ["SOLD", "REDEEMED"] } },
+            data: { status: "REVOKED" },
+          });
+          if (changed.count === 1) {
+            await tx.voucherTransaction.create({
+              data: { voucherId: marker.voucherId, type: "REVOKED", actor: `refund:${user.userId}`, note: `Confirmed refund ${refund.reference}; voucher permanently retired` },
+            });
+          }
+        }
+        const subscription = marker?.voucher.subscription;
+        if (subscription && !["CANCELLED", "EXPIRED", "FAILED"].includes(subscription.status)) {
+          const changed = await tx.subscription.updateMany({
+            where: { id: subscription.id, status: { notIn: ["CANCELLED", "EXPIRED", "FAILED"] } },
+            data: { status: "CANCELLED", autoRenew: false },
+          });
+          if (changed.count === 1) {
+            await tx.subscriptionEvent.create({
+              data: { subscriptionId: subscription.id, event: "CANCELLED", fromStatus: subscription.status, toStatus: "CANCELLED", actor: `refund:${user.userId}`, note: `Confirmed refund ${refund.reference}` },
+            });
+          }
+          const credentials = await tx.hotspotReconnectCredential.findMany({
+            where: { subscriptionId: subscription.id, revokedAt: null },
+            select: { username: true },
+          });
+          await tx.hotspotReconnectCredential.updateMany({
+            where: { subscriptionId: subscription.id, revokedAt: null },
+            data: { revokedAt: new Date(), revocationReason: `Confirmed refund ${refund.reference}` },
+          });
+          disconnectUsers.push(...credentials.map((row) => row.username));
+        }
+        const redemption = await tx.promoRedemption.findFirst({
+          where: { paymentId: payment.id, status: "CONFIRMED" },
+          orderBy: { createdAt: "desc" },
+        });
+        if (redemption) {
+          await tx.promoRedemption.updateMany({ where: { id: redemption.id, status: "CONFIRMED" }, data: { status: "REVERSED" } });
+          await tx.promotionalEntitlement.updateMany({
+            where: { grantedBy: `WALKIN:${redemption.id}`, status: { in: ["ALLOCATED", "ACTIVE"] } },
+            data: { status: "REVOKED" },
+          });
+        }
+      }
       await auditInTx(tx, {
         actor: user, action: action === "CONFIRM" ? "PAYMENT_REFUND_CONFIRMED" : "PAYMENT_REFUND_FAILED",
         entityType: "Refund", entityId: refund.id,
@@ -61,10 +121,15 @@ export async function POST(req: NextRequest) {
       });
       return updated;
     });
+    let enforcement = { disconnected: 0, pending: 0 };
+    if (action === "CONFIRM" && disconnectUsers.length) {
+      enforcement = await disconnectHotspotCredentialSessions([...new Set(disconnectUsers)]);
+    }
     return ok({
       refund: result,
+      serviceEnforcement: enforcement,
       message: action === "CONFIRM"
-        ? "Refund marked confirmed from supplied evidence. Portal-service revocation, where applicable, must also be reconciled."
+        ? "Refund marked confirmed from supplied evidence. Any active hotspot sessions were sent through the real disconnect enforcement path; check serviceEnforcement for acknowledgements/pending work."
         : "Refund marked failed and its reserved amount released.",
     });
   });
