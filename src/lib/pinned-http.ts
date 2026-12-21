@@ -46,9 +46,11 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
   const ipv4Addresses = addresses.filter((address) => address.family === 4);
   if (!ipv4Addresses.length) throw new Error("Target host has no IPv4 address supported by the pinned transport");
   // The local RouterOS simulator is bound to loopback. Permit that exact
-  // literal only outside production; never extend this exception to DNS names,
-  // other loopback addresses, RFC1918 ranges or link-local targets.
-  const developmentLoopback = process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS === "1" && family === 4 && host === "127.0.0.1";
+  // literal only with an explicit test-harness opt-in and never in production;
+  // do not extend this exception to DNS names, other loopback addresses,
+  // RFC1918 ranges or link-local targets.
+  const developmentLoopback = process.env.NODE_ENV !== "production" &&
+    process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS === "1" && family === 4 && host === "127.0.0.1";
   if (!developmentLoopback && ipv4Addresses.some((address) => isPrivateIpv4(address.address))) {
     throw new Error("Target host resolved to a non-public IPv4 address");
   }
