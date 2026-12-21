@@ -31,12 +31,14 @@ export async function POST(req: NextRequest) {
     const sub = await db.subscription.findUnique({ where: { id: claim.subscriptionId },
       select: { reference: true, status: true, expiryTime: true, service: { select: { nasDevice: { select: { code: true, status: true } } } } } });
     if (!sub || sub.status !== "ACTIVE" || (sub.expiryTime && sub.expiryTime <= now) || !sub.service.nasDevice || sub.service.nasDevice.status !== "ONLINE") return fail("SUBSCRIPTION_NOT_ELIGIBLE", 409);
-    const credential = await ensureHotspotPortalCredential({ subscriptionReference: sub.reference, deviceMac: claim.deviceMac, nasCode: sub.service.nasDevice.code });
-    if (!credential) return fail("CREDENTIAL_ISSUANCE_FAILED", 409);
+    // Atomically consume the one-time claim before issuing any bearer credential.
+    // A concurrent replay can therefore never receive a second credential.
     const consumed = await db.hotspotDeviceRebindClaim.updateMany({
       where: { id: claim.id, consumedAt: null, expiresAt: { gt: new Date() }, attempts: { lt: 5 } }, data: { consumedAt: new Date() },
     });
     if (consumed.count !== 1) return fail("INVALID_OR_EXPIRED_CLAIM", 409);
+    const credential = await ensureHotspotPortalCredential({ subscriptionReference: sub.reference, deviceMac: claim.deviceMac, nasCode: sub.service.nasDevice.code });
+    if (!credential) return fail("CREDENTIAL_ISSUANCE_FAILED", 409);
     const jar = await cookies();
     jar.set(credential.cookieName, credential.cookieValue, { ...HOTSPOT_RECONNECT_COOKIE_OPTIONS, expires: credential.expiresAt });
     return NextResponse.json({ ok: true, message: "Device recovery completed. Automatic reconnection is enabled." }, { headers: { "Cache-Control": "no-store" } });
