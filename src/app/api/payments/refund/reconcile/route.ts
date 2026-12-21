@@ -166,7 +166,13 @@ export async function POST(req: NextRequest) {
     });
     let enforcement = { disconnected: 0, pending: 0 };
     if (action === "CONFIRM" && disconnectUsers.length) {
-      enforcement = await disconnectHotspotCredentialSessions([...new Set(disconnectUsers)]);
+      try {
+        enforcement = await disconnectHotspotCredentialSessions([...new Set(disconnectUsers)]);
+      } catch {
+        // Money reconciliation is already committed. A NAS adapter failure
+        // must not make the API appear to roll back the confirmed refund.
+        enforcement.pending = new Set(disconnectUsers).size;
+      }
     }
     enforcement.pending += unboundActiveSessions;
     return ok({
