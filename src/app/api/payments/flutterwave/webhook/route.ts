@@ -127,9 +127,17 @@ export async function POST(req: NextRequest) {
       }
     }
     if (refund && refund.status === "PENDING") {
-      const dispatch = await db.refund.updateMany({
-        where: { id: refund.id, status: "PENDING", submittedAt: null },
-        data: { status: "UNKNOWN", submittedAt: new Date() },
+      const dispatch = await db.$transaction(async (tx) => {
+        const claimed = await tx.refund.updateMany({
+          where: { id: refund!.id, status: "PENDING", submittedAt: null },
+          data: { status: "UNKNOWN", submittedAt: new Date() },
+        });
+        if (claimed.count === 1) {
+          await tx.refundEvent.create({
+            data: { refundId: refund!.id, eventType: "PROVIDER_DISPATCH_CLAIMED", source: "FLW_WEBHOOK", detail: "At-most-once mismatch refund dispatch claimed", providerRef: refund!.providerRef, correlationId },
+          });
+        }
+        return claimed;
       });
       if (dispatch.count === 1) {
       let outcome: { status: "SUBMITTED" | "REJECTED" | "UNKNOWN"; providerRef?: string; reason?: string };
