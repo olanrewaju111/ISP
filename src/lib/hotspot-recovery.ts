@@ -178,16 +178,27 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
   claimed: number; confirmed: number; retried: number; escalated: number;
 }> {
   const now = new Date();
+  const staleLeaseBefore = new Date(now.getTime() - 5 * 60_000);
   const jobs = await db.hotspotDisconnectJob.findMany({
-    where: { status: { in: ["PENDING", "RETRYING"] }, nextAttemptAt: { lte: now } },
+    where: {
+      OR: [
+        { status: { in: ["PENDING", "RETRYING"] }, nextAttemptAt: { lte: now } },
+        { status: "PROCESSING", lastAttemptAt: { lt: staleLeaseBefore } },
+      ],
+    },
     orderBy: [{ nextAttemptAt: "asc" }, { createdAt: "asc" }],
     take: Math.max(1, Math.min(100, Math.floor(limit))),
   });
   const result = { claimed: 0, confirmed: 0, retried: 0, escalated: 0 };
   for (const job of jobs) {
     const claim = await db.hotspotDisconnectJob.updateMany({
-      where: { id: job.id, status: job.status, attempts: job.attempts, nextAttemptAt: { lte: now } },
-      data: { status: "RETRYING", attempts: { increment: 1 }, lastAttemptAt: now },
+      where: {
+        id: job.id, status: job.status, attempts: job.attempts,
+        ...(job.status === "PROCESSING"
+          ? { lastAttemptAt: job.lastAttemptAt }
+          : { nextAttemptAt: { lte: now } }),
+      },
+      data: { status: "PROCESSING", attempts: { increment: 1 }, lastAttemptAt: now },
     });
     if (claim.count !== 1) continue;
     result.claimed++;
@@ -223,7 +234,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
     }
     if (!failure) {
       await db.hotspotDisconnectJob.updateMany({
-        where: { id: job.id, status: "RETRYING" },
+        where: { id: job.id, status: "PROCESSING" },
         data: { status: "CONFIRMED", resolvedAt: new Date(), lastError: null },
       });
       result.confirmed++;
@@ -233,7 +244,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
     const escalated = attempts >= job.maxAttempts;
     const delayMinutes = [1, 5, 15, 60, 240, 720, 1440, 1440][Math.min(attempts - 1, 7)];
     await db.hotspotDisconnectJob.updateMany({
-      where: { id: job.id, status: "RETRYING" },
+      where: { id: job.id, status: "PROCESSING" },
       data: {
         status: escalated ? "ESCALATED" : "RETRYING",
         nextAttemptAt: new Date(Date.now() + delayMinutes * 60_000),
