@@ -101,6 +101,7 @@ export async function POST(req: NextRequest) {
     const provider = payment.provider;
     const providerCanSubmit = destination === "ORIGINAL_METHOD" && provider === "FLUTTERWAVE" && Boolean(payment.providerRef);
 
+    let deduplicated = false;
     const created = await db.$transaction(async (tx) => {
       const current = await tx.payment.findUnique({ where: { id: payment.id } });
       const currentIsCapturedMismatch = current?.status === "FAILED" && current.capturedAmount !== null;
@@ -165,11 +166,22 @@ export async function POST(req: NextRequest) {
         source: "STAFF_API", correlationId,
       });
       return refund;
-    }).catch((error) => {
+    }).catch(async (error) => {
       if (error instanceof WalletError) throw new ApiError(error.code, error.message, 409);
+      // Concurrent requests with the same idempotency key may race the unique
+      // insert or payment CAS. Return the committed winner; never dispatch twice.
+      const winner = await db.refund.findUnique({
+        where: { idempotencyKey: idem },
+        include: { events: { orderBy: { createdAt: "asc" } } },
+      });
+      if (winner) {
+        deduplicated = true;
+        return winner;
+      }
       throw error;
     });
 
+    if (deduplicated) return ok({ refund: refundPayload(created), deduplicated: true });
     let result = created;
     if (providerCanSubmit) {
       // Claim the one permitted provider dispatch before network I/O. A process
