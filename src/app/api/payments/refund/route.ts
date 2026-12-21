@@ -41,8 +41,9 @@ export async function POST(req: NextRequest) {
     });
     if (!payment) throw new ApiError("NOT_FOUND", "Payment not found", 404);
     const captured = payment.capturedAmount ?? (payment.status === "SUCCESSFUL" ? payment.amount : 0);
-    if (payment.status !== "SUCCESSFUL") {
-      throw new ApiError("INVALID_STATUS", "Only verified captured payments can be refunded", 409);
+    const isCapturedMismatch = payment.status === "FAILED" && payment.capturedAmount !== null;
+    if (payment.status !== "SUCCESSFUL" && !isCapturedMismatch) {
+      throw new ApiError("INVALID_STATUS", "Only successful payments or verified captured-amount mismatches can be refunded", 409);
     }
     if (!Number.isSafeInteger(captured) || captured <= 0 || captured > MAX_KOBO) {
       throw new ApiError("CAPTURE_NOT_VERIFIED", "No valid captured amount is recorded; manual provider reconciliation is required", 409);
@@ -60,18 +61,18 @@ export async function POST(req: NextRequest) {
 
     const isPortalSale = payment.purpose.startsWith("VOUCHER_PURCHASE:");
     const remainingCapture = availableCapture;
-    if (isPortalSale && (destination !== "ORIGINAL_METHOD" || amount !== remainingCapture)) {
-      throw new ApiError("INVALID_PORTAL_REFUND", "Portal voucher sales require a full remaining refund to the original payment method", 409);
+    if ((isPortalSale || isCapturedMismatch) && (destination !== "ORIGINAL_METHOD" || amount !== remainingCapture)) {
+      throw new ApiError("INVALID_FULL_REFUND", "Portal sales and captured-amount mismatches require a full remaining refund to the original payment method", 409);
     }
-    const funding = isPortalSale ? null : await db.walletLedger.findUnique({ where: { reference: `FUND-${payment.reference}` } });
-    if (!isPortalSale && (!funding || funding.type !== "FUNDING" || funding.direction !== "CREDIT" || funding.amount !== payment.amount || funding.status !== "COMMITTED")) {
+    const funding = isPortalSale || isCapturedMismatch ? null : await db.walletLedger.findUnique({ where: { reference: `FUND-${payment.reference}` } });
+    if (!isPortalSale && !isCapturedMismatch && (!funding || funding.type !== "FUNDING" || funding.direction !== "CREDIT" || funding.amount !== payment.amount || funding.status !== "COMMITTED")) {
       throw new ApiError("SETTLEMENT_LEDGER_INTEGRITY", "A matching committed funding ledger is required for this payment refund", 409);
     }
     if (destination === "WALLET") {
-      if (isPortalSale) throw new ApiError("INVALID_DESTINATION", "Portal voucher sales must be refunded to the original payment method or reconciled manually", 409);
+      if (isPortalSale || isCapturedMismatch) throw new ApiError("INVALID_DESTINATION", "Portal sales and captured-amount mismatches must be refunded to the original payment method", 409);
       if (!funding?.walletId) throw new ApiError("NO_WALLET", "Payment funding ledger is not linked to a wallet", 409);
     }
-    if (destination === "ORIGINAL_METHOD" && !isPortalSale && !funding?.walletId) {
+    if (destination === "ORIGINAL_METHOD" && !isPortalSale && !isCapturedMismatch && !funding?.walletId) {
       throw new ApiError("NO_WALLET", "Original-method refund cannot safely reverse the wallet credit", 409);
     }
 
@@ -103,7 +104,7 @@ export async function POST(req: NextRequest) {
         },
       });
       await tx.refundEvent.create({ data: eventData(refund.id, "REQUESTED", user.userId, "STAFF_API", reason, current.providerRef) });
-      if (destination === "ORIGINAL_METHOD" && !isPortalSale && funding?.walletId) {
+      if (destination === "ORIGINAL_METHOD" && !isPortalSale && !isCapturedMismatch && funding?.walletId) {
         // Prevent a card/bank refund and the original wallet credit coexisting.
         // If the external refund later fails, reconciliation restores this debit.
         const reversal = await debitWalletInTx(tx, {
@@ -165,7 +166,7 @@ export async function POST(req: NextRequest) {
         if (!current || current.status !== "UNKNOWN") return current ?? created;
         if (outcome.status === "REJECTED") {
           await tx.payment.update({ where: { id: payment.id }, data: { refundReservedAmount: { decrement: amount } } });
-          if (destination === "ORIGINAL_METHOD" && !isPortalSale && funding?.walletId) {
+          if (destination === "ORIGINAL_METHOD" && !isPortalSale && !isCapturedMismatch && funding?.walletId) {
             await creditWalletInTx(tx, {
               walletId: funding.walletId, amount, type: "REVERSAL",
               reference: `RESTORE-${created.reference}`,
