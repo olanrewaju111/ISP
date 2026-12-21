@@ -51,7 +51,7 @@ export async function ensureHotspotPortalCredential(input: {
     !sub.service.nasDeviceId ||
     !sub.service.nasDevice ||
     sub.service.nasDeviceId !== sub.service.nasDevice.id ||
-    sub.service.nasDevice.code !== nasCode ||
+    sub.service.nasDevice.code !== nasCode && sub.service.nasDevice.ipAddress !== nasCode ||
     sub.service.nasDevice.status !== "ONLINE"
   ) {
     return null;
