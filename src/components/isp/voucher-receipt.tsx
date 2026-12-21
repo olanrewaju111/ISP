@@ -31,7 +31,7 @@ function fmtWhen(d: Date): string {
 
 export function buildReceiptText(r: SaleReceipt, soldAt: Date = new Date()): string {
   const lines = [
-    "HEEDFX ISP — VOUCHER RECEIPT",
+    "MYWORLDCONNECT — VOUCHER RECEIPT",
     `Date: ${fmtWhen(soldAt)}`,
     "",
     ...r.items.flatMap((i) => [i.code, `  ${i.product} — ${naira(i.retailNaira, false)}`]),
@@ -53,7 +53,7 @@ export function buildReceiptHtml(r: SaleReceipt, soldAt: Date = new Date()): str
       </tr>`,
     )
     .join("");
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Heedfx voucher receipt</title>
+  return `<!doctype html><html><head><meta charset="utf-8"><title>MyWorldConnect voucher receipt</title>
 <style>
   body { font-family: ui-monospace, "Courier New", monospace; color: #0f172a; margin: 24px; }
   h1 { font-size: 15px; letter-spacing: 1px; margin: 0 0 2px; }
@@ -68,7 +68,7 @@ export function buildReceiptHtml(r: SaleReceipt, soldAt: Date = new Date()): str
   .note { font-size: 10px; color: #64748b; margin-top: 14px; border-top: 1px dashed #cbd5e1; padding-top: 8px; }
   @media print { body { margin: 12mm; } }
 </style></head><body>
-<h1>HEEDFX ISP — VOUCHER RECEIPT</h1>
+<h1>MYWORLDCONNECT — VOUCHER RECEIPT</h1>
 <p class="sub">${fmtWhen(soldAt)}</p>
 <table>
   <thead><tr><th>Code</th><th>Product</th><th class="num">Price</th></tr></thead>
@@ -128,7 +128,7 @@ export function SaleSuccessPanel({ receipt, onDone }: { receipt: SaleReceipt; on
   };
 
   const shareEmail = () => {
-    const subject = encodeURIComponent(`Your Heedfx voucher code${receipt.items.length > 1 ? "s" : ""}`);
+    const subject = encodeURIComponent(`Your MyWorldConnect voucher code${receipt.items.length > 1 ? "s" : ""}`);
     window.location.href = `mailto:?subject=${subject}&body=${encodeURIComponent(text())}`;
   };
 
