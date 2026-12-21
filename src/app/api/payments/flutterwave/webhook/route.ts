@@ -127,6 +127,11 @@ export async function POST(req: NextRequest) {
       }
     }
     if (refund && refund.status === "PENDING") {
+      const dispatch = await db.refund.updateMany({
+        where: { id: refund.id, status: "PENDING", submittedAt: null },
+        data: { status: "UNKNOWN", submittedAt: new Date() },
+      });
+      if (dispatch.count === 1) {
       let outcome: { status: "SUBMITTED" | "REJECTED" | "UNKNOWN"; providerRef?: string; reason?: string };
       try {
         const adapter = getAdapter("FLUTTERWAVE");
@@ -138,9 +143,8 @@ export async function POST(req: NextRequest) {
       }
       await db.$transaction(async (tx) => {
         const current = await tx.refund.findUnique({ where: { id: refund!.id } });
-        if (!current || current.status !== "PENDING") return;
+        if (!current || current.status !== "UNKNOWN") return;
         if (outcome.status === "REJECTED") {
-          await tx.payment.update({ where: { id: payment.id }, data: { refundReservedAmount: { decrement: current.amount } } });
           await tx.refund.update({ where: { id: current.id }, data: { status: "MANUAL_REVIEW", failureReason: outcome.reason ?? "Provider rejected refund" } });
         } else {
           await tx.refund.update({
@@ -157,6 +161,7 @@ export async function POST(req: NextRequest) {
           },
         });
       });
+      }
     }
     await audit({
       actor: null, action: "PAYMENT_AMOUNT_MISMATCH_REFUND_RESERVED",
