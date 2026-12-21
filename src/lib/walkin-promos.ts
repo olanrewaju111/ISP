@@ -407,7 +407,7 @@ export async function confirmWalkinRedemption(reference: string): Promise<{ conf
         } catch { /* safe default */ }
         const grantKey = `WALKIN:${row.id}`;
         const existing = await tx.promotionalEntitlement.findFirst({
-          where: { promotionId: promo.id, customerAccountId: row.customerAccountId, grantedBy: grantKey },
+          where: { grantKey },
           select: { id: true },
         });
         if (existing) entitlementId = existing.id;
@@ -416,7 +416,7 @@ export async function confirmWalkinRedemption(reference: string): Promise<{ conf
             data: {
               promotionId: promo.id, customerAccountId: row.customerAccountId,
               entitlementType: "DATA", dataMbGranted: row.bonusDataMb,
-              status: "ACTIVE", grantedBy: grantKey,
+              status: "ACTIVE", grantedBy: grantKey, grantKey,
               expiresAt: new Date(Date.now() + validityDays * 864e5),
             },
           });
