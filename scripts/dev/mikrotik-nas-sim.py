@@ -28,10 +28,9 @@ What a physical MikroTik hotspot NAS does on the wire, this does too:
      and answers with a Response Authenticator the platform validates
      (src/lib/coa.ts coaAckAuthenticatorValid). Unknown sessions are NAKed
      with Error-Cause "Session-Not-Found" (503).
-  5. RouterOS 7 REST API shim (/rest/ppp/secret, /rest/queue/simple,
-     /rest/ppp/active) with HTTP Basic auth — the MIKROTIK_API enforcement
-     adapter (src/lib/gateway.ts) drives speed changes + disconnects through
-     it exactly as it would against a real hAP/CPU box.
+  5. RouterOS 7 REST API shim for PPP, HotSpot active sessions and managed
+     firewall filters, with HTTP Basic auth — the MIKROTIK_API adapter drives
+     speed changes, typed disconnects and staged social rulesets.
 
 Usage:
   python3 scripts/dev/mikrotik-nas-sim.py --nas-code NAS-BENCH-01 \
@@ -139,6 +138,9 @@ class NasState:
         self.lock = threading.RLock()
         self.startup = time.time()
         self.sessions = {}       # acct_session_id -> session dict
+        self.hotspot_active = {}  # acct_session_id -> RouterOS /ip/hotspot/active row
+        self.firewall_rules = []  # ordered RouterOS /ip/firewall/filter rows
+        self.firewall_next_id = 1
         self.coa_events = []     # CoA/Disconnect audit
         self.events = []         # ring buffer of NAS events
         self.accepts = 0
@@ -181,8 +183,13 @@ class NasState:
                 "auth": {"accepts": self.accepts, "rejects": self.rejects},
                 "sessions": sessions,
                 "coa_events": self.coa_events[-50:],
-                "rest": {"ppp_secret": self.ppp_secret, "queue": self.queue,
-                         "ppp_active": self.ppp_active if self.ppp_active else None},
+                "rest": {
+                    "ppp_secret": self.ppp_secret,
+                    "queue": self.queue,
+                    "ppp_active": self.ppp_active if self.ppp_active else None,
+                    "hotspot_active": list(self.hotspot_active.values()),
+                    "firewall_rules": list(self.firewall_rules),
+                },
                 "events": self.events[-40:],
             }
 
@@ -295,6 +302,13 @@ def open_session(user: str, reply_attrs: dict):
     }
     with STATE.lock:
         STATE.sessions[sid] = s
+        STATE.hotspot_active[sid] = {
+            "id": f"hs-{sid}",
+            "session-id": sid,
+            "user": user,
+            "mac-address": a.client_mac.upper(),
+            "address": a.client_ip,
+        }
     threading.Thread(target=interim_loop, args=(sid,), daemon=True).start()
     reply = nas_accounting(1, s)
     STATE.log(f"acct START sid={sid} reply={'Accounting-Response' if reply and reply['code'] == 5 else reply and reply['code'] or 'timeout'}")
@@ -322,6 +336,7 @@ def interim_loop(sid: str):
 def close_session(sid: str, reason: str):
     with STATE.lock:
         s = STATE.sessions.pop(sid, None)
+        STATE.hotspot_active.pop(sid, None)
     if not s:
         return None
     reply = nas_accounting(2, s)
@@ -564,6 +579,21 @@ class RestHandler(BaseHTTPRequestHandler):
             if u.path == "/rest/ppp/active":
                 rows = [STATE.ppp_active] if (STATE.ppp_active and (name is None or STATE.ppp_active["name"] == name)) else []
                 return self._json(rows)
+            if u.path == "/rest/ip/hotspot/active":
+                user = (q.get("user") or [None])[0]
+                mac = (q.get("mac-address") or [None])[0]
+                rows = list(STATE.hotspot_active.values())
+                if user is not None:
+                    rows = [row for row in rows if row["user"] == user]
+                if mac is not None:
+                    rows = [row for row in rows if row["mac-address"].upper().replace("-", ":") == mac.upper().replace("-", ":")]
+                return self._json(rows)
+            if u.path == "/rest/ip/firewall/filter":
+                comment = (q.get("comment") or [None])[0]
+                rows = list(STATE.firewall_rules)
+                if comment is not None:
+                    rows = [row for row in rows if row.get("comment") == comment]
+                return self._json(rows)
         return self._json([], 200)
 
     def do_PATCH(self):
@@ -592,18 +622,59 @@ class RestHandler(BaseHTTPRequestHandler):
             return self._json(applied[1])
         return self._json({"message": "not found"}, 404)
 
+    def do_PUT(self):
+        if not self._authed():
+            return self._json({"message": "unauthorized"}, 401)
+        u = urlparse(self.path)
+        if u.path != "/rest/ip/firewall/filter":
+            return self._json({"message": "not found"}, 404)
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            body = json.loads(raw or b"{}")
+        except json.JSONDecodeError:
+            return self._json({"message": "bad json"}, 400)
+        if not isinstance(body, dict) or not body.get("chain") or not body.get("action") or not body.get("comment"):
+            return self._json({"message": "invalid firewall rule"}, 400)
+        before = body.pop("place-before", None)
+        with STATE.lock:
+            row = {"id": f"*fw{STATE.firewall_next_id}", "disabled": "false", **body}
+            STATE.firewall_next_id += 1
+            index = next((i for i, existing in enumerate(STATE.firewall_rules) if existing["id"] == before), len(STATE.firewall_rules))
+            STATE.firewall_rules.insert(index, row)
+        STATE.log(f"REST: firewall filter rule {row['id']} inserted at {index}")
+        return self._json(row, 201)
+
     def do_DELETE(self):
         if not self._authed():
             return self._json({"message": "unauthorized"}, 401)
-        uid = urlparse(self.path).path.rsplit("/", 1)[-1]
+        u = urlparse(self.path)
+        uid = u.path.rsplit("/", 1)[-1]
         removed = None
+        close_sid = None
         with STATE.lock:
-            if STATE.ppp_active and uid == STATE.ppp_active["id"]:
-                removed = STATE.ppp_active["name"]
+            if STATE.ppp_active and uid == STATE.ppp_active["id"] and u.path.startswith("/rest/ppp/active/"):
+                removed = f"ppp active {STATE.ppp_active['name']}"
                 STATE.ppp_active = None
+            else:
+                for sid, row in list(STATE.hotspot_active.items()):
+                    if u.path.startswith("/rest/ip/hotspot/active/") and uid == row["id"]:
+                        close_sid = sid
+                        removed = f"hotspot active {row['user']} {row['mac-address']}"
+                        break
+                if removed is None and u.path.startswith("/rest/ip/firewall/filter/"):
+                    before = len(STATE.firewall_rules)
+                    STATE.firewall_rules = [row for row in STATE.firewall_rules if row["id"] != uid]
+                    if len(STATE.firewall_rules) != before:
+                        removed = f"firewall filter rule {uid}"
+        if close_sid:
+            close_session(close_sid, "RouterOS REST HotSpot active DELETE")
         if removed:
-            STATE.log(f"REST: ppp active {removed} removed (disconnect)")
-            return self._json({}, 200)
+            STATE.log(f"REST: {removed} removed")
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         return self._json({"message": "not found"}, 404)
 
 
