@@ -24,7 +24,7 @@ import { Spinner, ErrorNote } from "@/components/isp/shared";
 import {
   Wifi, Clock, Gauge, Database, CircleCheck, CircleAlert, RefreshCcw,
   ArrowRight, Store, ShieldCheck, Ticket, CreditCard, Hourglass, UserPlus,
-  Copy, Check, XCircle, Search, LogIn, Megaphone, ChevronLeft, ChevronRight,
+  Copy, Check, XCircle, Search, LogIn, Megaphone, ChevronLeft, ChevronRight, History,
 } from "lucide-react";
 
 type PlanRow = {
