@@ -32,7 +32,11 @@ export async function GET(req: NextRequest) {
       payments: payments.map((p) => ({
         id: p.id, reference: p.reference, provider: p.provider, providerRef: p.providerRef,
         customer: p.account.customer.name, customerCode: p.account.customer.code,
-        amountNaira: p.amount / 100, purpose: p.purpose, status: p.status,
+        amountNaira: p.amount / 100,
+        capturedAmountNaira: (p.capturedAmount ?? (p.status === "SUCCESSFUL" ? p.amount : 0)) / 100,
+        refundedAmountNaira: p.refundedAmount / 100,
+        refundReservedAmountNaira: p.refundReservedAmount / 100,
+        purpose: p.purpose, status: p.status,
         failureReason: p.failureReason, initiatedAt: p.initiatedAt, confirmedAt: p.confirmedAt,
         walletBalanceNaira: p.wallet ? p.wallet.balance / 100 : null,
       })),
