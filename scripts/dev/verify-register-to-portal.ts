@@ -87,6 +87,8 @@ check("connect REDEEM", conn.json.data?.outcome === "REDEEM");
 const portalCookie = /mwc_hotspot_reconnect=([^;]+)/.exec(conn.headers.get("set-cookie") ?? "")?.[1] ?? "";
 check("voucher connect issues a device-bound HttpOnly portal cookie",
   !!portalCookie && /httponly/i.test(conn.headers.get("set-cookie") ?? "")
+    && /samesite=lax/i.test(conn.headers.get("set-cookie") ?? "")
+    && /max-age=\d+/i.test(conn.headers.get("set-cookie") ?? "")
     && conn.json.data?.portalAccessAvailable === true
     && !JSON.stringify(conn.json).includes(portalCookie));
 const nasAddress = await db.nASDevice.findUnique({ where: { code: "NAS-LKK-01" }, select: { ipAddress: true } });
