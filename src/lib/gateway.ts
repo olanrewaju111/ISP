@@ -191,9 +191,12 @@ async function mikrotikFetch(
   } catch {
     throw new Error("MikroTik API base URI is not a valid absolute URL");
   }
-  if ((base.protocol !== "http:" && base.protocol !== "https:") || base.username || base.password ||
+  const testLoopbackHttp = process.env.NODE_ENV !== "production" &&
+    process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS === "1" &&
+    base.protocol === "http:" && base.hostname === "127.0.0.1";
+  if ((base.protocol !== "https:" && !testLoopbackHttp) || base.username || base.password ||
       base.pathname !== "/" || base.search || base.hash) {
-    throw new Error("MikroTik API base URI must be a clean HTTP(S) origin without credentials, path, query or fragment");
+    throw new Error("MikroTik API base URI must be an HTTPS origin without credentials, path, query or fragment (HTTP is permitted only for the explicit local simulator)");
   }
   if (!path.startsWith("/") || path.startsWith("//")) {
     throw new Error("MikroTik REST path must be a single-origin absolute path");
