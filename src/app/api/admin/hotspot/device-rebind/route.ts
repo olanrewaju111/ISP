@@ -79,7 +79,7 @@ export async function POST(req: NextRequest) {
       }
       await tx.service.update({ where: { id: fresh.serviceId }, data: { networkIdentity: mac } });
       await tx.hotspotReconnectCredential.updateMany({ where: { subscriptionId: fresh.id, serviceId: fresh.serviceId, revokedAt: null }, data: { revokedAt: new Date(), revocationReason: "ADMIN_DEVICE_REBIND" } });
-      await tx.hotspotDeviceRebindClaim.create({ data: { codeDigest, subscriptionId: fresh.id, serviceId: fresh.serviceId, deviceMac: mac, nasDeviceId!, createdBy: actor.userId, reason, evidenceReference, expiresAt } });
+      await tx.hotspotDeviceRebindClaim.create({ data: { codeDigest, subscriptionId: fresh.id, serviceId: fresh.serviceId, deviceMac: mac, nasDeviceId, createdBy: actor.userId, reason, evidenceReference, expiresAt } });
       await auditInTx(tx, { actor, action: "HOTSPOT_DEVICE_REBOUND", entityType: "Service", entityId: fresh.serviceId,
         before: { networkIdentity: fresh.service.networkIdentity },
         after: { networkIdentity: mac, subscriptionReference: fresh.reference, nasDeviceId, reason, evidenceReference, claimExpiresAt: expiresAt.toISOString() },
