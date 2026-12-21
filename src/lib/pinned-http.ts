@@ -23,10 +23,35 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const family = isIP(host);
   if (family === 6) throw new Error("IPv6 NAS adapter targets are not supported by the pinned public-IPv4 transport");
-  const addresses = family ? [{ address: host, family }] : await lookup(host, { all: true, verbatim: true });
+  // One deadline covers DNS resolution, connect, and response streaming.
+  const timeoutSignal = AbortSignal.timeout(8000);
+  const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
+  if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Target request aborted");
+  let addresses: { address: string; family: number }[];
+  if (family) {
+    addresses = [{ address: host, family }];
+  } else {
+    let onDnsAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      onDnsAbort = () => reject(signal.reason instanceof Error ? signal.reason : new Error("Target DNS lookup aborted"));
+      signal.addEventListener("abort", onDnsAbort, { once: true });
+      if (signal.aborted) onDnsAbort();
+    });
+    try {
+      addresses = await Promise.race([lookup(host, { all: true, verbatim: true }), aborted]);
+    } finally {
+      if (onDnsAbort) signal.removeEventListener("abort", onDnsAbort);
+    }
+  }
   const ipv4Addresses = addresses.filter((address) => address.family === 4);
   if (!ipv4Addresses.length) throw new Error("Target host has no IPv4 address supported by the pinned transport");
-  if (ipv4Addresses.some((address) => isPrivateIpv4(address.address))) {
+  // The local RouterOS simulator is bound to loopback. Permit that exact
+  // literal only with an explicit test-harness opt-in and never in production;
+  // do not extend this exception to DNS names, other loopback addresses,
+  // RFC1918 ranges or link-local targets.
+  const developmentLoopback = process.env.NODE_ENV !== "production" &&
+    process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS === "1" && family === 4 && host === "127.0.0.1";
+  if (!developmentLoopback && ipv4Addresses.some((address) => isPrivateIpv4(address.address))) {
     throw new Error("Target host resolved to a non-public IPv4 address");
   }
 
@@ -42,7 +67,30 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
   const request = url.protocol === "https:" ? httpsRequest : httpRequest;
 
   return new Promise<Response>((resolve, reject) => {
-    const req = request(url, {
+    let settled = false;
+    let req: ReturnType<typeof httpRequest> | undefined;
+
+    const cleanup = () => {
+      signal.removeEventListener("abort", onAbort);
+    };
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    const succeed = (response: Response) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(response);
+    };
+    const onAbort = () => {
+      const reason = signal?.reason;
+      req?.destroy(reason instanceof Error ? reason : new Error("Target request aborted"));
+    };
+
+    const client = request(url, {
       method,
       headers,
       // Keep the original hostname for Host and TLS SNI while pinning DNS to
@@ -61,31 +109,43 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
         const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         size += part.length;
         if (size > 1024 * 1024) {
-          req.destroy(new Error("Target response exceeded 1 MiB"));
+          req?.destroy(new Error("Target response exceeded 1 MiB"));
           return;
         }
         chunks.push(part);
       });
       res.on("end", () => {
-        resolve(new Response(Buffer.concat(chunks), {
-          status: res.statusCode ?? 502,
-          statusText: res.statusMessage,
-          headers: res.headers as HeadersInit,
-        }));
+        const status = res.statusCode ?? 502;
+        // Fetch Response forbids bodies for these status codes, including an
+        // empty Buffer. RouterOS DELETE commonly returns 204 No Content.
+        const noBody = status === 204 || status === 205 || status === 304;
+        try {
+          succeed(new Response(noBody ? null : Buffer.concat(chunks), {
+            status,
+            statusText: res.statusMessage,
+            headers: res.headers as HeadersInit,
+          }));
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error("Unable to construct target response"));
+        }
       });
-      res.on("error", reject);
+      res.on("error", fail);
+      res.on("aborted", () => fail(new Error("Target response was aborted before completion")));
     });
 
+    req = client;
     const timeoutMs = 8000;
-    req.setTimeout(timeoutMs, () => req.destroy(new Error("Target request timed out")));
-    const signal = init.signal;
-    if (signal?.aborted) {
-      req.destroy(new Error("Target request aborted"));
+    // The combined AbortSignal above is the total deadline; setTimeout also
+    // protects against a socket that becomes inactive before that deadline.
+    client.setTimeout(timeoutMs, () => client.destroy(new Error("Target request timed out")));
+    client.on("error", fail);
+
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) {
+      onAbort();
       return;
     }
-    signal?.addEventListener("abort", () => req.destroy(new Error("Target request aborted")), { once: true });
-    req.on("error", reject);
-    if (body !== undefined && body !== null) req.write(body);
-    req.end();
+    if (body !== undefined && body !== null) client.write(body);
+    client.end();
   });
 }

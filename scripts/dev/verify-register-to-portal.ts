@@ -257,15 +257,15 @@ const acctCall = async (statusType: "START" | "INTERIM" | "STOP", inputOctets: n
 });
 const usageBefore = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
 const acctStart = await acctCall("START", 0, 0);
-const liveStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}`, undefined, stepIp(8));
-check("status confirms a fresh session from the same client IP", liveStatus.status === 200 && liveStatus.json.data?.online === true);
+const liveStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}&ip=${encodeURIComponent(stepIp(8))}&nas=NAS-LKK-01`, undefined, stepIp(8));
+check("status confirms a fresh session using the NAS-observed client IP", liveStatus.status === 200 && liveStatus.json.data?.online === true);
 const acctInterim = await acctCall("INTERIM", 1048576, 2097152);
 const acctStop = await acctCall("STOP", 2097152, 4194304);
 const radiusSession = await db.radiusSession.findUnique({ where: { sessionKey } });
 check("RADIUS accounting Start/Interim/Stop resolve the recovered username", acctStart.status === 200 && acctInterim.status === 200 && acctStop.status === 200 && radiusSession?.subscriptionId === activeSub!.id);
 const usageAfter = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
 check("accounting advances the original subscription data balance", !!usageBefore && !!usageAfter && usageAfter.dataUsedMb > usageBefore.dataUsedMb && radiusSession?.status === "STOPPED");
-const stoppedStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}`, undefined, stepIp(8));
+const stoppedStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}&ip=${encodeURIComponent(stepIp(8))}&nas=NAS-LKK-01`, undefined, stepIp(8));
 check("status goes offline after Accounting-Stop", stoppedStatus.status === 200 && stoppedStatus.json.data?.online === false);
 // Rotate once more to prove that recovery invalidates the previous credential.
 const recoveryRequest2 = await api("POST", "/api/hotspot/recovery/request", {

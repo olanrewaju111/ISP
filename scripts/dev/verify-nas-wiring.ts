@@ -1,7 +1,8 @@
 // §23 bench acceptance — wire a physical MikroTik NAS (RouterOS sim) to the
 // platform and prove every leg of the §21 pattern live:
-//   portal connect → MIKROTIK hand-back URL → the NAS performs its own RADIUS
-//   Access-Request (real UDP → FreeRADIUS → rlm_rest) → Access-Accept with the
+//   RouterOS login.html CHAP challenge → voucher redemption → one-use CHAP
+//   hand-back → NAS POST /login → RADIUS CHAP Access-Request (real UDP →
+//   FreeRADIUS → rlm_rest) → Access-Accept with the
 //   full attribute set → accounting Start/Interim → RADIUS CoA speed change
 //   (validated ACK) → CoA NAK on an unknown session (BR-037) → CoA disconnect
 //   (+ acct Stop) → RouterOS REST enforcement (MIKROTIK_API) → RECONNECT.
@@ -9,6 +10,11 @@
 // Usage: bun scripts/dev/verify-nas-wiring.ts [NAS_CODE]   (default NAS-BENCH-01)
 import { PrismaClient } from "@prisma/client";
 import { dispatchEnforcement } from "@/lib/gateway";
+import { buildSocialRuleset } from "@/lib/social-bundles";
+
+// This integration harness is the only caller that may target its own local
+// simulator. Production code never receives this opt-in from the app config.
+process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS = "1";
 
 const db = new PrismaClient();
 const BASE = "http://127.0.0.1:3000";
@@ -37,6 +43,68 @@ async function api(path: string, init?: RequestInit) {
   return { status: res.status, body, res };
 }
 
+async function issueChapContext(mac = CLIENT_MAC): Promise<{ chapIdHex: string; chapChallengeHex: string }> {
+  const response = await fetch(`http://127.0.0.1:${HTTP_PORT}/?mac=${encodeURIComponent(mac)}`, {
+    redirect: "manual", signal: AbortSignal.timeout(10_000),
+  });
+  const location = response.headers.get("location");
+  if (response.status !== 302 || !location) throw new Error("NAS simulator did not redirect with a RouterOS CHAP challenge");
+  const portal = new URL(location);
+  const chapIdHex = portal.searchParams.get("chapIdHex") ?? "";
+  const chapChallengeHex = portal.searchParams.get("chapChallengeHex") ?? "";
+  if (!/^[0-9a-f]{2}$/i.test(chapIdHex) || !/^[0-9a-f]{32}$/i.test(chapChallengeHex)) {
+    throw new Error("NAS simulator returned an invalid CHAP challenge");
+  }
+  return { chapIdHex, chapChallengeHex };
+}
+
+async function requestChapHandback(
+  code: string,
+  challenge: { chapIdHex: string; chapChallengeHex: string },
+  voucherMac = CLIENT_MAC,
+) {
+  return api("/api/hotspot/mikrotik/handback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Forwarded-For": XFF },
+    body: JSON.stringify({
+      code, mac: voucherMac, ip: CLIENT_IP, nas: NAS_CODE,
+      dst: "http://example.com/after-login",
+      chapIdHex: challenge.chapIdHex,
+      chapChallengeHex: challenge.chapChallengeHex,
+    }),
+  });
+}
+
+async function submitChapHandback(handback: Record<string, string>, macOverride?: string) {
+  const action = new URL(handback.actionUrl);
+  if (macOverride) action.searchParams.set("mac", macOverride);
+  const form = new URLSearchParams({
+    username: handback.username,
+    password: handback.password,
+    dst: handback.dst,
+    popup: handback.popup,
+    login: "Connect",
+  });
+  const response = await fetch(action.toString(), {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: form.toString(),
+    signal: AbortSignal.timeout(20_000),
+  });
+  return { status: response.status, body: await response.json().catch(() => ({})) };
+}
+
+async function authenticateViaChap(code: string, mac = CLIENT_MAC, voucherMac = mac) {
+  const challenge = await issueChapContext(mac);
+  const handback = await requestChapHandback(code, challenge, voucherMac);
+  const data = handback.body?.data as Record<string, string> | undefined;
+  if (handback.status !== 200 || !data?.actionUrl) {
+    return { status: handback.status, body: handback.body, handbackStatus: handback.status };
+  }
+  const login = await submitChapHandback(data, mac === voucherMac ? undefined : mac);
+  return { status: login.status, body: login.body, handbackStatus: handback.status };
+}
+
 // ---------------------------------------------------------------- preflight
 const pre = await api("/api/payments/config");
 if (pre.status === 0 || pre.status >= 500) {
@@ -54,6 +122,7 @@ const bench = await db.nASDevice.upsert({
     model: "hAP ax² (sim)",
     softwareVersion: "7.14 (sim)",
     ipAddress: `127.0.0.1:${HTTP_PORT}`,
+    hotspotAddress: `127.0.0.1:${HTTP_PORT}`,
     site: "LAB",
     status: "ONLINE",
     capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: true, strictQuota: false, benchSim: true }),
@@ -66,9 +135,10 @@ const bench = await db.nASDevice.upsert({
     lastSeenAt: new Date(),
   },
   update: {
-    ipAddress: `127.0.0.1:${HTTP_PORT}`, coaPort: COA_PORT, coaSecret: COA_SECRET,
+    ipAddress: `127.0.0.1:${HTTP_PORT}`, hotspotAddress: `127.0.0.1:${HTTP_PORT}`,
+    coaPort: COA_PORT, coaSecret: COA_SECRET,
     apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: "hfx-api-secret-2026",
-    status: "ONLINE",
+    status: "ONLINE", lastSeenAt: new Date(),
   },
 });
 console.log(`== bench NAS row ${bench.code} (id ${bench.id})`);
@@ -86,6 +156,7 @@ const sim = Bun.spawn(["python3", "-u", "scripts/dev/mikrotik-nas-sim.py",
   "--interim-sec", "3",
   "--portal", BASE,
 ], { stdout: "pipe", stderr: "pipe" });
+const cleanup = () => { try { sim.kill(); } catch { /* gone */ } };
 
 function pump(stream: ReadableStream<Uint8Array>, sink: { write: (b: Uint8Array) => number; flush?: () => void; end?: () => void }): void {
   void (async () => {
@@ -131,11 +202,10 @@ if (!up) {
   flushSimLogs();
   console.log("FAIL  NAS sim did not start — /tmp/nas-sim-stderr.log:");
   console.log(await Bun.file("/tmp/nas-sim-stderr.log").text());
+  cleanup();
   process.exit(1);
 }
 console.log(`${stamp()} == NAS sim up (hotspot :8080, RouterOS REST :8081, CoA :3799)`);
-
-const cleanup = () => { try { sim.kill(); } catch { /* gone */ } };
 process.on("exit", cleanup);
 process.on("SIGTERM", () => { cleanup(); process.exit(143); });
 process.on("SIGINT", () => { cleanup(); process.exit(130); });
@@ -167,28 +237,42 @@ try {
   check("fresh Day Pass codes sold on the agent rail (BR-012 redeem discipline)", codes.length === 2, sale.body);
   const code = codes[0];
 
-  // -------------------------------------------------------- 5. portal connect → hand-back
+  // -------------------------------------------------------- 5. portal connect → challenge-bound CHAP hand-back
+  const initialChallenge = await issueChapContext();
   const connect = await api("/api/hotspot/connect", {
     method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": XFF },
     body: JSON.stringify({ code, mac: CLIENT_MAC, ip: CLIENT_IP, nas: NAS_CODE, dst: "http://example.com/after-login" }),
   });
   const red = connect.body.data?.redirect ?? {};
-  check("portal connect REDEEMs and hands back to the NAS login URL (adapter MIKROTIK)",
+  check("portal connect REDEEMs and returns the registered MikroTik login endpoint without credentials in its URL",
     connect.body.data?.outcome === "REDEEM" && red.adapter === "MIKROTIK"
-      && red.url?.startsWith(`http://127.0.0.1:${HTTP_PORT}/login?username=${encodeURIComponent(code)}`)
-      && red.url?.includes(`password=${encodeURIComponent(code)}`) && red.url?.includes("popup=true"),
+      && red.url?.startsWith(`http://127.0.0.1:${HTTP_PORT}/login?`)
+      && !red.url?.includes("username=") && !red.url?.includes("password=") && red.url?.includes("popup=true"),
     connect.body);
+  const legacyGet = await fetch(`http://127.0.0.1:${HTTP_PORT}/login?username=${encodeURIComponent(code)}&password=${encodeURIComponent(code)}`, {
+    headers: { Accept: "application/json" }, signal: AbortSignal.timeout(10_000),
+  });
+  check("NAS simulator rejects legacy GET login with credentials in the URL", legacyGet.status === 405, legacyGet.status);
   const subRef = connect.body.data?.subscriptionReference as string | null;
 
-  // -------------------------------------------------------- 6. the NAS does the RADIUS round trip itself
-  const handback = await fetch(red.url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
-  const hb = await handback.json();
-  check("hand-back GET /login → real UDP Access-Request → Access-Accept (authenticator verified end-to-end)",
-    handback.status === 200 && hb.authenticated === true,
-    { status: handback.status, hb });
+  // -------------------------------------------------------- 6. the browser computes CHAP and the NAS sends CHAP-Password to RADIUS
+  const handback = await requestChapHandback(code, initialChallenge);
+  const handbackData = handback.body?.data as Record<string, string> | undefined;
+  check("server hand-back validates the voucher and returns a one-challenge CHAP response (not cleartext credentials)",
+    handback.status === 200 && Boolean(handbackData?.actionUrl)
+      && handbackData?.username === code && /^[0-9a-f]{32}$/i.test(handbackData?.password ?? ""),
+    { status: handback.status, actionUrl: handbackData?.actionUrl, username: handbackData?.username });
+  const chapLogin = handbackData ? await submitChapHandback(handbackData) : { status: 0, body: {} };
+  const hb = chapLogin.body as Record<string, any>;
+  check("hand-back POST /login → CHAP Access-Request → Access-Accept (authenticator verified end-to-end)",
+    handback.status === 200 && chapLogin.status === 200 && hb.authenticated === true
+      && handback.res.headers.get("cache-control")?.includes("no-store"),
+    { handbackStatus: handback.status, status: chapLogin.status, body: hb });
+  const replay = handbackData ? await submitChapHandback(handbackData) : { status: 0, body: {} };
+  check("RouterOS CHAP challenge is one-use and cannot be replayed", replay.status === 400, replay.status);
   check("Access-Accept carries the §10.3/§21 attribute set (Session-Timeout, Mikrotik-Rate-Limit, WISPr, welcome)",
     hb.attributes?.["Session-Timeout"] > 0 && hb.attributes?.["Mikrotik-Rate-Limit"] === "4096k/10240k"
-      && hb.attributes?.["WISPr-Bandwidth-Max-Down"] === 10240000 && hb.attributes?.["Reply-Message"] === "Welcome to Heedfx ISP",
+      && hb.attributes?.["WISPr-Bandwidth-Max-Down"] === 10240000 && hb.attributes?.["Reply-Message"] === "Welcome to myWorldConnect",
     hb.attributes);
   const sid = hb.session_id as string;
 
@@ -202,7 +286,7 @@ try {
   check("RadiusSession ACTIVE on the bench NAS (acct Start) with Interim counters flowing (lab-accelerated 3 s)",
     Boolean(session && session.status === "ACTIVE" && session.inputOctetsMb > 0), session);
 
-  const portalStatus = await api(`/api/hotspot/status?mac=${CLIENT_MAC}`);
+  const portalStatus = await api(`/api/hotspot/status?mac=${CLIENT_MAC}&ip=${encodeURIComponent(CLIENT_IP)}&nas=${encodeURIComponent(NAS_CODE)}`);
   check("device status online for the walk-in visitor card", portalStatus.body.data?.online === true, portalStatus.body);
   check("public captive portal status exposes only minimal online state",
     portalStatus.body.data?.online === true &&
@@ -214,7 +298,7 @@ try {
   await db.nASDevice.update({ where: { id: bench.id }, data: { apiBaseUri: null, apiUsername: null, apiSecret: null } });
   const speed = await dispatchEnforcement({
     operation: "COA_SPEED_CHANGE", nasDeviceId: bench.id, subscriptionId: undefined,
-    networkIdentity: CLIENT_MAC, sessionKey: sid,
+    networkIdentity: CLIENT_MAC, radiusUserName: code, sessionKey: sid,
     downloadKbps: 8192, uploadKbps: 2048, detail: "Bench speed change (plan upgrade)",
   });
   check("RADIUS CoA speed change → validated CoA-ACK (Response Authenticator per RFC 5176 §4.2)",
@@ -229,7 +313,8 @@ try {
   // -------------------------------------------------------- 9. CoA negative: unknown session NAKs
   const bad = await dispatchEnforcement({
     operation: "DISCONNECT", nasDeviceId: bench.id,
-    networkIdentity: "FF:EE:DD:CC:BB:AA", detail: "Bench negative — session that never existed",
+    radiusUserName: "unknown-voucher", sessionKey: "unknown-session",
+    detail: "Bench negative — session that never existed",
   });
   const badLog = await db.enforcementLog.findFirst({ where: { nasDeviceId: bench.id, operation: "DISCONNECT", status: "FAILED" }, orderBy: { createdAt: "desc" } });
   check("CoA Disconnect for an unknown session → NAK → dispatch recorded FAILED (BR-037, never a silent success)",
@@ -238,7 +323,7 @@ try {
   // -------------------------------------------------------- 10. CoA disconnect of the live session
   const disc = await dispatchEnforcement({
     operation: "DISCONNECT", nasDeviceId: bench.id,
-    networkIdentity: CLIENT_MAC, sessionKey: sid, detail: "Bench disconnect (FUP BLOCK emulation)",
+    radiusUserName: code, sessionKey: sid, detail: "Bench disconnect (FUP BLOCK emulation)",
   });
   check("RADIUS CoA Disconnect → Disconnect-ACK, NAS closes the hotspot session", disc.status === "SUCCESS" && disc.adapter === "RADIUS_COA", disc);
   let stopped: { status: string; sessionTimeSec: number } | null = null;
@@ -260,6 +345,59 @@ try {
     where: { id: bench.id },
     data: { apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: "hfx-api-secret-2026" },
   });
+
+  const hotspotProvision = await dispatchEnforcement({
+    operation: "PROVISION", nasDeviceId: bench.id, serviceType: "HOTSPOT",
+    networkIdentity: CLIENT_MAC, downloadKbps: 4096, uploadKbps: 1024,
+    detail: "Negative bench case — HotSpot must not be provisioned as PPP",
+  });
+  const afterRejectedProvision = await simStatus();
+  check("HotSpot PROVISION is rejected instead of patching a PPP secret or queue",
+    hotspotProvision.status === "FAILED" && afterRejectedProvision.rest.ppp_secret["rate-limit"] === "4096k/10240k",
+    { outcome: hotspotProvision, rest: afterRejectedProvision.rest });
+
+  // Re-authenticate after the CoA stop, then prove the REST path can target a
+  // HotSpot MAC without touching a similarly named PPP active session.
+  const macReauth = await authenticateViaChap(code);
+  const macReauthBody = macReauth.body;
+  check("RouterOS HotSpot REST MAC test has a fresh active RADIUS session",
+    macReauth.handbackStatus === 200 && macReauth.status === 200 && macReauthBody.authenticated === true,
+    { handbackStatus: macReauth.handbackStatus, status: macReauth.status, body: macReauthBody });
+  const untypedDisconnect = await dispatchEnforcement({
+    operation: "DISCONNECT", nasDeviceId: bench.id, networkIdentity: CLIENT_MAC,
+    detail: "Negative bench case — untyped REST identity must not guess a service",
+  });
+  const afterUntypedDisconnect = await simStatus();
+  check("RouterOS REST refuses an untyped disconnect and leaves both services untouched",
+    untypedDisconnect.status === "FAILED" && afterUntypedDisconnect.rest.hotspot_active.length === 1
+      && afterUntypedDisconnect.rest.ppp_active !== null,
+    { outcome: untypedDisconnect, rest: afterUntypedDisconnect.rest });
+  const restHotspotMac = await dispatchEnforcement({
+    operation: "DISCONNECT", nasDeviceId: bench.id,
+    disconnectTarget: { kind: "HOTSPOT_MAC", value: CLIENT_MAC },
+    detail: "Bench HotSpot disconnect by device MAC",
+  });
+  let restHotspotState = await simStatus();
+  check("RouterOS REST disconnect by HotSpot MAC removes only the HotSpot session",
+    restHotspotMac.status === "SUCCESS" && restHotspotState.rest.hotspot_active.length === 0
+      && restHotspotState.rest.ppp_active !== null && restHotspotState.sessions.length === 0,
+    { outcome: restHotspotMac, rest: restHotspotState.rest, sessions: restHotspotState.sessions });
+
+  const userReauth = await authenticateViaChap(code);
+  const userReauthBody = userReauth.body;
+  check("RouterOS HotSpot REST username test has a fresh active RADIUS session",
+    userReauth.handbackStatus === 200 && userReauth.status === 200 && userReauthBody.authenticated === true,
+    { handbackStatus: userReauth.handbackStatus, status: userReauth.status, body: userReauthBody });
+  const restHotspotUser = await dispatchEnforcement({
+    operation: "DISCONNECT", nasDeviceId: bench.id,
+    disconnectTarget: { kind: "HOTSPOT_USERNAME", value: code },
+    detail: "Bench HotSpot disconnect by voucher username",
+  });
+  restHotspotState = await simStatus();
+  check("RouterOS REST disconnect by HotSpot username removes the voucher session only",
+    restHotspotUser.status === "SUCCESS" && restHotspotState.rest.hotspot_active.length === 0
+      && restHotspotState.rest.ppp_active !== null && restHotspotState.sessions.length === 0,
+    { outcome: restHotspotUser, rest: restHotspotState.rest, sessions: restHotspotState.sessions });
   const restSpeed = await dispatchEnforcement({
     operation: "COA_SPEED_CHANGE", nasDeviceId: bench.id,
     networkIdentity: CLIENT_MAC, downloadKbps: 4096, uploadKbps: 1024,
@@ -268,10 +406,45 @@ try {
   const st3 = await simStatus();
   check("RouterOS REST (MIKROTIK_API) — PPP secret rate-limit patched on the box",
     restSpeed.status === "SUCCESS" && restSpeed.adapter === "MIKROTIK_API" && /RouterOS REST/.test(restSpeed.detail)
-      && st3.rest.ppp_secret["rate-limit"] === "4096k/1024k", { restSpeed, rest: st3.rest });
+      && st3.rest.ppp_secret["rate-limit"] === "1024k/4096k", { restSpeed, rest: st3.rest });
+
+  const { listName: socialList, rules: socialRules } = buildSocialRuleset(["WHATSAPP"]);
+  const socialApply = await dispatchEnforcement({
+    operation: "SOCIAL_SCOPE_APPLY", nasDeviceId: bench.id,
+    socialListName: socialList, socialApps: ["WHATSAPP"],
+    detail: "Bench staged social ruleset apply",
+  });
+  let socialState = await simStatus();
+  check("RouterOS REST stages the social rules before the existing forward-chain accept rule",
+    socialApply.status === "SUCCESS" && socialState.rest.firewall_rules.length === socialRules.length + 1
+      && socialState.rest.firewall_rules.slice(0, socialRules.length).every((row: any) => row.comment === `hfx-social:${socialList}`)
+      && socialState.rest.firewall_rules[socialRules.length - 1]?.action === "drop"
+      && socialState.rest.firewall_rules[socialRules.length]?.comment === "defconf: accept established",
+    { outcome: socialApply, rules: socialState.rest.firewall_rules });
+  const socialApplyAgain = await dispatchEnforcement({
+    operation: "SOCIAL_SCOPE_APPLY", nasDeviceId: bench.id,
+    socialListName: socialList, socialApps: ["WHATSAPP"],
+    detail: "Bench social ruleset idempotency",
+  });
+  socialState = await simStatus();
+  check("Social ruleset re-apply is idempotent (no duplicate RouterOS rules)",
+    socialApplyAgain.status === "SUCCESS" && socialState.rest.firewall_rules.length === socialRules.length + 1,
+    { outcome: socialApplyAgain, count: socialState.rest.firewall_rules.length });
+  const socialRemove = await dispatchEnforcement({
+    operation: "SOCIAL_SCOPE_REMOVE", nasDeviceId: bench.id,
+    socialListName: socialList,
+    detail: "Bench social ruleset removal",
+  });
+  socialState = await simStatus();
+  check("Social ruleset removal is verified while preserving the pre-existing firewall rule",
+    socialRemove.status === "SUCCESS" && socialState.rest.firewall_rules.length === 1
+      && socialState.rest.firewall_rules[0]?.comment === "defconf: accept established",
+    { outcome: socialRemove, rules: socialState.rest.firewall_rules });
 
   const restDisc = await dispatchEnforcement({
-    operation: "DISCONNECT", nasDeviceId: bench.id, networkIdentity: CLIENT_MAC, detail: "Bench disconnect via REST",
+    operation: "DISCONNECT", nasDeviceId: bench.id,
+    disconnectTarget: { kind: "PPPOE_USERNAME", value: CLIENT_MAC },
+    detail: "Bench disconnect via REST",
   });
   const st4 = await simStatus();
   check("RouterOS REST disconnect — active session removed from /rest/ppp/active",
@@ -292,12 +465,16 @@ try {
   });
   check("the attempted take-over is audited with bound vs attempted device",
     Boolean(mismatchAudit) && (mismatchAudit!.afterJson ?? "").includes("AA:BB:CC:DD:EE:F1"), mismatchAudit?.afterJson);
-  const foreignLogin = await fetch(`http://127.0.0.1:${HTTP_PORT}/login?username=${code}&password=${code}&mac=${foreignMac}`, {
-    headers: { Accept: "application/json" }, signal: AbortSignal.timeout(10_000),
-  });
-  const foreignBody = await foreignLogin.json().catch(() => ({}));
-  check("NAS /login with the same code but the foreign MAC → real UDP Access-Request → RADIUS Access-Reject (wire backstop)",
-    foreignLogin.status === 403 && foreignBody?.radius === "reject", { status: foreignLogin.status, body: foreignBody });
+  const foreignChallenge = await issueChapContext(foreignMac);
+  const foreignHandback = await requestChapHandback(code, foreignChallenge, CLIENT_MAC);
+  const foreignData = foreignHandback.body?.data as Record<string, string> | undefined;
+  const foreignLogin = foreignData
+    ? await submitChapHandback(foreignData, foreignMac)
+    : { status: foreignHandback.status, body: foreignHandback.body };
+  const foreignBody = foreignLogin.body;
+  check("NAS CHAP POST with the same code but the foreign MAC → real UDP CHAP Access-Request → Access-Reject",
+    foreignHandback.status === 200 && foreignLogin.status === 403 && foreignBody?.radius === "reject",
+    { handbackStatus: foreignHandback.status, status: foreignLogin.status, body: foreignBody });
 
   // -------------------------------------------------------- 12. RECONNECT (BR-015) through the same rail
   console.log(`${stamp()} == leg 10: RECONNECT (BR-015) — and BR-016 must not break the legitimate device`);
@@ -308,6 +485,10 @@ try {
   check("same code re-authenticates as RECONNECT (no second redemption) with a fresh hand-back",
     reconnect.body.data?.outcome === "RECONNECT" && reconnect.body.data?.redirect?.adapter === "MIKROTIK"
       && reconnect.body.data?.subscriptionReference === subRef, reconnect.body);
+  const reconnectLogin = await authenticateViaChap(code);
+  check("legitimate device completes the post-reconnect RouterOS CHAP + RADIUS round trip",
+    reconnectLogin.handbackStatus === 200 && reconnectLogin.status === 200 && reconnectLogin.body?.authenticated === true,
+    { handbackStatus: reconnectLogin.handbackStatus, status: reconnectLogin.status, body: reconnectLogin.body });
 
   console.log(`\n${stamp()} == summary ==\nsold ${codes.join(", ")}\nsubscription ${subRef}\nsessions on ${NAS_CODE}: Start → Interim → CoA speed → CoA Stop`);
   console.log(`FAILED: ${failed}`);

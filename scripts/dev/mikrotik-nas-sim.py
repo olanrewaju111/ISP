@@ -8,14 +8,14 @@ proven end to end before the hardware lands).
 What a physical MikroTik hotspot NAS does on the wire, this does too:
 
   1. This simulator models the RADIUS/CoA/REST NAS side for lab acceptance.
-     Its legacy HTTP login shim is not the RouterOS HTTP-CHAP browser flow.
-     Physical RouterOS portal hand-back is implemented by
-     infra/mikrotik/hotspot/login.html and /api/hotspot/mikrotik/handback;
-     validate that separately on a real RouterOS device.
-  2. RADIUS Access-Request (UDP 1812, RFC 2865): PAP User-Password, the full
-     MikroTik hotspot attribute set (NAS-IP-Address, NAS-Port, Service-Type
-     Framed-User, Called/Calling-Station-Id, NAS-Identifier,
-     Message-Authenticator). Access-Accept attributes (Session-Timeout,
+     GET / creates a one-use RouterOS CHAP challenge; POST /login accepts
+     the browser's challenge response and never accepts credentials in a URL.
+     This mirrors infra/mikrotik/hotspot/login.html and
+     /api/hotspot/mikrotik/handback.
+  2. RADIUS Access-Request (UDP 1812, RFC 2865): CHAP-Password and
+     CHAP-Challenge, the full MikroTik hotspot attribute set (NAS-IP-Address,
+     NAS-Port, Service-Type Framed-User, Called/Calling-Station-Id,
+     NAS-Identifier, Message-Authenticator). Access-Accept attributes (Session-Timeout,
      Idle-Timeout, Acct-Interim-Interval, WISPr bandwidth VSAs,
      Mikrotik-Rate-Limit, Reply-Message) are parsed and applied like RouterOS
      would — including honoring Session-Timeout on the session.
@@ -28,10 +28,9 @@ What a physical MikroTik hotspot NAS does on the wire, this does too:
      and answers with a Response Authenticator the platform validates
      (src/lib/coa.ts coaAckAuthenticatorValid). Unknown sessions are NAKed
      with Error-Cause "Session-Not-Found" (503).
-  5. RouterOS 7 REST API shim (/rest/ppp/secret, /rest/queue/simple,
-     /rest/ppp/active) with HTTP Basic auth — the MIKROTIK_API enforcement
-     adapter (src/lib/gateway.ts) drives speed changes + disconnects through
-     it exactly as it would against a real hAP/CPU box.
+  5. RouterOS 7 REST API shim for PPP, HotSpot active sessions and managed
+     firewall filters, with HTTP Basic auth — the MIKROTIK_API adapter drives
+     speed changes, typed disconnects and staged social rulesets.
 
 Usage:
   python3 scripts/dev/mikrotik-nas-sim.py --nas-code NAS-BENCH-01 \
@@ -51,6 +50,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import socket
 import struct
 import sys
@@ -62,6 +62,7 @@ from urllib.parse import urlparse, parse_qs
 # ------------------------------------------------------------------ RADIUS wire
 
 USER_NAME, USER_PASSWORD, NAS_IP, NAS_PORT, SERVICE_TYPE = 1, 2, 4, 5, 6
+CHAP_PASSWORD, CHAP_CHALLENGE = 3, 60
 FRAMED_IP, CALLED_STATION, CALLING_STATION, NAS_ID = 8, 30, 31, 32
 ACCT_STATUS, ACCT_INPUT, ACCT_OUTPUT, ACCT_SESSION_ID = 40, 42, 43, 44
 ACCT_AUTHENTIC, ACCT_SESSION_TIME, ACCT_TERMINATE = 45, 46, 49
@@ -139,6 +140,15 @@ class NasState:
         self.lock = threading.RLock()
         self.startup = time.time()
         self.sessions = {}       # acct_session_id -> session dict
+        self.pending_challenges = {}  # client MAC -> one-use RouterOS HTTP-CHAP challenge
+        self.hotspot_active = {}  # acct_session_id -> RouterOS /ip/hotspot/active row
+        # A default forward-chain rule models the common RouterOS firewall
+        # ordering hazard: managed social rules must be placed before it.
+        self.firewall_rules = [{
+            ".id": "*fw0", "chain": "forward", "action": "accept",
+            "comment": "defconf: accept established", "disabled": "false",
+        }]
+        self.firewall_next_id = 1
         self.coa_events = []     # CoA/Disconnect audit
         self.events = []         # ring buffer of NAS events
         self.accepts = 0
@@ -146,9 +156,9 @@ class NasState:
         # RouterOS REST mirror (MIKROTIK_API adapter): one ppp secret, one
         # queue, one active session named after the device identity.
         ident = args.client_mac.upper()
-        self.ppp_secret = {"id": "sec-bench-1", "name": ident, "rate-limit": "4096k/10240k"}
-        self.queue = {"id": "q-bench-1", "name": ident, "max-limit": f"{4096 * 1000}/{10240 * 1000}"}
-        self.ppp_active = {"id": "act-bench-1", "name": ident, "address": args.client_ip, "uptime": "0s"}
+        self.ppp_secret = {".id": "sec-bench-1", "name": ident, "rate-limit": "4096k/10240k"}
+        self.queue = {".id": "q-bench-1", "name": ident, "max-limit": f"{4096 * 1000}/{10240 * 1000}"}
+        self.ppp_active = {".id": "act-bench-1", "name": ident, "address": args.client_ip, "uptime": "0s"}
         self.rest_auth = (
             "Basic " + base64.b64encode(b"hfx-api:hfx-api-secret-2026").decode()
         )
@@ -181,8 +191,13 @@ class NasState:
                 "auth": {"accepts": self.accepts, "rejects": self.rejects},
                 "sessions": sessions,
                 "coa_events": self.coa_events[-50:],
-                "rest": {"ppp_secret": self.ppp_secret, "queue": self.queue,
-                         "ppp_active": self.ppp_active if self.ppp_active else None},
+                "rest": {
+                    "ppp_secret": self.ppp_secret,
+                    "queue": self.queue,
+                    "ppp_active": self.ppp_active if self.ppp_active else None,
+                    "hotspot_active": list(self.hotspot_active.values()),
+                    "firewall_rules": list(self.firewall_rules),
+                },
                 "events": self.events[-40:],
             }
 
@@ -212,21 +227,39 @@ def radius_roundtrip(port: int, packet: bytes, req_auth: bytes, secret: bytes, t
     return None
 
 
-def nas_access_request(user: str, password: str, calling_mac: str | None = None):
+def nas_access_request(
+    user: str,
+    password: str,
+    calling_mac: str | None = None,
+    chap_id_hex: str | None = None,
+    chap_challenge_hex: str | None = None,
+):
     a = STATE.args
     secret = a.nas_secret.encode()
     ident = os.urandom(1)[0]
     rauth = os.urandom(16)
+    credentials = []
+    if chap_id_hex is not None and chap_challenge_hex is not None:
+        chap_id = bytes.fromhex(chap_id_hex)
+        chap_response = bytes.fromhex(password)
+        chap_challenge = bytes.fromhex(chap_challenge_hex)
+        if len(chap_id) != 1 or len(chap_response) != 16 or len(chap_challenge) != 16:
+            raise ValueError("invalid RouterOS CHAP response")
+        credentials.extend([
+            attr(CHAP_PASSWORD, chap_id + chap_response),
+            attr(CHAP_CHALLENGE, chap_challenge),
+        ])
+    else:
+        credentials.append(attr(USER_PASSWORD, pwd_encode(password.encode(), rauth, secret)))
     body = b"".join([
         attr(USER_NAME, user.encode()),
-        attr(USER_PASSWORD, pwd_encode(password.encode(), rauth, secret)),
+        *credentials,
         attr_int(SERVICE_TYPE, 2),                       # Framed-User
         attr(NAS_IP, socket.inet_aton(a.freeradius if False else "127.0.0.1")),
         attr_int(NAS_PORT, 1),
         attr(CALLED_STATION, a.identity_mac.upper().replace(":", "-").encode()),  # RouterOS dialect
-        # Calling-Station-Id = the MAC of the DEVICE at the hotspot; the /login
-        # handler may override it per request to simulate a second physical
-        # device presenting the same code (BR-016 device-binding bench).
+        # Calling-Station-Id = the MAC of the DEVICE at the hotspot; POST /login
+        # may override it to exercise the RADIUS device-binding backstop.
         attr(CALLING_STATION, (calling_mac or a.client_mac).upper().replace(":", "-").encode()),
         attr(NAS_ID, a.nas_code.encode()),
         attr(MSG_AUTH, b"\x00" * 16),
@@ -295,6 +328,13 @@ def open_session(user: str, reply_attrs: dict):
     }
     with STATE.lock:
         STATE.sessions[sid] = s
+        STATE.hotspot_active[sid] = {
+            ".id": f"hs-{sid}",
+            "session-id": sid,
+            "user": user,
+            "mac-address": a.client_mac.upper(),
+            "address": a.client_ip,
+        }
     threading.Thread(target=interim_loop, args=(sid,), daemon=True).start()
     reply = nas_accounting(1, s)
     STATE.log(f"acct START sid={sid} reply={'Accounting-Response' if reply and reply['code'] == 5 else reply and reply['code'] or 'timeout'}")
@@ -322,6 +362,7 @@ def interim_loop(sid: str):
 def close_session(sid: str, reason: str):
     with STATE.lock:
         s = STATE.sessions.pop(sid, None)
+        STATE.hotspot_active.pop(sid, None)
     if not s:
         return None
     reply = nas_accounting(2, s)
@@ -463,63 +504,94 @@ class HotspotHandler(BaseHTTPRequestHandler):
             return self._json(STATE.status())
 
         if u.path == "/":
-            # stock login.html: unauthenticated clients are redirected to the
-            # captive portal with the NAS identity params
+            # Mirror the installed RouterOS login.html template: each client
+            # receives a one-use CHAP ID/challenge, forwarded to the portal.
+            mac = (q.get("mac") or [a.client_mac])[0].upper().replace("-", ":")
+            chap_id_hex = os.urandom(1).hex()
+            chap_challenge_hex = os.urandom(16).hex()
+            with STATE.lock:
+                STATE.pending_challenges[mac] = {
+                    "chap_id_hex": chap_id_hex,
+                    "chap_challenge_hex": chap_challenge_hex,
+                    "created_at": time.time(),
+                }
             loc = (f"{a.portal}/hotspot?nas={a.nas_code}"
-                   f"&mac={a.client_mac.upper().replace(':', '-')}&ip={a.client_ip}")
+                   f"&mac={mac.replace(':', '-')}&ip={a.client_ip}"
+                   f"&chapIdHex={chap_id_hex}&chapChallengeHex={chap_challenge_hex}")
             return self._html("<html><body>Redirecting to the Heedfx portal…</body></html>",
                               302, {"Location": loc})
 
         if u.path == "/login":
-            user = (q.get("username") or [""])[0]
-            password = (q.get("password") or [""])[0]
-            dst = (q.get("dst") or [""])[0]
-            # mac= override simulates a SECOND physical device presenting the
-            # same code — the BR-016 bench leg relies on it.
-            mac = (q.get("mac") or [None])[0]
-            if not user or not password:
-                return self._json({"authenticated": False, "error": "missing credentials"}, 400)
-            STATE.log(f"hotspot /login user={user} dst={dst or '-'} mac={mac or 'default'} — sending RADIUS Access-Request")
-            reply = nas_access_request(user, password, calling_mac=mac)
-            if reply is None:
-                STATE.rejects += 1
-                return self._json({"authenticated": False, "error": "no reply from the RADIUS server"}, 502)
-            code, attrs = reply["code"], reply["attrs"]
-            if code != 2 or not reply["auth_ok"]:
-                STATE.rejects += 1
-                STATE.log(f"  → Access-Reject (code={code} auth_ok={reply['auth_ok']})")
-                return self._json({"authenticated": False, "radius": "reject"}, 403)
-
-            STATE.accepts += 1
-            # numeric reply attributes are 4-byte big-endian integers; text
-            # attributes decode — raw bytes in, no hex round-trip
-            parsed = {}
-            for k, name in {
-                f"attr-{SESSION_TIMEOUT}": "Session-Timeout",
-                f"attr-{IDLE_TIMEOUT}": "Idle-Timeout",
-                f"attr-{ACCT_INTERIM}": "Acct-Interim-Interval",
-                f"WISPr-{7}": "WISPr-Bandwidth-Max-Up",
-                f"WISPr-{8}": "WISPr-Bandwidth-Max-Down",
-            }.items():
-                v = attrs.get(k)
-                if v and len(v) == 4:
-                    parsed[name] = int.from_bytes(v, "big")
-            for k, name in {f"Mikrotik-{8}": "Mikrotik-Rate-Limit", "attr-18": "Reply-Message"}.items():
-                v = attrs.get(k)
-                if v is not None:
-                    parsed[name] = v.decode("utf-8", "replace")
-            s = open_session(user, attrs)
-            STATE.log(f"  → Access-Accept session={s['sid']} rate-limit={s['rate_limit']} "
-                      f"session-timeout={s['session_timeout']} acct started")
-            if self.headers.get("Accept") == "application/json":
-                return self._json({"authenticated": True, "attributes": parsed,
-                                   "session_id": s["sid"], "dst": dst})
-            meta = f'<meta http-equiv="refresh" content="2;url={dst}">' if dst else ""
-            return self._html(f"<html><head>{meta}</head><body>"
-                              "<h1>You are online</h1><p>MikroTik bench NAS — RADIUS accepted the code.</p>"
-                              "</body></html>")
+            # Never accept cleartext credentials in a GET URL. RouterOS HTTP-CHAP
+            # handback must POST the challenge response in the request body.
+            return self._json({"authenticated": False, "error": "POST with RouterOS HTTP-CHAP is required"}, 405)
 
         return self._json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        if u.path != "/login":
+            return self._json({"error": "not found"}, 404)
+        length = int(self.headers.get("Content-Length") or 0)
+        if length < 1 or length > 8192:
+            return self._json({"authenticated": False, "error": "invalid login form size"}, 400)
+        form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+        user = (form.get("username") or [""])[0].strip()
+        chap_response = (form.get("password") or [""])[0].strip()
+        dst = (form.get("dst") or [""])[0]
+        mac = (q.get("mac") or [STATE.args.client_mac])[0].upper().replace("-", ":")
+        with STATE.lock:
+            challenge = STATE.pending_challenges.pop(mac, None)
+        if not user or not re.fullmatch(r"[0-9a-fA-F]{32}", chap_response):
+            return self._json({"authenticated": False, "error": "missing or invalid CHAP credentials"}, 400)
+        if not challenge or time.time() - challenge["created_at"] > 120:
+            return self._json({"authenticated": False, "error": "CHAP challenge missing, expired or already used"}, 400)
+
+        STATE.log(f"hotspot /login POST user={user} mac={mac} — sending CHAP Access-Request")
+        try:
+            reply = nas_access_request(
+                user, chap_response, calling_mac=mac,
+                chap_id_hex=challenge["chap_id_hex"],
+                chap_challenge_hex=challenge["chap_challenge_hex"],
+            )
+        except ValueError:
+            return self._json({"authenticated": False, "error": "invalid CHAP response"}, 400)
+        if reply is None:
+            STATE.rejects += 1
+            return self._json({"authenticated": False, "error": "no reply from the RADIUS server"}, 502)
+        code, attrs = reply["code"], reply["attrs"]
+        if code != 2 or not reply["auth_ok"]:
+            STATE.rejects += 1
+            STATE.log(f"  → Access-Reject (code={code} auth_ok={reply['auth_ok']})")
+            return self._json({"authenticated": False, "radius": "reject"}, 403)
+
+        STATE.accepts += 1
+        parsed = {}
+        for k, name in {
+            f"attr-{SESSION_TIMEOUT}": "Session-Timeout",
+            f"attr-{IDLE_TIMEOUT}": "Idle-Timeout",
+            f"attr-{ACCT_INTERIM}": "Acct-Interim-Interval",
+            f"WISPr-{7}": "WISPr-Bandwidth-Max-Up",
+            f"WISPr-{8}": "WISPr-Bandwidth-Max-Down",
+        }.items():
+            v = attrs.get(k)
+            if v and len(v) == 4:
+                parsed[name] = int.from_bytes(v, "big")
+        for k, name in {f"Mikrotik-{8}": "Mikrotik-Rate-Limit", "attr-18": "Reply-Message"}.items():
+            v = attrs.get(k)
+            if v is not None:
+                parsed[name] = v.decode("utf-8", "replace")
+        session = open_session(user, attrs)
+        STATE.log(f"  → Access-Accept session={session['sid']} rate-limit={session['rate_limit']} "
+                  f"session-timeout={session['session_timeout']} acct started")
+        if self.headers.get("Accept") == "application/json":
+            return self._json({"authenticated": True, "attributes": parsed,
+                               "session_id": session["sid"], "dst": dst})
+        meta = f'<meta http-equiv="refresh" content="2;url={dst}">' if dst else ""
+        return self._html(f"<html><head>{meta}</head><body>"
+                          "<h1>You are online</h1><p>MikroTik bench NAS — RADIUS accepted the code.</p>"
+                          "</body></html>")
 
 
 # ------------------------------------------------------- RouterOS REST shim
@@ -564,6 +636,21 @@ class RestHandler(BaseHTTPRequestHandler):
             if u.path == "/rest/ppp/active":
                 rows = [STATE.ppp_active] if (STATE.ppp_active and (name is None or STATE.ppp_active["name"] == name)) else []
                 return self._json(rows)
+            if u.path == "/rest/ip/hotspot/active":
+                user = (q.get("user") or [None])[0]
+                mac = (q.get("mac-address") or [None])[0]
+                rows = list(STATE.hotspot_active.values())
+                if user is not None:
+                    rows = [row for row in rows if row["user"] == user]
+                if mac is not None:
+                    rows = [row for row in rows if row["mac-address"].upper().replace("-", ":") == mac.upper().replace("-", ":")]
+                return self._json(rows)
+            if u.path == "/rest/ip/firewall/filter":
+                comment = (q.get("comment") or [None])[0]
+                rows = list(STATE.firewall_rules)
+                if comment is not None:
+                    rows = [row for row in rows if row.get("comment") == comment]
+                return self._json(rows)
         return self._json([], 200)
 
     def do_PATCH(self):
@@ -581,10 +668,10 @@ class RestHandler(BaseHTTPRequestHandler):
         uid = urlparse(self.path).path.rsplit("/", 1)[-1]
         applied = None
         with STATE.lock:
-            if uid == STATE.ppp_secret["id"] and "rate-limit" in body:
+            if uid == STATE.ppp_secret[".id"] and "rate-limit" in body:
                 STATE.ppp_secret["rate-limit"] = body["rate-limit"]
                 applied = ("ppp secret", STATE.ppp_secret)
-            elif uid == STATE.queue["id"] and "max-limit" in body:
+            elif uid == STATE.queue[".id"] and "max-limit" in body:
                 STATE.queue["max-limit"] = body["max-limit"]
                 applied = ("queue", STATE.queue)
         if applied:
@@ -592,18 +679,59 @@ class RestHandler(BaseHTTPRequestHandler):
             return self._json(applied[1])
         return self._json({"message": "not found"}, 404)
 
+    def do_PUT(self):
+        if not self._authed():
+            return self._json({"message": "unauthorized"}, 401)
+        u = urlparse(self.path)
+        if u.path != "/rest/ip/firewall/filter":
+            return self._json({"message": "not found"}, 404)
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            body = json.loads(raw or b"{}")
+        except json.JSONDecodeError:
+            return self._json({"message": "bad json"}, 400)
+        if not isinstance(body, dict) or not body.get("chain") or not body.get("action") or not body.get("comment"):
+            return self._json({"message": "invalid firewall rule"}, 400)
+        before = body.pop("place-before", None)
+        with STATE.lock:
+            row = {".id": f"*fw{STATE.firewall_next_id}", "disabled": "false", **body}
+            STATE.firewall_next_id += 1
+            index = next((i for i, existing in enumerate(STATE.firewall_rules) if existing[".id"] == before), len(STATE.firewall_rules))
+            STATE.firewall_rules.insert(index, row)
+        STATE.log(f"REST: firewall filter rule {row['.id']} inserted at {index}")
+        return self._json(row, 201)
+
     def do_DELETE(self):
         if not self._authed():
             return self._json({"message": "unauthorized"}, 401)
-        uid = urlparse(self.path).path.rsplit("/", 1)[-1]
+        u = urlparse(self.path)
+        uid = u.path.rsplit("/", 1)[-1]
         removed = None
+        close_sid = None
         with STATE.lock:
-            if STATE.ppp_active and uid == STATE.ppp_active["id"]:
-                removed = STATE.ppp_active["name"]
+            if STATE.ppp_active and uid == STATE.ppp_active[".id"] and u.path.startswith("/rest/ppp/active/"):
+                removed = f"ppp active {STATE.ppp_active['name']}"
                 STATE.ppp_active = None
+            else:
+                for sid, row in list(STATE.hotspot_active.items()):
+                    if u.path.startswith("/rest/ip/hotspot/active/") and uid == row[".id"]:
+                        close_sid = sid
+                        removed = f"hotspot active {row['user']} {row['mac-address']}"
+                        break
+                if removed is None and u.path.startswith("/rest/ip/firewall/filter/"):
+                    before = len(STATE.firewall_rules)
+                    STATE.firewall_rules = [row for row in STATE.firewall_rules if row[".id"] != uid]
+                    if len(STATE.firewall_rules) != before:
+                        removed = f"firewall filter rule {uid}"
+        if close_sid:
+            close_session(close_sid, "RouterOS REST HotSpot active DELETE")
         if removed:
-            STATE.log(f"REST: ppp active {removed} removed (disconnect)")
-            return self._json({}, 200)
+            STATE.log(f"REST: {removed} removed")
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         return self._json({"message": "not found"}, 404)
 
 

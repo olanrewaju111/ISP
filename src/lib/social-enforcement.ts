@@ -85,7 +85,7 @@ export async function removeSocialRulesetEverywhere(listName: string, onlyDevice
       detail: `SOCIAL scope ${listName} teardown`,
       socialListName: listName,
     });
-    if (outcome.status === "SUCCESS" && /removed \(\d+ rules\)/i.test(outcome.detail)) removed++;
+    if (outcome.status === "SUCCESS" && /removed(?: and verified)? \(\d+ rules\)/i.test(outcome.detail)) removed++;
     ensureCache.delete(`${d.id}:${listName}`);
   }
   return removed;

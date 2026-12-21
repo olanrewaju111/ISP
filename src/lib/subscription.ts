@@ -277,18 +277,22 @@ export async function activateSubscriptionInternal(subId: string, activationTime
   });
   await audit({ actor, action: "SUBSCRIPTION_ACTIVATE", entityType: "Subscription", entityId: subId, before: { status: sub.status }, after: { status: "ACTIVE", expiry }, correlationId });
 
-  // Network provisioning via gateway adapter (FR-SUB-018, BR-024/025) — real
-  // RouterOS REST call when the NAS carries credentials, log-only otherwise.
-  await dispatchEnforcement({
-    subscriptionId: subId,
-    nasDeviceId: sub.service.nasDeviceId,
-    operation: "PROVISION",
-    adapter: "MIKROTIK_API",
-    downloadKbps: sub.product.downloadKbps,
-    uploadKbps: sub.product.uploadKbps,
-    networkIdentity: sub.service.networkIdentity,
-    detail: `Apply ${sub.product.code} speed profile (${sub.product.downloadKbps ?? 0}/${sub.product.uploadKbps ?? 0} kbps) for ${sub.service.networkIdentity}`,
-  });
+  // HotSpot service profiles are carried in the RADIUS Access-Accept on
+  // each login. Other service types still dispatch so unsupported adapters
+  // are recorded as FAILED rather than silently appearing provisioned.
+  if (sub.service.type !== "HOTSPOT") {
+    await dispatchEnforcement({
+      subscriptionId: subId,
+      nasDeviceId: sub.service.nasDeviceId,
+      operation: "PROVISION",
+      adapter: "MIKROTIK_API",
+      serviceType: sub.service.type,
+      downloadKbps: sub.product.downloadKbps,
+      uploadKbps: sub.product.uploadKbps,
+      networkIdentity: sub.service.networkIdentity,
+      detail: `Apply ${sub.product.code} speed profile (${sub.product.downloadKbps ?? 0}/${sub.product.uploadKbps ?? 0} kbps) for ${sub.service.networkIdentity}`,
+    });
+  }
 }
 
 /** Public activate-now action (admin override for scheduled subs). */
@@ -478,12 +482,13 @@ export async function reactivateSubscription(subId: string, actor: SessionUser):
     throw new SubError("EXPIRED_ALREADY", "Subscription already past expiry — renew instead of reactivating");
   }
   await transition(subId, "SUSPENDED", "ACTIVE", actor.name, "Reactivated by administrator");
-  // Hotspot plans are shaped by the Access-Accept on the next login.
-  // RouterOS REST PPP-secret/queue provisioning is reserved for PPPoE services.
+  // HotSpot is shaped by Access-Accept on the next login. Other service
+  // types are dispatched so the gateway can record unsupported adapters.
   if (sub.service.type !== "HOTSPOT") {
     await dispatchEnforcement({
       subscriptionId: subId, nasDeviceId: sub.service.nasDeviceId, operation: "PROVISION",
-      adapter: "MIKROTIK_API", downloadKbps: sub.product.downloadKbps, uploadKbps: sub.product.uploadKbps,
+      adapter: "MIKROTIK_API", serviceType: sub.service.type,
+      downloadKbps: sub.product.downloadKbps, uploadKbps: sub.product.uploadKbps,
       networkIdentity: sub.service.networkIdentity,
       detail: `Restore ${sub.product.code} profile for ${sub.service.networkIdentity}`,
     });

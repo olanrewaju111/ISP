@@ -2,9 +2,10 @@ name: ISP validation
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "review/**"]
   push:
     branches: [main, "review/**"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -45,18 +46,20 @@ jobs:
           bunx prisma generate --schema prisma/schema.prisma
           bunx prisma db push --schema prisma/schema.prisma --accept-data-loss
           bun prisma/seed.ts
-      - name: Run full hotspot recovery and accounting integration journey
+      - name: Run full hotspot recovery, accounting and gateway enforcement integration journeys
         env:
           DATABASE_URL: file:./ci-hotspot-recovery.db
           RADIUS_REST_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
+          NAS_RADIUS_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           HFX_HOTSPOT_RECOVERY_PEPPER: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
           HFX_EXPOSE_OTP_IN_RESPONSE: "1"
           NEXT_TELEMETRY_DISABLED: "1"
         run: |
+          APP_PID=""
+          trap 'if [ -n "$APP_PID" ]; then kill "$APP_PID" 2>/dev/null || true; fi; pkill -f "[n]ext dev -p 3000" 2>/dev/null || true; docker rm -f isp-validation-freeradius >/dev/null 2>&1 || true' EXIT
           bunx next dev -p 3000 > /tmp/isp-hotspot-recovery-next.log 2>&1 &
           APP_PID=$!
-          trap 'kill "$APP_PID" 2>/dev/null || true; pkill -f "[n]ext dev -p 3000" 2>/dev/null || true' EXIT
           READY=0
           for i in $(seq 1 60); do
             HTTP_CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/api/payments/config || true)
@@ -64,7 +67,32 @@ jobs:
             sleep 1
           done
           if [ "$READY" != "1" ]; then cat /tmp/isp-hotspot-recovery-next.log; exit 1; fi
+
+          # Start FreeRADIUS only after the app is listening: rlm_rest opens
+          # its connection pool during module initialization.
+          mkdir -p "$RUNNER_TEMP/isp-raddb"
+          cp -a infra/freeradius/etc/. "$RUNNER_TEMP/isp-raddb/"
+          docker run -d --name isp-validation-freeradius --network host \
+            --entrypoint /bin/sh \
+            -v "$RUNNER_TEMP/isp-raddb:/etc/raddb" \
+            -e RADIUS_REST_SECRET="$RADIUS_REST_SECRET" \
+            -e NAS_RADIUS_SECRET="$NAS_RADIUS_SECRET" \
+            freeradius/freeradius-server:3.2.11 -c '
+              set -eu
+              sed -i "s/__RADIUS_REST_SECRET__/$RADIUS_REST_SECRET/g" /etc/raddb/sites-enabled/heedfx
+              sed -i "s/__NAS_RADIUS_SECRET__/$NAS_RADIUS_SECRET/g" /etc/raddb/clients.conf
+              sed -i "s|connect_uri = .*|connect_uri = \"http://127.0.0.1:3000\"|" /etc/raddb/mods-enabled/rest
+              exec freeradius -X
+            '
+          RADIUS_READY=0
+          for i in $(seq 1 30); do
+            if docker logs isp-validation-freeradius 2>&1 | grep -q "Ready to process requests"; then RADIUS_READY=1; break; fi
+            sleep 1
+          done
+          if [ "$RADIUS_READY" != "1" ]; then docker logs isp-validation-freeradius; exit 1; fi
+
           bun scripts/dev/verify-register-to-portal.ts
+          bun scripts/dev/verify-nas-wiring.ts
       - name: Production application build
         run: bun run build
 
