@@ -501,6 +501,13 @@ export default function CaptivePortalView() {
     const theCode = (codeArg ?? code).trim().toUpperCase();
     if (!theCode) return;
     setError(null);
+    // Do not consume a voucher until a RouterOS CHAP challenge is available.
+    // Previously the code was redeemed first, then the missing challenge was
+    // detected, leaving the customer activated but unable to log in.
+    if (params?.nas && !params.uamip && (!params.chapIdHex || !params.chapChallengeHex)) {
+      setError("The MikroTik hotspot did not provide its CHAP challenge. Reconnect to the Wi-Fi network and try again; your voucher has not been used.");
+      return;
+    }
     setBusy(true);
     try {
       const d = await post<Receipt>("/api/hotspot/connect", {
@@ -512,10 +519,6 @@ export default function CaptivePortalView() {
       savePendingPurchase(null);
       setReceipt(d);
       if (d.redirect.adapter === "MIKROTIK") {
-        if (!params?.chapIdHex || !params.chapChallengeHex) {
-          setError("This MikroTik hotspot did not provide its CHAP challenge. Ask the network operator to install the MyWorldConnect RouterOS login.html template.");
-          return;
-        }
         const handback = await post<{ actionUrl: string; username: string; password: string; dst: string; popup: string }>("/api/hotspot/mikrotik/handback", {
           code: theCode,
           mac: params.mac,
