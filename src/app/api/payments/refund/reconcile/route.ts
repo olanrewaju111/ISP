@@ -7,6 +7,7 @@ import { db } from "@/lib/db";
 import { auditInTx } from "@/lib/audit";
 import { disconnectHotspotCredentialSessions } from "@/lib/hotspot-recovery";
 import { paymentStatusAfterRefund } from "@/lib/payments/refund-lifecycle";
+import { creditWalletInTx } from "@/lib/wallet";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
@@ -51,6 +52,22 @@ export async function POST(req: NextRequest) {
           : { refundReservedAmount: { decrement: refund.amount } },
       });
       if (reserved.count !== 1) throw new ApiError("REFUND_RESERVATION_MISMATCH", "Payment refund reservation is missing or inconsistent; manual database reconciliation is required", 409);
+      if (action === "FAIL" && refund.destination === "ORIGINAL_METHOD" && !payment.purpose.startsWith("VOUCHER_PURCHASE:")) {
+        const reversal = await tx.walletLedger.findUnique({ where: { reference: `REV-${refund.reference}` } });
+        if (reversal) {
+          const restored = await creditWalletInTx(tx, {
+            walletId: reversal.walletId, amount: refund.amount, type: "REVERSAL",
+            reference: `RESTORE-${refund.reference}`,
+            note: `Restore wallet funds after failed original-method refund ${refund.reference}`,
+          });
+          await tx.refundEvent.create({
+            data: {
+              refundId: refund.id, eventType: "WALLET_FUNDS_RESTORED", actorId: user.userId,
+              source: "WALLET_LEDGER", detail: `Ledger RESTORE-${refund.reference}; balanceAfter=${restored.balanceAfter}`,
+            },
+          });
+        }
+      }
       const updated = await tx.refund.update({
         where: { id: refund.id },
         data: action === "CONFIRM"
