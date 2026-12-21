@@ -277,18 +277,21 @@ export async function activateSubscriptionInternal(subId: string, activationTime
   });
   await audit({ actor, action: "SUBSCRIPTION_ACTIVATE", entityType: "Subscription", entityId: subId, before: { status: sub.status }, after: { status: "ACTIVE", expiry }, correlationId });
 
-  // Network provisioning via gateway adapter (FR-SUB-018, BR-024/025) — real
-  // RouterOS REST call when the NAS carries credentials, log-only otherwise.
-  await dispatchEnforcement({
-    subscriptionId: subId,
-    nasDeviceId: sub.service.nasDeviceId,
-    operation: "PROVISION",
-    adapter: "MIKROTIK_API",
-    downloadKbps: sub.product.downloadKbps,
-    uploadKbps: sub.product.uploadKbps,
-    networkIdentity: sub.service.networkIdentity,
-    detail: `Apply ${sub.product.code} speed profile (${sub.product.downloadKbps ?? 0}/${sub.product.uploadKbps ?? 0} kbps) for ${sub.service.networkIdentity}`,
-  });
+  // HotSpot service profiles are carried in the RADIUS Access-Accept on
+  // each login. RouterOS PPP-secret/queue provisioning is only for PPPoE.
+  if (sub.service.type !== "HOTSPOT") {
+    await dispatchEnforcement({
+      subscriptionId: subId,
+      nasDeviceId: sub.service.nasDeviceId,
+      operation: "PROVISION",
+      adapter: "MIKROTIK_API",
+      serviceType: sub.service.type,
+      downloadKbps: sub.product.downloadKbps,
+      uploadKbps: sub.product.uploadKbps,
+      networkIdentity: sub.service.networkIdentity,
+      detail: `Apply ${sub.product.code} speed profile (${sub.product.downloadKbps ?? 0}/${sub.product.uploadKbps ?? 0} kbps) for ${sub.service.networkIdentity}`,
+    });
+  }
 }
 
 /** Public activate-now action (admin override for scheduled subs). */
@@ -483,7 +486,8 @@ export async function reactivateSubscription(subId: string, actor: SessionUser):
   if (sub.service.type !== "HOTSPOT") {
     await dispatchEnforcement({
       subscriptionId: subId, nasDeviceId: sub.service.nasDeviceId, operation: "PROVISION",
-      adapter: "MIKROTIK_API", downloadKbps: sub.product.downloadKbps, uploadKbps: sub.product.uploadKbps,
+      adapter: "MIKROTIK_API", serviceType: sub.service.type,
+      downloadKbps: sub.product.downloadKbps, uploadKbps: sub.product.uploadKbps,
       networkIdentity: sub.service.networkIdentity,
       detail: `Restore ${sub.product.code} profile for ${sub.service.networkIdentity}`,
     });
