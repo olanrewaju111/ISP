@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
     });
     if (!payment) throw new ApiError("NOT_FOUND", "Payment not found", 404);
     const captured = payment.capturedAmount ?? (payment.status === "SUCCESSFUL" ? payment.amount : 0);
-    if (payment.status !== "SUCCESSFUL" && payment.status !== "REFUNDED") {
+    if (payment.status !== "SUCCESSFUL") {
       throw new ApiError("INVALID_STATUS", "Only verified captured payments can be refunded", 409);
     }
     if (!Number.isSafeInteger(captured) || captured <= 0 || captured > MAX_KOBO) {
@@ -56,6 +56,10 @@ export async function POST(req: NextRequest) {
     if (existing) return ok({ refund: existing, deduplicated: true });
 
     const isPortalSale = payment.purpose.startsWith("VOUCHER_PURCHASE:");
+    const remainingCapture = captured - payment.refundedAmount - payment.refundReservedAmount;
+    if (isPortalSale && (destination !== "ORIGINAL_METHOD" || amount !== remainingCapture)) {
+      throw new ApiError("INVALID_PORTAL_REFUND", "Portal voucher sales require a full remaining refund to the original payment method", 409);
+    }
     if (destination === "WALLET") {
       if (isPortalSale) throw new ApiError("INVALID_DESTINATION", "Portal voucher sales must be refunded to the original payment method or reconciled manually", 409);
       const funding = await db.walletLedger.findUnique({ where: { reference: `FUND-${payment.reference}` } });
