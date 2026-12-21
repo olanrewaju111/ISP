@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { getSessionUser, SESSION_COOKIE } from "@/lib/auth";
 import { assertPermission } from "@/lib/rbac";
 import { auditInTx, newCorrelationId } from "@/lib/audit";
+import { remainingMb } from "@/lib/rollover";
 
 export const dynamic = "force-dynamic";
 const macOf = (v: unknown): string | null => {
@@ -38,8 +39,7 @@ export async function POST(req: NextRequest) {
   if (!sub || sub.status !== "ACTIVE" || (sub.expiryTime && sub.expiryTime <= now) || sub.source !== "VOUCHER" || !sub.voucherId ||
       sub.account.status !== "ACTIVE" || sub.account.customer.status !== "ACTIVE" || sub.service.type !== "HOTSPOT" ||
       sub.service.status !== "ACTIVE" || !sub.service.nasDeviceId || !sub.service.nasDevice || sub.service.nasDevice.status !== "ONLINE") return fail("REBIND_NOT_ELIGIBLE", 409);
-  const remaining = sub.dataAllowanceMb === null ? null : sub.dataAllowanceMb + sub.rolloverMb - sub.dataUsedMb - sub.rolloverUsedMb;
-  if (remaining !== null && remaining <= 0) return fail("NO_REMAINING_DATA", 409);
+  if (sub.dataAllowanceMb !== null && remainingMb(sub, now) <= 0) return fail("NO_REMAINING_DATA", 409);
 
   const observations = await db.radiusSession.findMany({
     where: { serviceId: sub.serviceId, nasDeviceId: sub.service.nasDeviceId, status: "ACTIVE", lastUpdateAt: { gte: observedSince }, callingStationId: { not: null } },
