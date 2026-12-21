@@ -61,6 +61,7 @@ from urllib.parse import urlparse, parse_qs
 # ------------------------------------------------------------------ RADIUS wire
 
 USER_NAME, USER_PASSWORD, NAS_IP, NAS_PORT, SERVICE_TYPE = 1, 2, 4, 5, 6
+CHAP_PASSWORD, CHAP_CHALLENGE = 3, 60
 FRAMED_IP, CALLED_STATION, CALLING_STATION, NAS_ID = 8, 30, 31, 32
 ACCT_STATUS, ACCT_INPUT, ACCT_OUTPUT, ACCT_SESSION_ID = 40, 42, 43, 44
 ACCT_AUTHENTIC, ACCT_SESSION_TIME, ACCT_TERMINATE = 45, 46, 49
@@ -138,6 +139,7 @@ class NasState:
         self.lock = threading.RLock()
         self.startup = time.time()
         self.sessions = {}       # acct_session_id -> session dict
+        self.pending_challenges = {}  # client MAC -> one-use RouterOS HTTP-CHAP challenge
         self.hotspot_active = {}  # acct_session_id -> RouterOS /ip/hotspot/active row
         # A default forward-chain rule models the common RouterOS firewall
         # ordering hazard: managed social rules must be placed before it.
@@ -224,21 +226,39 @@ def radius_roundtrip(port: int, packet: bytes, req_auth: bytes, secret: bytes, t
     return None
 
 
-def nas_access_request(user: str, password: str, calling_mac: str | None = None):
+def nas_access_request(
+    user: str,
+    password: str,
+    calling_mac: str | None = None,
+    chap_id_hex: str | None = None,
+    chap_challenge_hex: str | None = None,
+):
     a = STATE.args
     secret = a.nas_secret.encode()
     ident = os.urandom(1)[0]
     rauth = os.urandom(16)
+    credentials = []
+    if chap_id_hex is not None and chap_challenge_hex is not None:
+        chap_id = bytes.fromhex(chap_id_hex)
+        chap_response = bytes.fromhex(password)
+        chap_challenge = bytes.fromhex(chap_challenge_hex)
+        if len(chap_id) != 1 or len(chap_response) != 16 or len(chap_challenge) != 16:
+            raise ValueError("invalid RouterOS CHAP response")
+        credentials.extend([
+            attr(CHAP_PASSWORD, chap_id + chap_response),
+            attr(CHAP_CHALLENGE, chap_challenge),
+        ])
+    else:
+        credentials.append(attr(USER_PASSWORD, pwd_encode(password.encode(), rauth, secret)))
     body = b"".join([
         attr(USER_NAME, user.encode()),
-        attr(USER_PASSWORD, pwd_encode(password.encode(), rauth, secret)),
+        *credentials,
         attr_int(SERVICE_TYPE, 2),                       # Framed-User
         attr(NAS_IP, socket.inet_aton(a.freeradius if False else "127.0.0.1")),
         attr_int(NAS_PORT, 1),
         attr(CALLED_STATION, a.identity_mac.upper().replace(":", "-").encode()),  # RouterOS dialect
-        # Calling-Station-Id = the MAC of the DEVICE at the hotspot; the /login
-        # handler may override it per request to simulate a second physical
-        # device presenting the same code (BR-016 device-binding bench).
+        # Calling-Station-Id = the MAC of the DEVICE at the hotspot; POST /login
+        # may override it to exercise the RADIUS device-binding backstop.
         attr(CALLING_STATION, (calling_mac or a.client_mac).upper().replace(":", "-").encode()),
         attr(NAS_ID, a.nas_code.encode()),
         attr(MSG_AUTH, b"\x00" * 16),
