@@ -53,10 +53,23 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
   if (counter.state === "RESTRICTED" || counter.state === "RESTORED") {
     // state recalculated from usage below
   }
-  // FR-FUP-015/BR-035: promotional usage follows the policy's explicit configuration —
-  // excluded by default (BR-008/017 adopted baseline), counted when promoDataCountsTowardFup is set.
-  const baseMb = sub.fupPolicy.measure === "DOWNLOAD" ? sub.downloadUsedMb : sub.dataUsedMb;
-  const usedMb = baseMb + (policy.promoDataCountsTowardFup ? sub.promoDataUsedMb : 0);
+  // dataUsedMb/downloadUsedMb/uploadUsedMb contain total traffic. Promo
+  // counters are subsets. Exclude that subset by default; when the policy opts
+  // in, count total traffic once (never add promo usage a second time).
+  const measure = sub.fupPolicy.measure;
+  const totalMeasuredMb = measure === "DOWNLOAD"
+    ? sub.downloadUsedMb
+    : measure === "UPLOAD"
+      ? sub.uploadUsedMb
+      : sub.dataUsedMb;
+  const promoMeasuredMb = measure === "DOWNLOAD"
+    ? sub.promoDownloadUsedMb
+    : measure === "UPLOAD"
+      ? sub.promoUploadUsedMb
+      : sub.promoDataUsedMb;
+  const usedMb = policy.promoDataCountsTowardFup
+    ? totalMeasuredMb
+    : Math.max(0, totalMeasuredMb - promoMeasuredMb);
   const pct = Math.min(100, (usedMb / policy.thresholdMb) * 100);
   const thresholds = JSON.parse(policy.notifyThresholds || "[50,75,90,100]") as number[];
 
