@@ -31,7 +31,7 @@ export async function POST(req: NextRequest) {
     // hotspot cell. Keep a broad IP safety ceiling and enforce the tighter
     // limits per device and per voucher instead of throttling every subscriber
     // behind the same public address.
-    await enforceRateLimit(`hotspot-conn:ip:${ip}`, 600, 60_000);
+    await enforceRateLimit(`hotspot-conn:ip:${ip}`, 6000, 60_000);
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
     const code = str(body.code, 32) ?? "";
     // Tighter per-code bucket: an attacker cycling guessed codes burns the
