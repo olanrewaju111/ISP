@@ -496,6 +496,13 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
   }
   const refundRows = await db.refund.findMany({ where: { paymentId: payment.id, status: { in: ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW", "CONFIRMED"] } }, select: { status: true }, take: 1 });
   if (refundRows.length) throw Object.assign(new Error("Voucher activation is blocked by a refund or reconciliation"), { code: "REFUND_OR_UNSETTLED", status: 409 });
+  // Serialize activation against refund reservation on the Payment row. The
+  // refund endpoint uses the same row as its compare-and-swap boundary.
+  const activationClaim = await db.payment.updateMany({
+    where: { id: payment.id, status: "SUCCESSFUL", refundedAmount: 0, refundReservedAmount: 0 },
+    data: { updatedAt: new Date() },
+  });
+  if (activationClaim.count !== 1) throw Object.assign(new Error("Voucher activation is blocked by a refund or unsettled payment"), { code: "REFUND_OR_UNSETTLED", status: 409 });
 
   const existing = await findActivation(reference);
   if (existing) return { activated: true, alreadyActivated: true, code: existing };
@@ -513,6 +520,11 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const sold = await db.$transaction(async (tx) => {
+        const currentPayment = await tx.payment.updateMany({
+          where: { id: payment.id, status: "SUCCESSFUL", refundedAmount: 0, refundReservedAmount: 0 },
+          data: { updatedAt: new Date() },
+        });
+        if (currentPayment.count !== 1) throw Object.assign(new Error("Payment refund state changed before voucher activation"), { code: "REFUND_OR_UNSETTLED", status: 409 });
         // Sweep round 3 — claim THIS payment's reserved unit first: initiation
         // pinned one central unit (AVAILABLE → RESERVED) so a paid buyer can
         // never race another visitor for the last stock. Fall back to any
