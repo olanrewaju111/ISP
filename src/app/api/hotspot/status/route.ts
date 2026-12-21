@@ -18,7 +18,7 @@ const statusResult = (online: boolean) => ok({ online }, 200, {
 });
 
 export async function GET(req: NextRequest) {
-  return handle(async () => {
+  const response = await handle(async () => {
     const callerIp = clientIp(req);
     // Hotspot clients commonly share one Starlink/NAT egress IP. Apply a
     // broad source ceiling, then the tighter limit to the actual NAS+MAC pair.
@@ -37,7 +37,21 @@ export async function GET(req: NextRequest) {
         status: true,
         nasDeviceId: true,
         nasDevice: { select: { id: true, code: true, ipAddress: true } },
-        subscriptions: true,
+        subscriptions: {
+          where: { status: { in: ["ACTIVE", "EXPIRED"] } },
+          select: {
+            id: true,
+            status: true,
+            activationTime: true,
+            expiryTime: true,
+            graceUntilAt: true,
+            dataAllowanceMb: true,
+            dataUsedMb: true,
+            rolloverMb: true,
+            rolloverUsedMb: true,
+            rolloverExpiresAt: true,
+          },
+        },
       },
     });
     if (
@@ -84,4 +98,9 @@ export async function GET(req: NextRequest) {
     // This endpoint intentionally returns no account, plan, balance or history.
     return statusResult(online);
   });
+  // Apply to success, validation, throttling and internal-error responses too.
+  // This route is a public liveness probe and must never be cached by a proxy.
+  response.headers.set("Cache-Control", "no-store, private");
+  response.headers.set("Pragma", "no-cache");
+  return response;
 }
