@@ -6,6 +6,7 @@ import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { auditInTx } from "@/lib/audit";
 import { disconnectHotspotCredentialSessions } from "@/lib/hotspot-recovery";
+import { paymentStatusAfterRefund } from "@/lib/payments/refund-lifecycle";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
@@ -44,9 +45,7 @@ export async function POST(req: NextRequest) {
           ? {
               refundReservedAmount: { decrement: refund.amount },
               refundedAmount: { increment: refund.amount },
-              status: payment.refundedAmount + refund.amount >= (payment.capturedAmount ?? payment.amount)
-                ? "REFUNDED"
-                : payment.status === "FAILED" ? "FAILED" : "SUCCESSFUL",
+              status: paymentStatusAfterRefund(payment.status, payment.capturedAmount ?? payment.amount, payment.refundedAmount, refund.amount),
             }
           : { refundReservedAmount: { decrement: refund.amount } },
       });
