@@ -5,13 +5,16 @@
 //   • MIKROTIK_API — RouterOS 7 REST API (apiBaseUri + apiUsername/apiSecret on the NASDevice)
 //   • RADIUS_COA   — RADIUS Change-of-Authorization UDP packet (coaSecret + coaPort)
 //   • OPNSENSE_API — reserved tag; OPNsense is driven via its RADIUS CoA daemon
-// When a NAS has no adapter credentials the dispatch is logged as a SIMULATED
-// attempt (status SUCCESS, detail annotated) so lab environments and the
-// verification suites keep their previous, deterministic behaviour — and a real
-// deployment only needs to fill in the NAS credentials to gain live enforcement.
+// Missing adapter credentials are a hard failure. A log row is not proof that
+// the NAS enforced anything; lab verification must configure a real simulator.
 import { db } from "@/lib/db";
 import { buildSocialRuleset, socialRuleComment } from "@/lib/social-bundles";
 import { fetchPinnedPublicHttp } from "@/lib/pinned-http";
+
+export type RouterOsDisconnectTarget =
+  | { kind: "PPPOE_USERNAME"; value: string }
+  | { kind: "HOTSPOT_USERNAME"; value: string }
+  | { kind: "HOTSPOT_MAC"; value: string };
 
 export type EnforcementDispatch = {
   subscriptionId?: string;
@@ -22,8 +25,12 @@ export type EnforcementDispatch = {
   /** Target speeds for COA_SPEED_CHANGE / PROVISION (kbps) — rendered into Mikrotik-Rate-Limit. */
   downloadKbps?: number | null;
   uploadKbps?: number | null;
-  /** PPPoE identity or MAC used to address the session on the NAS. */
+  /** Network/service identity used for speed/profile changes. */
   networkIdentity?: string | null;
+  /** Required for RouterOS REST disconnects; prevents cross-service identity guessing. */
+  disconnectTarget?: RouterOsDisconnectTarget;
+  /** Required for PROVISION so HotSpot sessions are never mistaken for PPP secrets/queues. */
+  serviceType?: string;
   /** Original NAS Acct-Session-Id for a live RADIUS session (CoA/Disconnect). */
   acctSessionId?: string | null;
   /** RADIUS User-Name (voucher code or PPP username) for a live session. */
@@ -151,6 +158,10 @@ async function mikrotikFetch(
   const method = (init?.method ?? "GET").toUpperCase();
   const auth = Buffer.from(`${device.apiUsername}:${device.apiSecret}`).toString("base64");
   const url = `${device.apiBaseUri.replace(/\/$/, "")}${path}`;
+  const headers = new Headers(init?.headers);
+  // Credentials are authoritative and cannot be replaced by a caller-supplied header.
+  headers.set("Authorization", `Basic ${auth}`);
+  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
 
   // Only GET is retried. Never replay POST/PATCH/DELETE after an ambiguous
   // transport failure: the NAS may already have applied the mutation.
@@ -161,11 +172,7 @@ async function mikrotikFetch(
     try {
       const res = await fetchPinnedPublicHttp(url, {
         ...init,
-        headers: {
-          Authorization: `Basic ${auth}`,
-          "Content-Type": "application/json",
-          ...(init?.headers ?? {}),
-        },
+        headers,
         signal: AbortSignal.timeout(8000),
       });
 
@@ -263,48 +270,69 @@ async function mikrotikApplySpeed(
   throw new Error(`RouterOS has no PPP secret or queue named "${identity}"`);
 }
 
+function normalizeRouterOsMac(value: string): string | null {
+  const normalized = value.trim().replace(/-/g, ":").toUpperCase();
+  return /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(normalized) ? normalized : null;
+}
+
 async function mikrotikDisconnect(
   device: Parameters<typeof mikrotikFetch>[0],
-  identity: string,
+  target: RouterOsDisconnectTarget,
 ): Promise<string> {
-  if (!identity.trim()) throw new Error("Disconnect requires a network identity");
+  const identity = target.value.trim();
+  if (!identity || identity.length > 253) throw new Error("Disconnect target must be a non-empty identity of at most 253 characters");
 
-  const pppPath = `/rest/ppp/active?name=${encodeURIComponent(identity)}`;
-  const hotspotPath = `/rest/ip/hotspot/active?user=${encodeURIComponent(identity)}`;
-
-  const ppp = await mikrotikFetch(device, pppPath);
-  const pppRows = Array.isArray(ppp.body) ? ppp.body as MikrotikRecord[] : [];
-
-  const hotspot = await mikrotikFetch(device, hotspotPath);
-  const hotspotRows = Array.isArray(hotspot.body) ? hotspot.body as MikrotikRecord[] : [];
-
-  for (const row of pppRows) {
-    if (!row.id) throw new Error("RouterOS PPP active row has no ID; refusing unverified deletion");
-    await mikrotikFetch(device, `/rest/ppp/active/${encodeURIComponent(row.id)}`, { method: "DELETE" });
+  let path: string;
+  let field: string;
+  let expectedValue = identity;
+  switch (target.kind) {
+    case "PPPOE_USERNAME":
+      path = `/rest/ppp/active?name=${encodeURIComponent(identity)}`;
+      field = "name";
+      break;
+    case "HOTSPOT_USERNAME":
+      path = `/rest/ip/hotspot/active?user=${encodeURIComponent(identity)}`;
+      field = "user";
+      break;
+    case "HOTSPOT_MAC": {
+      const mac = normalizeRouterOsMac(identity);
+      if (!mac) throw new Error("HotSpot MAC disconnect requires a valid MAC address");
+      expectedValue = mac;
+      path = `/rest/ip/hotspot/active?mac-address=${encodeURIComponent(mac)}`;
+      field = "mac-address";
+      break;
+    }
+    default:
+      throw new Error("Unsupported RouterOS disconnect target");
   }
 
-  for (const row of hotspotRows) {
-    if (!row.id) throw new Error("RouterOS HotSpot active row has no ID; refusing unverified deletion");
-    await mikrotikFetch(device, `/rest/ip/hotspot/active/${encodeURIComponent(row.id)}`, { method: "DELETE" });
+  const readMatching = async (): Promise<MikrotikRecord[]> => {
+    const response = await mikrotikFetch(device, path);
+    if (!Array.isArray(response.body)) throw new Error("RouterOS returned an invalid active-session response");
+    const rows = response.body as MikrotikRecord[];
+    const normalize = (value: unknown) => target.kind === "HOTSPOT_MAC"
+      ? normalizeRouterOsMac(String(value ?? ""))
+      : String(value ?? "");
+    if (rows.some(row => normalize(row[field]) !== expectedValue)) {
+      throw new Error(`RouterOS returned a row that does not match the requested ${target.kind} identity`);
+    }
+    return rows;
+  };
+
+  const before = await readMatching();
+  for (const row of before) {
+    if (!row.id) throw new Error("RouterOS active-session row has no ID; refusing unverified deletion");
+    const resource = target.kind === "PPPOE_USERNAME" ? "/rest/ppp/active" : "/rest/ip/hotspot/active";
+    await mikrotikFetch(device, `${resource}/${encodeURIComponent(row.id)}`, { method: "DELETE" });
   }
 
-  // Re-read both tables. A successful DELETE response alone is not proof
-  // that the subscriber's session is gone.
-  const [pppAfter, hotspotAfter] = await Promise.all([
-    mikrotikFetch(device, pppPath),
-    mikrotikFetch(device, hotspotPath),
-  ]);
-
-  const remainingPpp = Array.isArray(pppAfter.body) ? pppAfter.body as MikrotikRecord[] : [];
-  const remainingHotspot = Array.isArray(hotspotAfter.body) ? hotspotAfter.body as MikrotikRecord[] : [];
-
-  if (remainingPpp.length || remainingHotspot.length) {
-    throw new Error(
-      `RouterOS disconnect not confirmed for ${identity}: ${remainingPpp.length} PPP and ${remainingHotspot.length} HotSpot session(s) remain`,
-    );
+  // Verify only the exact service/identity queried. Do not infer that an empty
+  // PPP table proves a HotSpot MAC was disconnected (or vice versa).
+  const after = await readMatching();
+  if (after.length) {
+    throw new Error(`RouterOS disconnect not confirmed for ${target.kind} ${identity}: ${after.length} matching session(s) remain`);
   }
-
-  return `Verified no active PPPoE or HotSpot session remains for ${identity} via RouterOS REST (removed ${pppRows.length + hotspotRows.length})`;
+  return `Verified ${target.kind} disconnect for ${identity} via RouterOS REST (removed ${before.length})`;
 }
 
 // ---------------------------------------------------------------- SOCIAL bundle rulesets
@@ -313,56 +341,105 @@ async function mikrotikDisconnect(
 // accepted, QUIC dropped (SNI is only visible on TCP TLS), per-app tls-host
 // accepts, catch-all drop. Rules are tagged with a stable comment so the push
 // is value-idempotent (same rules → no writes) and removable in one sweep.
-function socialRuleSignature(r: { action: string; srcAddressList: string; protocol?: string; dstPort?: string; tlsHost?: string }): string {
-  return [r.action, r.srcAddressList, r.protocol ?? "", r.dstPort ?? "", r.tlsHost ?? ""].join("|");
+function socialRuleSignature(r: {
+  chain?: string;
+  action: string;
+  srcAddressList: string;
+  protocol?: string;
+  dstPort?: string;
+  tlsHost?: string;
+  disabled?: unknown;
+}): string {
+  const disabled = String(r.disabled ?? "false").toLowerCase() === "true";
+  return [r.chain ?? "forward", r.action, r.srcAddressList, r.protocol ?? "", r.dstPort ?? "", r.tlsHost ?? "", String(disabled)].join("|");
 }
 
-async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFetch>[0], listName: string, appScope: string[]): Promise<string> {
-  const { rules } = buildSocialRuleset(appScope as never);
-  const comment = socialRuleComment(listName);
-  const found = await mikrotikFetch(device, `/rest/ip/firewall/filter?comment=${encodeURIComponent(comment)}`);
-  const rows = Array.isArray(found.body) ? (found.body as MikrotikRecord[]) : [];
-  const current = rows.map((r) => socialRuleSignature({
+function socialRuleFromRecord(r: MikrotikRecord): string {
+  return socialRuleSignature({
+    chain: String(r.chain ?? ""),
     action: String(r.action ?? ""),
     srcAddressList: String(r["src-address-list"] ?? ""),
     protocol: r.protocol ? String(r.protocol).toLowerCase() : undefined,
     dstPort: r["dst-port"] != null ? String(r["dst-port"]) : undefined,
     tlsHost: r["tls-host"] != null ? String(r["tls-host"]) : undefined,
-  }));
-  const expected = rules.map((r) => socialRuleSignature(r));
+    disabled: r.disabled,
+  });
+}
+
+async function readSocialRules(device: Parameters<typeof mikrotikFetch>[0], comment: string): Promise<MikrotikRecord[]> {
+  const found = await mikrotikFetch(device, `/rest/ip/firewall/filter?comment=${encodeURIComponent(comment)}`);
+  if (!Array.isArray(found.body)) throw new Error("RouterOS returned an invalid firewall-filter response");
+  return found.body as MikrotikRecord[];
+}
+
+async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFetch>[0], listName: string, appScope: string[]): Promise<string> {
+  const { rules } = buildSocialRuleset(appScope as never);
+  const comment = socialRuleComment(listName);
+  const expected = rules.map(r => socialRuleSignature(r));
+  let rows = await readSocialRules(device, comment);
+  let current = rows.map(socialRuleFromRecord);
+
   if (rows.length === expected.length && expected.every((sig, i) => sig === current[i])) {
-    return `Social ruleset ${listName} already in place (${rules.length} rules) via RouterOS REST`;
+    return `Social ruleset ${listName} already verified (${rules.length} rules) via RouterOS REST`;
   }
-  // Rewrite the whole managed set: DELETE then POST keeps rule ORDER exact
-  // (accepts before the catch-all drop) without place-before bookkeeping.
-  for (const row of rows) {
-    await mikrotikFetch(device, `/rest/ip/firewall/filter/${row.id}`, { method: "DELETE" });
+
+  // Stage the replacement BEFORE the old rules, using RouterOS' documented
+  // place-before property. The old catch-all drop remains active until the
+  // complete new ordered ruleset is present and read back successfully.
+  let prefixLength = 0;
+  while (prefixLength < Math.min(current.length, expected.length) && current[prefixLength] === expected[prefixLength]) {
+    prefixLength++;
   }
-  for (const r of rules) {
+  const firstOldId = rows[prefixLength]?.id;
+  for (let i = prefixLength; i < rules.length; i++) {
+    const rule = rules[i];
+    const payload: Record<string, string> = {
+      chain: rule.chain,
+      action: rule.action,
+      "src-address-list": rule.srcAddressList,
+      ...(rule.protocol ? { protocol: rule.protocol } : {}),
+      ...(rule.dstPort ? { "dst-port": rule.dstPort } : {}),
+      ...(rule.tlsHost ? { "tls-host": rule.tlsHost } : {}),
+      comment: rule.comment,
+    };
+    if (firstOldId) payload["place-before"] = firstOldId;
     await mikrotikFetch(device, "/rest/ip/firewall/filter", {
-      method: "POST",
-      body: JSON.stringify({
-        chain: r.chain,
-        action: r.action,
-        "src-address-list": r.srcAddressList,
-        ...(r.protocol ? { protocol: r.protocol } : {}),
-        ...(r.dstPort ? { "dst-port": r.dstPort } : {}),
-        ...(r.tlsHost ? { "tls-host": r.tlsHost } : {}),
-        comment: r.comment,
-      }),
+      method: "PUT",
+      body: JSON.stringify(payload),
     });
   }
-  return `Social ruleset ${listName} written (${rules.length} rules, apps: ${appScope.join("+")}) via RouterOS REST`;
+
+  rows = await readSocialRules(device, comment);
+  current = rows.map(socialRuleFromRecord);
+  if (rows.length < expected.length || !expected.every((sig, i) => current[i] === sig)) {
+    throw new Error(`RouterOS did not verify the complete staged social ruleset ${listName}; existing rules were retained`);
+  }
+
+  // The first expected.length rows are now a complete, ordered, active ruleset.
+  // Removing the old suffix is safe: the replacement is already enforcing.
+  for (const row of rows.slice(expected.length)) {
+    if (!row.id) throw new Error("RouterOS managed firewall rule has no ID; refusing deletion");
+    await mikrotikFetch(device, `/rest/ip/firewall/filter/${encodeURIComponent(row.id)}`, { method: "DELETE" });
+  }
+
+  const finalRows = await readSocialRules(device, comment);
+  const finalSignatures = finalRows.map(socialRuleFromRecord);
+  if (finalRows.length !== expected.length || !expected.every((sig, i) => finalSignatures[i] === sig)) {
+    throw new Error(`RouterOS social ruleset ${listName} failed final read-back verification`);
+  }
+  return `Social ruleset ${listName} staged and verified (${rules.length} rules, apps: ${appScope.join("+")}) via RouterOS REST`;
 }
 
 async function mikrotikRemoveSocialRuleset(device: Parameters<typeof mikrotikFetch>[0], listName: string): Promise<string> {
   const comment = socialRuleComment(listName);
-  const found = await mikrotikFetch(device, `/rest/ip/firewall/filter?comment=${encodeURIComponent(comment)}`);
-  const rows = Array.isArray(found.body) ? (found.body as MikrotikRecord[]) : [];
+  const rows = await readSocialRules(device, comment);
   for (const row of rows) {
-    await mikrotikFetch(device, `/rest/ip/firewall/filter/${row.id}`, { method: "DELETE" });
+    if (!row.id) throw new Error("RouterOS managed firewall rule has no ID; refusing deletion");
+    await mikrotikFetch(device, `/rest/ip/firewall/filter/${encodeURIComponent(row.id)}`, { method: "DELETE" });
   }
-  return `Social ruleset ${listName} removed (${rows.length} rules) via RouterOS REST`;
+  const remaining = await readSocialRules(device, comment);
+  if (remaining.length) throw new Error(`RouterOS social ruleset ${listName} removal not confirmed; ${remaining.length} rule(s) remain`);
+  return `Social ruleset ${listName} removed and verified (${rows.length} rules) via RouterOS REST`;
 }
 
 // ---------------------------------------------------------------- dispatch
@@ -370,9 +447,9 @@ export type DispatchOutcome = { status: "SUCCESS" | "FAILED"; adapter: string; d
 
 /**
  * Attempt real gateway enforcement against the NAS device, then record the
- * outcome in EnforcementLog. Never throws — enforcement failures are data
- * (BR-037), so the FUP engine and subscription flows stay operational even
- * when a gateway is unreachable.
+ * outcome in EnforcementLog. Network enforcement failures become FAILED rows
+ * (BR-037). The audit write is deliberately outside the catch: if it fails
+ * after a NAS action, callers must reconcile rather than blindly replay.
  */
 
 export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<DispatchOutcome> {
@@ -399,7 +476,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     if (sessionScoped) {
       outcome.adapter = "RADIUS_COA";
 
-      const username = opts.radiusUserName ?? opts.networkIdentity;
+      const username = opts.radiusUserName;
       const sessionId = opts.acctSessionId ?? opts.sessionKey;
       if (!username || !sessionId) {
         throw new Error("Session-scoped RADIUS enforcement requires both User-Name and Acct-Session-Id");
@@ -452,8 +529,11 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
           break;
         }
         case "PROVISION": {
-          // Provisioning is a speed/profile operation. It must never fall
-          // through to DISCONNECT when its inputs are incomplete.
+          // HotSpot service profiles are delivered by RADIUS Access-Accept.
+          // REST PPP-secret/queue provisioning is only valid for PPPoE.
+          if (opts.serviceType !== "PPPOE") {
+            throw new Error("RouterOS PROVISION is supported only for PPPOE services; HotSpot is provisioned by RADIUS");
+          }
           outcome.detail = await mikrotikApplySpeed(
             device,
             opts.networkIdentity ?? "",
@@ -463,7 +543,10 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
           break;
         }
         case "DISCONNECT": {
-          outcome.detail = await mikrotikDisconnect(device, opts.networkIdentity ?? "");
+          if (!opts.disconnectTarget) {
+            throw new Error("RouterOS REST DISCONNECT requires a typed disconnectTarget (PPPOE_USERNAME, HOTSPOT_USERNAME or HOTSPOT_MAC)");
+          }
+          outcome.detail = await mikrotikDisconnect(device, opts.disconnectTarget);
           break;
         }
         case "SOCIAL_SCOPE_APPLY": {
@@ -490,7 +573,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     ) {
       outcome.adapter = "RADIUS_COA";
 
-      const username = opts.radiusUserName ?? opts.networkIdentity;
+      const username = opts.radiusUserName;
       const sessionId = opts.acctSessionId ?? opts.sessionKey;
       if (!username || !sessionId) {
         throw new Error("RADIUS enforcement requires both User-Name and Acct-Session-Id");
