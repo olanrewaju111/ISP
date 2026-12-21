@@ -201,6 +201,12 @@ export async function POST(req: NextRequest) {
       result = await db.$transaction(async (tx) => {
         const current = await tx.refund.findUnique({ where: { id: created.id } });
         if (!current || current.status !== "UNKNOWN") return current ?? created;
+        const nextStatus = outcome.status === "REJECTED" ? "FAILED" : outcome.status;
+        const claimed = await tx.refund.updateMany({
+          where: { id: created.id, status: "UNKNOWN" },
+          data: { status: nextStatus },
+        });
+        if (claimed.count !== 1) return await tx.refund.findUnique({ where: { id: created.id } }) ?? current;
         if (outcome.status === "REJECTED") {
           await tx.payment.update({ where: { id: payment.id }, data: { refundReservedAmount: { decrement: amount } } });
           if (destination === "ORIGINAL_METHOD" && !isPortalSale && !isCapturedMismatch && funding?.walletId) {
@@ -212,13 +218,13 @@ export async function POST(req: NextRequest) {
             await tx.refundEvent.create({ data: eventData(created.id, "WALLET_FUNDS_RESTORED", user.userId, "WALLET_LEDGER", `Ledger RESTORE-${created.reference}`) });
           }
           await tx.refundEvent.create({ data: eventData(created.id, "PROVIDER_REJECTED", user.userId, "FLUTTERWAVE", outcome.reason) });
-          return tx.refund.update({ where: { id: created.id }, data: { status: "FAILED", failureReason: (outcome.reason ?? "Provider rejected refund").slice(0, 500) } });
+          return tx.refund.update({ where: { id: created.id }, data: { failureReason: (outcome.reason ?? "Provider rejected refund").slice(0, 500) } });
         }
         const status = outcome.status;
         await tx.refundEvent.create({ data: eventData(created.id, status === "SUBMITTED" ? "PROVIDER_SUBMITTED" : "PROVIDER_OUTCOME_UNKNOWN", user.userId, "FLUTTERWAVE", outcome.reason, outcome.providerRef) });
         return tx.refund.update({
           where: { id: created.id },
-          data: { status, providerRef: outcome.providerRef ?? payment.providerRef, submittedAt: status === "SUBMITTED" ? new Date() : null, failureReason: outcome.reason?.slice(0, 500) ?? null },
+          data: { providerRef: outcome.providerRef ?? payment.providerRef, submittedAt: status === "SUBMITTED" ? new Date() : null, failureReason: outcome.reason?.slice(0, 500) ?? null },
         });
       });
       }
