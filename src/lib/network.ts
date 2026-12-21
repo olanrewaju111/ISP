@@ -1,6 +1,7 @@
 // Network/AAA helpers — FR-GW-001..008, FR-RAD-001..014, BR-020..025
 import { db } from "@/lib/db";
 import { audit, newCorrelationId } from "@/lib/audit";
+import { allocatePromoUsage } from "@/lib/promo-accounting";
 
 export { recordEnforcement } from "@/lib/enforcement";
 
@@ -110,14 +111,12 @@ export async function processAccountingEvent(opts: {
               },
               orderBy: [{ grantedAt: "asc" }, { id: "asc" }],
             });
-            const entitlementAvailable = entitlements.reduce(
-              (sum, ent) => sum + Math.max(0, ent.dataMbGranted - ent.dataMbUsed), 0,
-            );
-            const promoAvailable = Math.min(
+            const promoAllocation = allocatePromoUsage(
+              totalDelta,
               Math.max(0, current.promoDataMb - current.promoDataUsedMb),
-              entitlementAvailable,
+              entitlements.map((ent) => ({ id: ent.id, grantedMb: ent.dataMbGranted, usedMb: ent.dataMbUsed })),
             );
-            const promoDraw = Math.min(totalDelta, promoAvailable);
+            const promoDraw = promoAllocation.totalMb;
             const promoDownloadDraw = totalDelta > 0 ? Number((promoDraw * deltaIn / totalDelta).toFixed(6)) : 0;
             const promoUploadDraw = Number((promoDraw - promoDownloadDraw).toFixed(6));
             const rollAvail = current.rolloverExpiresAt && current.rolloverExpiresAt.getTime() > now.getTime()
@@ -143,20 +142,15 @@ export async function processAccountingEvent(opts: {
               },
             });
             if (changed.count !== 1) continue;
-            let remainingPromo = promoDraw;
-            for (const entitlement of entitlements) {
-              if (remainingPromo <= 0.000001) break;
-              const available = Math.max(0, entitlement.dataMbGranted - entitlement.dataMbUsed);
-              const consume = Math.min(remainingPromo, available);
-              if (consume <= 0) continue;
+            for (const draw of promoAllocation.draws) {
+              const entitlement = entitlements.find((row) => row.id === draw.id);
+              if (!entitlement) throw new Error("PROMOTIONAL_ENTITLEMENT_NOT_FOUND");
               const applied = await tx.promotionalEntitlement.updateMany({
                 where: { id: entitlement.id, status: "ACTIVE", dataMbUsed: entitlement.dataMbUsed },
-                data: { dataMbUsed: { increment: consume } },
+                data: { dataMbUsed: { increment: draw.amountMb } },
               });
               if (applied.count !== 1) throw new Error("PROMOTIONAL_ENTITLEMENT_CONCURRENT_CHANGE");
-              remainingPromo = Math.max(0, remainingPromo - consume);
             }
-            if (remainingPromo > 0.000001) throw new Error("PROMOTIONAL_ENTITLEMENT_BALANCE_MISMATCH");
             committed = true;
           }
           if (!committed) throw new Error("CONCURRENT_SUBSCRIPTION_USAGE_UPDATE");
