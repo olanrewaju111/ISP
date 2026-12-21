@@ -106,6 +106,8 @@ export async function POST(req: NextRequest) {
       const currentIsCapturedMismatch = current?.status === "FAILED" && current.capturedAmount !== null;
       if (!current || (current.status !== "SUCCESSFUL" && !currentIsCapturedMismatch)) throw new ApiError("INVALID_STATUS", "Payment is no longer refundable", 409);
       const currentCaptured = current.capturedAmount ?? current.amount;
+      const refundCount = await tx.refund.count({ where: { paymentId: current.id } });
+      if (refundCount >= 100) throw new ApiError("REFUND_LIMIT", "This payment has reached the 100-refund audit limit; escalate to finance operations", 409);
       const currentAvailable = remainingRefundableKobo(currentCaptured, current.refundedAmount, current.refundReservedAmount);
       if (currentAvailable === null || amount > currentAvailable) {
         throw new ApiError("REFUND_CAP_EXCEEDED", "Refund exceeds the remaining captured amount", 409);
