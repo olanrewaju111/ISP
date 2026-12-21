@@ -175,5 +175,22 @@ missing_unified = {k for k in used if k not in renv
 check("(env) every app process.env read is wired or a documented optional (unified stack)",
       not missing_unified, f"unwired: {sorted(missing_unified) or 'none'}")
 
+# ── G. LAN-only RADIUS host firewall assets
+fw = (ROOT / "scripts/security/mwc-radius-firewall.sh").read_text()
+installer = (ROOT / "scripts/security/install-radius-firewall.sh").read_text()
+rollback = (ROOT / "scripts/security/remove-radius-firewall.sh").read_text()
+check("(firewall) exact private NAS allowlist + Docker DNAT and host INPUT coverage",
+      "MWC_RADIUS_NAS_IPV4S" in fw and "MWC-RADIUS-IN" in fw
+      and "MWC-RADIUS-DOCKER" in fw and "--ctorigdstport" in fw
+      and '"-I INPUT 1"'.replace('"', "") in fw)
+check("(firewall) IPv6 RADIUS ingress blocked",
+      "MWC-RADIUS6-IN" in fw and "MWC-RADIUS6-DOCKER" in fw and "ip6tables" in fw)
+check("(firewall) installer is explicit, preflighted, and reapplies after Docker restart",
+      "APPLY-RADIUS-FIREWALL" in installer and "DOCKER-USER" in installer
+      and "PartOf=docker.service" in installer and "enable --now mwc-radius-firewall.service" in installer)
+check("(firewall) rollback removes only MWC-owned chains",
+      all(name in rollback for name in ("MWC-RADIUS-IN", "MWC-RADIUS-DOCKER",
+                                        "MWC-RADIUS6-IN", "MWC-RADIUS6-DOCKER")))
+
 print(f"\nCOMPOSE VALIDATION: {runs - len(fails)} PASS / {len(fails)} FAIL")
 raise SystemExit(1 if fails else 0)
