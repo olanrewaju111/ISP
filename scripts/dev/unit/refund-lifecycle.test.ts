@@ -43,3 +43,5 @@ describe("persistent refund lifecycle invariants", () => {
     })).toBe("UNAVAILABLE");
   });
 });
+
+// CI validation branch marker: no runtime behavior.
