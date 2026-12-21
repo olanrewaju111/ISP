@@ -10,6 +10,7 @@ import { newCorrelationId } from "@/lib/audit";
 import { flutterwaveAdapter } from "@/lib/payments/flutterwave";
 import { settlePayment } from "@/lib/payments/settle";
 import { getAdapter } from "@/lib/payments";
+import { notifyAccount } from "@/lib/wallet";
 
 export async function POST(req: NextRequest) {
   const correlationId = newCorrelationId("flw");
@@ -183,6 +184,13 @@ export async function POST(req: NextRequest) {
       after: { reference: payment.reference, initiatedAmount: payment.amount, capturedAmount: verification.amount, refundReference: refund?.reference ?? referenceForRefund, refundStatus: refund?.status ?? "PENDING" },
       source: "FLW_WEBHOOK", correlationId,
     });
+    await notifyAccount({
+      customerAccountId: payment.customerAccountId,
+      title: "Payment under review",
+      body: "The provider confirmed an amount different from the initiated payment. No wallet credit or voucher access was granted; the captured funds are being reconciled.",
+      template: "PAYMENT_REFUND_PENDING", relatedType: "PAYMENT", relatedId: payment.id,
+      dedupeKey: `mismatch:${payment.id}`, channels: ["IN_APP", "EMAIL"],
+    }).catch(() => {});
     return NextResponse.json({ ok: true, data: { matched: true, settled: false, reason: "AMOUNT_MISMATCH_REFUND_RECONCILIATION" } });
   }
 
