@@ -93,16 +93,30 @@ export async function processAccountingEvent(opts: {
         // fresh data. dataUsedMb stays TOTAL usage so FUP thresholds keep counting
         // everything; paid-allowance consumption = dataUsedMb − rolloverUsedMb.
         const now = new Date();
+        const totalDelta = deltaIn + deltaOut;
+        // Promotional entitlement is a distinct, first-use data pool. Attribute
+        // actual RADIUS traffic to it before paid rollover/allowance, and retain
+        // directional usage so DOWNLOAD/UPLOAD FUP policies can exclude it
+        // without double-counting when promoDataCountsTowardFup is enabled.
+        const promoAvailable = Math.max(0, sub.promoDataMb - sub.promoDataUsedMb);
+        const promoDraw = Math.min(totalDelta, promoAvailable);
+        const promoDownloadDraw = totalDelta > 0 ? Number((promoDraw * deltaIn / totalDelta).toFixed(6)) : 0;
+        const promoUploadDraw = Number((promoDraw - promoDownloadDraw).toFixed(6));
         const rollAvail = sub.rolloverExpiresAt && sub.rolloverExpiresAt.getTime() > now.getTime()
           ? Math.max(0, sub.rolloverMb - sub.rolloverUsedMb)
           : 0;
-        const rollDraw = Math.min(deltaIn + deltaOut, rollAvail);
+        const rollDraw = Math.min(Math.max(0, totalDelta - promoDraw), rollAvail);
         await db.subscription.update({
           where: { id: sub.id },
           data: {
             downloadUsedMb: { increment: deltaIn },
             uploadUsedMb: { increment: deltaOut },
-            dataUsedMb: { increment: deltaIn + deltaOut },
+            dataUsedMb: { increment: totalDelta },
+            ...(promoDraw > 0 ? {
+              promoDataUsedMb: { increment: promoDraw },
+              promoDownloadUsedMb: { increment: promoDownloadDraw },
+              promoUploadUsedMb: { increment: promoUploadDraw },
+            } : {}),
             ...(rollDraw > 0 ? { rolloverUsedMb: { increment: rollDraw } } : {}),
           },
         });
