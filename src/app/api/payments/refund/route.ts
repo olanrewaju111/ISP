@@ -7,7 +7,7 @@ import { requirePermission, handle, ok, ApiError, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
 import { auditInTx, audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
-import { creditWalletInTx } from "@/lib/wallet";
+import { creditWalletInTx, debitWalletInTx } from "@/lib/wallet";
 import { remainingRefundableKobo, paymentStatusAfterRefund } from "@/lib/payments/refund-lifecycle";
 
 const MAX_KOBO = 2_147_483_647;
@@ -63,13 +63,16 @@ export async function POST(req: NextRequest) {
     if (isPortalSale && (destination !== "ORIGINAL_METHOD" || amount !== remainingCapture)) {
       throw new ApiError("INVALID_PORTAL_REFUND", "Portal voucher sales require a full remaining refund to the original payment method", 409);
     }
+    const funding = isPortalSale ? null : await db.walletLedger.findUnique({ where: { reference: `FUND-${payment.reference}` } });
+    if (!isPortalSale && (!funding || funding.type !== "FUNDING" || funding.direction !== "CREDIT" || funding.amount !== payment.amount || funding.status !== "COMMITTED")) {
+      throw new ApiError("SETTLEMENT_LEDGER_INTEGRITY", "A matching committed funding ledger is required for this payment refund", 409);
+    }
     if (destination === "WALLET") {
       if (isPortalSale) throw new ApiError("INVALID_DESTINATION", "Portal voucher sales must be refunded to the original payment method or reconciled manually", 409);
-      const funding = await db.walletLedger.findUnique({ where: { reference: `FUND-${payment.reference}` } });
-      if (!funding || funding.type !== "FUNDING" || funding.direction !== "CREDIT" || funding.amount !== payment.amount || funding.status !== "COMMITTED") {
-        throw new ApiError("SETTLEMENT_LEDGER_INTEGRITY", "A matching committed funding ledger is required for a wallet refund", 409);
-      }
-      if (!payment.account.wallet) throw new ApiError("NO_WALLET", "Payment account has no wallet to credit", 409);
+      if (!funding?.walletId) throw new ApiError("NO_WALLET", "Payment funding ledger is not linked to a wallet", 409);
+    }
+    if (destination === "ORIGINAL_METHOD" && !isPortalSale && !funding?.walletId) {
+      throw new ApiError("NO_WALLET", "Original-method refund cannot safely reverse the wallet credit", 409);
     }
 
     const reference = `RFD-${randomBytes(12).toString("hex").toUpperCase()}`;
@@ -100,6 +103,16 @@ export async function POST(req: NextRequest) {
         },
       });
       await tx.refundEvent.create({ data: eventData(refund.id, "REQUESTED", user.userId, "STAFF_API", reason, current.providerRef) });
+      if (destination === "ORIGINAL_METHOD" && !isPortalSale && funding?.walletId) {
+        // Prevent a card/bank refund and the original wallet credit coexisting.
+        // If the external refund later fails, reconciliation restores this debit.
+        const reversal = await debitWalletInTx(tx, {
+          walletId: funding.walletId, amount, type: "REVERSAL",
+          reference: `REV-${refund.reference}`,
+          note: `Reserve wallet funds for original-method refund ${refund.reference}`,
+        });
+        await tx.refundEvent.create({ data: eventData(refund.id, "WALLET_FUNDS_RESERVED", user.userId, "WALLET_LEDGER", `Ledger REV-${refund.reference}; balanceAfter=${reversal.balanceAfter}`) });
+      }
       if (destination === "WALLET") {
         const credit = await creditWalletInTx(tx, {
           walletId: payment.account.wallet!.id, amount, type: "REFUND", reference: `REFUND-${refund.reference}`,
@@ -149,6 +162,14 @@ export async function POST(req: NextRequest) {
         if (!current || current.status !== "UNKNOWN") return current ?? created;
         if (outcome.status === "REJECTED") {
           await tx.payment.update({ where: { id: payment.id }, data: { refundReservedAmount: { decrement: amount } } });
+          if (destination === "ORIGINAL_METHOD" && !isPortalSale && funding?.walletId) {
+            await creditWalletInTx(tx, {
+              walletId: funding.walletId, amount, type: "REVERSAL",
+              reference: `RESTORE-${created.reference}`,
+              note: `Restore wallet funds after rejected refund ${created.reference}`,
+            });
+            await tx.refundEvent.create({ data: eventData(created.id, "WALLET_FUNDS_RESTORED", user.userId, "WALLET_LEDGER", `Ledger RESTORE-${created.reference}`) });
+          }
           await tx.refundEvent.create({ data: eventData(created.id, "PROVIDER_REJECTED", user.userId, "FLUTTERWAVE", outcome.reason) });
           return tx.refund.update({ where: { id: created.id }, data: { status: "FAILED", failureReason: (outcome.reason ?? "Provider rejected refund").slice(0, 500) } });
         }
