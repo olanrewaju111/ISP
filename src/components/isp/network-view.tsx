@@ -163,11 +163,23 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
     }
   };
 
-  const testDevice = async (deviceId: string, code: string) => {
+  const testDevice = async (device: Data["devices"][number]) => {
     try {
-      const r = await post<{ reachable: boolean; adapter: string; detail: string }>("/api/network", { action: "TEST_DEVICE", deviceId });
-      if (r.reachable) toast.success(`${code}: ${r.detail}`);
-      else toast.warning(`${code} (${r.adapter}): ${r.detail}`);
+      const r = await post<{ reachable: boolean | null; configured: boolean; state: string; adapter: string; detail: string }>(
+        "/api/network",
+        { action: "TEST_DEVICE", deviceId: device.id },
+      );
+      if (r.state === "NOT_CONFIGURED" || r.adapter === "LOG_ONLY") {
+        toast.warning(`${device.code}: live enforcement is not configured. Opening NAS adapter settings.`);
+        openEditDevice(device);
+        return;
+      }
+      if (r.state === "CONFIGURED_NOT_PROBED" || r.adapter === "RADIUS_COA") {
+        toast.info(`${device.code}: ${r.detail}`);
+        return;
+      }
+      if (r.reachable) toast.success(`${device.code}: ${r.detail}`);
+      else toast.warning(`${device.code} (${r.adapter}): ${r.detail}`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Test failed");
     }
@@ -227,13 +239,22 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
                       </Badge>
                     ))}
                   </div>
+                  <div className="mt-2">
+                    {d.apiConfigured ? (
+                      <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700">RouterOS API configured</Badge>
+                    ) : d.coaConfigured ? (
+                      <Badge variant="outline" className="border-sky-200 bg-sky-50 text-[10px] text-sky-700">RADIUS CoA configured · not probed</Badge>
+                    ) : (
+                      <Badge variant="outline" className="border-amber-200 bg-amber-50 text-[10px] text-amber-800">LOG_ONLY · no adapter credentials</Badge>
+                    )}
+                  </div>
                   <div className="mt-2 border-t pt-2 text-[11px] text-muted-foreground">
                     {d.services} services · {d.activeSessions} live sessions · {d.policies} policies
                   </div>
                   {canWrite ? (
                     <div className="mt-2 flex gap-1">
                       <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openEditDevice(d)}>Edit</Button>
-                      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => testDevice(d.id, d.code)}>Test adapter</Button>
+                      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => testDevice(d)}>Test adapter</Button>
                     </div>
                   ) : null}
                 </CardContent>
