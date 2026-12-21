@@ -191,7 +191,7 @@ async function mikrotikFetch(
       });
 
       let body: unknown = null;
-      const raw = await res.text().catch(() => "");
+      const raw = await res.text();
       if (raw) {
         try { body = JSON.parse(raw); }
         catch { body = raw.slice(0, 500); }
