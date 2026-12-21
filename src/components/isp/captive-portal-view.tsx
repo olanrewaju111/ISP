@@ -1,6 +1,6 @@
 "use client";
 
-// Heedfx REAL captive portal (BRD "public hotspot access") — the page an
+// MyWorldConnect captive portal (BRD "public hotspot access") — the page an
 // unauthenticated hotspot visitor lands on when the NAS (MikroTik hotspot /
 // CoovaChilli) intercepts her browser and redirects here with ?nas=&mac=&ip=
 // (&uamip=&uamport= for chilli). Flow: voucher code in → /api/hotspot/connect
@@ -460,7 +460,7 @@ export default function CaptivePortalView() {
       setReceipt(d);
       if (d.redirect.adapter === "MIKROTIK") {
         if (!params?.chapIdHex || !params.chapChallengeHex) {
-          setError("This MikroTik hotspot did not provide its CHAP challenge. Ask the network operator to install the myWorldConnect RouterOS login.html template.");
+          setError("This MikroTik hotspot did not provide its CHAP challenge. Ask the network operator to install the MyWorldConnect RouterOS login.html template.");
           return;
         }
         const handback = await post<{ actionUrl: string; username: string; password: string; dst: string; popup: string }>("/api/hotspot/mikrotik/handback", {
@@ -668,7 +668,7 @@ export default function CaptivePortalView() {
               <Wifi className="h-6 w-6" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-xl font-bold tracking-tight">myWorldConnect</h1>
+              <h1 className="text-xl font-bold tracking-tight">MyWorldConnect</h1>
               <p className="text-xs text-sky-100">Fast, secure internet — connect in seconds</p>
             </div>
           </div>
@@ -874,7 +874,7 @@ export default function CaptivePortalView() {
                 </Button>
                 <p className="text-xs text-muted-foreground flex items-start gap-2">
                   <Store className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  Codes are sold at every Heedfx agent shop — they are printed on your receipt and work on this page.
+                  Codes are sold at every MyWorldConnect agent shop — they are printed on your receipt and work on this page.
                 </p>
                 <p className="text-xs text-muted-foreground">
                   Lost your voucher?{" "}
@@ -890,7 +890,7 @@ export default function CaptivePortalView() {
                 <p className="text-xs text-muted-foreground flex items-start gap-2">
                   <LogIn className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>
-                    Already have a Heedfx account?{" "}
+                    Already have a MyWorldConnect account?{" "}
                     <a href="/portal" className={portalLinkClass}>Sign in at the customer portal</a>{" "}
                     to manage your subscription, wallet and support — this page stays the way to get this device online.
                   </span>
@@ -1102,7 +1102,7 @@ export default function CaptivePortalView() {
                 ) : (
                   <>
                     <div className="space-y-2">
-                      <Label htmlFor="regname" className="flex items-center gap-2"><UserPlus className="h-4 w-4 text-sky-700" /> Create your Heedfx account</Label>
+                      <Label htmlFor="regname" className="flex items-center gap-2"><UserPlus className="h-4 w-4 text-sky-700" /> Create your MyWorldConnect account</Label>
                       <Input
                         id="regname"
                         value={regName}
