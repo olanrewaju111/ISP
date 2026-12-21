@@ -43,7 +43,8 @@ type PaymentRow = {
 type StaffPaymentReceipt = {
   payment: {
     id: string; reference: string; provider: string; providerRef: string | null;
-    amountNaira: number; currency: string; purpose: string; status: string;
+    amountNaira: number; capturedAmountNaira: number; refundedAmountNaira: number; refundReservedAmountNaira: number;
+    currency: string; purpose: string; status: string;
     failureReason: string | null; initiatedAt: string; confirmedAt: string | null;
     customer: string; customerCode: string; accountNumber: string; linkedToWallet: boolean;
   };
@@ -365,6 +366,8 @@ export function FinanceView({ me }: ViewProps) {
                                   <span className="text-muted-foreground">Customer</span><span>{receipt.payment.customer} ({receipt.payment.customerCode})</span>
                                   <span className="text-muted-foreground">Account</span><span>{receipt.payment.accountNumber}</span>
                                   <span className="text-muted-foreground">Currency</span><span>{receipt.payment.currency}</span>
+                                  <span className="text-muted-foreground">Captured</span><span>{naira(receipt.payment.capturedAmountNaira, false)}</span>
+                                  <span className="text-muted-foreground">Refunded / reserved</span><span>{naira(receipt.payment.refundedAmountNaira, false)} / {naira(receipt.payment.refundReservedAmountNaira, false)}</span>
                                   <span className="text-muted-foreground">Purpose</span><span>{receipt.payment.purpose.replace(/_/g, " ").toLowerCase()}</span>
                                   <span className="text-muted-foreground">Initiated</span><span>{fmtDateTime(receipt.payment.initiatedAt)}</span>
                                   <span className="text-muted-foreground">Confirmed</span><span>{receipt.payment.confirmedAt ? fmtDateTime(receipt.payment.confirmedAt) : "not yet"}</span>
