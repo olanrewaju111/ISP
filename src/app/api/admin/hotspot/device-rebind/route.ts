@@ -39,6 +39,7 @@ export async function POST(req: NextRequest) {
   if (!sub || sub.status !== "ACTIVE" || (sub.expiryTime && sub.expiryTime <= now) || sub.source !== "VOUCHER" || !sub.voucherId ||
       sub.account.status !== "ACTIVE" || sub.account.customer.status !== "ACTIVE" || sub.service.type !== "HOTSPOT" ||
       sub.service.status !== "ACTIVE" || !sub.service.nasDeviceId || !sub.service.nasDevice || sub.service.nasDevice.status !== "ONLINE") return fail("REBIND_NOT_ELIGIBLE", 409);
+  const nasDeviceId = sub.service.nasDeviceId;
   if (sub.dataAllowanceMb !== null && remainingMb(sub, now) <= 0) return fail("NO_REMAINING_DATA", 409);
 
   const observations = await db.radiusSession.findMany({
@@ -54,13 +55,13 @@ export async function POST(req: NextRequest) {
       const fresh = await tx.subscription.findUnique({ where: { id: sub.id }, include: { account: { include: { customer: true } }, service: { include: { nasDevice: true } } } });
       if (!fresh || fresh.status !== "ACTIVE" || (fresh.expiryTime && fresh.expiryTime <= new Date()) || fresh.source !== "VOUCHER" || !fresh.voucherId ||
           fresh.account.status !== "ACTIVE" || fresh.account.customer.status !== "ACTIVE" || fresh.service.type !== "HOTSPOT" ||
-          fresh.service.status !== "ACTIVE" || fresh.service.nasDeviceId !== sub.service.nasDeviceId || fresh.service.nasDevice?.status !== "ONLINE") throw new Error("REBIND_STATE_CHANGED");
+          fresh.service.status !== "ACTIVE" || fresh.service.nasDeviceId !== nasDeviceId || fresh.service.nasDevice?.status !== "ONLINE") throw new Error("REBIND_STATE_CHANGED");
       const collision = await tx.service.findFirst({ where: { networkIdentity: mac, id: { not: fresh.serviceId } }, select: { id: true } });
       if (collision) throw new Error("DEVICE_IDENTITY_IN_USE");
-      const recent = await tx.radiusSession.findMany({ where: { serviceId: fresh.serviceId, nasDeviceId: fresh.service.nasDeviceId, status: "ACTIVE", lastUpdateAt: { gte: observedSince } }, take: 40, select: { callingStationId: true } });
+      const recent = await tx.radiusSession.findMany({ where: { serviceId: fresh.serviceId, nasDeviceId, status: "ACTIVE", lastUpdateAt: { gte: observedSince } }, take: 40, select: { callingStationId: true } });
       if (!recent.some(x => x.callingStationId && macOf(x.callingStationId) === mac)) throw new Error("DEVICE_OBSERVATION_STALE");
       const oldSessions = await tx.radiusSession.findMany({
-        where: { serviceId: fresh.serviceId, nasDeviceId: fresh.service.nasDeviceId, status: "ACTIVE" },
+        where: { serviceId: fresh.serviceId, nasDeviceId, status: "ACTIVE" },
         select: { sessionKey: true, username: true, acctSessionId: true, nasDeviceId: true, callingStationId: true },
       });
       for (const session of oldSessions) {
@@ -78,10 +79,10 @@ export async function POST(req: NextRequest) {
       }
       await tx.service.update({ where: { id: fresh.serviceId }, data: { networkIdentity: mac } });
       await tx.hotspotReconnectCredential.updateMany({ where: { subscriptionId: fresh.id, serviceId: fresh.serviceId, revokedAt: null }, data: { revokedAt: new Date(), revocationReason: "ADMIN_DEVICE_REBIND" } });
-      await tx.hotspotDeviceRebindClaim.create({ data: { codeDigest, subscriptionId: fresh.id, serviceId: fresh.serviceId, deviceMac: mac, nasDeviceId: fresh.service.nasDeviceId!, createdBy: actor.userId, reason, evidenceReference, expiresAt } });
+      await tx.hotspotDeviceRebindClaim.create({ data: { codeDigest, subscriptionId: fresh.id, serviceId: fresh.serviceId, deviceMac: mac, nasDeviceId!, createdBy: actor.userId, reason, evidenceReference, expiresAt } });
       await auditInTx(tx, { actor, action: "HOTSPOT_DEVICE_REBOUND", entityType: "Service", entityId: fresh.serviceId,
         before: { networkIdentity: fresh.service.networkIdentity },
-        after: { networkIdentity: mac, subscriptionReference: fresh.reference, nasDeviceId: fresh.service.nasDeviceId, reason, evidenceReference, claimExpiresAt: expiresAt.toISOString() },
+        after: { networkIdentity: mac, subscriptionReference: fresh.reference, nasDeviceId, reason, evidenceReference, claimExpiresAt: expiresAt.toISOString() },
         source: "admin_hotspot_device_rebind", correlationId });
     });
   } catch (e) {
