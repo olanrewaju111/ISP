@@ -8,7 +8,7 @@ import { db } from "@/lib/db";
 import { auditInTx, audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { creditWalletInTx, debitWalletInTx, WalletError, notifyAccount } from "@/lib/wallet";
-import { remainingRefundableKobo, paymentStatusAfterRefund } from "@/lib/payments/refund-lifecycle";
+import { remainingRefundableKobo } from "@/lib/payments/refund-lifecycle";
 
 const MAX_KOBO = 2_147_483_647;
 function eventData(refundId: string, eventType: string, actorId: string | null, source: string, detail?: string, providerRef?: string) {
@@ -144,8 +144,16 @@ export async function POST(req: NextRequest) {
         });
         await tx.payment.update({
           where: { id: current.id },
-          data: { refundedAmount: { increment: amount }, refundReservedAmount: { decrement: amount }, status: paymentStatusAfterRefund(current.status, currentCaptured, current.refundedAmount, amount) },
+          data: { refundedAmount: { increment: amount }, refundReservedAmount: { decrement: amount } },
         });
+        const totals = await tx.payment.findUnique({
+          where: { id: current.id }, select: { refundedAmount: true, capturedAmount: true, amount: true },
+        });
+        if (!totals) throw new ApiError("NOT_FOUND", "Payment disappeared during wallet refund", 404);
+        const nextStatus = totals.refundedAmount >= (totals.capturedAmount ?? totals.amount)
+          ? "REFUNDED"
+          : current.status === "FAILED" ? "FAILED" : "SUCCESSFUL";
+        await tx.payment.update({ where: { id: current.id }, data: { status: nextStatus } });
         await tx.refund.update({ where: { id: refund.id }, data: { status: "CONFIRMED", confirmedAt: new Date() } });
         await tx.refundEvent.create({ data: eventData(refund.id, "WALLET_CREDITED", user.userId, "WALLET_LEDGER", `Ledger REFUND-${refund.reference}; balanceAfter=${credit.balanceAfter}`) });
       } else if (!providerCanSubmit) {
