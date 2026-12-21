@@ -56,7 +56,7 @@ export async function GET(req: NextRequest) {
 
     const entitlement = selectActiveEntitlement(service.subscriptions).sub;
     if (!entitlement || (entitlement.dataAllowanceMb !== null && remainingMb(entitlement) <= 0)) {
-      return ok({ online: false });
+      return statusResult(false);
     }
 
     const cutoff = new Date(Date.now() - SESSION_FRESHNESS_MS);
