@@ -1,7 +1,8 @@
 // §23 bench acceptance — wire a physical MikroTik NAS (RouterOS sim) to the
 // platform and prove every leg of the §21 pattern live:
-//   portal connect → MIKROTIK hand-back URL → the NAS performs its own RADIUS
-//   Access-Request (real UDP → FreeRADIUS → rlm_rest) → Access-Accept with the
+//   RouterOS login.html CHAP challenge → voucher redemption → one-use CHAP
+//   hand-back → NAS POST /login → RADIUS CHAP Access-Request (real UDP →
+//   FreeRADIUS → rlm_rest) → Access-Accept with the
 //   full attribute set → accounting Start/Interim → RADIUS CoA speed change
 //   (validated ACK) → CoA NAK on an unknown session (BR-037) → CoA disconnect
 //   (+ acct Stop) → RouterOS REST enforcement (MIKROTIK_API) → RECONNECT.
@@ -155,6 +156,7 @@ const sim = Bun.spawn(["python3", "-u", "scripts/dev/mikrotik-nas-sim.py",
   "--interim-sec", "3",
   "--portal", BASE,
 ], { stdout: "pipe", stderr: "pipe" });
+const cleanup = () => { try { sim.kill(); } catch { /* gone */ } };
 
 function pump(stream: ReadableStream<Uint8Array>, sink: { write: (b: Uint8Array) => number; flush?: () => void; end?: () => void }): void {
   void (async () => {
@@ -200,11 +202,10 @@ if (!up) {
   flushSimLogs();
   console.log("FAIL  NAS sim did not start — /tmp/nas-sim-stderr.log:");
   console.log(await Bun.file("/tmp/nas-sim-stderr.log").text());
+  cleanup();
   process.exit(1);
 }
 console.log(`${stamp()} == NAS sim up (hotspot :8080, RouterOS REST :8081, CoA :3799)`);
-
-const cleanup = () => { try { sim.kill(); } catch { /* gone */ } };
 process.on("exit", cleanup);
 process.on("SIGTERM", () => { cleanup(); process.exit(143); });
 process.on("SIGINT", () => { cleanup(); process.exit(130); });
