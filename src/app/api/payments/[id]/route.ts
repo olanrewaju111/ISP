@@ -76,7 +76,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
         provider: payment.provider,
         providerRef: payment.providerRef,
         amountNaira: payment.amount / 100,
-        capturedAmountNaira: (payment.capturedAmount ?? 0) / 100,
+        capturedAmountNaira: (payment.capturedAmount ?? (payment.status === "SUCCESSFUL" ? payment.amount : 0)) / 100,
         refundedAmountNaira: payment.refundedAmount / 100,
         refundReservedAmountNaira: payment.refundReservedAmount / 100,
         currency: payment.currency,
