@@ -8,6 +8,7 @@ import { db } from "@/lib/db";
 import { auditInTx, audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { creditWalletInTx } from "@/lib/wallet";
+import { remainingRefundableKobo, paymentStatusAfterRefund } from "@/lib/payments/refund-lifecycle";
 
 const MAX_KOBO = 2_147_483_647;
 const ACTIVE_REFUND_STATES = ["PENDING", "SUBMITTED", "UNKNOWN", "MANUAL_REVIEW"] as const;
@@ -47,7 +48,9 @@ export async function POST(req: NextRequest) {
       throw new ApiError("CAPTURE_NOT_VERIFIED", "No valid captured amount is recorded; manual provider reconciliation is required", 409);
     }
 
-    const amount = body.amountNaira === undefined ? captured - payment.refundedAmount - payment.refundReservedAmount : money2dp(body.amountNaira);
+    const availableCapture = remainingRefundableKobo(captured, payment.refundedAmount, payment.refundReservedAmount);
+    if (availableCapture === null) throw new ApiError("REFUND_TOTALS_INVALID", "Refund totals exceed or invalidate the captured amount", 409);
+    const amount = body.amountNaira === undefined ? availableCapture : money2dp(body.amountNaira);
     if (amount === null || !Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_KOBO) {
       throw new ApiError("VALIDATION", "Refund amount must be a positive amount with at most 2 decimal places");
     }
@@ -56,7 +59,7 @@ export async function POST(req: NextRequest) {
     if (existing) return ok({ refund: existing, deduplicated: true });
 
     const isPortalSale = payment.purpose.startsWith("VOUCHER_PURCHASE:");
-    const remainingCapture = captured - payment.refundedAmount - payment.refundReservedAmount;
+    const remainingCapture = availableCapture;
     if (isPortalSale && (destination !== "ORIGINAL_METHOD" || amount !== remainingCapture)) {
       throw new ApiError("INVALID_PORTAL_REFUND", "Portal voucher sales require a full remaining refund to the original payment method", 409);
     }
@@ -78,7 +81,8 @@ export async function POST(req: NextRequest) {
       const current = await tx.payment.findUnique({ where: { id: payment.id } });
       if (!current || !["SUCCESSFUL", "REFUNDED"].includes(current.status)) throw new ApiError("INVALID_STATUS", "Payment is no longer refundable", 409);
       const currentCaptured = current.capturedAmount ?? current.amount;
-      if (current.refundedAmount + current.refundReservedAmount + amount > currentCaptured) {
+      const currentAvailable = remainingRefundableKobo(currentCaptured, current.refundedAmount, current.refundReservedAmount);
+      if (currentAvailable === null || amount > currentAvailable) {
         throw new ApiError("REFUND_CAP_EXCEEDED", "Refund exceeds the remaining captured amount", 409);
       }
       // Compare-and-swap prevents concurrent requests from oversubscribing capture.
@@ -103,7 +107,7 @@ export async function POST(req: NextRequest) {
         });
         await tx.payment.update({
           where: { id: current.id },
-          data: { refundedAmount: { increment: amount }, refundReservedAmount: { decrement: amount }, status: current.refundedAmount + amount === currentCaptured ? "REFUNDED" : "SUCCESSFUL" },
+          data: { refundedAmount: { increment: amount }, refundReservedAmount: { decrement: amount }, status: paymentStatusAfterRefund(current.status, currentCaptured, current.refundedAmount, amount) },
         });
         await tx.refund.update({ where: { id: refund.id }, data: { status: "CONFIRMED", confirmedAt: new Date() } });
         await tx.refundEvent.create({ data: eventData(refund.id, "WALLET_CREDITED", user.userId, "WALLET_LEDGER", `Ledger REFUND-${refund.reference}; balanceAfter=${credit.balanceAfter}`) });
