@@ -101,6 +101,23 @@ const anonymousHotspotView = await api("GET", hotspotAccountPath, undefined, ste
 check("hotspot account endpoint returns no subscriber data without the HttpOnly credential",
   anonymousHotspotView.status === 200 && anonymousHotspotView.json.data?.authenticated === false
     && anonymousHotspotView.json.data?.subscription === undefined);
+const [portalUsername, portalSecret] = portalCookie.split(".");
+const forgedPortalCookie = `${portalUsername}.${portalSecret.slice(0, -1)}${portalSecret.endsWith("A") ? "B" : "A"}`;
+const forgedHotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(2), undefined, forgedPortalCookie);
+check("a forged reconnect-cookie secret cannot read hotspot account data",
+  forgedHotspotView.json.data?.authenticated === false && forgedHotspotView.json.data?.subscription === undefined);
+const crossSiteHotspotView = await fetch(`${BASE}${hotspotAccountPath}`, {
+  headers: {
+    cookie: `mwc_hotspot_reconnect=${portalCookie}`,
+    origin: "https://attacker.example",
+    "sec-fetch-site": "cross-site",
+    "x-forwarded-for": stepIp(2),
+  },
+});
+const crossSiteBody = await crossSiteHotspotView.json().catch(() => ({}));
+check("cross-site GET cannot read the private hotspot account projection",
+  crossSiteHotspotView.status === 200 && crossSiteBody.data?.authenticated === false
+    && crossSiteBody.data?.subscription === undefined);
 const hotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(2), undefined, portalCookie);
 check("a valid cookie cannot expose subscriber data before a successful RADIUS accounting session",
   hotspotView.status === 200 && hotspotView.json.data?.authenticated === false
