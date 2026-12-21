@@ -682,6 +682,7 @@ export function buyerSafeFailureReason(raw: string | null | undefined): string {
   if (!v) return "The payment did not complete";
   // Never promise a return of funds from a mismatch or a provider submission.
   if (/^Amount mismatch[: ]/.test(v)) return "The payment amount did not match the plan price. Your payment is under review; contact the hotspot agent with your reference.";
+  if (/^(?:Fully|Partially) refunded\\b/i.test(v)) return "A refund has been recorded for this purchase. Voucher access is unavailable; contact the hotspot agent with your payment reference.";
   if (/^Provider status /.test(v)) return "The payment was cancelled or declined at the payment provider.";
   if (v === "Payment window elapsed") return v;
   if (/Central stock exhausted/.test(v)) return "Your payment arrived just as stock ran out — the operator at this hotspot owes you a refund or a code. Please contact the Heedfx agent.";
