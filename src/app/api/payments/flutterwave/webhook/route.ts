@@ -74,62 +74,97 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // 4. Amount reconciliation (FR-PAY-007): provider amount must match the initiated amount.
+  // 4. Amount mismatch: persist the verified capture and a durable refund
+  // reservation. Never mark it refunded merely because Flutterwave accepted a request.
   if (verification.amount !== undefined && verification.amount !== payment.amount) {
-    // Guarded: only a payment still awaiting settlement can be failed. A concurrent
-    // verified settle (webhook retry race) must win — never flip a credited wallet
-    // back to FAILED (that re-opened a double-payout path, L5 sweep finding).
-    const done = await db.payment.updateMany({
-      where: { id: payment.id, status: { in: ["INITIATED", "PENDING"] } },
-      data: { status: "FAILED", failureReason: `Amount mismatch: provider ${verification.amount} vs initiated ${payment.amount}`, providerRef: verification.providerRef ?? flwTxId },
-    });
-    // Sweep round 3 — auto-return of a mismatched capture: the verification above
-    // is signature-checked AND server-verified, so this capture is REAL money that
-    // did not match the initiated amount. Marking FAILED alone used to strand the
-    // payer's money (the refund rail requires a settlement row a mismatch never
-    // has). The provider refund rail is the conservative direction — give the
-    // payer their money back — and REVERSED (terminal) records the return. When
-    // the rail is unavailable the failureReason carries the operator instruction.
-    if (done.count === 1 && verification.providerRef) {
-      let returned = false;
-      let refundDetail = "no provider refund rail available";
+    if (!Number.isSafeInteger(verification.amount) || verification.amount <= 0 || verification.amount > 2_147_483_647) {
+      return NextResponse.json({ ok: true, data: { matched: true, settled: false, reason: "INVALID_CAPTURE_REQUIRES_MANUAL_REVIEW" } });
+    }
+    const referenceForRefund = `RFD-MISMATCH-${payment.reference}`;
+    let refund = await db.refund.findUnique({ where: { idempotencyKey: `mismatch:${payment.id}` } });
+    if (!refund) {
       try {
-        const adapter = getAdapter(payment.provider);
-        if (adapter.refundTransaction && adapter.isConfigured()) {
-          const r = await adapter.refundTransaction(verification.providerRef, verification.amount);
-          returned = r.refunded;
-          refundDetail = r.refunded ? `provider accepted refund (ref ${r.providerRef ?? "-"})` : `provider refused: ${r.reason ?? "unknown"}`;
-        }
-      } catch (e) {
-        refundDetail = `provider refund error: ${e instanceof Error ? e.message.slice(0, 200) : "unknown"}`;
-      }
-      if (returned) {
-        await db.payment.updateMany({
-          where: { id: payment.id, status: "FAILED" },
-          data: { status: "REVERSED", failureReason: `Amount mismatch: provider ${verification.amount} vs initiated ${payment.amount} — captured amount returned to payer` },
+        refund = await db.$transaction(async (tx) => {
+          const claimed = await tx.payment.updateMany({
+            where: { id: payment.id, status: { in: ["INITIATED", "PENDING"] }, capturedAmount: null },
+            data: {
+              status: "FAILED",
+              capturedAmount: verification.amount!,
+              providerRef: verification.providerRef ?? flwTxId ?? null,
+              refundReservedAmount: { increment: verification.amount! },
+              failureReason: `Verified captured amount mismatch: captured ${verification.amount} kobo; initiated ${payment.amount} kobo. Refund reconciliation required.`,
+            },
+          });
+          if (claimed.count !== 1) return null;
+          const created = await tx.refund.create({
+            data: {
+              reference: referenceForRefund,
+              paymentId: payment.id,
+              idempotencyKey: `mismatch:${payment.id}`,
+              amount: verification.amount!,
+              currency: "NGN",
+              destination: "ORIGINAL_METHOD",
+              status: "PENDING",
+              provider: "FLUTTERWAVE",
+              providerRef: verification.providerRef ?? flwTxId ?? null,
+              reason: "Verified provider capture differs from initiated amount",
+              requestedBy: null,
+            },
+          });
+          await tx.refundEvent.create({
+            data: {
+              refundId: created.id, eventType: "CAPTURE_AMOUNT_MISMATCH",
+              source: "FLW_WEBHOOK", detail: `Captured ${verification.amount} kobo; initiated ${payment.amount} kobo`,
+              providerRef: verification.providerRef ?? flwTxId ?? null, correlationId,
+            },
+          });
+          return created;
         });
+      } catch (error) {
+        // A duplicate delivery may race the first insert; retrieve the durable record.
+        refund = await db.refund.findUnique({ where: { idempotencyKey: `mismatch:${payment.id}` } });
+        if (!refund) throw error;
       }
-      await audit({
-        actor: null,
-        action: "PAYMENT_MISMATCH_REFUND",
-        entityType: "Payment",
-        entityId: payment.id,
-        after: { reference: payment.reference, providerAmount: verification.amount, initiated: payment.amount, returned, detail: refundDetail, providerRef: verification.providerRef },
-        source: "FLW_WEBHOOK",
-        correlationId,
+    }
+    if (refund && refund.status === "PENDING") {
+      let outcome: { status: "SUBMITTED" | "REJECTED" | "UNKNOWN"; providerRef?: string; reason?: string };
+      try {
+        const adapter = getAdapter("FLUTTERWAVE");
+        outcome = adapter.refundTransaction && adapter.isConfigured() && verification.providerRef
+          ? await adapter.refundTransaction(verification.providerRef, verification.amount)
+          : { status: "REJECTED", reason: "Automated provider refund is unavailable; manual reconciliation required" };
+      } catch (error) {
+        outcome = { status: "UNKNOWN", reason: error instanceof Error ? error.message.slice(0, 300) : "Provider refund outcome unknown" };
+      }
+      await db.$transaction(async (tx) => {
+        const current = await tx.refund.findUnique({ where: { id: refund!.id } });
+        if (!current || current.status !== "PENDING") return;
+        if (outcome.status === "REJECTED") {
+          await tx.payment.update({ where: { id: payment.id }, data: { refundReservedAmount: { decrement: current.amount } } });
+          await tx.refund.update({ where: { id: current.id }, data: { status: "MANUAL_REVIEW", failureReason: outcome.reason ?? "Provider rejected refund" } });
+        } else {
+          await tx.refund.update({
+            where: { id: current.id },
+            data: { status: outcome.status, providerRef: outcome.providerRef ?? current.providerRef, submittedAt: outcome.status === "SUBMITTED" ? new Date() : null, failureReason: outcome.reason ?? null },
+          });
+        }
+        await tx.refundEvent.create({
+          data: {
+            refundId: current.id,
+            eventType: outcome.status === "SUBMITTED" ? "PROVIDER_SUBMITTED" : outcome.status === "UNKNOWN" ? "PROVIDER_OUTCOME_UNKNOWN" : "MANUAL_REVIEW_REQUIRED",
+            source: "FLW_WEBHOOK", detail: outcome.reason ?? "Provider refund request processed",
+            providerRef: outcome.providerRef ?? current.providerRef, correlationId,
+          },
+        });
       });
     }
     await audit({
-      actor: null,
-      action: "PAYMENT_AMOUNT_MISMATCH",
-      entityType: "Payment",
-      entityId: payment.id,
-      before: { status: payment.status, amount: payment.amount },
-      after: { providerAmount: verification.amount, providerRef: verification.providerRef ?? null, overwritten: done.count === 0 },
-      source: "FLW_WEBHOOK",
-      correlationId,
+      actor: null, action: "PAYMENT_AMOUNT_MISMATCH_REFUND_RESERVED",
+      entityType: "Payment", entityId: payment.id,
+      after: { reference: payment.reference, initiatedAmount: payment.amount, capturedAmount: verification.amount, refundReference: refund?.reference ?? referenceForRefund, refundStatus: refund?.status ?? "PENDING" },
+      source: "FLW_WEBHOOK", correlationId,
     });
-    return NextResponse.json({ ok: true, data: { matched: true, settled: false, reason: "AMOUNT_MISMATCH" } });
+    return NextResponse.json({ ok: true, data: { matched: true, settled: false, reason: "AMOUNT_MISMATCH_REFUND_RECONCILIATION" } });
   }
 
   // 5. Settle — idempotent credit (duplicate deliveries are no-ops). The
