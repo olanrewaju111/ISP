@@ -27,7 +27,11 @@ function str(v: unknown, max: number): string | null {
 export async function POST(req: NextRequest) {
   return handle(async () => {
     const ip = clientIp(req);
-    await enforceRateLimit(`hotspot-conn:${ip}`, 10, 60_000);
+    // The public source IP is often a shared Starlink/NAT egress for an entire
+    // hotspot cell. Keep a broad IP safety ceiling and enforce the tighter
+    // limits per device and per voucher instead of throttling every subscriber
+    // behind the same public address.
+    await enforceRateLimit(`hotspot-conn:ip:${ip}`, 600, 60_000);
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
     const code = str(body.code, 32) ?? "";
     // Tighter per-code bucket: an attacker cycling guessed codes burns the
@@ -35,6 +39,9 @@ export async function POST(req: NextRequest) {
     await enforceRateLimit(`hotspot-conn:${ip}:${code.slice(0, 9)}`, 5, 60_000);
     const mac = str(body.mac, 40) ?? "";
     const nas = str(body.nas, 60);
+    if (mac && nas) {
+      await enforceRateLimit(`hotspot-conn:device:${nas}:${mac.toUpperCase()}`, 10, 60_000);
+    }
     const result = await connectVoucher({
       code,
       mac,
