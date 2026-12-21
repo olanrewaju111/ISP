@@ -505,7 +505,19 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
   if (activationClaim.count !== 1) throw Object.assign(new Error("Voucher activation is blocked by a refund or unsettled payment"), { code: "REFUND_OR_UNSETTLED", status: 409 });
 
   const existing = await findActivation(reference);
-  if (existing) return { activated: true, alreadyActivated: true, code: existing };
+  if (existing) {
+    // Retry promo confirmation on every idempotent activation poll. A previous
+    // process may have committed the voucher sale but crashed before granting
+    // the bonus entitlement.
+    await confirmWalkinRedemption(reference).catch((err) => {
+      audit({
+        actor: null, action: "PROMO_WALKIN_CONFIRM_RETRY_FAILED", entityType: "Payment", entityId: payment.id,
+        after: { reference, reason: err instanceof Error ? err.message.slice(0, 300) : "confirm retry failed" },
+        source: "captive_portal",
+      }).catch(() => {});
+    });
+    return { activated: true, alreadyActivated: true, code: existing };
+  }
 
   const product = await db.product.findUnique({ where: { code: productCode } });
   if (!product) throw Object.assign(new Error(`Plan ${productCode} vanished — operator must refund ${reference}`), { code: "PRODUCT_NOT_FOUND", status: 500 });
