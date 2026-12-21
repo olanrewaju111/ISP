@@ -143,7 +143,7 @@ function sendCoa(nasIp: string, port: number, secret: string, packet: Buffer, ex
 }
 
 // ---------------------------------------------------------------- Mikrotik REST
-type MikrotikRecord = { id: string; name?: string; "rate-limit"?: string; [k: string]: unknown };
+type MikrotikRecord = { ".id"?: string; id?: string; name?: string; "rate-limit"?: string; [k: string]: unknown };
 
 // RouterOS record IDs commonly look like "*1". Its REST server does not decode
 // "%2A", so validate the ID and preserve the literal asterisk in path segments.
@@ -152,6 +152,12 @@ function routerOsRecordPathId(raw: unknown): string {
     throw new Error("RouterOS returned an invalid record ID");
   }
   return raw;
+}
+
+function routerOsRecordId(record: MikrotikRecord): string {
+  // RouterOS REST exposes the console record identifier as ".id". The plain
+  // "id" fallback keeps older local fixtures readable, but production prefers ".id".
+  return routerOsRecordPathId(record[".id"] ?? record.id);
 }
 
 async function mikrotikFetch(
@@ -233,7 +239,7 @@ async function mikrotikApplySpeed(
   if (rows.length === 1) {
     const target = rows[0];
     if (target.name !== identity) throw new Error("RouterOS PPP secret lookup returned a different identity");
-    const targetId = routerOsRecordPathId(target.id);
+    const targetId = routerOsRecordId(target);
 
     await mikrotikFetch(device, `/rest/ppp/secret/${targetId}`, {
       method: "PATCH",
@@ -245,7 +251,7 @@ async function mikrotikApplySpeed(
       `/rest/ppp/secret?name=${encodeURIComponent(identity)}`,
     );
     const verified = Array.isArray(verify.body) ? verify.body as MikrotikRecord[] : [];
-    if (!verified.some(row => row.id === targetId && row.name === identity && row["rate-limit"] === rateLimit)) {
+    if (!verified.some(row => routerOsRecordId(row) === targetId && row.name === identity && row["rate-limit"] === rateLimit)) {
       throw new Error(`RouterOS did not confirm PPP rate-limit ${rateLimit} for ${identity}`);
     }
     return `PPP secret ${identity} rate-limit verified as ${rateLimit} via RouterOS REST`;
@@ -261,7 +267,7 @@ async function mikrotikApplySpeed(
   if (qrows.length === 1) {
     const target = qrows[0];
     if (target.name !== identity) throw new Error("RouterOS queue lookup returned a different identity");
-    const targetId = routerOsRecordPathId(target.id);
+    const targetId = routerOsRecordId(target);
 
     const maxDown = dlKbps * 1000;
     const maxUp = ulKbps * 1000;
@@ -279,7 +285,7 @@ async function mikrotikApplySpeed(
       `/rest/queue/simple?name=${encodeURIComponent(identity)}`,
     );
     const verified = Array.isArray(verify.body) ? verify.body as MikrotikRecord[] : [];
-    if (!verified.some(row => row.id === targetId && row.name === identity && row["max-limit"] === maxLimit)) {
+    if (!verified.some(row => routerOsRecordId(row) === targetId && row.name === identity && row["max-limit"] === maxLimit)) {
       throw new Error(`RouterOS did not confirm queue max-limit ${maxLimit} for ${identity}`);
     }
     return `Queue ${identity} max-limit verified as ${maxLimit} via RouterOS REST`;
@@ -339,7 +345,7 @@ async function mikrotikDisconnect(
 
   const before = await readMatching();
   for (const row of before) {
-    const rowId = routerOsRecordPathId(row.id);
+    const rowId = routerOsRecordId(row);
     const resource = target.kind === "PPPOE_USERNAME" ? "/rest/ppp/active" : "/rest/ip/hotspot/active";
     await mikrotikFetch(device, `${resource}/${rowId}`, { method: "DELETE" });
   }
@@ -408,7 +414,7 @@ async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFet
   while (prefixLength < Math.min(current.length, expected.length) && current[prefixLength] === expected[prefixLength]) {
     prefixLength++;
   }
-  const firstOldId = rows[prefixLength]?.id;
+  const firstOldId = rows[prefixLength] ? routerOsRecordId(rows[prefixLength]) : undefined;
   for (let i = prefixLength; i < rules.length; i++) {
     const rule = rules[i];
     const payload: Record<string, string> = {
@@ -436,7 +442,7 @@ async function mikrotikEnsureSocialRuleset(device: Parameters<typeof mikrotikFet
   // The first expected.length rows are now a complete, ordered, active ruleset.
   // Removing the old suffix is safe: the replacement is already enforcing.
   for (const row of rows.slice(expected.length)) {
-    const rowId = routerOsRecordPathId(row.id);
+    const rowId = routerOsRecordId(row);
     await mikrotikFetch(device, `/rest/ip/firewall/filter/${rowId}`, { method: "DELETE" });
   }
 
@@ -452,7 +458,7 @@ async function mikrotikRemoveSocialRuleset(device: Parameters<typeof mikrotikFet
   const comment = socialRuleComment(listName);
   const rows = await readSocialRules(device, comment);
   for (const row of rows) {
-    const rowId = routerOsRecordPathId(row.id);
+    const rowId = routerOsRecordId(row);
     await mikrotikFetch(device, `/rest/ip/firewall/filter/${rowId}`, { method: "DELETE" });
   }
   const remaining = await readSocialRules(device, comment);
