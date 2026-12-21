@@ -202,7 +202,7 @@ try {
   check("RadiusSession ACTIVE on the bench NAS (acct Start) with Interim counters flowing (lab-accelerated 3 s)",
     Boolean(session && session.status === "ACTIVE" && session.inputOctetsMb > 0), session);
 
-  const portalStatus = await api(`/api/hotspot/status?mac=${CLIENT_MAC}`);
+  const portalStatus = await api(`/api/hotspot/status?mac=${CLIENT_MAC}&ip=${encodeURIComponent(CLIENT_IP)}&nas=${encodeURIComponent(NAS_CODE)}`);
   check("device status online for the walk-in visitor card", portalStatus.body.data?.online === true, portalStatus.body);
   check("public captive portal status exposes only minimal online state",
     portalStatus.body.data?.online === true &&
