@@ -285,11 +285,18 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
   // --- Voucher credential path (FR-RAD-002: subscribers AND vouchers) ---
   const voucher = await db.voucher.findUnique({
     where: { code: req.userName },
-    include: { subscription: { include: { service: { select: { networkIdentity: true, nasDeviceId: true, nasDevice: { select: { code: true, status: true } } } } } } },
+    include: { subscription: { include: {
+    service: { select: { networkIdentity: true, nasDeviceId: true, type: true, status: true, nasDevice: { select: { code: true, status: true } } } },
+    account: { select: { status: true, customer: { select: { status: true } } } },
+  } } },
   });
   if (voucher) {
-    if (voucher.expiresAt && voucher.expiresAt < new Date()) return { accept: false, reason: "VOUCHER_EXPIRED" };
-    if (!voucher.subscription || voucher.subscription.status !== "ACTIVE") {
+    const now = new Date();
+    if (voucher.status !== "REDEEMED") return { accept: false, reason: "VOUCHER_NOT_REDEEMED" };
+    if (voucher.expiresAt && voucher.expiresAt <= now) return { accept: false, reason: "VOUCHER_EXPIRED" };
+    if (!voucher.subscription || voucher.subscription.status !== "ACTIVE" ||
+        voucher.subscription.account.status !== "ACTIVE" ||
+        voucher.subscription.account.customer.status !== "ACTIVE") {
       return { accept: false, reason: "VOUCHER_NOT_REDEEMED" };
     }
     // The presented password MUST equal the code — the previous guard let an EMPTY
@@ -311,6 +318,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     const voucherService = voucher.subscription.service;
     const boundNas = voucherService?.nasDevice;
     if (!voucherService?.nasDeviceId || !boundNas || boundNas.status !== "ONLINE" ||
+        voucherService.type !== "HOTSPOT" || voucherService.status !== "ACTIVE" ||
         !req.nasIdentifier || !timingSafeStrEq(req.nasIdentifier, boundNas.code)) {
       return { accept: false, reason: "VOUCHER_NAS_MISMATCH" };
     }
@@ -650,24 +658,17 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   const corr = newCorrelationId("rad");
   // Defensive length caps — rlm_rest payloads are attacker-shapeable once the
   // secret leaks; unbounded strings poison rows and logs (adversarial sweep).
+  if (!p.statusType || !p.nasIdentifier) return { processed: false, anomaly: "VALIDATION" };
+  const nas = await resolveNas(p.nasIdentifier.slice(0, 60));
+  if (!nas) return { processed: false, anomaly: "UNKNOWN_NAS" };
+  // Accounting-On/Off are NAS lifecycle notifications, not session events.
+  if (p.statusType === "ACCOUNTING_ON" || p.statusType === "ACCOUNTING_OFF") {
+    return { processed: true, anomaly: p.statusType, sessionId: undefined };
+  }
   const sessionKey = p.sessionKey.slice(0, 128);
   const acctSessionId = p.acctSessionId?.slice(0, 128) || null;
   const userName = p.userName.slice(0, 128);
-  if (!sessionKey || !userName || !p.statusType) return { processed: false, anomaly: "VALIDATION" };
-  if (p.statusType !== "ACCOUNTING_ON" && p.statusType !== "ACCOUNTING_OFF" && (!sessionKey || !userName)) {
-    return { processed: false, anomaly: "VALIDATION" };
-  }
-
-  const nas = await resolveNas(p.nasIdentifier.slice(0, 60));
-  if (!nas) return { processed: false, anomaly: "UNKNOWN_NAS" };
-
-  if (p.statusType === "ACCOUNTING_ON" || p.statusType === "ACCOUNTING_OFF") {
-    return {
-      processed: true,
-      anomaly: p.statusType,
-      sessionId: undefined,
-    };
-  }
+  if (!sessionKey || !userName) return { processed: false, anomaly: "VALIDATION" };
 
   // Counter assembly incl. gigawords (FR-RAD-011), clamped to the plausibility
   // ceiling — raw 32-bit counters plus gigawords cannot legitimately exceed it
