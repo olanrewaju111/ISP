@@ -41,6 +41,8 @@ export async function ensureHotspotPortalCredential(input: {
 
   if (
     !sub ||
+    // Wallet/payment subscriptions intentionally have no voucherId; the active
+    // entitlement and device/NAS bindings below are the authorization boundary.
     !["VOUCHER", "WALLET", "PAYMENT", "ADMIN_GRANT", "COMPLIMENTARY", "PROMOTION"].includes(sub.source) ||
     sub.status !== "ACTIVE" ||
     (sub.expiryTime && sub.expiryTime <= now) ||
