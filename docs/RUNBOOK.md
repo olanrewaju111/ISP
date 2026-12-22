@@ -1326,72 +1326,11 @@ Lesson for the real box: if the hAP's REST ever drops a socket mid-dispatch,
 the platform now absorbs one blip; two in a row still surfaces as a FAILED
 enforcement row with the genuine error — exactly what an operator wants to see.
 
-### Physical bring-up pack — the stack side is now pre-wired for the real box (2026-11-19)
+### Physical bring-up pack — superseded
 
-Everything that can be done without the hardware has been done; the operator
-job on the box is now pure paste. Topology reminder first: the platform stack
-(app + FreeRADIUS) must run on a host the box can reach over UDP 1812/1813 and
-HTTP (lab/VPS host on the box's network) — the dev sandbox itself is not
-reachable from a desk LAN.
+The historical NAS-LKK-01 paste pack contained stale addressing, a hardcoded portal redirect and a committed RADIUS credential. It is removed from the current tree and must not be used.
 
-**Pre-wired sandbox-side this run:**
-
-- `infra/freeradius/etc/clients.conf` now carries a dedicated **physical-NAS
-  pin** `client nas-lkk-01` (ipaddr 10.10.4.1 = the NAS-LKK-01 row address) with
-  its own **rotated secret** `a8cbf119f63f3e64acddf9f70b0efcca07d16442ad8b546d`
-  — the box never shares the bench/lab secret. The /32 pin wins over the
-  10.10.0.0/16 `lab-gateway` blanket, so bench secrets never apply to the box.
-- `scripts/dev/start-freeradius-lab.sh` gained a **clients.conf sync guard**
-  (same pattern as the §9 heedfx REST-secret guard): the committed tree is the
-  source of truth and reaches the runtime raddb on every (re)start.
-- Restarted the daemon: `client nas-lkk-01` confirmed loaded; wire probes
-  after the restart: redeemed code → **Access-Accept** (full attribute set,
-  authenticator OK), unknown code → **Access-Reject**; bench acceptance
-  re-run → **18/18, FAILED: 0** (no regression from the pin).
-- Generator nit fixed while packaging: the clients.conf stanza printed by
-  `nas-wiring.ts` no longer double-prefixes codes that already start with
-  `nas-` (was `nas-nas-lkk-01`, now `nas-lkk-01`, matching the committed pin).
-
-**The pack, pre-generated for NAS-LKK-01** (also saved as
-`download/NAS-LKK-01_Bringup_Pack.txt`; `10.10.0.9` is the placeholder for the
-host running the stack on the box's LAN — replace it there and in the pin's
-`ipaddr` with the box's real address):
-
-```
-/ip hotspot profile set [find] html-directory=flash/hotspot \
-    login-by=http-chap,dst          # keep the stock login.html; it 302s to the portal
-/ip hotspot walled-garden add dst-host=10.10.0.9:3000 disabled=no
-/ip hotspot walled-garden add dst-host=checkout.flutterwave.com disabled=no
-/ip hotspot walled-garden add dst-host=api.flutterwave.com disabled=no
-/radius add service=hotspot address=10.10.0.9 secret=a8cbf119f63f3e64acddf9f70b0efcca07d16442ad8b546d timeout=3000ms
-/radius incoming add accept=yes                    # CoA/Disconnect, port 3799
-```
-
-Stock `flash/hotspot/login.html` (the §21 external-portal redirect):
-
-```
-<html><head><meta http-equiv="refresh"
-  content="0;url=http://10.10.0.9:3000/hotspot?nas=$(identity)&mac=$(client-mac)&ip=$(client-ip)&dst=$(link-orig)">
-</head><body>Redirecting…</body></html>
-```
-
-The FreeRADIUS half of the pack is **already committed** (the `nas-lkk-01`
-pin above — nothing to paste server-side unless the box's real address
-differs from 10.10.4.1).
-
-**Operator bring-up order** (4 steps, then cut traffic):
-
-1. Put the stack on a LAN/VPS host the box reaches; set its real address
-   everywhere `10.10.0.9` appears (paste block, login.html, walled garden).
-2. SSH into the RouterOS box, paste the block above, upload `login.html`.
-3. If the box's address ≠ 10.10.4.1, update the `nas-lkk-01` pin's `ipaddr`
-   (and restart FreeRADIUS — the sync guard carries it).
-4. Prove the wire: connect a phone to the SSID → portal opens → enter an
-   agent-bought code → "You are online" → `/radius monitor` shows the
-   Access-Accept, `ppp`-less hotspot session appears with the Mikrotik
-   rate-limit applied; from the platform, `bun scripts/dev/verify-nas-wiring.ts
-   NAS-LKK-01` exercises CoA + REST enforcement against the real box (set the
-   row's CoA secret / API user first — step 3 of the go-live checklist).
+For the current DB-managed NAS flow, follow `docs/runbooks/nas-managed-hotspot.md` and render the RouterOS login template from the Admin-managed NAS record. The live appliance configuration remains a separate operator action. Production FreeRADIUS still has a static single-NAS client definition; Admin changes are not synchronized automatically. Do not add a second NAS or cut traffic over until the DB-to-FreeRADIUS trust synchronization and physical acceptance gates are complete.
 
 ## 24. Voucher device binding (BR-016) — a used code works only on the device that used it (2026-11-23)
 
