@@ -105,7 +105,7 @@ export async function processAccountingEvent(opts: {
           previousOutputMb: last?.outputOctetsMb ?? 0,
           anomaly,
         };
-      }, { isolationLevel: "Serializable" });
+      }, process.env.DATABASE_URL?.startsWith("file:") ? undefined : { isolationLevel: "Serializable" });
 
       if (result.kind === "missing") return { processed: false, anomaly: "SESSION_NOT_FOUND" };
       if (result.kind === "late") return { processed: false, anomaly: "LATE_EVENT_AFTER_STOP", subscriptionId: result.subscriptionId ?? undefined };
