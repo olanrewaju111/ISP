@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 import { ApiError, handle, ok } from "@/lib/api";
-import { connectVoucher } from "@/lib/hotspot";
+import { connectVoucher, normalizeMac } from "@/lib/hotspot";
 import { routerOsChapResponse } from "@/lib/hotspot-chap";
 import { safeBrowsingTarget } from "@/lib/portal-url";
 import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
@@ -39,7 +40,8 @@ export async function POST(req: NextRequest) {
     if (!/^HFXV-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/.test(code)) {
       throw new ApiError("INVALID_CODE", "Voucher code is invalid", 422);
     }
-    if (!mac || !ip || !nas) {
+    const canonicalMac = normalizeMac(mac);
+    if (!canonicalMac || isIP(ip) === 0 || !nas) {
       throw new ApiError("MISSING_NAS_CONTEXT", "MikroTik device context is incomplete", 422);
     }
     if (!/^[0-9a-fA-F]{2}$/.test(chapIdHex) || !/^[0-9a-fA-F]{32}$/.test(chapChallengeHex)) {
@@ -47,12 +49,12 @@ export async function POST(req: NextRequest) {
     }
 
     const voucherKey = createHash("sha256").update(code).digest("hex");
-    await enforceRateLimit(`mikrotik-chap:voucher:${nas.toUpperCase()}:${mac.toUpperCase()}:${voucherKey}`, 5, 60_000);
-    await enforceRateLimit(`mikrotik-chap:device:${nas.toUpperCase()}:${mac.toUpperCase()}`, 20, 60_000);
+    await enforceRateLimit(`mikrotik-chap:voucher:${nas.toUpperCase()}:${voucherKey}`, 5, 60_000);
+    await enforceRateLimit(`mikrotik-chap:device:${nas.toUpperCase()}:${canonicalMac}`, 20, 60_000);
 
     // Revalidate voucher, device and registered NAS before trusting the POST
     // destination. The browser cannot nominate an arbitrary router endpoint.
-    const verified = await connectVoucher({ code, mac, ip, nas, dst });
+    const verified = await connectVoucher({ code, mac: canonicalMac, ip, nas, dst });
     if (verified.redirect.adapter !== "MIKROTIK" || !verified.redirect.url) {
       throw new ApiError("MIKROTIK_NAS_NOT_REGISTERED", "Registered MikroTik hotspot was not found", 422);
     }
