@@ -4,9 +4,8 @@
 // bought from an agent. Business rules stay in the engine (redeemVoucher —
 // BR-012 sold-before-redeemed, BR-015 single redemption, FR-VCH-011 expiry);
 // this route adds the public-surface hygiene:
-//   - fixed-window rate limits (per caller IP): 10 connects/min + a tighter
-//     5/min per (IP, code) pair so code fishing is slow even inside the first
-//     window (memory store in the lab, Redis counters in production);
+//   - fixed-window rate limits: shared-egress IP safety ceiling, tighter per-device
+//    and per-voucher buckets (memory store in the lab, Redis counters in production);
 //   - strict shape validation before any DB read (codes are 12-hex HFXV-…);
 //   - lifecycle outcomes are explained messages, never raw 500s.
 import { NextRequest } from "next/server";
@@ -35,8 +34,7 @@ export async function POST(req: NextRequest) {
     await enforceRateLimit(`hotspot-conn:ip:${ip}`, 6000, 60_000);
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
     const code = str(body.code, 32) ?? "";
-    // Tighter per-code bucket: an attacker cycling guessed codes burns the
-    // 10/min IP bucket anyway, but a repeated single code stalls after 5.
+    // A voucher has one global attempt bucket; the digest avoids storing the code in Redis keys.
     const voucherKey = createHash("sha256").update(code).digest("hex");
     await enforceRateLimit(`hotspot-conn:voucher:${voucherKey}`, 5, 60_000);
     const mac = str(body.mac, 40) ?? "";
