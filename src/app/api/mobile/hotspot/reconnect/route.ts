@@ -16,8 +16,23 @@ export async function POST(req: NextRequest) {
   return handle(async () => {
     const ctx = await requireCustomer(req);
     const origin = req.headers.get("origin")?.trim() ?? "";
-    if (origin && origin !== req.nextUrl.origin) {
-      throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    if (origin) {
+      const allowedOrigins = new Set([
+        req.nextUrl.origin,
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "https://localhost:3000",
+        process.env.HFX_PUBLIC_BASE_URL?.replace(/\/$/, "") ?? "",
+        "http://hotspot.int.myworldconnect.com",
+        "http://portal.int.myworldconnect.com",
+        "http://gateway.int.myworldconnect.com",
+        "https://hotspot.int.myworldconnect.com",
+        "https://portal.int.myworldconnect.com",
+        "https://gateway.int.myworldconnect.com",
+      ].filter(Boolean));
+      if (!allowedOrigins.has(origin)) {
+        throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+      }
     }
     if (req.headers.get("sec-fetch-site") === "cross-site") {
       throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
