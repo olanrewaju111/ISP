@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { ApiError, handle, ok } from "@/lib/api";
 import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
+import { buildNasRedirect } from "@/lib/hotspot";
 import { ensureHotspotPortalCredential } from "@/lib/hotspot-portal";
 import { HOTSPOT_RECONNECT_COOKIE_OPTIONS } from "@/lib/hotspot-credentials";
 import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
@@ -66,9 +67,15 @@ export async function POST(req: NextRequest) {
       throw new ApiError("RECONNECT_UNAVAILABLE", "A reconnect credential could not be issued for this service. Contact support.", 409);
     }
 
-    const dst = encodeURIComponent("http://www.gstatic.com/generate_204");
-    const loginUrl = "http://" + service.nasDevice.hotspotAddress.replace(/\/$/, "") + "/login?popup=true&dst=" + dst;
-    const response = ok({ loginUrl }, 200, {
+    const redirect = buildNasRedirect({
+      code: "",
+      nasIpAddress: service.nasDevice.hotspotAddress,
+      dst: "http://www.gstatic.com/generate_204",
+    });
+    if (redirect.adapter !== "MIKROTIK" || !redirect.url) {
+      throw new ApiError("NAS_UNAVAILABLE", "The registered HotSpot login address is invalid", 503);
+    }
+    const response = ok({ loginUrl: redirect.url }, 200, {
       "Cache-Control": "no-store, private",
       "Pragma": "no-cache",
     });
