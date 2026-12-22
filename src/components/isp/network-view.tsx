@@ -125,7 +125,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
       setDeviceEditId(null);
       setClearApiSecret(false);
       setClearCoaSecret(false);
-      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
+      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", status: "OFFLINE", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
       await load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Update failed");
@@ -140,7 +140,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
       await post("/api/network", { action: "CREATE_DEVICE", ...deviceForm });
       toast.success(`NAS device ${deviceForm.code} registered (audited)`);
       setDeviceOpen(false);
-      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
+      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", status: "OFFLINE", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
       load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Create failed");
@@ -209,7 +209,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
         <div className="ml-auto flex gap-1.5">
           {canWrite ? (
             <>
-              <Button size="sm" variant="outline" onClick={() => { setDeviceEditId(null); setClearApiSecret(false); setClearCoaSecret(false); setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" }); setDeviceOpen(true); }}><Plus className="h-3.5 w-3.5" /> NAS device</Button>
+              <Button size="sm" variant="outline" onClick={() => { setDeviceEditId(null); setClearApiSecret(false); setClearCoaSecret(false); setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", status: "OFFLINE", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" }); setDeviceOpen(true); }}><Plus className="h-3.5 w-3.5" /> NAS device</Button>
               <Button size="sm" variant="outline" onClick={() => setPolicyOpen(true)}><Plus className="h-3.5 w-3.5" /> Speed profile</Button>
               <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" onClick={tick} disabled={ticking}>
                 <Signal className="h-4 w-4" /> {ticking ? "Simulating..." : "Simulate accounting tick"}
