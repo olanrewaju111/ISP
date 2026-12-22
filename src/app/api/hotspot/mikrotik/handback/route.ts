@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { createHash } from "node:crypto";
 import { ApiError, handle, ok } from "@/lib/api";
 import { connectVoucher } from "@/lib/hotspot";
 import { routerOsChapResponse } from "@/lib/hotspot-chap";
@@ -17,7 +18,7 @@ import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
 export async function POST(req: NextRequest) {
   return handle(async () => {
     const caller = clientIp(req);
-    await enforceRateLimit(`mikrotik-chap:${caller}`, 10, 60_000);
+    // Shared Starlink egress: broad IP ceiling plus isolated device/NAS buckets.\n    await enforceRateLimit(`mikrotik-chap:ip:${caller}`, 6000, 60_000);
 
     let body: Record<string, unknown>;
     try {
@@ -44,7 +45,7 @@ export async function POST(req: NextRequest) {
       throw new ApiError("INVALID_CHAP_CHALLENGE", "RouterOS CHAP challenge is invalid", 422);
     }
 
-    await enforceRateLimit(`mikrotik-chap:${caller}:${code.slice(0, 9)}`, 5, 60_000);
+    const voucherKey = createHash("sha256").update(code).digest("hex");\n    await enforceRateLimit(`mikrotik-chap:voucher:${nas.toUpperCase()}:${mac.toUpperCase()}:${voucherKey}`, 5, 60_000);\n    await enforceRateLimit(`mikrotik-chap:device:${nas.toUpperCase()}:${mac.toUpperCase()}`, 20, 60_000);
 
     // Revalidate voucher, device and registered NAS before trusting the POST
     // destination. The browser cannot nominate an arbitrary router endpoint.
