@@ -10,9 +10,9 @@ import { audit, newCorrelationId } from "@/lib/audit";
 function n(v: unknown, max = 4294967295): number | undefined {
   if (v === undefined || v === null || v === "") return undefined;
   const num = Number(v);
-  // Int32 ceiling — Prisma Int columns overflow on larger payloads (adversarial sweep:
-  // sessionTimeSec 1e15 previously 500'd the endpoint and spammed error logs).
-  return Number.isFinite(num) && num >= 0 ? Math.min(num, max) : undefined;
+  // RADIUS octet and gigaword attributes are unsigned 32-bit integers; session time
+  // is separately capped to Prisma Int32 at its call site.
+  return Number.isSafeInteger(num) && num >= 0 ? Math.min(num, max) : undefined;
 }
 
 function pick(body: Record<string, unknown>, ...keys: string[]): unknown {
