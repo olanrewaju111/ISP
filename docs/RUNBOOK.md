@@ -63,8 +63,8 @@ Two different secrets, do not mix them up:
 
 | Secret | Where | Purpose |
 | --- | --- | --- |
-| `hfx-lab-nas-secret-2026` | `infra/freeradius/etc/clients.conf` | NAS ↔ FreeRADIUS RADIUS protocol secret |
-| `RADIUS_REST_SECRET` (`[redacted; use a locally generated RADIUS_REST_SECRET]`) | platform `.env` + `sites-enabled/heedfx` | FreeRADIUS ↔ platform REST secret (`X-RADIUS-SECRET` header) |
+| Lab-only `hfx-lab-nas-secret-2026` (never reuse) | `infra/freeradius/etc/clients.lab.conf` | NAS ↔ FreeRADIUS RADIUS protocol secret |
+| `RADIUS_REST_SECRET` (configured only in local `.env`) | platform `.env` + `sites-enabled/heedfx` | FreeRADIUS ↔ platform REST secret (`X-RADIUS-SECRET` header) |
 
 Platform endpoints: `POST /api/aaa/radius/authorize` (returns
 `control:Cleartext-Password` so the local `pap` module does the final check —
