@@ -44,7 +44,7 @@ type HomeData = {
 type ServiceSummary = {
   id: string; code: string; name: string; type: string; status: string;
   networkIdentity?: string | null;
-  hotspotReconnect?: { serviceId: string; loginUrl: string } | null;
+  hotspotReconnect?: { serviceId: string } | null;
   activeSubscription: {
     id: string; reference: string; product: string; productCode: string; status: string;
     expiryTime: string | null; daysRemaining: number | null; activationTime: string | null;
