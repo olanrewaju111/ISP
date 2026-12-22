@@ -20,73 +20,114 @@ export async function processAccountingEvent(opts: {
   correlationId?: string;
 }): Promise<{ processed: boolean; anomaly?: string; subscriptionId?: string }> {
   const corr = opts.correlationId ?? newCorrelationId("rad");
-  const session = await db.radiusSession.findUnique({ where: { sessionKey: opts.sessionKey } });
-  if (!session) return { processed: false, anomaly: "SESSION_NOT_FOUND" };
-  // Late INTERIM/START after a STOP must not re-apply usage: the delta baseline below
-  // reads the STOP row (eventType STOP → prevApplied = 0) and would re-apply the ENTIRE
-  // session's counters a second time (found by the L5 sweep).
-  if (session.status === "STOPPED" && opts.eventType !== "STOP") {
-    return { processed: false, anomaly: "LATE_EVENT_AFTER_STOP", subscriptionId: session.subscriptionId ?? undefined };
-  }
-
   const reportedAt = opts.reportedAt ?? new Date();
-  // Idempotency (FR-RAD-008): a retransmitted packet repeats the same event type AND
-  // the same cumulative counters — key dedupe on counters, not timestamps, because
-  // reportedAt differs on every retransmission while the counters do not.
-  const lastSameType = await db.radiusAccounting.findFirst({
-    where: { sessionId: session.id, eventType: opts.eventType },
-    orderBy: { reportedAt: "desc" },
-  });
-  if (
-    lastSameType &&
-    lastSameType.inputOctetsMb === (opts.inputOctetsMb ?? session.inputOctetsMb) &&
-    lastSameType.outputOctetsMb === (opts.outputOctetsMb ?? session.outputOctetsMb) &&
-    lastSameType.sessionTimeSec === (opts.sessionTimeSec ?? session.sessionTimeSec)
-  ) {
-    return { processed: false, anomaly: "DUPLICATE", subscriptionId: session.subscriptionId ?? undefined };
+  let claim: { subscriptionId: string | null; previousInputMb: number; previousOutputMb: number; anomaly?: string } | null = null;
+
+  // Serialize updates per RadiusSession. The previous read/dedupe/create sequence
+  // ran outside a transaction: two different cumulative Interim packets could
+  // both read the same baseline and each apply overlapping usage. Serializable
+  // isolation plus bounded retry makes the session counter row the CAS boundary.
+  for (let attempt = 0; attempt < 5 && !claim; attempt++) {
+    try {
+      const result = await db.$transaction(async (tx) => {
+        const session = await tx.radiusSession.findUnique({ where: { sessionKey: opts.sessionKey } });
+        if (!session) return { kind: "missing" as const };
+        if (session.status === "STOPPED" && opts.eventType !== "STOP") {
+          return { kind: "late" as const, subscriptionId: session.subscriptionId };
+        }
+
+        const lastSameType = await tx.radiusAccounting.findFirst({
+          where: { sessionId: session.id, eventType: opts.eventType },
+          orderBy: { reportedAt: "desc" },
+        });
+        if (
+          lastSameType &&
+          lastSameType.inputOctetsMb === (opts.inputOctetsMb ?? session.inputOctetsMb) &&
+          lastSameType.outputOctetsMb === (opts.outputOctetsMb ?? session.outputOctetsMb) &&
+          lastSameType.sessionTimeSec === (opts.sessionTimeSec ?? session.sessionTimeSec)
+        ) {
+          return { kind: "duplicate" as const, subscriptionId: session.subscriptionId };
+        }
+
+        const existing = await tx.radiusAccounting.findFirst({
+          where: { sessionId: session.id, eventType: opts.eventType, reportedAt },
+        });
+        if (existing) return { kind: "duplicate" as const, subscriptionId: session.subscriptionId };
+
+        const last = await tx.radiusAccounting.findFirst({
+          where: { sessionId: session.id },
+          orderBy: { reportedAt: "desc" },
+        });
+        let anomaly: string | undefined;
+        if (last && reportedAt < last.reportedAt) anomaly = "OUT_OF_ORDER";
+        if (last && opts.inputOctetsMb !== undefined && opts.inputOctetsMb < last.inputOctetsMb) anomaly = anomaly ?? "COUNTER_RESET";
+
+        await tx.radiusAccounting.create({
+          data: {
+            sessionId: session.id,
+            eventType: opts.eventType,
+            acctUniqueId: opts.sessionKey,
+            inputOctetsMb: opts.inputOctetsMb ?? session.inputOctetsMb,
+            outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
+            sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec,
+            reportedAt,
+            processed: true,
+            anomaly: anomaly ?? null,
+          },
+        });
+
+        if (opts.eventType === "STOP") {
+          await tx.radiusSession.update({
+            where: { id: session.id },
+            data: {
+              status: "STOPPED", stoppedAt: reportedAt, lastUpdateAt: reportedAt,
+              sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec,
+              inputOctetsMb: opts.inputOctetsMb ?? session.inputOctetsMb,
+              outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
+            },
+          });
+        } else {
+          await tx.radiusSession.update({
+            where: { id: session.id },
+            data: {
+              lastUpdateAt: reportedAt,
+              sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec,
+              inputOctetsMb: opts.inputOctetsMb ?? session.inputOctetsMb,
+              outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
+            },
+          });
+        }
+
+        return {
+          kind: "processed" as const,
+          subscriptionId: session.subscriptionId,
+          previousInputMb: last?.inputOctetsMb ?? 0,
+          previousOutputMb: last?.outputOctetsMb ?? 0,
+          anomaly,
+        };
+      }, { isolationLevel: "Serializable" });
+
+      if (result.kind === "missing") return { processed: false, anomaly: "SESSION_NOT_FOUND" };
+      if (result.kind === "late") return { processed: false, anomaly: "LATE_EVENT_AFTER_STOP", subscriptionId: result.subscriptionId ?? undefined };
+      if (result.kind === "duplicate") return { processed: false, anomaly: "DUPLICATE", subscriptionId: result.subscriptionId ?? undefined };
+      claim = result;
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === "P2002") return { processed: false, anomaly: "DUPLICATE" };
+      if (code === "P2034") continue; // serialization/deadlock conflict; re-read the baseline
+      throw err;
+    }
   }
-  const existing = await db.radiusAccounting.findFirst({
-    where: { sessionId: session.id, eventType: opts.eventType, reportedAt },
-  });
-  if (existing) return { processed: false, anomaly: "DUPLICATE", subscriptionId: session.subscriptionId ?? undefined };
-
-  let anomaly: string | undefined;
-  const last = await db.radiusAccounting.findFirst({
-    where: { sessionId: session.id }, orderBy: { reportedAt: "desc" },
-  });
-  if (last && reportedAt < last.reportedAt) anomaly = "OUT_OF_ORDER"; // FR-RAD-009
-  if (last && opts.inputOctetsMb !== undefined && opts.inputOctetsMb < last.inputOctetsMb) anomaly = anomaly ?? "COUNTER_RESET";
-
-  await db.radiusAccounting.create({
-    data: {
-      sessionId: session.id, eventType: opts.eventType, acctUniqueId: opts.sessionKey,
-      inputOctetsMb: opts.inputOctetsMb ?? session.inputOctetsMb,
-      outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
-      sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec,
-      reportedAt, processed: true, anomaly: anomaly ?? null,
-    },
-  });
-
-  if (opts.eventType === "STOP") {
-    await db.radiusSession.update({
-      where: { id: session.id },
-      data: { status: "STOPPED", stoppedAt: reportedAt, lastUpdateAt: reportedAt, sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec, inputOctetsMb: opts.inputOctetsMb ?? session.inputOctetsMb, outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb },
-    });
-  } else {
-    await db.radiusSession.update({
-      where: { id: session.id },
-      data: { lastUpdateAt: reportedAt, sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec, inputOctetsMb: opts.inputOctetsMb ?? session.inputOctetsMb, outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb },
-    });
-  }
+  if (!claim) return { processed: false, anomaly: "CONCURRENT_ACCOUNTING_UPDATE" };
 
   // Update per-subscription usage (FR-USG-002, FR-SUB-012)
-  if (session.subscriptionId && opts.inputOctetsMb !== undefined) {
-    const sub = await db.subscription.findUnique({ where: { id: session.subscriptionId } });
+  if (claim.subscriptionId && opts.inputOctetsMb !== undefined) {
+    const sub = await db.subscription.findUnique({ where: { id: claim.subscriptionId } });
     if (sub) {
       // Usage delta = new cumulative session counters minus what was already applied for this session
-      const prevApplied = last && last.eventType !== "STOP" ? last.inputOctetsMb : 0;
+      const prevApplied = claim.previousInputMb;
       const deltaIn = Math.max(0, (opts.inputOctetsMb ?? 0) - prevApplied);
-      const prevAppliedOut = last && last.eventType !== "STOP" ? last.outputOctetsMb : 0;
+      const prevAppliedOut = claim.previousOutputMb;
       const deltaOut = Math.max(0, (opts.outputOctetsMb ?? 0) - prevAppliedOut);
       if (deltaIn > 0 || deltaOut > 0) {
         // Rollover-first attribution: banked unused data (inside its grace window) is
@@ -162,7 +203,7 @@ export async function processAccountingEvent(opts: {
       }
     }
   }
-  return { processed: true, anomaly, subscriptionId: session.subscriptionId ?? undefined };
+  return { processed: true, anomaly: claim.anomaly, subscriptionId: claim.subscriptionId ?? undefined };
 }
 
 /**
