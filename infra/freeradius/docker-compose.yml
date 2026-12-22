@@ -25,6 +25,7 @@ services:
       NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
     volumes:
       - ./etc:/etc/raddb
+      - ./etc/clients.lab.conf:/etc/raddb/clients.conf
     # Pin the REST upstream to the dev server on the host. The committed tree
     # is SHARED with the production composes, whose boot-time sed rewrites
     # connect_uri to http://app:3000 (bridge mode) — this pin self-heals the
