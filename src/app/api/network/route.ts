@@ -35,7 +35,7 @@ function validateNasVendor(value: unknown): string {
   return v;
 }
 function validateNasStatus(value: unknown): string {
-  const v = String(value ?? "ONLINE").trim().toUpperCase();
+  const v = String(value ?? "OFFLINE").trim().toUpperCase();
   if (!NAS_STATUSES.has(v)) throw new ApiError("VALIDATION", "status must be ONLINE, OFFLINE or MAINTENANCE");
   return v;
 }
