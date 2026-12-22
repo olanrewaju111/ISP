@@ -170,7 +170,7 @@ const token = portalLogin.json.data?.token as string | undefined;
 banner("4. home aggregate: HER service, HER plan, wallet — unverified contact");
 const home1 = await api("GET", "/api/mobile/home", undefined, stepIp(4), token);
 const cust = home1.json.data?.customer;
-const services: { id: string; name: string; hotspotReconnect?: { serviceId: string; loginUrl: string } | null; activeSubscription: { product: string } | null }[] = home1.json.data?.services ?? [];
+const services: { id: string; name: string; hotspotReconnect?: { serviceId: string } | null; activeSubscription: { product: string } | null }[] = home1.json.data?.services ?? [];
 check("home 200", home1.status === 200);
 check("greeting uses her name", cust?.name === "Ngozi Journey");
 check("contact NOT verified yet", cust?.contactVerified === false);
