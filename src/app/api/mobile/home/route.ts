@@ -35,7 +35,7 @@ export async function GET(req: NextRequest) {
     ]);
 
     const summaries = await Promise.all(services.map((s) => buildServiceSummary(s.id)));
-    type EnrichedServiceSummary = (typeof summaries)[number] & { hotspotReconnect?: { serviceId: string; loginUrl: string } | null };
+    type EnrichedServiceSummary = (typeof summaries)[number] & { hotspotReconnect?: { serviceId: string } | null };
     const enrichedSummaries: EnrichedServiceSummary[] = [];
     for (let index = 0; index < summaries.length; index += 1) {
       const summary = summaries[index];
@@ -49,13 +49,11 @@ export async function GET(req: NextRequest) {
         enrichedSummaries.push(summary);
         continue;
       }
-      const dst = encodeURIComponent("http://www.gstatic.com/generate_204");
-      const loginUrl = "http://" + service.nasDevice.hotspotAddress.replace(/\/$/, "") + "/login?popup=true&dst=" + dst;
       enrichedSummaries.push({
         ...summary,
         // Credential issuance is deferred until the customer clicks Reconnect,
         // so each service gets its own device-bound cookie.
-        hotspotReconnect: { serviceId: service.id, loginUrl },
+        hotspotReconnect: { serviceId: service.id },
       });
     }
     const wallet = await db.wallet.findUnique({ where: { customerAccountId: ctx.account.id } });
