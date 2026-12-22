@@ -115,7 +115,7 @@ export async function POST(req: NextRequest) {
           ? {
               mac: owned.networkIdentity,
               nas: owned.nasDevice.code,
-              loginUrl: owned.nasDevice.hotspotAddress
+              loginUrl: portalCredential && owned.nasDevice.status === "ONLINE" && owned.networkIdentity && owned.nasDevice.hotspotAddress
                 ? `http://${owned.nasDevice.hotspotAddress.replace(/\/$/, "")}/login?popup=true&dst=${encodeURIComponent("http://www.gstatic.com/generate_204")}`
                 : null,
             }
