@@ -64,7 +64,7 @@ Two different secrets, do not mix them up:
 | Secret | Where | Purpose |
 | --- | --- | --- |
 | `hfx-lab-nas-secret-2026` | `infra/freeradius/etc/clients.conf` | NAS ↔ FreeRADIUS RADIUS protocol secret |
-| `RADIUS_REST_SECRET` (`hfx-lab-radius-5be3060cc4ca826354453bcb28f00f88`) | platform `.env` + `sites-enabled/heedfx` | FreeRADIUS ↔ platform REST secret (`X-RADIUS-SECRET` header) |
+| `RADIUS_REST_SECRET` (`[redacted; use a locally generated RADIUS_REST_SECRET]`) | platform `.env` + `sites-enabled/heedfx` | FreeRADIUS ↔ platform REST secret (`X-RADIUS-SECRET` header) |
 
 Platform endpoints: `POST /api/aaa/radius/authorize` (returns
 `control:Cleartext-Password` so the local `pap` module does the final check —
@@ -179,7 +179,7 @@ contact verification (UI-UX §6.3 gate) now completes and rolls
 | `mobile-attach-demo.ts` / `inspect-lab-state.ts` | Seed attach + lab state inspection |
 | `build-traceability-matrix.py` / `build-readiness-doc.js` (+ `patch-readiness-footers.py`) | Regenerate the BR traceability matrix (xlsx) and the production-readiness plan (docx) deliverables |
 | `load/run-all.sh` + `load/l1..l5` | Load & resilience scenarios (Readiness Plan Table 9): L1 auth restart storm (5 min, production pacing), L2 accounting ingestion (1.7 events/s incl. duplicate interims), L3 settlement concurrency (50 racing confirms + forged webhook flood), L4 FUP sweep at 500-subscription scale, L5 notification burst backpressure. Fixtures self-clean; wallet reconciles to zero net drift. Console logs land in `load/results/` |
-| `boot-portal-lab.sh` | Idempotent captive-portal lab boot: env self-heal (aligns `.env` REST secret with the committed infra value), Next.js + FreeRADIUS bring-up, service-secret reprovision probe. Run before any §21 step after a VM recycle |
+| `boot-portal-lab.sh` | Captive-portal lab boot: validates operator-generated `.env` secrets, then starts Next.js + FreeRADIUS. It never seeds or restores a committed secret. Run before any §21 step after a VM recycle |
 | `hotspot-demo-setup.ts` | Agent walk-in sale (2 × Day Pass codes via the REAL BR-012 path) + reads one AVAILABLE and one expired-redeemed code from the DB for the portal negative tests |
 | `verify-hotspot-live.sh` | One-shot §21 evidence run: plans board → connect (MikroTik hand-back) → RADIUS wire auth+accounting as the voucher code → reconnect → status → negative matrix → rate-limit → DB state dump |
 | `verify-hotspot-state.ts` | DB probe for one device MAC + code: walk-in customer, HOTSPOT service, subscription, voucher, RadiusSessions, HOTSPOT_* audit rows |
@@ -210,8 +210,7 @@ environment template (only `DATABASE_URL` survives; observed twice on
 2026-11-17). Project files persist, so recovery is:
 
 1. `bash scripts/dev/verify-all.sh` — the script now **self-heals** in step
-   `[0]`: if `RADIUS_REST_SECRET` is missing it appends the documented lab
-   value (§2 table) **and restarts a running dev server** so the repaired
+   `[0]`: if `RADIUS_REST_SECRET` is missing or malformed it fails with setup guidance; it never appends a known value or restarts a server to adopt a seeded secret.
    env is picked up, then boots Next.js + FreeRADIUS as needed and re-runs
    every suite (RADIUS wire, payments, FLW live path, mobile journey).
    Validated by simulating the truncation: repair → restart → full green in
@@ -621,23 +620,11 @@ The three deployment-time gates from the production-readiness plan were
 activated. What each gate required, what was executed in the sandbox, and
 what remains host-side.
 
-### G1 — Git history cleanse (DONE in-sandbox)
+### G1 — Credential exposure and rotation requirement
 
-Pre-scan: the only real credential ever committed was the original
-`RADIUS_REST_SECRET=hfx-lab-radius-secret-2026` (carried by `.env` blobs and
-by pre-rotation versions of 8 other tracked files — scripts, FreeRADIUS
-config, docs); the Flutterwave key fields in history were EMPTY placeholders
-and `.env.example` carried only the `<generate: …>` placeholder.
+Historical versions of this public repository and committed backup artifacts contained RADIUS credentials. The current branch removes known plaintext copies and stops lab scripts from injecting fixed values, but editing the current tree does not erase Git history, forks, caches or previously downloaded artifacts.
 
-- `git filter-repo --path .env --invert-paths` → `.env`: **0 commits** in
-  history (was 5+).
-- `git filter-repo --replace-text` → every occurrence of the burned value
-  replaced with `***REDACTED-BURNED-SECRET***` across all history.
-- Post-verify: burned value **0 hits in ALL history** (`git log --all -p |
-  rg`); working tree intact; no remotes existed (safe rewrite); a backup
-  bundle of the pre-scrub repo was taken at `/tmp/pre-scrub-backup.bundle`
-  (transient — treat the old value as burned regardless).
-
+Treat every RADIUS, CoA, RouterOS API or other credential ever committed to this repository as compromised. Rotate any value that may still be active. History rewriting and force-updating the public repository require a separate coordinated operation; do not mistake source redaction for credential revocation.
 ### G2 — Both-sides secret rotation (DONE in-sandbox, scripted for reuse)
 
 Recycled-VM gap first: this session started with `.env` regenerated from a
