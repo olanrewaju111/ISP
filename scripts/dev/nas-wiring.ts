@@ -122,7 +122,7 @@ ${nas.coaSecret
       : `#       bun scripts/dev/nas-wiring.ts --code ${nas.code} --register --coa-port 3799 --coa-secret <secret>`}
 
 2) External portal login.html — current RouterOS HTTP-CHAP flow:
-   Upload infra/mikrotik/hotspot/login.html after replacing __MWC_PUBLIC_PORTAL_ORIGIN__ with the public HTTPS portal origin and __MWC_NAS_CODE__ with ${nas.code}.
+   Render the DB-managed template with: bun scripts/dev/render-mikrotik-hotspot-template.ts --code ${nas.code} --portal-origin ${portal} --output /tmp/${nas.code}-login.html; review and upload that generated file.
    Set NAS row hotspotAddress to the client-facing login address (${nas.hotspotAddress ?? "NOT SET"}); ipAddress remains the RADIUS source IP (${nas.ipAddress}).
    Keep login-by=http-chap. The portal computes the challenge response and POSTs to the registered NAS /login endpoint; do not use the old GET username/password URL.
    Add the portal hostname to the walled garden and ensure unauthenticated DNS/HTTPS access.
@@ -134,7 +134,7 @@ client ${/nas-/.test(nas.code.toLowerCase()) ? nas.code.toLowerCase() : `nas-${n
         secret = ${nasRadiusSecret}
         shortname = ${nas.code}
         nas_type = other
-        require_message_authenticator = no
+        require_message_authenticator = yes
 }
 
    (Lab rows on 127.0.0.1 are already covered by the committed lab-loopback
