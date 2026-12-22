@@ -6,6 +6,7 @@ import { NextRequest } from "next/server";
 import { handle, ok, ApiError } from "@/lib/api";
 import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
+import { buildNasRedirect } from "@/lib/hotspot";
 import { purchaseSubscription, SubError } from "@/lib/subscription";
 import { buildServiceSummary } from "@/lib/customer-view";
 import { naira } from "@/lib/customer-view";
@@ -97,6 +98,9 @@ export async function POST(req: NextRequest) {
           portalCredential = null;
         }
       }
+      const hotspotRedirect = owned.nasDevice?.hotspotAddress
+        ? buildNasRedirect({ code: "", nasIpAddress: owned.nasDevice.hotspotAddress, dst: "http://www.gstatic.com/generate_204" })
+        : null;
       const response = ok({
         subscription: { id: result.subscriptionId, reference: result.reference, status: result.status },
         // UI-UX 6.7 confirmation payload
@@ -115,8 +119,8 @@ export async function POST(req: NextRequest) {
           ? {
               mac: owned.networkIdentity,
               nas: owned.nasDevice.code,
-              loginUrl: portalCredential && owned.nasDevice.status === "ONLINE" && owned.networkIdentity && owned.nasDevice.hotspotAddress
-                ? `http://${owned.nasDevice.hotspotAddress.replace(/\/$/, "")}/login?popup=true&dst=${encodeURIComponent("http://www.gstatic.com/generate_204")}`
+              loginUrl: portalCredential && owned.nasDevice.status === "ONLINE" && owned.networkIdentity && hotspotRedirect?.adapter === "MIKROTIK"
+                ? hotspotRedirect.url
                 : null,
             }
           : null,
