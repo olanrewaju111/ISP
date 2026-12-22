@@ -11,6 +11,7 @@
 //       [--api-base http://127.0.0.1:8081] [--api-user hfx-api] [--api-secret hfx-api-secret-2026]
 //   bun scripts/dev/nas-wiring.ts --code NAS-LKK-01            # print only
 import { PrismaClient } from "@prisma/client";
+import { isIP } from "node:net";
 
 const db = new PrismaClient();
 
