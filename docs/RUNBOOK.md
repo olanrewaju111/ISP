@@ -1037,7 +1037,7 @@ Subscriber-credential resolution is unchanged.
   wholesale prices/bounds/margins never leave the platform.
 - Rate limits on every public endpoint (`enforceRateLimit`, memory store in
   the lab, Redis counters in production); the connect IP bucket caps at
-  10/min and the per-code bucket at 5/min, so code fishing stalls even inside
+  6000/min shared-IP ceiling, with 10/min per device and 5/min per voucher, so code fishing stalls even inside
   the first window. Verified live: 10 attempts pass, #11 → **429**.
 - `dst` echo is scheme-guarded (`http`/`https` only, ≤512 chars) — no
   `javascript:`/`data:` injection into the NAS hand-back.
