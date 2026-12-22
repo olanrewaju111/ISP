@@ -407,7 +407,16 @@ export async function ensureWalkinProvision(
     } catch (err) {
       if ((err as { code?: string })?.code !== "P2002") throw err;
       const raced = await db.service.findUnique({ where: { networkIdentity: identity } });
-      if (raced) return { serviceId: raced.id, provisioned: false, claimed: false };
+      if (raced) {
+        // A concurrent first visit may have won on another NAS. Never return
+        // that service to this request: doing so can consume a voucher against
+        // the wrong POP before the later CHAP hand-back notices the mismatch.
+        if (raced.type !== "HOTSPOT" || raced.status !== "ACTIVE" ||
+            (registeredNas && raced.nasDeviceId !== registeredNas.id)) {
+          throw Object.assign(new Error("This device was concurrently provisioned on a different or inactive hotspot."), { code: "NAS_BINDING_CONFLICT", status: 409 });
+        }
+        return { serviceId: raced.id, provisioned: false, claimed: false };
+      }
     }
   }
   throw Object.assign(new Error("Could not allocate a unique service code"), { code: "REF_EXHAUSTED", status: 500 });
