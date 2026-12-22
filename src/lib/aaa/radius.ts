@@ -222,8 +222,9 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
 
   // --- Revocable hotspot reconnect credential path -------------------------
   // HFXD identities are random, device/NAS/subscription-bound credentials
-  // created only after verified account recovery. Never fall through to the
-  // subscriber lookup when an HFXD-shaped identity is unknown or revoked.
+  // issued after an eligible HotSpot entitlement or verified account recovery.
+  // Never fall through to subscriber lookup when an HFXD-shaped identity is
+  // unknown or revoked.
   if (req.userName.startsWith("HFXD-")) {
     const credential = await db.hotspotReconnectCredential.findUnique({ where: { username: req.userName } });
     const now = new Date();
