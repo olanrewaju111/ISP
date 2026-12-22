@@ -15,8 +15,10 @@ export type HotspotPortalCredential = {
 };
 
 /**
- * Reuse the current device-bound reconnect credential or issue one after a
- * successful voucher connect. The browser receives only an HttpOnly cookie;
+ * Reuse the current device-bound reconnect credential or issue one for an
+ * eligible active HotSpot subscription. Wallet, voucher and other supported
+ * entitlement sources use the same device/NAS-bound credential path. The
+ * browser receives only an HttpOnly cookie;
  * the RADIUS password remains encrypted at rest and never enters JSON/URLs.
  */
 export async function ensureHotspotPortalCredential(input: {
@@ -39,8 +41,9 @@ export async function ensureHotspotPortalCredential(input: {
 
   if (
     !sub ||
+    // Wallet/payment subscriptions intentionally have no voucherId; the active
+    // entitlement and device/NAS bindings below are the authorization boundary.
     !["VOUCHER", "WALLET", "PAYMENT", "ADMIN_GRANT", "COMPLIMENTARY", "PROMOTION"].includes(sub.source) ||
-    !sub.voucherId ||
     sub.status !== "ACTIVE" ||
     (sub.expiryTime && sub.expiryTime <= now) ||
     sub.account.status !== "ACTIVE" ||
@@ -101,7 +104,7 @@ export async function ensureHotspotPortalCredential(input: {
     const [freshSub, freshService] = await Promise.all([
       tx.subscription.findUnique({
         where: { id: sub.id },
-        select: { status: true, expiryTime: true, serviceId: true, source: true, voucherId: true },
+        select: { status: true, expiryTime: true, serviceId: true, source: true },
       }),
       tx.service.findUnique({
         where: { id: sub.serviceId },
@@ -113,7 +116,6 @@ export async function ensureHotspotPortalCredential(input: {
       !freshSub ||
       freshSub.status !== "ACTIVE" ||
       !["VOUCHER", "WALLET", "PAYMENT", "ADMIN_GRANT", "COMPLIMENTARY", "PROMOTION"].includes(freshSub.source) ||
-      !freshSub.voucherId ||
       (freshSub.expiryTime && freshSub.expiryTime <= at) ||
       freshSub.serviceId !== sub.serviceId ||
       !freshService ||

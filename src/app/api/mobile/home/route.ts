@@ -7,8 +7,6 @@ import { handle, ok } from "@/lib/api";
 import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
 import { buildServiceSummary } from "@/lib/customer-view";
-import { ensureHotspotPortalCredential, type HotspotPortalCredential } from "@/lib/hotspot-portal";
-import { HOTSPOT_RECONNECT_COOKIE_OPTIONS } from "@/lib/hotspot-credentials";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -37,41 +35,25 @@ export async function GET(req: NextRequest) {
     ]);
 
     const summaries = await Promise.all(services.map((s) => buildServiceSummary(s.id)));
-    let reconnectCredential: HotspotPortalCredential | null = null;
-    type EnrichedServiceSummary = (typeof summaries)[number] & { hotspotReconnect?: { mac: string; nas: string; loginUrl: string } | null };
+    type EnrichedServiceSummary = (typeof summaries)[number] & { hotspotReconnect?: { serviceId: string } | null };
     const enrichedSummaries: EnrichedServiceSummary[] = [];
     for (let index = 0; index < summaries.length; index += 1) {
       const summary = summaries[index];
       const service = services[index];
-      if (summary.type !== "HOTSPOT" || !summary.networkIdentity || !service.nasDevice || service.nasDevice.status !== "ONLINE") {
+      const eligibleHotspot = summary.type === "HOTSPOT"
+        && Boolean(summary.activeSubscription)
+        && Boolean(summary.networkIdentity)
+        && service.nasDevice?.status === "ONLINE"
+        && Boolean(service.nasDevice.hotspotAddress);
+      if (!eligibleHotspot || !service.nasDevice) {
         enrichedSummaries.push(summary);
         continue;
       }
-      const activeReference = summary.activeSubscription?.reference ?? null;
-      if (!activeReference) {
-        enrichedSummaries.push(summary);
-        continue;
-      }
-      try {
-        if (!reconnectCredential) {
-          reconnectCredential = await ensureHotspotPortalCredential({
-            subscriptionReference: activeReference,
-            deviceMac: summary.networkIdentity,
-            nasCode: service.nasDevice.code,
-          });
-        }
-      } catch {
-        reconnectCredential = null;
-      }
-      const dst = encodeURIComponent("http://www.gstatic.com/generate_204");
-      const loginUrl = service.nasDevice.hotspotAddress
-        ? `http://${service.nasDevice.hotspotAddress.replace(/\/$/, "")}/login?popup=true&dst=${dst}`
-        : null;
       enrichedSummaries.push({
         ...summary,
-        hotspotReconnect: loginUrl
-          ? { mac: summary.networkIdentity, nas: service.nasDevice.code, loginUrl }
-          : null,
+        // Credential issuance is deferred until the customer clicks Reconnect,
+        // so each service gets its own device-bound cookie.
+        hotspotReconnect: { serviceId: service.id },
       });
     }
     const wallet = await db.wallet.findUnique({ where: { customerAccountId: ctx.account.id } });
@@ -105,13 +87,6 @@ export async function GET(req: NextRequest) {
         id: n.id, title: n.title, body: n.body, createdAt: n.createdAt.toISOString(), readAt: n.readAt?.toISOString() ?? null,
       })),
     });
-    if (reconnectCredential) {
-      response.cookies.set(reconnectCredential.cookieName, reconnectCredential.cookieValue, {
-        ...HOTSPOT_RECONNECT_COOKIE_OPTIONS,
-        expires: reconnectCredential.expiresAt,
-        maxAge: Math.max(0, Math.floor((reconnectCredential.expiresAt.getTime() - Date.now()) / 1000)),
-      });
-    }
     return response;
   });
 }

@@ -170,7 +170,7 @@ const token = portalLogin.json.data?.token as string | undefined;
 banner("4. home aggregate: HER service, HER plan, wallet — unverified contact");
 const home1 = await api("GET", "/api/mobile/home", undefined, stepIp(4), token);
 const cust = home1.json.data?.customer;
-const services: { name: string; activeSubscription: { product: string } | null }[] = home1.json.data?.services ?? [];
+const services: { id: string; name: string; hotspotReconnect?: { serviceId: string } | null; activeSubscription: { product: string } | null }[] = home1.json.data?.services ?? [];
 check("home 200", home1.status === 200);
 check("greeting uses her name", cust?.name === "Ngozi Journey");
 check("contact NOT verified yet", cust?.contactVerified === false);
@@ -180,6 +180,7 @@ const homeActiveSub = services.find((s) => s.activeSubscription?.product === day
 check("portal home includes current data balance and usage totals", typeof homeActiveSub?.usedMb === "number" && homeActiveSub?.remainingMb !== undefined);
 check("wallet provisioned", home1.json.data?.wallet?.status === "ACTIVE");
 check("usage total present", typeof home1.json.data?.usageTotalMb === "number");
+check("home GET does not mint a shared reconnect cookie", !/mwc_hotspot_reconnect=/.test(home1.headers.get("set-cookie") ?? ""));
 
 // --- 5. verify the contact at the portal ---
 banner("5. wrong code refused, then the real code verifies");
@@ -411,6 +412,40 @@ const revokedAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   body: JSON.stringify({ userName: activeReconnectUsername, password: activeReconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
 });
 check("RADIUS rejects revoked reconnect credentials", revokedAuth.status === 401);
+
+// A wallet subscription has no voucherId. It must still receive a reconnect
+// credential because RADIUS authorizes HFXD identities against the active
+// subscription, service, device and NAS bindings — not a voucher row.
+const portalHotspotService = services.find((s) => s.name === `Hotspot device ${MAC_A}`);
+const portalAccountForBuy = await db.customerAccount.findUnique({ where: { accountNumber: acct! } });
+const portalProduct = await db.product.findUnique({ where: { id: dayPass.id } });
+if (portalAccountForBuy && portalProduct) {
+  await db.wallet.update({ where: { customerAccountId: portalAccountForBuy.id }, data: { balance: portalProduct.retailPrice } });
+  const walletPurchase = await api("POST", "/api/mobile/subscriptions", {
+    serviceId: portalHotspotService?.id, productId: dayPass.id, activationMode: "NOW",
+  }, stepIp(4), token);
+  const walletCookie = /mwc_hotspot_reconnect=([^;]+)/.exec(walletPurchase.headers.get("set-cookie") ?? "")?.[1] ?? "";
+  check("wallet purchase activates the plan and issues an HttpOnly reconnect cookie", walletPurchase.status === 201 && !!walletCookie && /httponly/i.test(walletPurchase.headers.get("set-cookie") ?? ""));
+  const walletHandback = await api("POST", "/api/hotspot/mikrotik/reconnect", {
+    mac: MAC_A, nas: "NAS-LKK-01", chapIdHex: "01", chapChallengeHex: "00112233445566778899aabbccddeeff",
+  }, stepIp(4), undefined, walletCookie);
+  check("wallet-funded subscription can complete RouterOS CHAP reconnect", walletHandback.status === 200 && /^HFXD-[A-F0-9]{32}$/.test(walletHandback.json.data?.username ?? ""));
+  const [walletReconnectUsername, walletReconnectSecret] = walletCookie.split(".");
+  const walletRadiusAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
+    method: "POST", headers: { "content-type": "application/json", "x-radius-secret": process.env.RADIUS_REST_SECRET ?? "" },
+    body: JSON.stringify({ userName: walletReconnectUsername, password: walletReconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+  });
+  check("RADIUS accepts reconnect credentials for a wallet subscription without voucherId", walletRadiusAuth.status === 200);
+  const selectedReconnect = await api("POST", "/api/mobile/hotspot/reconnect", { serviceId: portalHotspotService?.id }, stepIp(4), token);
+  const selectedCookie = /mwc_hotspot_reconnect=([^;]+)/.exec(selectedReconnect.headers.get("set-cookie") ?? "")?.[1] ?? "";
+  check("per-service Reconnect action issues its own HttpOnly device-bound cookie", selectedReconnect.status === 200 && !!selectedCookie && /httponly/i.test(selectedReconnect.headers.get("set-cookie") ?? "") && !!selectedReconnect.json.data?.loginUrl);
+  const selectedHandback = await api("POST", "/api/hotspot/mikrotik/reconnect", {
+    mac: MAC_A, nas: "NAS-LKK-01", chapIdHex: "01", chapChallengeHex: "00112233445566778899aabbccddeeff",
+  }, stepIp(4), undefined, selectedCookie);
+  check("per-service Reconnect cookie passes the CHAP hand-back", selectedHandback.status === 200);
+} else {
+  check("wallet reconnect integration prerequisites exist", false, "customer wallet or product row missing");
+}
 
 console.log(`\n${failures === 0 ? "JOURNEY COMPLETE — ALL PASS" : `JOURNEY FINISHED WITH ${failures} FAILURES`}`);
 await db.$disconnect();

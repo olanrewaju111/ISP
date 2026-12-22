@@ -44,7 +44,7 @@ type HomeData = {
 type ServiceSummary = {
   id: string; code: string; name: string; type: string; status: string;
   networkIdentity?: string | null;
-  hotspotReconnect?: { mac: string; nas: string; loginUrl: string } | null;
+  hotspotReconnect?: { serviceId: string } | null;
   activeSubscription: {
     id: string; reference: string; product: string; productCode: string; status: string;
     expiryTime: string | null; daysRemaining: number | null; activationTime: string | null;
@@ -423,6 +423,20 @@ function VerifyContactCard({ email, reload }: { email: string; reload: () => voi
 }
 
 function PortalHome({ home, reload, go }: { home: HomeData | null; reload: () => void; go: (t: PortalTab) => void }) {
+  const [reconnectingServiceId, setReconnectingServiceId] = useState<string | null>(null);
+  const reconnect = async (serviceId: string) => {
+    if (reconnectingServiceId) return;
+    setReconnectingServiceId(serviceId);
+    try {
+      const result = await post<{ loginUrl: string }>("/api/mobile/hotspot/reconnect", { serviceId });
+      if (!result.loginUrl) throw new Error("The hotspot did not provide a login address.");
+      window.location.assign(result.loginUrl);
+    } catch (error) {
+      toast.error(customerError(error, "We couldn't reconnect this device. Check your Wi-Fi connection and try again."));
+    } finally {
+      setReconnectingServiceId(null);
+    }
+  };
   if (!home) return <Spinner />;
   const activeServices = home.services.filter((s) => s.activeSubscription);
   const activeCount = activeServices.length;
@@ -468,12 +482,15 @@ function PortalHome({ home, reload, go }: { home: HomeData | null; reload: () =>
                   <StatusBadge status={service.status} />
                 </div>
                 {service.hotspotReconnect ? (
-                  <a
-                    href={service.hotspotReconnect.loginUrl}
-                    className="inline-flex h-8 items-center rounded-md bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-700"
+                  <Button
+                    size="sm"
+                    className="h-8 bg-sky-600 px-3 text-xs hover:bg-sky-700"
+                    disabled={reconnectingServiceId !== null}
+                    onClick={() => void reconnect(service.hotspotReconnect!.serviceId)}
                   >
-                    <Wifi className="mr-1.5 h-4 w-4" /> Reconnect now
-                  </a>
+                    <Wifi className="mr-1.5 h-4 w-4" />
+                    {reconnectingServiceId === service.id ? "Reconnecting…" : "Reconnect now"}
+                  </Button>
                 ) : null}
                 <div className="grid grid-cols-2 gap-2 rounded-lg border bg-slate-50 p-3 text-xs sm:grid-cols-4">
                   <div>
@@ -1374,12 +1391,13 @@ function PortalBuy({ reloadHome, go }: { reloadHome: () => void; go: (t: PortalT
     setBusy(true);
     try {
       const res = await post<{ hotspot: { mac: string; nas: string; loginUrl: string | null } | null }>("/api/mobile/subscriptions", { serviceId, productId, activationMode: "NOW", autoRenew });
-      toast.success("Plan activated successfully — reconnecting your hotspot");
       setReviewing(false);
       reloadHome();
       if (res.hotspot?.loginUrl) {
+        toast.success("Plan activated successfully — reconnecting your hotspot");
         window.setTimeout(() => { window.location.assign(res.hotspot!.loginUrl!); }, 500);
       } else {
+        toast.success("Plan activated. Your service is ready; reconnect when the hotspot is available.");
         go("services");
       }
     } catch (e) {
@@ -1400,13 +1418,14 @@ function PortalBuy({ reloadHome, go }: { reloadHome: () => void; go: (t: PortalT
         "/api/mobile/vouchers/redeem",
         { code: voucherCode, serviceId },
       );
-      toast.success(`Voucher activated: ${res.subscription.product} on ${res.service.name}`);
       setVoucherCode("");
       setProductId("");
       reloadHome();
       if (res.hotspot?.loginUrl) {
+        toast.success(`Voucher activated: ${res.subscription.product} — reconnecting ${res.service.name}`);
         window.setTimeout(() => { window.location.assign(res.hotspot!.loginUrl!); }, 500);
       } else {
+        toast.success(`Voucher activated: ${res.subscription.product} on ${res.service.name}. Reconnect when the hotspot is available.`);
         go("services");
       }
     } catch (e) {
