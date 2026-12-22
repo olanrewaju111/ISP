@@ -7,7 +7,7 @@ import { ingestAccounting, verifyRadiusSecret, rateLimit, radiusSecretGate, note
 import { clientIp } from "@/lib/rate-limit";
 import { audit, newCorrelationId } from "@/lib/audit";
 
-function n(v: unknown, max = 2147483647): number | undefined {
+function n(v: unknown, max = 4294967295): number | undefined {
   if (v === undefined || v === null || v === "") return undefined;
   const num = Number(v);
   // Int32 ceiling — Prisma Int columns overflow on larger payloads (adversarial sweep:
@@ -84,7 +84,7 @@ export async function POST(req: NextRequest) {
     inputGigawords: n(pick(body, "inputGigawords", "Acct-Input-Gigawords")),
     outputOctets: n(pick(body, "outputOctets", "Acct-Output-Octets")),
     outputGigawords: n(pick(body, "outputGigawords", "Acct-Output-Gigawords")),
-    sessionTimeSec: n(pick(body, "sessionTimeSec", "Acct-Session-Time")),
+    sessionTimeSec: n(pick(body, "sessionTimeSec", "Acct-Session-Time"), 2147483647),
     calledStationId: pick(body, "calledStationId", "Called-Station-Id") ? String(pick(body, "calledStationId", "Called-Station-Id")).slice(0, 64) : undefined,
     callingStationId: pick(body, "callingStationId", "Calling-Station-Id") ? String(pick(body, "callingStationId", "Calling-Station-Id")).slice(0, 64) : undefined,
     reportedAt: new Date(),
@@ -96,7 +96,7 @@ export async function POST(req: NextRequest) {
       actor: null,
       action: "RADIUS_ACCOUNTING_EVENT",
       entityType: "RadiusSession",
-      entityId: sessionKey,
+      entityId: sessionKey || `NAS:${nasIdentifier}`,
       after: {
         statusType,
         username: userName.startsWith("HFXD-") ? "HFXD-••••••••••" : "masked-subscriber",
