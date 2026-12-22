@@ -72,6 +72,7 @@ jobs:
           # its connection pool during module initialization.
           mkdir -p "$RUNNER_TEMP/isp-raddb"
           cp -a infra/freeradius/etc/. "$RUNNER_TEMP/isp-raddb/"
+          cp infra/freeradius/etc/clients.lab.conf "$RUNNER_TEMP/isp-raddb/clients.conf"
           docker run -d --name isp-validation-freeradius --network host \
             --entrypoint /bin/sh \
             -v "$RUNNER_TEMP/isp-raddb:/etc/raddb" \
