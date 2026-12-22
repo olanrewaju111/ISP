@@ -53,7 +53,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
   const [clearCoaSecret, setClearCoaSecret] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [deviceForm, setDeviceForm] = useState({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
+  const [deviceForm, setDeviceForm] = useState({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", status: "OFFLINE", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
   const [policyForm, setPolicyForm] = useState({ name: "", productCode: "", nasDeviceId: "", downloadKbps: "", uploadKbps: "", priority: "0" });
 
   const canWrite = me.permissions.includes("*") || me.permissions.includes("network.write");
@@ -99,6 +99,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
       ipAddress: device.ipAddress,
       hotspotAddress: device.hotspotAddress ?? "",
       site: device.site,
+      status: device.status,
       apiBaseUri: device.apiBaseUri ?? "",
       apiUsername: device.apiUsername ?? "",
       apiSecret: "",
@@ -394,6 +395,18 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
             <div><Label>RADIUS source IP</Label><Input value={deviceForm.ipAddress} onChange={(e) => setDeviceForm((f) => ({ ...f, ipAddress: e.target.value }))} placeholder="10.22.32.1" /></div>
             <div><Label>HotSpot login address</Label><Input value={deviceForm.hotspotAddress} onChange={(e) => setDeviceForm((f) => ({ ...f, hotspotAddress: e.target.value }))} placeholder="10.32.0.1" /></div>
             <div><Label>Site</Label><Input value={deviceForm.site} onChange={(e) => setDeviceForm((f) => ({ ...f, site: e.target.value }))} placeholder="Lekki" /></div>
+            <div>
+              <Label>Operational status</Label>
+              <Select value={deviceForm.status} onValueChange={(v) => setDeviceForm((f) => ({ ...f, status: v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="OFFLINE">OFFLINE — not yet authorized</SelectItem>
+                  <SelectItem value="ONLINE">ONLINE — provisioned and ready</SelectItem>
+                  <SelectItem value="MAINTENANCE">MAINTENANCE — block authentication</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="mt-1 text-[10px] text-muted-foreground">Keep OFFLINE until its RADIUS client, secret and RouterOS portal configuration are installed and verified.</p>
+            </div>
             <div className="col-span-2 rounded-lg border border-dashed p-3">
               <p className="text-xs font-medium text-slate-700">Gateway adapter credentials (write-only, real enforcement)</p>
               <p className="mb-2 text-[10px] text-muted-foreground">RouterOS 7 REST credentials enable live speed changes, disconnects and social rules. The CoA secret enables RADIUS Change-of-Authorization. Secrets are stored server-side and never returned.</p>
