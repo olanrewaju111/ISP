@@ -209,12 +209,7 @@ A sandbox VM restart kills all processes and regenerates `.env` from the
 environment template (only `DATABASE_URL` survives; observed twice on
 2026-11-17). Project files persist, so recovery is:
 
-1. `bash scripts/dev/verify-all.sh` — the script now **self-heals** in step
-   `[0]`: if `RADIUS_REST_SECRET` is missing or malformed it fails with setup guidance; it never appends a known value or restarts a server to adopt a seeded secret.
-   env is picked up, then boots Next.js + FreeRADIUS as needed and re-runs
-   every suite (RADIUS wire, payments, FLW live path, mobile journey).
-   Validated by simulating the truncation: repair → restart → full green in
-   one run.
+1. `bash scripts/dev/verify-all.sh` — validates operator-generated RADIUS secrets in `.env` and fails if missing or malformed. It never seeds a known value. Then it boots Next.js + FreeRADIUS as needed and runs the regression suites. Changing a secret requires restarting the app and FreeRADIUS so both sides load the same value.
 2. `bun scripts/dev/verify-implemented-rules.ts` — the 41-check
    business-rule suite (traceability-closure evidence, incl. the rollover ROL-* rules).
 3. Load scenarios: `bash scripts/dev/load/boot.sh` first (heals env,
