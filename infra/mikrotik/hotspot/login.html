@@ -14,7 +14,7 @@
     <noscript>JavaScript is required to complete the RouterOS CHAP challenge.</noscript>
   </main>
   $(if chap-id)
-  <form id="mwc-context" method="get" action="http://hotspot.int.myworldconnect.com/hotspot">
+  <form id="mwc-context" method="get" action="http://hotspot.int.myworldconnect.com/hotspot" target="_top">
     <input type="hidden" name="nas" value="BASE-MWC-CORE-RB5009">
     <input type="hidden" name="mac" value="$(mac)">
     <input type="hidden" name="ip" value="$(ip)">
@@ -44,10 +44,20 @@
     }());
   </script>
   $(else)
-  <main>
-    <h1>RouterOS CHAP is not available</h1>
-    <p>The hotspot must use http-chap and provide a login challenge.</p>
-  </main>
+  <form id="mwc-stock-context" method="get" action="http://hotspot.int.myworldconnect.com/hotspot" target="_top">
+    <input type="hidden" name="nas" value="BASE-MWC-CORE-RB5009">
+    <input type="hidden" name="mac" value="$(mac)">
+    <input type="hidden" name="ip" value="$(ip)">
+    <input type="hidden" name="dst" value="$(link-orig)">
+  </form>
+  <script>
+    window.location.replace(document.getElementById("mwc-stock-context").action + "?" + new URLSearchParams({
+      nas: "BASE-MWC-CORE-RB5009",
+      mac: "$(mac)",
+      ip: "$(ip)",
+      dst: "$(link-orig)"
+    }).toString());
+  </script>
   $(endif)
 </body>
 </html>
