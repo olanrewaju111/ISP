@@ -102,7 +102,7 @@ function validateWalkinCreate(body: Record<string, unknown>): {
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
-    await requirePermission(req, "products.read");
+    await requirePermission(req, "promotions.read");
     const promotions = await db.promotion.findMany({
       include: { _count: { select: { entitlements: true, redemptions: true } } },
       orderBy: { createdAt: "desc" },

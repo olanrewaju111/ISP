@@ -40,6 +40,7 @@ export function FupView({ me }: ViewProps) {
   const [data, setData] = useState<Data | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
   const canWrite = me.permissions.includes("*") || me.permissions.includes("fup.write");
 
@@ -47,7 +48,9 @@ export function FupView({ me }: ViewProps) {
     setLoading(true);
     try {
       setData(await api<Data>("/api/fup"));
+      setLoadError(false);
     } catch (e) {
+      setLoadError(true);
       toast.error(e instanceof Error ? e.message : "Failed to load FUP data");
     } finally {
       setLoading(false);
@@ -55,6 +58,10 @@ export function FupView({ me }: ViewProps) {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setInterval(load, 15_000);
+    return () => window.clearInterval(timer);
+  }, [load]);
 
   const restricted = data?.counters.filter((c) => c.state === "RESTRICTED").length ?? 0;
 
@@ -77,7 +84,12 @@ export function FupView({ me }: ViewProps) {
         ) : null}
       </div>
 
-      {loading ? <Spinner /> : (
+      {loading ? <Spinner /> : loadError ? (
+        <div className="space-y-2">
+          <ErrorNote message="Couldn't load FUP data. Check your connection and try again." />
+          <Button variant="outline" onClick={load}><RefreshCcw className="mr-1.5 h-4 w-4" /> Retry</Button>
+        </div>
+      ) : (
         <>
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
             {data && data.policies.length > 0 ? data.policies.map((p) => (
@@ -249,6 +261,10 @@ function CreatePolicyDialog({ open, onClose, onCreated }: { open: boolean; onClo
           {form.postAction === "THROTTLE" ? (
             <div className="space-y-1.5"><Label>Throttle speed (kbps)</Label><Input type="number" value={form.postSpeedKbps} onChange={(e) => set("postSpeedKbps", e.target.value)} /></div>
           ) : null}
+          <label className="flex items-center gap-2 text-xs sm:col-span-2">
+            <input type="checkbox" checked={form.shared} onChange={(e) => set("shared", e.target.checked)} />
+            Shared policy across eligible services
+          </label>
         </div>
         <ErrorNote message={error} />
         <DialogFooter>

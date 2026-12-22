@@ -109,6 +109,10 @@ export function AdvertisingView({ me }: ViewProps) {
   }, [days]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setInterval(() => load(days), 30_000);
+    return () => window.clearInterval(timer);
+  }, [load, days]);
 
   const setStatus = async (campaignId: string, status: string) => {
     try {

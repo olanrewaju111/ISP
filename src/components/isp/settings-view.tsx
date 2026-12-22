@@ -326,6 +326,7 @@ function StaffAdminSection() {
 export function SettingsView({ me }: ViewProps) {
   const [data, setData] = useState<Data | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [tplDrafts, setTplDrafts] = useState<Record<string, { subject: string; body: string }>>({});
   const [error, setError] = useState<string | null>(null);
@@ -339,7 +340,9 @@ export function SettingsView({ me }: ViewProps) {
       setData(d);
       setDrafts(Object.fromEntries(d.settings.map((s) => [s.key, s.value])));
       setTplDrafts(Object.fromEntries(d.templates.map((t) => [t.code, { subject: t.subject, body: t.body }])));
+      setLoadError(false);
     } catch (e) {
+      setLoadError(true);
       toast.error(e instanceof Error ? e.message : "Failed to load settings");
     } finally {
       setLoading(false);
@@ -347,6 +350,10 @@ export function SettingsView({ me }: ViewProps) {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setInterval(load, 30_000);
+    return () => window.clearInterval(timer);
+  }, [load]);
 
   const saveSetting = async (key: string) => {
     setError(null);
@@ -381,7 +388,12 @@ export function SettingsView({ me }: ViewProps) {
       </div>
       <ErrorNote message={error} />
 
-      {loading ? <Spinner /> : (
+      {loading ? <Spinner /> : loadError ? (
+        <div className="space-y-2">
+          <ErrorNote message="Couldn't load settings. Check your connection and try again." />
+          <Button variant="outline" onClick={load}><RefreshCcw className="mr-1.5 h-4 w-4" /> Retry</Button>
+        </div>
+      ) : (
         <>
           {categories.map((cat) => (
             <div key={cat} className="rounded-xl border bg-white shadow-sm">

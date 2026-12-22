@@ -304,17 +304,24 @@ function FinanceReportSection() {
 export function ReportsView({ me }: ViewProps) {
   const [data, setData] = useState<Data | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const has = (p: string) => me.permissions.includes("*") || me.permissions.includes(p);
   const showLeague = has("agents.read");
   const showMarketing = has("promotions.read");
   const showFinance = has("finance.read");
 
   const load = useCallback(() => {
-    api<Data>("/api/reports").then(setData).catch((e) => setErr(e.message));
+    setLoading(true);
+    api<Data>("/api/reports")
+      .then((d) => { setData(d); setErr(null); })
+      .catch((e) => setErr(e instanceof Error ? e.message : "Could not load reports"))
+      .finally(() => setLoading(false));
   }, []);
 
   useEffect(() => {
     load();
+    const timer = window.setInterval(load, 30_000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   if (err) return (
@@ -325,13 +332,18 @@ export function ReportsView({ me }: ViewProps) {
       </div>
     </div>
   );
-  if (!data) return <Spinner label="Aggregating reports..." />;
+  if (loading && !data) return <Spinner label="Aggregating reports..." />;
+  if (!data) return <EmptyState title="No report data available" />;
 
   const revenue = data.revenueByTypeMonth.reduce((a, r) => a + r.naira, 0);
   const totalUsed = data.usageByProduct.reduce((a, p) => a + p.usedGb, 0);
 
   return (
     <div className="space-y-6">
+      <div className="flex items-center gap-2">
+        <Button variant="outline" size="icon" onClick={load} aria-label="Refresh reports" title="Refresh"><RefreshCcw className="h-4 w-4" /></Button>
+        <span className="text-xs text-muted-foreground">Reports refresh automatically every 30 seconds</span>
+      </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <StatCard label="Usage (all subs)" value={`${totalUsed.toLocaleString()} GB`} sub="usage aggregates" accent="text-slate-900" />
         <StatCard label="Debits this month" value={naira(revenue, false)} sub="purchases + renewals" accent="text-emerald-700" />

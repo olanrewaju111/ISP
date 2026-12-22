@@ -111,6 +111,7 @@ async function main() {
     ["support.read", "SUPPORT", "read", "View tickets"],
     ["support.write", "SUPPORT", "write", "Handle tickets"],
     ["support.assign", "SUPPORT", "approve", "Assign/escalate tickets"],
+    ["hotspot.device_rebind", "SUPPORT", "approve", "Issue audited hotspot device-rebind claims"],
     ["reports.view", "REPORTS", "read", "Run reports"],
     ["audit.view", "SYSTEM", "read", "View audit trail"],
     ["settings.write", "SYSTEM", "admin", "Platform settings"],
@@ -123,11 +124,11 @@ async function main() {
   }
   const rolePerms: Record<string, string[]> = {
     SUPER_ADMIN: perms.map((p) => p[0]),
-    ISP_ADMIN: ["dashboard.view", "customers.read", "customers.write", "services.write", "subscriptions.read", "subscriptions.write", "products.read", "agents.read", "vouchers.read", "vouchers.generate", "vouchers.redeem", "network.read", "support.read", "reports.view", "audit.view", "finance.read"],
+    ISP_ADMIN: ["dashboard.view", "customers.read", "customers.write", "services.write", "subscriptions.read", "subscriptions.write", "products.read", "agents.read", "vouchers.read", "vouchers.generate", "vouchers.redeem", "network.read", "support.read", "reports.view", "audit.view", "finance.read", "hotspot.device_rebind"],
     FINANCE_MANAGER: ["dashboard.view", "customers.read", "subscriptions.read", "finance.read", "finance.fund", "finance.confirm", "reports.view", "audit.view"],
     NETWORK_ADMIN: ["dashboard.view", "customers.read", "subscriptions.read", "network.read", "network.write", "reports.view"],
     MARKETING_MANAGER: ["dashboard.view", "customers.read", "products.read", "products.write", "promotions.read", "promotions.write", "advertising.read", "advertising.write", "reports.view"],
-    SUPPORT_MANAGER: ["dashboard.view", "customers.read", "subscriptions.read", "support.read", "support.write", "support.assign", "reports.view"],
+    SUPPORT_MANAGER: ["dashboard.view", "customers.read", "subscriptions.read", "support.read", "support.write", "support.assign", "reports.view", "hotspot.device_rebind"],
     SUPPORT_AGENT: ["customers.read", "subscriptions.read", "support.read", "support.write"],
     AGENT_MANAGER: ["dashboard.view", "agents.read", "agents.write", "vouchers.read", "reports.view"],
     AGENT: ["agent.portal"],
@@ -587,8 +588,8 @@ async function main() {
   const adv1 = await db.advertiser.create({ data: { name: "TechWave Media", contactEmail: "ads@techwave.ng", status: "ACTIVE" } });
   const adv2 = await db.advertiser.create({ data: { name: "Lagos Eats Delivery", contactEmail: "grow@lagoseats.ng", status: "PROSPECT" } });
   const camp1 = await db.advertisingCampaign.create({ data: { advertiserId: adv1.id, name: "December Gadget Fair", status: "LIVE", startsAt: daysAgo(1), endsAt: daysAhead(28), budgetKobo: K(1500000), notes: "Captive portal banner + app tile" } });
-  await db.advertisementPlacement.create({ data: { campaignId: camp1.id, surface: "CAPTIVE_PORTAL", name: "Portal Leaderboard 970x250", creativeTitle: "December Gadget Fair", creativeBody: "Up to 40% off routers and mesh nodes at TechWave stores — this December only.", impressions: 48210, clicks: 1290 } });
-  await db.advertisementPlacement.create({ data: { campaignId: camp1.id, surface: "CUSTOMER_APP", name: "App Home Tile", creativeTitle: "TechWave Gadget Fair", creativeBody: "Sponsored: upgrade your home network this December — up to 40% off routers and mesh nodes.", impressions: 21450, clicks: 642 } });
+  await db.advertisementPlacement.create({ data: { campaignId: camp1.id, surface: "CAPTIVE_PORTAL", name: "Portal Leaderboard 970x250", status: "ACTIVE", creativeTitle: "December Gadget Fair", creativeBody: "Up to 40% off routers and mesh nodes at TechWave stores — this December only.", approvedBy: "system", approvedAt: new Date(), impressions: 48210, clicks: 1290 } });
+  await db.advertisementPlacement.create({ data: { campaignId: camp1.id, surface: "CUSTOMER_APP", name: "App Home Tile", status: "ACTIVE", creativeTitle: "TechWave Gadget Fair", creativeBody: "Sponsored: upgrade your home network this December — up to 40% off routers and mesh nodes.", approvedBy: "system", approvedAt: new Date(), impressions: 21450, clicks: 642 } });
   const camp2 = await db.advertisingCampaign.create({ data: { advertiserId: adv2.id, name: "Restaurant Week Awareness", status: "PENDING_APPROVAL", startsAt: daysAhead(21), endsAt: daysAhead(35), budgetKobo: K(400000) } });
   await db.advertisementPlacement.create({ data: { campaignId: camp2.id, surface: "SMS_FOOTER", name: "SMS Footer Text", impressions: 0, clicks: 0 } });
 

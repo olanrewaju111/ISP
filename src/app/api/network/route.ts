@@ -41,10 +41,15 @@ export function validateHotspotAddress(raw: string): string {
   const validIpv4 = octets.length === 4 && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
   const [a, b] = octets.map(Number);
   const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-  if (!match || !validIpv4 || !rfc1918 || !isPrivateIpv4(match[1])) {
-    throw new ApiError("VALIDATION", "hotspotAddress must be a valid RFC1918 IPv4 address, optionally with a port");
+
+  const hostnameMatch = /^([a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?)(?::(\d{1,5}))?$/.exec(value);
+  const hostname = hostnameMatch?.[1]?.toLowerCase() ?? "";
+  const internalHostname = hostname === "gateway.int.myworldconnect.com" || hostname.endsWith(".int.myworldconnect.com");
+
+  if ((!match || !validIpv4 || !rfc1918 || !isPrivateIpv4(match[1])) && (!hostnameMatch || !internalHostname)) {
+    throw new ApiError("VALIDATION", "hotspotAddress must be an RFC1918 IPv4 address or an internal myWorldConnect hostname, optionally with a port");
   }
-  const port = match[2] ? Number(match[2]) : 80;
+  const port = match?.[2] ? Number(match[2]) : hostnameMatch?.[2] ? Number(hostnameMatch[2]) : 80;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new ApiError("VALIDATION", "hotspotAddress port must be between 1 and 65535");
   }
@@ -54,14 +59,14 @@ export function validateHotspotAddress(raw: string): string {
 export async function GET(req: NextRequest) {
   return handle(async () => {
     await requirePermission(req, "network.read");
-    const [devices, policies, sessions, accounting, enforcement, interimSetting] = await Promise.all([
+    const [devices, policies, sessions, accounting, enforcement, interimSetting, activeSessionCounts] = await Promise.all([
       db.nASDevice.findMany({
         include: { _count: { select: { services: true, sessions: true, gatewayPolicies: true } } },
         orderBy: { code: "asc" },
       }),
       db.gatewayPolicy.findMany({ include: { nasDevice: { select: { code: true } } }, orderBy: { priority: "desc" } }),
       db.radiusSession.findMany({
-        where: { status: "ACTIVE" },
+        where: { status: "ACTIVE", stoppedAt: null },
         include: {
           subscription: { include: { account: { include: { customer: { select: { name: true, code: true } } } }, product: { select: { name: true } } } },
           service: { select: { code: true, name: true } },
@@ -78,6 +83,7 @@ export async function GET(req: NextRequest) {
         orderBy: { createdAt: "desc" }, take: 20,
       }),
       db.systemSetting.findUnique({ where: { key: "interim_interval_sec" } }),
+      db.radiusSession.groupBy({ by: ["nasDeviceId"], where: { status: "ACTIVE", stoppedAt: null }, _count: true }),
     ]);
     return ok({
       interimIntervalSec: interimSetting ? parseInt(interimSetting.value, 10) : 300,
@@ -89,7 +95,9 @@ export async function GET(req: NextRequest) {
         coaConfigured: Boolean(d.coaSecret),
         capabilities: JSON.parse(d.capabilitiesJson || "{}"),
         interimIntervalSec: d.interimIntervalSec, lastSeenAt: d.lastSeenAt,
-        services: d._count.services, activeSessions: d._count.sessions, policies: d._count.gatewayPolicies,
+        services: d._count.services,
+        activeSessions: activeSessionCounts.find((count) => count.nasDeviceId === d.id)?._count ?? 0,
+        policies: d._count.gatewayPolicies,
       })),
       policies: policies.map((p) => ({
         id: p.id, name: p.name, nas: p.nasDevice?.code, productCode: p.productCode,

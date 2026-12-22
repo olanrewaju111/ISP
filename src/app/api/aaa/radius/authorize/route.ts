@@ -60,6 +60,22 @@ export async function POST(req: NextRequest) {
   }
   // rlm_rest parses the 200 body as a flat attribute map; list-qualified names
   // ("control:<attr>", "reply:<attr>") place each value in the right packet list.
+  await audit({
+    actor: null,
+    action: "RADIUS_AUTH_ACCEPT",
+    entityType: "Radius",
+    entityId: decision.subscriptionId ?? decision.serviceId ?? "-",
+    after: {
+      username: String(body.userName ?? body["User-Name"] ?? body["user-name"] ?? "").startsWith("HFXD-")
+        ? "HFXD-••••••••••"
+        : "masked-subscriber",
+      nas: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60),
+      authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
+      sessionTimeout: decision.reply?.["Session-Timeout"] ?? null,
+    },
+    source: "radius_rest",
+    correlationId: newCorrelationId("rad-accept"),
+  }).catch(() => undefined);
   const flat: Record<string, string | number> = {};
   for (const [k, v] of Object.entries(decision.control ?? {})) flat[`control:${k}`] = v;
   for (const [k, v] of Object.entries(decision.reply ?? {})) flat[`reply:${k}`] = v;

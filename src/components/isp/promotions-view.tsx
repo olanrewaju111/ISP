@@ -77,6 +77,10 @@ export function PromotionsView({ me }: ViewProps) {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setInterval(load, 30_000);
+    return () => window.clearInterval(timer);
+  }, [load]);
 
   const setStatus = async (id: string, status: string) => {
     try {

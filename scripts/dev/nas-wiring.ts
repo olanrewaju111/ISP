@@ -91,6 +91,12 @@ const portalName = new URL(portal).hostname;
 const portalWildcard = /^[a-z-]+(\.[a-z-]+)+$/i.test(portalName)
   ? `\n/ip hotspot walled-garden add dst-host=*.${portalName.split(".").slice(-2).join(".")} disabled=no`
   : "";
+const publicHostIp = (process.env.HFX_PUBLIC_HOST_IP ?? "").trim();
+const mobileDnsAndGarden = publicHostIp
+  ? `\n/ip dns static add name=${portalName} address=${publicHostIp} comment="MyWorldConnect captive portal" \\
+/ip hotspot walled-garden add dst-host=${portalHost} disabled=no \\
+/ip hotspot walled-garden add dst-host=${publicHostIp} dst-port=80 protocol=tcp disabled=no`
+  : "";
 
 console.log(`
 ── Physical MikroTik wiring for ${nas.code} (${nas.name}, ${nas.model ?? "?"}, ${nas.site}) ──────────────
@@ -101,7 +107,7 @@ console.log(`
     login-by=http-chap              # install the CHAP-aware login.html template
 /ip hotspot walled-garden add dst-host=${portalHost} disabled=no
 /ip hotspot walled-garden add dst-host=checkout.flutterwave.com disabled=no
-/ip hotspot walled-garden add dst-host=api.flutterwave.com disabled=no${portalWildcard}
+/ip hotspot walled-garden add dst-host=api.flutterwave.com disabled=no${portalWildcard}${mobileDnsAndGarden}
 /radius add service=hotspot address=${radiusHost} secret=${nasRadiusSecret} timeout=3000ms
 /radius incoming add accept=yes                    # CoA/Disconnect, port 3799
 

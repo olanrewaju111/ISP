@@ -43,6 +43,8 @@ type HomeData = {
 
 type ServiceSummary = {
   id: string; code: string; name: string; type: string; status: string;
+  networkIdentity?: string | null;
+  hotspotReconnect?: { mac: string; nas: string; loginUrl: string } | null;
   activeSubscription: {
     id: string; reference: string; product: string; productCode: string; status: string;
     expiryTime: string | null; daysRemaining: number | null; activationTime: string | null;
@@ -259,6 +261,7 @@ export default function CustomerPortalPage() {
             </button>
           ))}
         </nav>
+        <div className="mx-auto max-w-4xl px-4 pb-3"><AdSlot /></div>
       </header>
 
       <main className="mx-auto max-w-4xl space-y-4 px-4 py-6">
@@ -291,7 +294,7 @@ function CustomerLoginCard({ onLogin }: { onLogin: () => void }) {
       if (d.evictedSessions) toast.info(`Signed out ${d.evictedSessions} older device session${d.evictedSessions === 1 ? "" : "s"} — each account keeps its newest 8.`);
       onLogin();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Login failed");
+      setError(customerError(e, "We couldn't sign you in. Check your email and password, then try again."));
     } finally {
       setBusy(false);
     }
@@ -388,7 +391,7 @@ function VerifyContactCard({ email, reload }: { email: string; reload: () => voi
       setCode("");
       reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Verification failed");
+      setError(customerError(e, "We couldn't verify that code. Check it and try again, or request a new code."));
     } finally {
       setBusy(false);
     }
@@ -464,6 +467,14 @@ function PortalHome({ home, reload, go }: { home: HomeData | null; reload: () =>
                   </div>
                   <StatusBadge status={service.status} />
                 </div>
+                {service.hotspotReconnect ? (
+                  <a
+                    href={service.hotspotReconnect.loginUrl}
+                    className="inline-flex h-8 items-center rounded-md bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-700"
+                  >
+                    <Wifi className="mr-1.5 h-4 w-4" /> Reconnect now
+                  </a>
+                ) : null}
                 <div className="grid grid-cols-2 gap-2 rounded-lg border bg-slate-50 p-3 text-xs sm:grid-cols-4">
                   <div>
                     <p className="text-muted-foreground">Data balance</p>
@@ -482,16 +493,25 @@ function PortalHome({ home, reload, go }: { home: HomeData | null; reload: () =>
                     <p className="font-semibold">{sub.expiryTime ? new Date(sub.expiryTime).toLocaleString() : "No fixed expiry"}</p>
                   </div>
                 </div>
-                <UsageHistoryPanel serviceId={service.id} />
               </CardContent>
             </Card>
           );
         }) : (
           <Card><CardContent className="p-4 text-sm text-muted-foreground">No active subscription yet. Choose a plan from Buy internet to get connected.</CardContent></Card>
         )}
+        {home.services.filter((service) => !service.activeSubscription).map((service) => (
+          <Card key={`history-${service.id}`}>
+            <CardContent className="space-y-3 p-4">
+              <div>
+                <p className="font-semibold text-slate-800">{service.name}</p>
+                <p className="text-xs text-muted-foreground">No active plan · historical usage</p>
+              </div>
+              <UsageHistoryPanel serviceId={service.id} />
+            </CardContent>
+          </Card>
+        ))}
       </section>
       <DevicesCard />
-      <AdSlot />
       <PortalNotifications onRefreshHome={reload} />
     </div>
   );
@@ -535,7 +555,7 @@ function DevicesCard() {
       toast.success("Device signed out");
       await load();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Sign out failed");
+      toast.error(customerError(e, "We couldn't sign out that device. Please try again."));
     } finally {
       setBusy(null);
     }
@@ -549,7 +569,7 @@ function DevicesCard() {
       setConfirmOthers(false);
       await load();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Sign out failed");
+      toast.error(customerError(e, "We couldn't sign out your other devices. Please try again."));
     } finally {
       setBusy(null);
     }
@@ -752,7 +772,7 @@ function AdSlot() {
         : "Sponsored content turned off — no ad will be served to this account");
       if (!v) { setAd(null); setState("off"); } else load();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not update ad preference");
+      toast.error(customerError(e, "We couldn't save your sponsored-content preference. Please try again."));
     } finally { setBusy(false); }
   };
 
@@ -805,7 +825,7 @@ function AutoRenewToggle({ sub }: { sub: NonNullable<ServiceSummary["activeSubsc
         : "Auto-renewal disabled — the plan will expire at its expiry time.");
       setConfirming(false);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not change auto-renewal");
+      toast.error(customerError(e, "We couldn't update auto-renewal. Please try again."));
     } finally {
       setBusy(false);
     }
@@ -857,7 +877,7 @@ function ConnectionPanel({ serviceId, conn, onChanged }: { serviceId: string; co
         toast.error("No dial-in password is provisioned on this line yet.");
       }
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Request failed");
+      toast.error(customerError(e, "We couldn't update your connection details. Please try again."));
     } finally {
       setBusy(false);
     }
@@ -957,6 +977,17 @@ function ConnectionPanel({ serviceId, conn, onChanged }: { serviceId: string; co
 // usage is live accounting, not a snapshot. Tri-state inside: spinner, error
 // + Retry (a failed fetch must never read as "no sessions"), empty state.
 type ServiceDetailSessions = {
+  voucherHistory?: {
+    code: string;
+    status: string;
+    soldAt: string | null;
+    redeemedAt: string | null;
+    expiresAt: string | null;
+    productName: string;
+    productCode: string;
+    subscriptionReference: string;
+    subscriptionStatus: string;
+  }[];
   sessions: {
     username: string; framedIp: string | null; status: string;
     startedAt: string; stoppedAt: string | null;
@@ -1015,6 +1046,15 @@ function humanize(s: string): string {
   return s.toLowerCase().replace(/_/g, " ");
 }
 
+function customerError(error: unknown, fallback: string): string {
+  if (!(error instanceof Error)) return fallback;
+  const message = error.message.trim();
+  if (!message || /^[A-Z][A-Z0-9_]{2,}$/.test(message) || /prisma|database|sql|stack trace|internal server error/i.test(message)) {
+    return fallback;
+  }
+  return message;
+}
+
 function UsageHistoryPanel({ serviceId }: { serviceId: string }) {
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<ServiceDetailSessions | null>(null);
@@ -1068,21 +1108,45 @@ function UsageHistoryPanel({ serviceId }: { serviceId: string }) {
   return (
     <div className="mt-3">
       <Button variant="outline" size="sm" className="h-7" onClick={toggle} aria-expanded={open}>
-        <History className="mr-1 h-3.5 w-3.5" /> {open ? "Hide usage history" : "Usage history"}
+        <History className="mr-1 h-3.5 w-3.5" /> {open ? "Hide voucher & usage history" : "Voucher & usage history"}
       </Button>
       {open ? (
         <div className="mt-2 space-y-2 rounded-lg border bg-slate-50/70 p-3">
           {error ? (
             <div className="space-y-2">
               <ErrorNote message="Couldn't load your usage history — check your connection and try again." />
-              <Button variant="outline" size="sm" onClick={load} disabled={busy}><RefreshCcw className="mr-1 h-3.5 w-3.5" /> Retry</Button>
+              <Button variant="outline" size="sm" onClick={load} disabled={busy}><RefreshCcw className="mr-1.5 h-4 w-4" /> Retry</Button>
             </div>
           ) : data === null ? (
             <Spinner label="Loading usage history..." />
-          ) : !data.sessions.length ? (
-            <p className="text-sm text-muted-foreground">No sessions recorded yet — history appears after the line first dials in.</p>
           ) : (
             <>
+              <section className="space-y-2">
+                <h3 className="text-xs font-semibold text-slate-700">Loaded vouchers for this service</h3>
+                {data.voucherHistory?.length ? (
+                  <ul className="space-y-2">
+                    {data.voucherHistory.map((voucher) => (
+                      <li key={voucher.subscriptionReference} className="rounded border bg-white p-2 text-xs">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <p className="font-mono font-semibold text-slate-800">{voucher.code}</p>
+                            <p className="text-muted-foreground">{voucher.productName} · {voucher.productCode}</p>
+                          </div>
+                          <StatusBadge status={voucher.subscriptionStatus === "ACTIVE" ? "ACTIVE" : voucher.status} />
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-3 text-muted-foreground">
+                          <span>Subscription {voucher.subscriptionReference}</span>
+                          {voucher.redeemedAt ? <span>Loaded {fmtStamp(voucher.redeemedAt)}</span> : null}
+                          {voucher.expiresAt ? <span>Expires {fmtStamp(voucher.expiresAt)}</span> : null}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-muted-foreground">No vouchers have been loaded onto this service yet.</p>
+                )}
+              </section>
+              {data.sessions.length ? <>
               {data.dailyUsage ? (
                 <div>
                   <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
@@ -1130,7 +1194,7 @@ function UsageHistoryPanel({ serviceId }: { serviceId: string }) {
                     <div className="space-y-2">
                       <ErrorNote message="Couldn't load the monthly view — check your connection and try again." />
                       <Button variant="outline" size="sm" onClick={loadMonthly} disabled={monthlyBusy}>
-                        <RefreshCcw className="mr-1 h-3.5 w-3.5" /> Retry
+                        <RefreshCcw className="mr-1.5 h-4 w-4" /> Retry
                       </Button>
                     </div>
                   ) : monthly === null ? (
@@ -1179,6 +1243,7 @@ function UsageHistoryPanel({ serviceId }: { serviceId: string }) {
                 ))}
               </ul>
               <p className="text-[11px] text-muted-foreground">{data.sessions[0].accountingDelayNote}</p>
+              </> : <p className="text-sm text-muted-foreground">No usage sessions have been recorded for this service yet.</p>}
             </>
           )}
         </div>
@@ -1225,7 +1290,7 @@ function PortalServices({ reloadHome }: { reloadHome: () => void }) {
         <>
           {services.map((s) => (
         <Card key={s.id}><CardContent className="p-4">
-          <div className="flex items-center justify-between">
+                   <div className="flex items-center justify-between">
             <p className="font-semibold text-slate-800">{s.name} <span className="text-xs font-normal text-muted-foreground">({s.code} · {s.type.toLowerCase()})</span></p>
             <StatusBadge status={s.status} />
           </div>
@@ -1277,6 +1342,8 @@ function PortalBuy({ reloadHome, go }: { reloadHome: () => void; go: (t: PortalT
   const [autoRenew, setAutoRenew] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reviewing, setReviewing] = useState(false);
+  const [voucherCode, setVoucherCode] = useState("");
+  const [voucherBusy, setVoucherBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoadError(false);
@@ -1306,15 +1373,46 @@ function PortalBuy({ reloadHome, go }: { reloadHome: () => void; go: (t: PortalT
     if (!selected) return;
     setBusy(true);
     try {
-      await post("/api/mobile/subscriptions", { serviceId, productId, activationMode: "NOW", autoRenew });
-      toast.success("Plan purchased from your wallet — service activating");
+      const res = await post<{ hotspot: { mac: string; nas: string; loginUrl: string | null } | null }>("/api/mobile/subscriptions", { serviceId, productId, activationMode: "NOW", autoRenew });
+      toast.success("Plan activated successfully — reconnecting your hotspot");
       setReviewing(false);
       reloadHome();
-      go("services");
+      if (res.hotspot?.loginUrl) {
+        window.setTimeout(() => { window.location.assign(res.hotspot!.loginUrl!); }, 500);
+      } else {
+        go("services");
+      }
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Purchase failed");
+      toast.error(customerError(e, "We couldn't complete your purchase. Check your wallet balance and try again."));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const redeemVoucher = async () => {
+    if (!serviceId) {
+      toast.error("Select a service line before redeeming the voucher");
+      return;
+    }
+    setVoucherBusy(true);
+    try {
+      const res = await post<{ subscription: { reference: string; product: string; expiresAt: string | null }; service: { name: string }; hotspot: { mac: string; nas: string; loginUrl: string | null } | null }>(
+        "/api/mobile/vouchers/redeem",
+        { code: voucherCode, serviceId },
+      );
+      toast.success(`Voucher activated: ${res.subscription.product} on ${res.service.name}`);
+      setVoucherCode("");
+      setProductId("");
+      reloadHome();
+      if (res.hotspot?.loginUrl) {
+        window.setTimeout(() => { window.location.assign(res.hotspot!.loginUrl!); }, 500);
+      } else {
+        go("services");
+      }
+    } catch (e) {
+      toast.error(customerError(e, "We couldn't apply that voucher. Check the code and selected service, then try again."));
+    } finally {
+      setVoucherBusy(false);
     }
   };
 
@@ -1365,6 +1463,24 @@ function PortalBuy({ reloadHome, go }: { reloadHome: () => void; go: (t: PortalT
         <Button className="mt-3 bg-emerald-600 hover:bg-emerald-700" disabled={busy || !serviceId || !productId} onClick={() => setReviewing(true)}>
           {busy ? "Purchasing..." : "Review purchase"}
         </Button>
+      </div>
+      <div className="rounded-lg border bg-white p-4">
+        <p className="text-sm font-semibold text-slate-800">Redeem voucher</p>
+        <p className="text-xs text-muted-foreground">Apply a voucher code to the selected service line. The voucher activates that service, not the wallet.</p>
+        <div className="flex gap-2">
+          <Input
+            value={voucherCode}
+            onChange={(e) => setVoucherCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 32))}
+            placeholder="Enter your voucher code"
+            className="flex-1"
+          />
+          <Button className="shrink-0 bg-emerald-600 hover:bg-emerald-700" disabled={voucherBusy || !serviceId || !voucherCode} onClick={redeemVoucher}>
+            {voucherBusy ? "Redeeming..." : "Redeem voucher"}
+          </Button>
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          No voucher? Get one from a MyWorldConnect retailer or partner, or earn through promotions.
+        </p>
       </div>
       {products.length ? (
         <div className="grid gap-2 md:grid-cols-3">
@@ -1429,7 +1545,7 @@ function PortalWallet({ home, reloadHome, go }: { home: HomeData | null; reloadH
       reloadHome();
       load();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Funding failed");
+      toast.error(customerError(e, "We couldn't start your wallet top-up. Please try again."));
     } finally {
       setBusy(false);
     }
@@ -1520,6 +1636,7 @@ function PortalSupport() {
     // all setState happens after the await — a mount effect calling this has no
     // synchronous setState in its body (react-hooks/set-state-in-effect clean);
     // the visible list stays up during refetch instead of flickering to a spinner
+    // (see the load() comment above).
     try {
       const d = await api<{ tickets: TicketRow[]; truncated?: boolean }>("/api/mobile/support");
       setTickets(d.tickets);
@@ -1570,7 +1687,7 @@ function PortalSupport() {
       await fetchDetail(detail.ticket.id); // refetch — the thread must show what the server accepted
       load(); // refresh list previews (latest-message snippet)
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Reply failed");
+      toast.error(customerError(e, "We couldn't send your reply. Please try again."));
     } finally {
       setSending(false);
     }
@@ -1584,7 +1701,7 @@ function PortalSupport() {
       setSubject(""); setBody("");
       load();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Create failed");
+      toast.error(customerError(e, "We couldn't create your support request. Please try again."));
     } finally {
       setBusy(false);
     }
@@ -1653,7 +1770,7 @@ function PortalSupport() {
                         ) : (
                           <div className="space-y-2">
                             {detail.truncated ? (
-                              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">
                                 Showing the newest {detail.messages.length} messages — older replies exist in the full thread but are not shown here.
                               </p>
                             ) : null}
@@ -1769,7 +1886,7 @@ function PortalPayments() {
       const d = await api<PaymentReceipt>(`/api/mobile/payments/${id}`);
       setReceipt(d);
     } catch (e) {
-      setReceiptError(e instanceof Error ? e.message : "Could not load the receipt");
+      setReceiptError(customerError(e, "We couldn't load this receipt right now. Please try again."));
     } finally {
       setReceiptLoading(false);
     }

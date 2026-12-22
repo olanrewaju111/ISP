@@ -123,7 +123,8 @@ export function recoveryWindowOpen(expiresAt: Date, attempts: number, now = Date
 export const HOTSPOT_RECONNECT_COOKIE = "mwc_hotspot_reconnect";
 export const HOTSPOT_RECONNECT_COOKIE_OPTIONS = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
+  secure: process.env.AUTH_COOKIE_SECURE === "true",
   sameSite: "lax" as const,
   path: "/",
+  domain: process.env.HFX_COOKIE_DOMAIN?.trim() || ".int.myworldconnect.com",
 };

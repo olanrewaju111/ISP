@@ -10,7 +10,7 @@ export type NavItem = { key: string; title: string };
 
 const GROUPS: { label: string; keys: string[] }[] = [
   { label: "Overview", keys: ["dashboard", "reports"] },
-  { label: "Subscribers", keys: ["customers", "subscriptions", "support"] },
+  { label: "Subscribers", keys: ["customers", "subscriptions", "support", "hotspot-device-recovery"] },
   { label: "Commerce", keys: ["products", "finance", "vouchers", "agents", "promotions"] },
   { label: "Network", keys: ["network", "fup"] },
   { label: "Growth", keys: ["advertising"] },

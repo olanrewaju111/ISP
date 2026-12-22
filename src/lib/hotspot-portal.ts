@@ -39,7 +39,7 @@ export async function ensureHotspotPortalCredential(input: {
 
   if (
     !sub ||
-    sub.source !== "VOUCHER" ||
+    !["VOUCHER", "WALLET", "PAYMENT", "ADMIN_GRANT", "COMPLIMENTARY", "PROMOTION"].includes(sub.source) ||
     !sub.voucherId ||
     sub.status !== "ACTIVE" ||
     (sub.expiryTime && sub.expiryTime <= now) ||
@@ -112,7 +112,7 @@ export async function ensureHotspotPortalCredential(input: {
     if (
       !freshSub ||
       freshSub.status !== "ACTIVE" ||
-      freshSub.source !== "VOUCHER" ||
+      !["VOUCHER", "WALLET", "PAYMENT", "ADMIN_GRANT", "COMPLIMENTARY", "PROMOTION"].includes(freshSub.source) ||
       !freshSub.voucherId ||
       (freshSub.expiryTime && freshSub.expiryTime <= at) ||
       freshSub.serviceId !== sub.serviceId ||

@@ -97,6 +97,13 @@ type RegisterResult = {
 
 const naira = (v: number) => `₦${v.toLocaleString("en-NG")}`;
 const fmtWhen = (iso: string | null | undefined) => iso ? new Date(iso).toLocaleString() : "—";
+const customerError = (error: unknown, fallback: string): string => {
+  const message = typeof error === "string" ? error.trim() : error instanceof Error ? error.message.trim() : "";
+  return !message || /^[A-Z][A-Z0-9_]{2,}$/.test(message) || /prisma|database|sql|stack trace|internal server error/i.test(message)
+    ? fallback
+    : message;
+};
+const displayMac = (mac: string | null | undefined) => mac?.trim().replace(/-/g, ":").toUpperCase() || null;
 /**
  * /hotspot → /portal sign-in link style — the "existing customer" exit from
  * the captive portal. Every surface that used to MENTION the customer portal
@@ -447,7 +454,7 @@ export default function CaptivePortalView() {
       const d = await api<{ plans: PlanRow[]; promos: WalkinPromoBanner[] }>(`/api/hotspot/plans${nas ? `?nas=${encodeURIComponent(nas)}` : ""}`);
       setPlans({ loading: false, error: null, data: d.plans, promos: d.promos ?? [] });
     } catch (err) {
-      setPlans({ loading: false, error: err instanceof Error ? err.message : "Could not load plans", data: null, promos: [] });
+      setPlans({ loading: false, error: customerError(err, "We couldn't load the available plans. Please try again."), data: null, promos: [] });
     }
   }, []);
 
@@ -551,7 +558,7 @@ export default function CaptivePortalView() {
       setReceipt(d);
       setTimeout(() => receiptRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not connect — try again");
+      setError(customerError(err, "We couldn't connect this device. Check your voucher code and Wi-Fi connection, then try again."));
     } finally {
       setBusy(false);
     }
@@ -569,7 +576,7 @@ export default function CaptivePortalView() {
       setRebindClaimMessage(result.message);
       if (params) await loadStatus(params);
     } catch (err) {
-      setRebindClaimError(err instanceof Error ? err.message : "Could not recover this device. Check the code and try again.");
+      setRebindClaimError(customerError(err, "We couldn't recover this device. Check the one-time code and try again."));
     } finally {
       setRebindClaimBusy(false);
     }
@@ -632,7 +639,7 @@ export default function CaptivePortalView() {
       }
     } catch (err) {
       setPromoInput(""); // a rejected code must not silently ride the next attempt
-      setError(err instanceof Error ? err.message : "Could not start the payment — try again");
+      setError(customerError(err, "We couldn't start your payment. Please try again."));
     } finally {
       setBusy(false);
     }
@@ -652,7 +659,7 @@ export default function CaptivePortalView() {
       });
       setRegResult(d);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create the account — try again");
+      setError(customerError(err, "We couldn't create your account. Check your details and try again."));
     } finally {
       setBusy(false);
     }
@@ -700,7 +707,7 @@ export default function CaptivePortalView() {
         }
         if (d.status === "REFUND_PENDING") {
           stopPolling();
-          setPayPhase(d.message ?? "This payment is under refund review. Voucher access is temporarily blocked; check again later.");
+          setPayPhase(customerError(d.message, "We're reviewing this payment. Your voucher will be available once the review is complete."));
           return;
         }
         if (d.status === "REFUNDED") {
@@ -708,7 +715,7 @@ export default function CaptivePortalView() {
           setPurchase(null);
           setPayPhase(null);
           savePendingPurchase(null);
-          setError(d.message ?? "This purchase has been refunded. No voucher is available.");
+          setError(customerError(d.message, "This payment was refunded, so no voucher was issued. Contact support if you need help."));
           return;
         }
         if (d.status === "FAILED" || d.status === "EXPIRED" || d.status === "REVERSED") {
@@ -716,7 +723,7 @@ export default function CaptivePortalView() {
           setPurchase(null);
           setPayPhase(null);
           savePendingPurchase(null);
-          setError(d.failureReason ?? "The payment did not complete — nothing was charged beyond the provider attempt.");
+          setError(customerError(d.failureReason, "Your payment didn't go through, and no voucher was issued. Please try again or choose another payment method."));
           return;
         }
       } catch {
@@ -786,6 +793,20 @@ export default function CaptivePortalView() {
                           ? "Subscription available — device offline"
                           : "This device is not connected yet"}
                   </p>
+                  {displayMac(params?.mac) ? (
+                    <p className="mt-1 font-mono text-xs text-slate-600">
+                      Device MAC: {displayMac(params?.mac)}
+                    </p>
+                  ) : params?.ip ? (
+                    <p className="mt-1 font-mono text-xs text-slate-600">
+                      Device IP: {params.ip}
+                    </p>
+                  ) : null}
+                  {params?.nas && (!params.chapIdHex || !params.chapChallengeHex) ? (
+                    <p className="mt-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800">
+                      RouterOS challenge not received. Reconnect through the Wi-Fi login page: <b>10.32.0.1/login</b>. The external login page must redirect back with CHAP details.
+                    </p>
+                  ) : null}
                   <p className="text-muted-foreground">
                     {status.data.pendingAccounting
                       ? "Your voucher was accepted. The private plan and balance will appear as soon as the NAS sends its first accounting record."

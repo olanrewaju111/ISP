@@ -614,7 +614,7 @@ const GIGA = 4294967296; // 2^32 — counter rollover per FR-RAD-011
 const MAX_SESSION_COUNTER_MB = 5 * 1024 * 1024;
 
 export type RadiusAccountingPayload = {
-  statusType: "START" | "INTERIM" | "STOP";
+  statusType: "START" | "INTERIM" | "STOP" | "ACCOUNTING_ON" | "ACCOUNTING_OFF";
   sessionKey: string; // Stable platform key (Acct-Unique-Session-Id)
   acctSessionId?: string; // Original NAS Acct-Session-Id for RFC 5176 targeting
   userName: string;
@@ -653,9 +653,20 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   const acctSessionId = p.acctSessionId?.slice(0, 128) || null;
   const userName = p.userName.slice(0, 128);
   if (!sessionKey || !userName || !p.statusType) return { processed: false, anomaly: "VALIDATION" };
+  if (p.statusType !== "ACCOUNTING_ON" && p.statusType !== "ACCOUNTING_OFF" && (!sessionKey || !userName)) {
+    return { processed: false, anomaly: "VALIDATION" };
+  }
 
   const nas = await resolveNas(p.nasIdentifier.slice(0, 60));
   if (!nas) return { processed: false, anomaly: "UNKNOWN_NAS" };
+
+  if (p.statusType === "ACCOUNTING_ON" || p.statusType === "ACCOUNTING_OFF") {
+    return {
+      processed: true,
+      anomaly: p.statusType,
+      sessionId: undefined,
+    };
+  }
 
   // Counter assembly incl. gigawords (FR-RAD-011), clamped to the plausibility
   // ceiling — raw 32-bit counters plus gigawords cannot legitimately exceed it

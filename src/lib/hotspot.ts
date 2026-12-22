@@ -124,7 +124,9 @@ export function buildNasRedirect(opts: {
   const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
   // The URL guard also blocks documentation/reserved ranges; HotSpot login
   // endpoints must specifically be RFC1918 client-reachable addresses.
+  const internalHostname = /^(?:gateway\.int\.myworldconnect\.com|(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.int\.myworldconnect\.com))$/i.test(loginHost);
   const privateLoginHost = (validIpv4 && rfc1918 && isPrivateIpv4(loginHost))
+    || internalHostname
     || (Boolean(hostPort) && loginHost === "127.0.0.1"); // explicit loopback host:port is test-lab only
   if (nasIp && privateLoginHost && Number.isInteger(loginPort) && loginPort >= 1 && loginPort <= 65535) {
     const q = new URLSearchParams({ popup: "true" });
@@ -309,6 +311,18 @@ export async function ensureWalkinProvision(
         },
       });
       if (claimed.count === 1) {
+        const subscriptionsReparented = await db.subscription.updateMany({
+          where: { serviceId: existing.id, customerAccountId: account!.id },
+          data: { customerAccountId: owner.accountId },
+        });
+        const reparentedSubscriptions = await db.subscription.findMany({
+          where: { serviceId: existing.id, customerAccountId: owner.accountId },
+          select: { id: true },
+        });
+        await db.hotspotReconnectCredential.updateMany({
+          where: { serviceId: existing.id, subscriptionId: { in: reparentedSubscriptions.map((s) => s.id) } },
+          data: { revokedAt: new Date(), revocationReason: "CUSTOMER_ACCOUNT_CLAIM" },
+        });
         await audit({
           actor: null,
           action: "HOTSPOT_DEVICE_CLAIM",
@@ -319,6 +333,8 @@ export async function ensureWalkinProvision(
             account: owner.accountNumber,
             serviceCode: existing.code,
             nas: nasCode,
+            subscriptionsReparented: subscriptionsReparented.count,
+            reconnectCredentialsRevoked: true,
             correlationId: newCorrelationId("hs"),
           },
           source: "captive_portal",

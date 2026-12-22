@@ -16,6 +16,8 @@
     "test:unit": "bun test scripts/dev/unit/",
     "admin:bootstrap": "bun scripts/bootstrap-admin.ts",
     "maintenance:hotspot-recovery-cleanup": "bun scripts/maintenance/cleanup-hotspot-recovery.ts",
+    "maintenance:repair-hotspot-account-ownership": "bun scripts/maintenance/repair-hotspot-account-ownership.ts",
+    "maintenance:enable-default-ads": "bun scripts/maintenance/enable-default-ad-placements.ts",
     "test:integration:hotspot-recovery": "bun scripts/dev/verify-hotspot-recovery.ts"
   },
   "dependencies": {

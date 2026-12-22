@@ -11,6 +11,7 @@ import { db } from "@/lib/db";
 import { buildServiceSummary } from "@/lib/customer-view";
 import { buildServiceDailyUsage } from "@/lib/usage-daily";
 import { buildServiceMonthlyUsage, parseMonthsParam } from "@/lib/usage-monthly";
+import { maskVoucherCode } from "@/lib/format";
 
 export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   return handle(async () => {
@@ -24,7 +25,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     if (!owned) throw new ApiError("NOT_FOUND", "Service not found", 404);
 
     const summary = await buildServiceSummary(id);
-    const [sessions, payments, dailyUsage, monthlyUsage] = await Promise.all([
+    const [sessions, payments, dailyUsage, monthlyUsage, voucherHistory] = await Promise.all([
       db.radiusSession.findMany({
         where: { serviceId: id },
         orderBy: { startedAt: "desc" },
@@ -45,6 +46,12 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       // cap — a 24-month window is far more session-heavy). Absent → null, and
       // the response omits the block entirely (old consumers unaffected).
       months.months ? buildServiceMonthlyUsage(id, { months: months.months }) : Promise.resolve(null),
+      db.subscription.findMany({
+        where: { serviceId: id, customerAccountId: caller.account.id, voucherId: { not: null } },
+        include: { voucher: { select: { code: true, status: true, soldAt: true, redeemedAt: true, expiresAt: true } }, product: { select: { name: true, code: true } } },
+        orderBy: { createdAt: "desc" },
+        take: 50,
+      }),
     ]);
     return ok({
       service: summary,
@@ -73,6 +80,17 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
             },
           }
         : {}),
+      voucherHistory: voucherHistory.flatMap((v) => v.voucher ? [{
+        code: maskVoucherCode(v.voucher.code),
+        status: v.voucher.status,
+        soldAt: v.voucher.soldAt?.toISOString() ?? null,
+        redeemedAt: v.voucher.redeemedAt?.toISOString() ?? null,
+        expiresAt: v.voucher.expiresAt?.toISOString() ?? null,
+        productName: v.product.name,
+        productCode: v.product.code,
+        subscriptionReference: v.reference,
+        subscriptionStatus: v.status,
+      }] : []),
     });
   });
 }

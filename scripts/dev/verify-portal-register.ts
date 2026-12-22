@@ -111,6 +111,11 @@ const claimAudit = svcA1
   ? await db.auditLog.findFirst({ where: { action: "HOTSPOT_DEVICE_CLAIM", entityId: svcA1.id } })
   : null;
 check("HOTSPOT_DEVICE_CLAIM audit row written", !!claimAudit, `after=${claimAudit?.afterJson?.slice(0, 120)}`);
+const priorSubscription = await db.subscription.findFirst({
+  where: { serviceId: svcA1?.id },
+  include: { account: true },
+});
+check("pre-existing subscription moves with the claimed service", priorSubscription?.account.accountNumber === acctA);
 
 // --- 3. next voucher on the linked device lands in the customer's history ---
 banner("3. device A redeems code[1] AFTER registration → subscription under her account");

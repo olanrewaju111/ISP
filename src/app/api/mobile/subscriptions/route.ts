@@ -9,6 +9,8 @@ import { db } from "@/lib/db";
 import { purchaseSubscription, SubError } from "@/lib/subscription";
 import { buildServiceSummary } from "@/lib/customer-view";
 import { naira } from "@/lib/customer-view";
+import { ensureHotspotPortalCredential, type HotspotPortalCredential } from "@/lib/hotspot-portal";
+import { HOTSPOT_RECONNECT_COOKIE_OPTIONS } from "@/lib/hotspot-credentials";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -43,7 +45,10 @@ export async function POST(req: NextRequest) {
     if (!body.productId || !body.serviceId) throw new ApiError("VALIDATION", "productId and serviceId are required");
 
     // FR-CUS-010: the target service must belong to the caller
-    const owned = await db.service.findFirst({ where: { id: String(body.serviceId), customerAccountId: ctx.account.id } });
+    const owned = await db.service.findFirst({
+      where: { id: String(body.serviceId), customerAccountId: ctx.account.id },
+      include: { nasDevice: { select: { id: true, code: true, ipAddress: true, hotspotAddress: true, status: true } } },
+    });
     if (!owned) throw new ApiError("NOT_FOUND", "Service not found", 404);
 
     const activationMode = body.activationMode === "SCHEDULED" ? "SCHEDULED" : "NOW";
@@ -80,7 +85,19 @@ export async function POST(req: NextRequest) {
       });
       const summary = await buildServiceSummary(String(body.serviceId));
       const product2 = await db.product.findUnique({ where: { id: String(body.productId) } });
-      return ok({
+      let portalCredential: HotspotPortalCredential | null = null;
+      if (activationMode === "NOW" && owned.type === "HOTSPOT" && owned.networkIdentity && owned.nasDevice?.status === "ONLINE") {
+        try {
+          portalCredential = await ensureHotspotPortalCredential({
+            subscriptionReference: result.reference,
+            deviceMac: owned.networkIdentity,
+            nasCode: owned.nasDevice.code,
+          });
+        } catch {
+          portalCredential = null;
+        }
+      }
+      const response = ok({
         subscription: { id: result.subscriptionId, reference: result.reference, status: result.status },
         // UI-UX 6.7 confirmation payload
         confirmation: {
@@ -94,7 +111,24 @@ export async function POST(req: NextRequest) {
           autoRenew: Boolean(body.autoRenew),
         },
         service: summary,
+        hotspot: activationMode === "NOW" && owned.type === "HOTSPOT" && owned.networkIdentity && owned.nasDevice
+          ? {
+              mac: owned.networkIdentity,
+              nas: owned.nasDevice.code,
+              loginUrl: owned.nasDevice.hotspotAddress
+                ? `http://${owned.nasDevice.hotspotAddress.replace(/\/$/, "")}/login?popup=true&dst=${encodeURIComponent("http://www.gstatic.com/generate_204")}`
+                : null,
+            }
+          : null,
       }, 201);
+      if (portalCredential) {
+        response.cookies.set(portalCredential.cookieName, portalCredential.cookieValue, {
+          ...HOTSPOT_RECONNECT_COOKIE_OPTIONS,
+          expires: portalCredential.expiresAt,
+          maxAge: Math.max(0, Math.floor((portalCredential.expiresAt.getTime() - Date.now()) / 1000)),
+        });
+      }
+      return response;
     } catch (err) {
       if (err instanceof SubError) throw new ApiError(err.code, err.message, err.status ?? 400);
       throw err;

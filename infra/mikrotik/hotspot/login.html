@@ -14,8 +14,8 @@
     <noscript>JavaScript is required to complete the RouterOS CHAP challenge.</noscript>
   </main>
   $(if chap-id)
-  <form id="mwc-context" method="get" action="https://__MWC_PUBLIC_PORTAL_ORIGIN__/hotspot">
-    <input type="hidden" name="nas" value="__MWC_NAS_CODE__">
+  <form id="mwc-context" method="get" action="http://hotspot.int.myworldconnect.com/hotspot">
+    <input type="hidden" name="nas" value="BASE-MWC-CORE-RB5009">
     <input type="hidden" name="mac" value="$(mac)">
     <input type="hidden" name="ip" value="$(ip)">
     <input type="hidden" name="dst" value="$(link-orig)">

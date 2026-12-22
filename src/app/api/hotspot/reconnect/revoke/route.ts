@@ -62,9 +62,10 @@ export async function POST(req: NextRequest) {
     });
     res.cookies.set(HOTSPOT_RECONNECT_COOKIE, "", {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
+      secure: process.env.AUTH_COOKIE_SECURE === "true",
       sameSite: "lax",
       path: "/",
+      domain: process.env.HFX_COOKIE_DOMAIN?.trim() || ".int.myworldconnect.com",
       expires: new Date(0),
       maxAge: 0,
     });

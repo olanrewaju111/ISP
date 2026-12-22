@@ -5,6 +5,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ingestAccounting, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure, type RadiusAccountingPayload } from "@/lib/aaa/radius";
 import { clientIp } from "@/lib/rate-limit";
+import { audit, newCorrelationId } from "@/lib/audit";
 
 function n(v: unknown, max = 2147483647): number | undefined {
   if (v === undefined || v === null || v === "") return undefined;
@@ -42,20 +43,31 @@ export async function POST(req: NextRequest) {
   }
 
   const statusRaw = String(pick(body, "statusType", "Acct-Status-Type", "acct-status-type") ?? "").toUpperCase();
-  // RFC 2866 Acct-Status-Type: 1=Start, 2=Stop, 3=Interim-Update
+  // RFC 2866 / 3580 Acct-Status-Type:
+  // 1=Start, 2=Stop, 3=Interim-Update, 7=Accounting-On, 8=Accounting-Off.
   const statusType = statusRaw === "START" || statusRaw === "1"
     ? "START"
     : statusRaw === "STOP" || statusRaw === "2"
       ? "STOP"
       : statusRaw === "INTERIM" || statusRaw === "INTERIM-UPDATE" || statusRaw === "3"
         ? "INTERIM"
-        : null;
+        : statusRaw === "ACCOUNTING-ON" || statusRaw === "ON" || statusRaw === "7"
+          ? "ACCOUNTING_ON"
+          : statusRaw === "ACCOUNTING-OFF" || statusRaw === "OFF" || statusRaw === "8"
+            ? "ACCOUNTING_OFF"
+            : null;
 
   if (!statusType) {
     return NextResponse.json({ ok: false, error: "VALIDATION", message: "Unsupported Acct-Status-Type" }, { status: 400 });
   }
+
   const sessionKey = String(pick(body, "sessionKey", "Acct-Unique-Session-Id", "Acct-Session-Id", "acct-session-id") ?? "");
   const userName = String(pick(body, "userName", "User-Name", "user-name") ?? "");
+  const isLifecycleEvent = statusType === "ACCOUNTING_ON" || statusType === "ACCOUNTING_OFF";
+  if (!isLifecycleEvent && (!sessionKey || !userName)) {
+    return NextResponse.json({ ok: false, error: "VALIDATION", message: "sessionKey and userName are required" }, { status: 400 });
+  }
+
   const nasIdentifier = String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas");
 
   const payload: RadiusAccountingPayload = {
@@ -78,12 +90,24 @@ export async function POST(req: NextRequest) {
     reportedAt: new Date(),
   };
 
-  if (!sessionKey || !userName) {
-    return NextResponse.json({ ok: false, error: "VALIDATION", message: "sessionKey and userName are required" }, { status: 400 });
-  }
-
   try {
     const result = await ingestAccounting(payload);
+    await audit({
+      actor: null,
+      action: "RADIUS_ACCOUNTING_EVENT",
+      entityType: "RadiusSession",
+      entityId: sessionKey,
+      after: {
+        statusType,
+        username: userName.startsWith("HFXD-") ? "HFXD-••••••••••" : "masked-subscriber",
+        nas: nasIdentifier,
+        processed: result.processed,
+        anomaly: result.anomaly ?? null,
+        sessionId: result.sessionId ?? null,
+      },
+      source: "radius_rest",
+      correlationId: newCorrelationId("rad-acct"),
+    }).catch(() => undefined);
     // Accounting deliveries are always 200 once authenticated — anomalies are recorded
     // on the event row for reconciliation (FR-RAD-013 monitoring), not surfaced as HTTP errors.
     return NextResponse.json({ ok: true, ...result });

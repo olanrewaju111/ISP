@@ -36,16 +36,39 @@ export function ok<T>(data: T, status = 200, headers?: Record<string, string>): 
   return NextResponse.json({ ok: true, data }, { status, headers });
 }
 
+const FRIENDLY_MESSAGES: Record<string, string> = {
+  UNAUTHENTICATED: "Please sign in again to continue.",
+  INVALID_CREDENTIALS: "The email or password you entered is not correct. Please try again.",
+  ACCOUNT_INACTIVE: "This account is not currently active. Please contact support for help.",
+  VALIDATION: "Please check the details you entered and try again.",
+  NOT_FOUND: "We could not find the information you requested. Please check it and try again.",
+  FORBIDDEN: "You do not have permission to complete this action.",
+  RATE_LIMITED: "Too many attempts happened in a short time. Please wait a moment and try again.",
+  INSUFFICIENT_FUNDS: "Your wallet balance is not enough for this purchase. Please fund it first.",
+  NOT_SOLD: "This voucher is not ready to be loaded. Please check the code or ask the retailer.",
+  ALREADY_USED: "This voucher has already been loaded and cannot be used again.",
+  EXPIRED_CODE: "This voucher has expired. Please load an active voucher.",
+  CODE_NOT_FOUND: "We could not find that voucher code. Please check it and try again.",
+  CONCURRENT_REDEMPTION: "Another request is already loading this voucher. Please wait and check your services.",
+  SERVICE_INACTIVE: "This service line is not active yet. Please contact support or choose another line.",
+  PRODUCT_INACTIVE: "This plan is no longer available. Please choose another plan.",
+  INTERNAL: "We could not complete your request right now. Please try again in a moment.",
+};
+
+export function friendlyApiMessage(code: string, technicalMessage?: string): string {
+  return FRIENDLY_MESSAGES[code] ?? technicalMessage ?? "We could not complete your request. Please try again.";
+}
+
 export function fail(error: unknown): NextResponse {
   if (error instanceof ApiError) {
-    return NextResponse.json({ ok: false, error: { code: error.code, message: error.message } }, { status: error.status });
+    return NextResponse.json({ ok: false, error: { code: error.code, message: friendlyApiMessage(error.code, error.message) } }, { status: error.status });
   }
   const anyErr = error as { code?: string; message?: string; status?: number };
   if (anyErr?.code && anyErr?.message && anyErr?.status) {
-    return NextResponse.json({ ok: false, error: { code: anyErr.code, message: anyErr.message } }, { status: anyErr.status });
+    return NextResponse.json({ ok: false, error: { code: anyErr.code, message: friendlyApiMessage(anyErr.code, anyErr.message) } }, { status: anyErr.status });
   }
   console.error("[api]", error);
-  return NextResponse.json({ ok: false, error: { code: "INTERNAL", message: "Internal server error" } }, { status: 500 });
+  return NextResponse.json({ ok: false, error: { code: "INTERNAL", message: friendlyApiMessage("INTERNAL") } }, { status: 500 });
 }
 
 export async function handle(fn: () => Promise<NextResponse>): Promise<NextResponse> {

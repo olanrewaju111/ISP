@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, post } from "@/lib/client";
 import { fmtDateTime, gb } from "@/lib/format";
-import { StatusBadge, Spinner, EmptyState, StatCard, SectionTitle } from "@/components/isp/shared";
+import { StatusBadge, Spinner, EmptyState, ErrorNote, StatCard, SectionTitle } from "@/components/isp/shared";
 import type { ViewProps } from "@/components/isp/console";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -45,6 +45,7 @@ type Data = {
 export function NetworkView({ me, runProcessors }: ViewProps) {
   const [data, setData] = useState<Data | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [ticking, setTicking] = useState(false);
   const [deviceOpen, setDeviceOpen] = useState(false);
   const [deviceEditId, setDeviceEditId] = useState<string | null>(null);
@@ -53,7 +54,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
   const [policyOpen, setPolicyOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [deviceForm, setDeviceForm] = useState({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
-  const [policyForm, setPolicyForm] = useState({ name: "", productCode: "", downloadKbps: "", uploadKbps: "", priority: "0" });
+  const [policyForm, setPolicyForm] = useState({ name: "", productCode: "", nasDeviceId: "", downloadKbps: "", uploadKbps: "", priority: "0" });
 
   const canWrite = me.permissions.includes("*") || me.permissions.includes("network.write");
 
@@ -61,7 +62,9 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
     setLoading(true);
     try {
       setData(await api<Data>("/api/network"));
+      setLoadError(false);
     } catch (e) {
+      setLoadError(true);
       toast.error(e instanceof Error ? e.message : "Failed to load network data");
     } finally {
       setLoading(false);
@@ -69,6 +72,10 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setInterval(load, 15_000);
+    return () => window.clearInterval(timer);
+  }, [load]);
 
   const tick = async () => {
     setTicking(true);
@@ -151,10 +158,11 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
         downloadKbps: Number(policyForm.downloadKbps),
         uploadKbps: Number(policyForm.uploadKbps),
         priority: Number(policyForm.priority || 0),
+        ...(policyForm.nasDeviceId ? { nasDeviceId: policyForm.nasDeviceId } : {}),
       });
       toast.success("Speed profile created (audited)");
       setPolicyOpen(false);
-      setPolicyForm({ name: "", productCode: "", downloadKbps: "", uploadKbps: "", priority: "0" });
+      setPolicyForm({ name: "", productCode: "", nasDeviceId: "", downloadKbps: "", uploadKbps: "", priority: "0" });
       load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Create failed");
@@ -210,7 +218,12 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
         </div>
       </div>
 
-      {loading ? <Spinner /> : (
+      {loading ? <Spinner /> : loadError ? (
+        <div className="space-y-2">
+          <ErrorNote message="Couldn't load network data. Check your connection and try again." />
+          <Button variant="outline" onClick={load}><RefreshCcw className="mr-1.5 h-4 w-4" /> Retry</Button>
+        </div>
+      ) : (
         <>
           <div className="grid gap-3 md:grid-cols-3">
             {data && data.devices.length > 0 ? data.devices.map((d) => (
@@ -367,7 +380,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
       <Dialog open={deviceOpen} onOpenChange={setDeviceOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader><DialogTitle>{deviceEditId ? "Edit NAS device" : "Register NAS device"}</DialogTitle></DialogHeader>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div><Label>Code</Label><Input value={deviceForm.code} disabled={Boolean(deviceEditId)} onChange={(e) => setDeviceForm((f) => ({ ...f, code: e.target.value }))} placeholder="NAS-LKK-02" /></div>
             <div><Label>Name</Label><Input value={deviceForm.name} onChange={(e) => setDeviceForm((f) => ({ ...f, name: e.target.value }))} /></div>
             <div>
@@ -419,6 +432,16 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
               <div><Label>Priority</Label><Input value={policyForm.priority} onChange={(e) => setPolicyForm((f) => ({ ...f, priority: e.target.value }))} /></div>
             </div>
             <div><Label>Product code (optional)</Label><Input value={policyForm.productCode} onChange={(e) => setPolicyForm((f) => ({ ...f, productCode: e.target.value }))} placeholder="PRD-DAY-PASS" /></div>
+            <div>
+              <Label>NAS target (optional)</Label>
+              <Select value={policyForm.nasDeviceId || "ANY"} onValueChange={(v) => setPolicyForm((f) => ({ ...f, nasDeviceId: v === "ANY" ? "" : v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ANY">Any NAS</SelectItem>
+                  {data?.devices.map((d) => <SelectItem key={d.id} value={d.id}>{d.code} · {d.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setPolicyOpen(false)}>Cancel</Button>

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Cache-Control" content="no-store">
+  <title>myWorldConnect — Connecting</title>
+</head>
+<body>
+  <main>
+    <h1>Opening myWorldConnect…</h1>
+    <p>Please wait while we open the secure voucher portal.</p>
+    <noscript>JavaScript is required to complete the RouterOS CHAP challenge.</noscript>
+  </main>
+  $(if chap-id)
+  <form id="mwc-context" method="get" action="http://hotspot.int.myworldconnect.com/hotspot">
+    <input type="hidden" name="nas" value="BASE-MWC-CORE-RB5009">
+    <input type="hidden" name="mac" value="$(mac)">
+    <input type="hidden" name="ip" value="$(ip)">
+    <input type="hidden" name="dst" value="$(link-orig)">
+    <input type="hidden" name="chapIdHex" id="mwc-chap-id">
+    <input type="hidden" name="chapChallengeHex" id="mwc-chap-challenge">
+  </form>
+  <script>
+    (function () {
+      function bytesToHex(value) {
+        var out = "";
+        for (var i = 0; i < value.length; i++) {
+          var octet = value.charCodeAt(i) & 255;
+          out += (octet < 16 ? "0" : "") + octet.toString(16);
+        }
+        return out;
+      }
+      var idHex = bytesToHex("$(chap-id)");
+      var challengeHex = bytesToHex("$(chap-challenge)");
+      if (!/^[0-9a-f]{2}$/i.test(idHex) || !/^[0-9a-f]{32}$/i.test(challengeHex)) {
+        document.querySelector("main").innerHTML = "<h1>Hotspot challenge unavailable</h1><p>Please contact the network operator.</p>";
+        return;
+      }
+      document.getElementById("mwc-chap-id").value = idHex;
+      document.getElementById("mwc-chap-challenge").value = challengeHex;
+      document.getElementById("mwc-context").submit();
+    }());
+  </script>
+  $(else)
+  <main>
+    <h1>RouterOS CHAP is not available</h1>
+    <p>The hotspot must use http-chap and provide a login challenge.</p>
+  </main>
+  $(endif)
+</body>
+</html>

@@ -67,8 +67,8 @@ export async function POST(req: NextRequest) {
       postSpeedKbps = Math.round(sp);
     }
     const postAction = String(body.postAction ?? "THROTTLE").toUpperCase();
-    if (!["THROTTLE", "BLOCK"].includes(postAction)) {
-      throw new ApiError("VALIDATION", "postAction must be THROTTLE or BLOCK");
+    if (!["THROTTLE", "BLOCK", "NONE"].includes(postAction)) {
+      throw new ApiError("VALIDATION", "postAction must be THROTTLE, BLOCK or NONE");
     }
     const dup = await db.fUPPolicy.findUnique({ where: { code: String(body.code).toUpperCase() } });
     if (dup) throw new ApiError("CODE_TAKEN", "FUP policy code exists (FR-FUP-001 versioned policies)");
