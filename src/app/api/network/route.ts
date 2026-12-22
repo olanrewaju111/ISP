@@ -3,11 +3,47 @@
 // Adapter credentials (apiSecret/coaSecret) are WRITE-ONLY: stored for the dispatch
 // layer, never returned by GET and never echoed in responses.
 import { NextRequest } from "next/server";
+import { isIP } from "node:net";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { assertPublicHttpUrl, isPrivateIpv4 } from "@/lib/url-guard";
 import { fetchPinnedPublicHttp } from "@/lib/pinned-http";
+
+
+const NAS_VENDORS = new Set(["MIKROTIK", "OPNSENSE", "CISCO", "OTHER"]);
+const NAS_STATUSES = new Set(["ONLINE", "OFFLINE", "MAINTENANCE"]);
+function nasText(value: unknown, field: string, max: number): string {
+  if (typeof value !== "string") throw new ApiError("VALIDATION", `${field} is required`);
+  const v = value.trim();
+  if (!v || v.length > max || /[\r\n\0]/.test(v)) throw new ApiError("VALIDATION", `${field} must be 1–${max} characters`);
+  return v;
+}
+function validateNasCode(value: unknown): string {
+  const v = nasText(value, "code", 60).toUpperCase();
+  if (!/^[A-Z0-9][A-Z0-9._-]{1,59}$/.test(v)) throw new ApiError("VALIDATION", "code must contain 2–60 letters, numbers, dots, underscores or hyphens");
+  return v;
+}
+function validateNasIpAddress(value: unknown): string {
+  const v = nasText(value, "ipAddress", 45);
+  if (isIP(v) === 0) throw new ApiError("VALIDATION", "ipAddress must be a single valid IPv4 or IPv6 address (no CIDR or port)");
+  return v;
+}
+function validateNasVendor(value: unknown): string {
+  const v = String(value ?? "MIKROTIK").trim().toUpperCase();
+  if (!NAS_VENDORS.has(v)) throw new ApiError("VALIDATION", "vendor must be MIKROTIK, OPNSENSE, CISCO or OTHER");
+  return v;
+}
+function validateNasStatus(value: unknown): string {
+  const v = String(value ?? "ONLINE").trim().toUpperCase();
+  if (!NAS_STATUSES.has(v)) throw new ApiError("VALIDATION", "status must be ONLINE, OFFLINE or MAINTENANCE");
+  return v;
+}
+function validateNasInterim(value: unknown): number {
+  const n = Number(value ?? 300);
+  if (!Number.isInteger(n) || n < 15 || n > 3600) throw new ApiError("VALIDATION", "interimIntervalSec must be an integer from 15 to 3600");
+  return n;
+}
 
 /**
  * SSRF guard for the MikroTik REST base URI: the server fetches
@@ -44,7 +80,9 @@ export function validateHotspotAddress(raw: string): string {
 
   const hostnameMatch = /^([a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?)(?::(\d{1,5}))?$/.exec(value);
   const hostname = hostnameMatch?.[1]?.toLowerCase() ?? "";
-  const internalHostname = hostname === "gateway.int.myworldconnect.com" || hostname.endsWith(".int.myworldconnect.com");
+  const labels = hostname.split(".");
+  const validHostname = hostname.length <= 253 && labels.every((label) => label.length >= 1 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
+  const internalHostname = validHostname && hostname.endsWith(".int.myworldconnect.com");
 
   if ((!match || !validIpv4 || !rfc1918 || !isPrivateIpv4(match[1])) && (!hostnameMatch || !internalHostname)) {
     throw new ApiError("VALIDATION", "hotspotAddress must be an RFC1918 IPv4 address or an internal myWorldConnect hostname, optionally with a port");
@@ -133,26 +171,33 @@ export async function POST(req: NextRequest) {
     const action = String(body.action ?? "");
 
     if (action === "CREATE_DEVICE") {
-      if (!body.code || !body.name || !body.ipAddress || !body.site) {
-        throw new ApiError("VALIDATION", "code, name, ipAddress and site are required");
-      }      if (String(body.vendor ?? "MIKROTIK").toUpperCase() === "MIKROTIK" && !body.hotspotAddress) {
-        throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
-      }
-      const exists = await db.nASDevice.findUnique({ where: { code: String(body.code) } });
-      if (exists) throw new ApiError("CODE_TAKEN", `Device code ${body.code} already exists`);
+      const code = validateNasCode(body.code);
+      const name = nasText(body.name, "name", 120);
+      const site = nasText(body.site, "site", 80);
+      const ipAddress = validateNasIpAddress(body.ipAddress);
+      const vendor = validateNasVendor(body.vendor);
+      const status = validateNasStatus(body.status);
+      const interimIntervalSec = validateNasInterim(body.interimIntervalSec);
+      if (vendor === "MIKROTIK" && !body.hotspotAddress) throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
+      const [exists, duplicateIp] = await Promise.all([
+        db.nASDevice.findUnique({ where: { code } }),
+        db.nASDevice.findFirst({ where: { ipAddress } }),
+      ]);
+      if (exists) throw new ApiError("CODE_TAKEN", `Device code ${code} already exists`);
+      if (duplicateIp) throw new ApiError("VALIDATION", "ipAddress is already assigned to another NAS");
       const coaPort = Number(body.coaPort ?? 3799);
       if (!Number.isInteger(coaPort) || coaPort < 1 || coaPort > 65535) {
         throw new ApiError("VALIDATION", "coaPort must be an integer between 1 and 65535");
       }
       const device = await db.nASDevice.create({
         data: {
-          code: String(body.code), name: String(body.name),
-          vendor: String(body.vendor ?? "MIKROTIK"),
+          code, name,
+          vendor,
           model: body.model ? String(body.model) : null,
           softwareVersion: body.softwareVersion ? String(body.softwareVersion) : null,
-          ipAddress: String(body.ipAddress), hotspotAddress: body.hotspotAddress ? validateHotspotAddress(String(body.hotspotAddress)) : null, site: String(body.site),
-          status: String(body.status ?? "ONLINE"),
-          interimIntervalSec: Number(body.interimIntervalSec ?? 300),
+          ipAddress, hotspotAddress: body.hotspotAddress ? validateHotspotAddress(nasText(body.hotspotAddress, "hotspotAddress", 253)) : null, site,
+          status,
+          interimIntervalSec,
           apiBaseUri: body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null,
           apiUsername: body.apiUsername ? String(body.apiUsername) : null,
           apiSecret: body.apiSecret ? String(body.apiSecret) : null,
@@ -169,11 +214,24 @@ export async function POST(req: NextRequest) {
       const device = await db.nASDevice.findUnique({ where: { id: String(body.deviceId ?? "") } });
       if (!device) throw new ApiError("NOT_FOUND", "NAS device not found", 404);
       const data: Record<string, unknown> = {};
-      for (const f of ["name", "vendor", "model", "softwareVersion", "ipAddress", "hotspotAddress", "site", "status"] as const) {
-        if (body[f] !== undefined) data[f === "softwareVersion" ? "softwareVersion" : f] = String(body[f]);
+      if (body.name !== undefined) data.name = nasText(body.name, "name", 120);
+      if (body.vendor !== undefined) data.vendor = validateNasVendor(body.vendor);
+      for (const f of ["model", "softwareVersion"] as const) {
+        if (body[f] !== undefined) data[f] = body[f] === null || body[f] === "" ? null : nasText(body[f], f, 120);
       }
-      if (body.interimIntervalSec !== undefined) data.interimIntervalSec = Number(body.interimIntervalSec) || 300;
-      if (body.hotspotAddress !== undefined) data.hotspotAddress = body.hotspotAddress ? validateHotspotAddress(String(body.hotspotAddress)) : null;
+      if (body.ipAddress !== undefined) {
+        const ipAddress = validateNasIpAddress(body.ipAddress);
+        const duplicate = await db.nASDevice.findFirst({ where: { ipAddress, id: { not: device.id } } });
+        if (duplicate) throw new ApiError("VALIDATION", "ipAddress is already assigned to another NAS");
+        data.ipAddress = ipAddress;
+      }
+      if (body.site !== undefined) data.site = nasText(body.site, "site", 80);
+      if (body.status !== undefined) data.status = validateNasStatus(body.status);
+      if (body.interimIntervalSec !== undefined) data.interimIntervalSec = validateNasInterim(body.interimIntervalSec);
+      if (body.hotspotAddress !== undefined) data.hotspotAddress = body.hotspotAddress ? validateHotspotAddress(nasText(body.hotspotAddress, "hotspotAddress", 253)) : null;
+      if (String(data.vendor ?? device.vendor) === "MIKROTIK" && (data.hotspotAddress === null || (data.hotspotAddress === undefined && !device.hotspotAddress))) {
+        throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
+      }
       if (body.coaPort !== undefined) {
         const port = Number(body.coaPort);
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
