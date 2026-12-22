@@ -102,7 +102,7 @@ export async function ensureHotspotPortalCredential(input: {
     const [freshSub, freshService] = await Promise.all([
       tx.subscription.findUnique({
         where: { id: sub.id },
-        select: { status: true, expiryTime: true, serviceId: true, source: true, voucherId: true },
+        select: { status: true, expiryTime: true, serviceId: true, source: true },
       }),
       tx.service.findUnique({
         where: { id: sub.serviceId },
