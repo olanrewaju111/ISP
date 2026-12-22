@@ -1,6 +1,6 @@
 // Read-only DB-backed RouterOS login.html renderer.
 // bun scripts/dev/render-mikrotik-hotspot-template.ts --code NAS-CODE --portal-origin http://hotspot.int.myworldconnect.com --output /tmp/login.html
-import { readFile, writeFile } from "node:fs/promises";
+import { chmod, readFile, writeFile } from "node:fs/promises";
 import { PrismaClient } from "@prisma/client";
 const db = new PrismaClient();
 function arg(name: string): string | null {
@@ -31,6 +31,7 @@ try {
     encoding: "utf8",
     mode: 0o600,
   });
+  await chmod(output, 0o600);
   process.stdout.write(`Rendered ${output} for ${nas.code} (${nas.hotspotAddress}) using ${origin.origin}. Review and upload.\n`);
 } finally {
   await db.$disconnect();
