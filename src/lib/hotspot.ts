@@ -289,11 +289,22 @@ export async function ensureWalkinProvision(
   const registeredNas = nasCode
     ? await db.nASDevice.findFirst({
         where: { OR: [{ code: nasCode.slice(0, 60) }, { ipAddress: nasCode.slice(0, 60) }] },
-        select: { id: true },
+        select: { id: true, status: true },
       })
     : null;
+  if (nasCode && (!registeredNas || registeredNas.status !== "ONLINE")) throw Object.assign(new Error("The requested hotspot NAS is not registered and online."), { code: "NAS_NOT_AVAILABLE", status: 422 });
   const existing = await db.service.findUnique({ where: { networkIdentity: identity } });
   if (existing) {
+    if (existing.type !== "HOTSPOT" || existing.status !== "ACTIVE") throw Object.assign(new Error("This device is already registered to an incompatible or inactive service."), { code: "DEVICE_SERVICE_CONFLICT", status: 422 });
+    if (registeredNas) {
+      if (existing.nasDeviceId && existing.nasDeviceId !== registeredNas.id) throw Object.assign(new Error("This device is already bound to a different hotspot."), { code: "NAS_MISMATCH", status: 422 });
+      if (!existing.nasDeviceId) {
+        if (existing.customerAccountId !== account!.id) throw Object.assign(new Error("This device service must be assigned to its hotspot by an administrator."), { code: "NAS_BINDING_REQUIRED", status: 422 });
+        await db.service.updateMany({ where: { id: existing.id, customerAccountId: account!.id, nasDeviceId: null, type: "HOTSPOT", status: "ACTIVE" }, data: { nasDeviceId: registeredNas.id } });
+        const current = await db.service.findUnique({ where: { id: existing.id }, select: { nasDeviceId: true } });
+        if (!current || current.nasDeviceId !== registeredNas.id) throw Object.assign(new Error("The device could not be safely bound to this hotspot."), { code: "NAS_BINDING_CONFLICT", status: 409 });
+      }
+    }
     // Registration claim: a walk-in-owned device service moves to the real
     // account. MAC-backed identities only; already-owned services stay put.
     // Guarded claim (sweep round 3): the plain update let two concurrent
@@ -486,12 +497,11 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
     throw Object.assign(new Error("Voucher codes look like HFXV-1234-ABCD-5678 — check the code and try again."), { code: "INVALID_CODE", status: 422 });
   }
 
-  const nas = opts.nas
-    ? await db.nASDevice.findFirst({ where: { OR: [{ code: opts.nas.trim().slice(0, 60) }, { ipAddress: opts.nas.trim().slice(0, 60) }] } })
-    : null;
-  if (opts.nas && (!nas || nas.status !== "ONLINE" || (nas.vendor === "MIKROTIK" && !nas.hotspotAddress))) {
-    throw Object.assign(new Error("The requested hotspot NAS is not registered and online."), { code: "NAS_NOT_AVAILABLE", status: 422 });
-  }
+  // Production voucher redemption requires a registered NAS and canonical MAC.
+  const normalizedMac = normalizeMac(opts.mac);
+  if (!normalizedMac || !opts.nas?.trim()) throw Object.assign(new Error("Hotspot device or NAS context is incomplete. Reconnect to the Wi-Fi network and try again."), { code: "MISSING_NAS_CONTEXT", status: 422 });
+  const nas = await db.nASDevice.findFirst({ where: { OR: [{ code: opts.nas.trim().slice(0, 60) }, { ipAddress: opts.nas.trim().slice(0, 60) }] } });
+  if (!nas || nas.status !== "ONLINE" || (nas.vendor === "MIKROTIK" && !nas.hotspotAddress)) throw Object.assign(new Error("The requested hotspot NAS is not registered and online."), { code: "NAS_NOT_AVAILABLE", status: 422 });
 
   const voucher = await db.voucher.findUnique({
     where: { code },
@@ -515,7 +525,7 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
     throw Object.assign(new Error(connectMessage(cls.outcome)), { code: cls.outcome, status: 422 });
   }
 
-  const identity = deviceIdentity(opts.mac, opts.ip);
+  const identity = normalizedMac;
   let subscriptionId = voucher.subscription?.id ?? null;
   let reconnected = false;
   let provisioned = false;
