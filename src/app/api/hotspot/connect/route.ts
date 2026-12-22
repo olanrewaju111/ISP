@@ -10,6 +10,7 @@
 //   - strict shape validation before any DB read (codes are 12-hex HFXV-…);
 //   - lifecycle outcomes are explained messages, never raw 500s.
 import { NextRequest } from "next/server";
+import { createHash } from "node:crypto";
 import { handle, ok } from "@/lib/api";
 import { connectVoucher, normalizeMac } from "@/lib/hotspot";
 import { ensureHotspotPortalCredential, type HotspotPortalCredential } from "@/lib/hotspot-portal";
@@ -36,7 +37,8 @@ export async function POST(req: NextRequest) {
     const code = str(body.code, 32) ?? "";
     // Tighter per-code bucket: an attacker cycling guessed codes burns the
     // 10/min IP bucket anyway, but a repeated single code stalls after 5.
-    await enforceRateLimit(`hotspot-conn:${ip}:${code.slice(0, 9)}`, 5, 60_000);
+    const voucherKey = createHash("sha256").update(code).digest("hex");
+    await enforceRateLimit(`hotspot-conn:voucher:${voucherKey}`, 5, 60_000);
     const mac = str(body.mac, 40) ?? "";
     const nas = str(body.nas, 60);
     const normalizedMac = normalizeMac(mac);
