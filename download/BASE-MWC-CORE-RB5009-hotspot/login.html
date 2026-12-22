@@ -14,8 +14,8 @@
     <noscript>JavaScript is required to complete the RouterOS CHAP challenge.</noscript>
   </main>
   $(if chap-id)
-  <form id="mwc-context" method="get" action="http://hotspot.int.myworldconnect.com/hotspot" target="_top">
-    <input type="hidden" name="nas" value="BASE-MWC-CORE-RB5009">
+  <form id="mwc-context" method="get" action="__MWC_PORTAL_ORIGIN__/hotspot" target="_top">
+    <input type="hidden" name="nas" value="__MWC_NAS_CODE__">
     <input type="hidden" name="mac" value="$(mac)">
     <input type="hidden" name="ip" value="$(ip)">
     <input type="hidden" name="dst" value="$(link-orig)">
@@ -44,15 +44,15 @@
     }());
   </script>
   $(else)
-  <form id="mwc-stock-context" method="get" action="http://hotspot.int.myworldconnect.com/hotspot" target="_top">
-    <input type="hidden" name="nas" value="BASE-MWC-CORE-RB5009">
+  <form id="mwc-stock-context" method="get" action="__MWC_PORTAL_ORIGIN__/hotspot" target="_top">
+    <input type="hidden" name="nas" value="__MWC_NAS_CODE__">
     <input type="hidden" name="mac" value="$(mac)">
     <input type="hidden" name="ip" value="$(ip)">
     <input type="hidden" name="dst" value="$(link-orig)">
   </form>
   <script>
     window.location.replace(document.getElementById("mwc-stock-context").action + "?" + new URLSearchParams({
-      nas: "BASE-MWC-CORE-RB5009",
+      nas: "__MWC_NAS_CODE__",
       mac: "$(mac)",
       ip: "$(ip)",
       dst: "$(link-orig)"
