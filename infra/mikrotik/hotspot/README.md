@@ -1,34 +1,30 @@
-# myWorldConnect RouterOS HotSpot CHAP hand-back
+# myWorldConnect RouterOS HotSpot template
 
-This folder contains the RouterOS `login.html` entry page used by the external myWorldConnect captive portal.
+The stock `login.html` is intentionally parameterized. Do not edit NAS code or portal origin directly in the template.
 
-## What it does
+## Render from the Admin-managed NAS record
 
-1. RouterOS serves `login.html` for an unauthenticated hotspot client.
-2. The page forwards the configured NAS code, client MAC/IP, original destination, CHAP ID and CHAP challenge to the public myWorldConnect `/hotspot` page.
-3. The customer enters a voucher. The portal redeems/revalidates it and requests a server-generated RouterOS HTTP-CHAP response.
-4. The browser POSTs `username`, the challenge-bound `password` response, and destination to the registered router's `/login` endpoint.
-5. RouterOS sends the RADIUS Access-Request. FreeRADIUS verifies CHAP using the platform-returned `Cleartext-Password`.
+After confirming the NAS exists in Admin → Network, is ONLINE, is a MikroTik, and has its client-facing `hotspotAddress`, run:
 
-The voucher password is not put in a URL. The challenge response is bound to the current RouterOS challenge.
+```sh
+bun scripts/dev/render-mikrotik-hotspot-template.ts \
+  --code BASE-MWC-CORE-RB5009 \
+  --portal-origin http://hotspot.int.myworldconnect.com \
+  --output /tmp/myworldconnect-login.html
+```
 
-## Required deployment values
+Use the actual NAS code and portal origin for the target environment. The generator reads the DB row, substitutes `__MWC_NAS_CODE__` and `__MWC_PORTAL_ORIGIN__`, writes mode 0600, and refuses incomplete/offline/non-MikroTik records. It does not alter the database or RouterOS. Review the generated artifact, then upload it to the configured HotSpot html-directory. Re-render after changing the NAS code or portal origin.
 
-Before uploading, replace `__MWC_PUBLIC_PORTAL_ORIGIN__` with the public HTTPS origin serving this app, without a trailing slash. Use a hostname that unauthenticated hotspot clients can resolve; do not use an internal-only hostname.
+HTTP is supported only for the current HTTP-only staging arrangement; it is not secure transport. Use HTTPS before public production exposure.
 
-The `nas` parameter uses the explicit `__MWC_NAS_CODE__` placeholder. Replace it with the exact registered NAS code (expected `NAS-LKK-01` for the configured physical client); do not change the RouterOS system identity just to satisfy this field. The NAS database record must resolve that code. Its `ipAddress` is the NAS RADIUS source IP (for example `10.22.32.1`); its separate `hotspotAddress` must be the private client-facing HotSpot gateway address (for example `10.32.0.1`). The hand-back POST target is built only from `hotspotAddress`.
+## Authentication flow
 
-## RouterOS deployment
+1. RouterOS sends the browser to the portal with NAS code, client MAC/IP, destination, CHAP ID and challenge.
+2. The portal redeems/revalidates the voucher for the bound device/NAS.
+3. The hand-back API calculates the RouterOS HTTP-CHAP response.
+4. The browser POSTs the response to the registered NAS login endpoint.
+5. RouterOS sends the RADIUS Access-Request; FreeRADIUS validates the challenge using the platform-returned `Cleartext-Password`.
 
-1. Keep the HotSpot profile on `login-by=http-chap`; do not enable `http-pap` as a workaround.
-2. In Network → NAS devices, set `HotSpot login address` to the private client-facing address (not the RADIUS source IP). Replace `login.html` in the configured HotSpot HTML directory with this file after substituting the public origin.
-3. Ensure the hotspot walled garden permits the public portal hostname over HTTPS before authentication. DNS for that hostname must also resolve for unauthenticated clients.
-4. Verify that `__MWC_NAS_CODE__` was replaced with the exact registered NAS code.
-5. Test from a fresh client: open an HTTP site, enter a valid voucher, and confirm the browser POST returns to the router `/login` endpoint.
+The voucher password is never placed in a URL. The CHAP response is challenge-bound. HTTP-CHAP is legacy MD5 challenge-response, not a substitute for TLS.
 
-## Security and limitations
-
-- Do not set the HotSpot profile `dns-name` to an internal portal hostname merely to make this redirect work.
-- The endpoint validates the voucher/device/NAS again and builds the POST target from the registered NAS record; it does not accept an arbitrary client-supplied login URL.
-- `http-chap` is legacy MD5 challenge-response, not a substitute for TLS. The portal must be served over HTTPS.
-- This template still requires deployment-specific hostname, NAS identity, walled-garden and physical-router validation before production use.
+See `docs/runbooks/nas-managed-hotspot.md` for the DB source-of-truth and remaining FreeRADIUS synchronization gap.
