@@ -219,6 +219,15 @@ export function splitFreshSessions<T extends PppoeSessionLike>(rows: T[], now: D
 
 export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<RadiusAuthorizeDecision> {
   if (!req.userName) return { accept: false, reason: "EMPTY_USER_NAME" };
+  // Production never authenticates from an unknown/unregistered NAS. The
+  // development-only unknown-nas compatibility path keeps isolated simulator
+  // tests working without weakening deployed AAA.
+  const requestingNas = req.nasIdentifier
+    ? await db.nASDevice.findUnique({ where: { code: req.nasIdentifier }, select: { id: true, status: true } })
+    : null;
+  if ((!requestingNas || requestingNas.status !== "ONLINE") && process.env.NODE_ENV === "production") {
+    return { accept: false, reason: requestingNas ? "NAS_NOT_ONLINE" : "UNKNOWN_NAS" };
+  }
 
   // --- Revocable hotspot reconnect credential path -------------------------
   // HFXD identities are random, device/NAS/subscription-bound credentials
@@ -661,6 +670,11 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   if (!p.statusType || !p.nasIdentifier) return { processed: false, anomaly: "VALIDATION" };
   const nas = await resolveNas(p.nasIdentifier.slice(0, 60));
   if (!nas) return { processed: false, anomaly: "UNKNOWN_NAS" };
+  // Once administratively disabled, a NAS may send its final STOP/Accounting-Off
+  // but cannot create or refresh sessions by continuing to send Start/Interim.
+  if (nas.status !== "ONLINE" && p.statusType !== "STOP" && p.statusType !== "ACCOUNTING_OFF") {
+    return { processed: false, anomaly: "NAS_NOT_ONLINE" };
+  }
   // Accounting-On/Off are NAS lifecycle notifications, not session events.
   if (p.statusType === "ACCOUNTING_ON" || p.statusType === "ACCOUNTING_OFF") {
     return { processed: true, anomaly: p.statusType, sessionId: undefined };
