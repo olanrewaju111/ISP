@@ -1391,12 +1391,13 @@ function PortalBuy({ reloadHome, go }: { reloadHome: () => void; go: (t: PortalT
     setBusy(true);
     try {
       const res = await post<{ hotspot: { mac: string; nas: string; loginUrl: string | null } | null }>("/api/mobile/subscriptions", { serviceId, productId, activationMode: "NOW", autoRenew });
-      toast.success("Plan activated successfully — reconnecting your hotspot");
       setReviewing(false);
       reloadHome();
       if (res.hotspot?.loginUrl) {
+        toast.success("Plan activated successfully — reconnecting your hotspot");
         window.setTimeout(() => { window.location.assign(res.hotspot!.loginUrl!); }, 500);
       } else {
+        toast.success("Plan activated. Your service is ready; reconnect when the hotspot is available.");
         go("services");
       }
     } catch (e) {
@@ -1417,13 +1418,14 @@ function PortalBuy({ reloadHome, go }: { reloadHome: () => void; go: (t: PortalT
         "/api/mobile/vouchers/redeem",
         { code: voucherCode, serviceId },
       );
-      toast.success(`Voucher activated: ${res.subscription.product} on ${res.service.name}`);
       setVoucherCode("");
       setProductId("");
       reloadHome();
       if (res.hotspot?.loginUrl) {
+        toast.success(`Voucher activated: ${res.subscription.product} — reconnecting ${res.service.name}`);
         window.setTimeout(() => { window.location.assign(res.hotspot!.loginUrl!); }, 500);
       } else {
+        toast.success(`Voucher activated: ${res.subscription.product} on ${res.service.name}. Reconnect when the hotspot is available.`);
         go("services");
       }
     } catch (e) {
