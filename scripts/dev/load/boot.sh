@@ -1,9 +1,8 @@
 #!/bin/bash
-# Light boot for load-scenario tool calls: env self-heal + dev server lifecycle.
+# Light boot for load-scenario tool calls: validate required secret + dev server lifecycle.
 # The sandbox VM regenerates .env from the 50-byte template (DATABASE_URL only) on
-# recycle, and the running server must carry RADIUS_REST_SECRET for the RADIUS REST
-# shared-secret check (src/lib/aaa/radius.ts). Restart is forced whenever .env was
-# healed or the probe fails; a healthy server from a previous tool call is reused.
+# recycle. The helper never seeds a known secret; the operator must provide a valid
+# 48-hex RADIUS_REST_SECRET in .env. A healthy server from a previous tool call is reused.
 set -u
 cd /home/z/my-project
 
