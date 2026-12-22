@@ -1,6 +1,6 @@
 # myWorldConnect NAS-managed HotSpot configuration
 
-The NAS database record managed in Admin → Network is the application source of truth for NAS code, RADIUS source IP, client-facing HotSpot address, vendor, site and operational status. RouterOS itself remains a separately configured appliance; changing its live settings is not automatic.
+The NAS database record managed in Admin → Network is the application source of truth for NAS code, RADIUS source IP, client-facing HotSpot address, vendor, site and operational status. RouterOS itself remains a separately configured appliance; changing its live settings is not automatic. Keep the RouterOS system identity (the NAS-Identifier sent to RADIUS in this deployment) exactly equal to the immutable NAS code in Admin. If the appliance identity differs, implement an explicit mapping rather than assuming the FreeRADIUS client shortname is the NAS-Identifier.
 
 ## Render the RouterOS login page
 
