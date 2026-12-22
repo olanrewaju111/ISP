@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     }
 
     const voucherKey = createHash("sha256").update(code).digest("hex");
-    await enforceRateLimit(`mikrotik-chap:voucher:${nas.toUpperCase()}:${voucherKey}`, 5, 60_000);
+    await enforceRateLimit(`mikrotik-chap:voucher:${voucherKey}`, 5, 60_000);
     await enforceRateLimit(`mikrotik-chap:device:${nas.toUpperCase()}:${canonicalMac}`, 20, 60_000);
 
     // Revalidate voucher, device and registered NAS before trusting the POST
