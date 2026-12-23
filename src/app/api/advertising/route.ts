@@ -384,18 +384,27 @@ export async function POST(req: NextRequest) {
       if (body.creativeImageUrl) creativeImageUrl = await guardCreativeImageUrl(String(body.creativeImageUrl));
       const creativeTitle = sanitizeCreativeText(body.creativeTitle == null ? null : String(body.creativeTitle), CREATIVE_TITLE_MAX);
       const creativeBody = sanitizeCreativeText(body.creativeBody == null ? null : String(body.creativeBody), CREATIVE_BODY_MAX);
-      const placement = await db.advertisementPlacement.create({
-        data: {
-          campaignId: campaign.id,
-          name: placementName,
-          surface, status: "PENDING_APPROVAL", targetUrl,
-          creativeTitle, creativeBody, creativeImageUrl,
-          weight,
-          note: body.note ? sanitizeCreativeText(String(body.note), 500) : null,
-          createdBy: user.userId, // four-eyes base: the author can never approve this creative
-        },
+      const placement = await db.$transaction(async (tx) => {
+        const locked = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "name" = "name" WHERE "id" = ${campaign.id}`;
+        if (locked === 0) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+        const currentCampaign = await tx.advertisingCampaign.findUnique({ where: { id: campaign.id } });
+        if (!currentCampaign || ["ENDED", "REJECTED"].includes(currentCampaign.status)) {
+          throw new ApiError("CONFLICT", "Campaign is no longer accepting placements.", 409);
+        }
+        const created = await tx.advertisementPlacement.create({
+          data: {
+            campaignId: currentCampaign.id,
+            name: placementName,
+            surface, status: "PENDING_APPROVAL", targetUrl,
+            creativeTitle, creativeBody, creativeImageUrl,
+            weight,
+            note: body.note ? sanitizeCreativeText(String(body.note), 500) : null,
+            createdBy: user.userId, // four-eyes base: the author can never approve this creative
+          },
+        });
+        await auditInTx(tx, { actor: user, action: "PLACEMENT_CREATE", entityType: "AdvertisementPlacement", entityId: created.id, after: { name: created.name, surface, campaign: currentCampaign.name } });
+        return created;
       });
-      await audit({ actor: user, action: "PLACEMENT_CREATE", entityType: "AdvertisementPlacement", entityId: placement.id, after: { name: placement.name, surface, campaign: campaign.name } });
       return ok({
         placement: { id: placement.id, name: placement.name },
         // Tracking URLs the advertiser portal/captive portal will embed (FR-ADV-004)
@@ -432,8 +441,18 @@ export async function POST(req: NextRequest) {
         data.approvedBy = user.userId; // four-eyes stamp: who waved this creative through
         data.approvedAt = new Date();
       }
-      const placement = await db.advertisementPlacement.update({ where: { id: existing.id }, data });
-      await audit({ actor: user, action: "PLACEMENT_STATUS", entityType: "AdvertisementPlacement", entityId: placement.id, before: { status: existing.status }, after: { status: placement.status } });
+      const placement = await db.$transaction(async (tx) => {
+        const locked = await tx.$executeRaw`UPDATE "AdvertisementPlacement" SET "name" = "name" WHERE "id" = ${existing.id}`;
+        if (locked === 0) throw new ApiError("NOT_FOUND", "Placement not found", 404);
+        const current = await tx.advertisementPlacement.findUnique({ where: { id: existing.id } });
+        if (!current) throw new ApiError("NOT_FOUND", "Placement not found", 404);
+        if (JSON.stringify(current) !== JSON.stringify(existing)) {
+          throw new ApiError("CONFLICT", "Placement changed while its status was being updated. Reload and retry.", 409);
+        }
+        const updated = await tx.advertisementPlacement.update({ where: { id: current.id }, data });
+        await auditInTx(tx, { actor: user, action: "PLACEMENT_STATUS", entityType: "AdvertisementPlacement", entityId: updated.id, before: { status: current.status }, after: { status: updated.status } });
+        return updated;
+      });
       return ok({ placement: { id: placement.id, status: placement.status } });
     }
 
