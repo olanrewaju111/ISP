@@ -53,6 +53,9 @@ ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0
 RUN addgroup -S heedfx && adduser -S heedfx -G heedfx
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/prisma ./prisma
+# Ad creatives are written at runtime; the Compose named volume mounts here.
+# Pre-create the directory with the unprivileged runtime user's ownership.
+RUN mkdir -p /app/public/uploads/ads && chown -R heedfx:heedfx /app/public/uploads
 USER heedfx
 EXPOSE 3000
 # Migrations are applied with `prisma migrate deploy --schema prisma/schema.postgres.prisma`
