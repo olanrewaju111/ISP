@@ -97,18 +97,6 @@ d, s = api(admin, "/api/advertising", {"action": "CREATE_CAMPAIGN", "advertiserI
     "name": "QA CRUD campaign", "pricingModel": "CPM", "cpmNaira": 25, "budgetNaira": 100})
 cid = d["data"]["campaign"]["id"]
 check("QA campaign created (PENDING_APPROVAL)", s == 201 and d["data"]["campaign"]["status"] == "PENDING_APPROVAL", cid)
-d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
-    "pricingModel": "CPC", "cpcNaira": 0.5})
-read_data, read_status = api(admin, "/api/advertising")
-camp_row = next((camp for adv in read_data["data"]["advertisers"] for camp in adv["campaigns"] if camp["id"] == cid), None)
-check("API CPM to CPC transition clears inactive CPM rate", s == 200 and read_status == 200 and bool(camp_row)
-      and camp_row["pricingModel"] == "CPC" and camp_row["cpcNaira"] == 0.5 and camp_row["cpmNaira"] is None, camp_row)
-d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
-    "pricingModel": "CPM", "cpmNaira": 25})
-read_data, read_status = api(admin, "/api/advertising")
-camp_row = next((camp for adv in read_data["data"]["advertisers"] for camp in adv["campaigns"] if camp["id"] == cid), None)
-check("API CPC to CPM transition clears inactive CPC rate", s == 200 and read_status == 200 and bool(camp_row)
-      and camp_row["pricingModel"] == "CPM" and camp_row["cpmNaira"] == 25 and camp_row["cpcNaira"] is None, camp_row)
 d, s = api(admin, "/api/advertising", {"action": "DELETE_ADVERTISER", "advertiserId": adv_id})
 check("DELETE_ADVERTISER refused while a campaign remains", s == 400 and "campaign(s)" in err(d), err(d))
 
@@ -145,9 +133,27 @@ check("placement edit clears stale approvedBy / approvedAt stamps", bool(p_row)
       and p_row.get("approvedBy") is None and p_row.get("approvedAt") is None)
 d, s = api(reviewer, "/api/advertising", {"action": "SET_PLACEMENT_STATUS", "placementId": pid, "status": "ACTIVE"})
 check("second reviewer can re-approve edited placement", s == 200 and d["data"]["placement"]["status"] == "ACTIVE", s)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_PLACEMENT", "placementId": pid, "creativeImageUrl": None})
+check("removing an uploaded banner returns an approved placement to review", s == 200
+      and d["data"]["placement"]["status"] == "PENDING_APPROVAL", d.get("data", {}).get("placement"))
+d, s = api(admin, "/api/advertising")
+p_row = next((p for a in d["data"]["advertisers"] for camp in a["campaigns"] for p in camp["placements"] if p["id"] == pid), None)
+check("GET confirms the banner was removed", bool(p_row) and p_row.get("creativeImageUrl") is None, (p_row or {}).get("creativeImageUrl"))
+d, s = api(reviewer, "/api/advertising", {"action": "SET_PLACEMENT_STATUS", "placementId": pid, "status": "ACTIVE"})
+check("second reviewer approves the banner removal", s == 200 and d["data"]["placement"]["status"] == "ACTIVE", s)
 
 d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
-    "name": "QA CRUD campaign v2", "budgetNaira": 150})
+    "pricingModel": "CPC", "cpcNaira": 0.5, "cpmNaira": None, "name": "QA CRUD campaign v2", "budgetNaira": 150})
+read_data, get_status = api(admin, "/api/advertising")
+camp = next((c for a in read_data["data"]["advertisers"] for c in a["campaigns"] if c["id"] == cid), None)
+check("CPM to CPC edit stores the selected model and rate", s == 200 and get_status == 200 and bool(camp)
+      and camp["pricingModel"] == "CPC" and camp["cpcNaira"] == 0.5 and camp["cpmNaira"] is None, camp)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
+    "pricingModel": "CPM", "cpmNaira": 25, "cpcNaira": None})
+read_data, get_status = api(admin, "/api/advertising")
+camp = next((c for a in read_data["data"]["advertisers"] for c in a["campaigns"] if c["id"] == cid), None)
+check("CPC to CPM edit clears the previous CPC rate", s == 200 and get_status == 200 and bool(camp)
+      and camp["pricingModel"] == "CPM" and camp["cpmNaira"] == 25 and camp["cpcNaira"] is None, camp)
 check("campaign edit on PENDING_APPROVAL: applied, no re-review needed", s == 200 and d["data"]["campaign"]["reReview"] == False, d["data"]["campaign"])
 d, s = api(admin, "/api/advertising")
 row = next((a for a in d["data"]["advertisers"] if a["id"] == adv_id), None)
@@ -212,9 +218,6 @@ check("DELETE_ADVERTISER succeeds once campaigns are gone", s == 200, err(d))
 cleanup_data, cleanup_status = cron_cleanup()
 check("30-day cleanup removes the now-unreferenced generated creative",
       cleanup_status == 200 and not os.path.exists(asset_path), cleanup_data)
-d, s = api(admin, "/api/advertising")
-gone = not any(a["id"] == adv_id for a in d["data"]["advertisers"])
-check("GET confirms the QA chain is fully removed", gone)
 
 # Every business mutation and its audit event must commit together. Query the
 # audit API after the full CRUD lifecycle; these rows must survive entity deletes.
@@ -230,6 +233,9 @@ check("campaign create, update, approval, status and delete all have durable aud
       camp_audit_status == 200 and {"CAMPAIGN_CREATE", "CAMPAIGN_UPDATE", "CAMPAIGN_STATUS", "CAMPAIGN_DELETE"}.issubset(camp_actions), camp_actions)
 check("placement create, update, approval and delete all have durable audit rows",
       place_audit_status == 200 and {"PLACEMENT_CREATE", "PLACEMENT_UPDATE", "PLACEMENT_STATUS", "PLACEMENT_DELETE"}.issubset(place_actions), place_actions)
+d, s = api(admin, "/api/advertising")
+gone = not any(a["id"] == adv_id for a in d["data"]["advertisers"])
+check("GET confirms the QA chain is fully removed", gone)
 
 # ---- 5. blocked delete against an existing advertiser (non-destructive) ------
 d, s = api(admin, "/api/advertising")
