@@ -226,6 +226,20 @@ core stack. A failed render or invalid credential blocks the FreeRADIUS
 restart; do not bypass it with a hand-edited static client. The Admin database
 is the source of truth, but FreeRADIUS does not hot-reload the generated file.
 
+The renderer preserves the previous mode-0600 allowlist as
+`clients.generated.conf.bak` before replacing it. If the new FreeRADIUS
+configuration fails validation, restore the last-known-good file and restart:
+
+```bash
+install -m 600 infra/freeradius/etc/clients.generated.conf.bak infra/freeradius/etc/clients.generated.conf
+docker compose restart freeradius
+```
+
+For the core stack, use the same host paths and
+`docker compose -f infra/production/docker-compose.yml restart freeradius`.
+Do not remove the backup until the new NAS has passed RADIUS authentication,
+accounting, and CoA acceptance.
+
 **Secret rotation (Runbook §14 gate).** `RADIUS_REST_SECRET` must rotate on
 both sides in the same change window: the app environment and the FreeRADIUS
 `sites-enabled/heedfx` REST header. For MikroTik, the encrypted NAS
