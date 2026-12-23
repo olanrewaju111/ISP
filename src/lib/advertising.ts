@@ -38,7 +38,8 @@ export const CAMPAIGN_TRANSITIONS: Record<CampaignStatus, CampaignStatus[]> = {
   APPROVED: ["LIVE", "PAUSED", "REJECTED"],
   LIVE: ["PAUSED", "ENDED"],
   PAUSED: ["LIVE", "ENDED"],
-  REJECTED: [],
+  // A rejected proposal may be materially edited and resubmitted for a fresh review.
+  REJECTED: ["PENDING_APPROVAL"],
   ENDED: [],
 };
 
@@ -116,7 +117,9 @@ export const CAMPAIGN_EDITABLE_STATUSES = ["PENDING_APPROVAL", "APPROVED", "PAUS
  *  not re-enter review. Returns the status to apply, or null to keep. */
 export function campaignEditReset(existingStatus: string, materialChange: boolean): string | null {
   if (!materialChange) return null;
-  return existingStatus === "APPROVED" || existingStatus === "PAUSED" ? "PENDING_APPROVAL" : null;
+  return existingStatus === "APPROVED" || existingStatus === "PAUSED" || existingStatus === "REJECTED"
+    ? "PENDING_APPROVAL"
+    : null;
 }
 
 /** Delete guards (hard delete, referential safety). Every blocker explains the
