@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { buildContentSecurityPolicy } from "@/lib/csp";
+import { buildContentSecurityPolicy, nasFormActionOrigins } from "@/lib/csp";
+import { db } from "@/lib/db";
 
 /**
  * Next.js 16 Proxy runs before route rendering. Forwarding the per-request CSP
@@ -8,7 +9,39 @@ import { buildContentSecurityPolicy } from "@/lib/csp";
  */
 export function proxy(request: NextRequest) {
   const nonce = Buffer.from(randomUUID()).toString("base64");
-  const policy = buildContentSecurityPolicy(nonce, process.env.NODE_ENV !== "production");
+  const isDevelopment = process.env.NODE_ENV !== "production";
+  let formActionOrigins: string[] = [];
+
+  // The captive portal hands the browser back to the exact registered NAS
+  // endpoint. Resolve only the selected NAS from the DB; never trust a
+  // browser-supplied destination or permit a broad http: form-action source.
+  if (request.nextUrl.pathname === "/hotspot" && request.method === "GET") {
+    const nasReference = request.nextUrl.searchParams.get("nas")?.trim() ?? "";
+    if (nasReference.length > 0 && nasReference.length <= 60) {
+      try {
+        const nas = await db.nASDevice.findFirst({
+          where: { OR: [{ code: nasReference }, { ipAddress: nasReference }] },
+          select: { status: true, vendor: true, hotspotAddress: true, ipAddress: true },
+        });
+        if (nas?.status === "ONLINE") {
+          const endpoint = nas.vendor === "MIKROTIK"
+            ? nas.hotspotAddress
+            : nas.hotspotAddress?.trim() || nas.ipAddress;
+          formActionOrigins = nasFormActionOrigins(
+            endpoint,
+            request.nextUrl.searchParams.get("uamip"),
+            request.nextUrl.searchParams.get("uamport"),
+            isDevelopment,
+          );
+        }
+      } catch {
+        // Fail closed: the portal may render, but no unverified NAS form
+        // destination is added to the CSP when the NAS registry is unavailable.
+      }
+    }
+  }
+
+  const policy = buildContentSecurityPolicy(nonce, isDevelopment, formActionOrigins);
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
