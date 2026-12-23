@@ -7,7 +7,8 @@
 import { randomUUID } from "node:crypto";
 import { db } from "../../src/lib/db";
 import { createSession, hashPassword } from "../../src/lib/auth";
-import { hashCustomerPassword, loginCustomer } from "../../src/lib/customer-auth";
+import { customerFromToken, hashCustomerPassword, loginCustomer, resetPassword, verifyCustomerPassword } from "../../src/lib/customer-auth";
+import { codeDigestHmac, storedCodeValueHmac, OTP_TTL_MINUTES } from "../../src/lib/otp";
 import { hashSessionToken } from "../../src/lib/session-token";
 import { assertAnotherActiveSuperAdmin } from "../../src/lib/staff-admin-policy";
 import { CUSTOMER_SESSION_CAP, STAFF_SESSION_CAP } from "../../src/lib/session-policy";
@@ -177,6 +178,51 @@ try {
     customerRows.length === 24 && customerRows.filter((row) => row.revokedAt !== null).length === 24 - CUSTOMER_SESSION_CAP,
     "customer login race revokes every excess session and leaves no hidden active overflow",
   );
+
+  // Exercise the actual customer reset implementation against PostgreSQL
+  // while a login is attempting to use the old password hash.
+  const oldCustomerPassword = "CI-only-password-NotForProduction-2026";
+  const newCustomerPassword = "CI-only-reset-password-NotForProduction-2026";
+  const resetCode = "482915";
+  const otpPepper = process.env.HFX_PORTAL_OTP_PEPPER || "ci-only-not-a-production-secret-portal-otp-pepper-2026";
+  process.env.HFX_PORTAL_OTP_PEPPER = otpPepper;
+  const resetKey = `portal_verify:reset:${customerEmail}`;
+  await db.systemSetting.upsert({
+    where: { key: resetKey },
+    create: {
+      key: resetKey,
+      value: storedCodeValueHmac(codeDigestHmac(resetCode, otpPepper), Date.now() + OTP_TTL_MINUTES * 60_000),
+      category: "PORTAL",
+    },
+    update: {
+      value: storedCodeValueHmac(codeDigestHmac(resetCode, otpPepper), Date.now() + OTP_TTL_MINUTES * 60_000),
+    },
+  });
+  const customerResetRace = await Promise.allSettled([
+    loginCustomer(customerEmail, oldCustomerPassword, "postgres-ci-reset-race"),
+    resetPassword(customerEmail, resetCode, newCustomerPassword),
+  ]);
+  const afterCustomerReset = await db.customerPortalUser.findUnique({ where: { id: portalUser.id } });
+  const liveCustomerSessionsAfterReset = await db.customerSession.count({
+    where: { portalUserId: portalUser.id, revokedAt: null, expiresAt: { gt: new Date() } },
+  });
+  const racedCustomerLogin = customerResetRace[0].status === "fulfilled" ? customerResetRace[0].value : null;
+  const racedCustomerContext = racedCustomerLogin ? await customerFromToken(racedCustomerLogin.token) : null;
+  assert(
+    !!afterCustomerReset &&
+      verifyCustomerPassword(newCustomerPassword, afterCustomerReset.passwordHash) &&
+      !verifyCustomerPassword(oldCustomerPassword, afterCustomerReset.passwordHash) &&
+      liveCustomerSessionsAfterReset === 0 &&
+      !racedCustomerContext,
+    `customer password reset wins PostgreSQL login race; all sessions dead (outcomes=${customerResetRace.map((result) => result.status).join(",")})`,
+  );
+  let oldCustomerPasswordRejected = false;
+  try {
+    await loginCustomer(customerEmail, oldCustomerPassword, "postgres-ci-stale-customer-password");
+  } catch {
+    oldCustomerPasswordRejected = true;
+  }
+  assert(oldCustomerPasswordRejected, "customer cannot authenticate with password hash invalidated by reset");
 
   // Verify tokens are stored only as digests, not as usable plaintext.
   const sampleStaff = staffLogins[0];
