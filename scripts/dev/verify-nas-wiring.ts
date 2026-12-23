@@ -27,6 +27,10 @@ const REST_PORT = 8081;
 const COA_PORT = 3799;
 const COA_SECRET = randomBytes(32).toString("hex");
 const API_SECRET = randomBytes(32).toString("hex");
+const NAS_RADIUS_SECRET = process.env.NAS_RADIUS_SECRET?.trim();
+if (!NAS_RADIUS_SECRET || NAS_RADIUS_SECRET.length < 32) {
+  throw new Error("NAS_RADIUS_SECRET must be supplied by the lab/CI environment; no committed test default is allowed");
+}
 const XFF = "203.0.113.77"; // fresh bucket — portal rate limits are per-IP
 
 let failed = 0;
@@ -154,6 +158,8 @@ const sim = Bun.spawn(["python3", "-u", "scripts/dev/mikrotik-nas-sim.py",
   "--nas-code", NAS_CODE,
   "--http-port", String(HTTP_PORT), "--rest-port", String(REST_PORT), "--coa-port", String(COA_PORT),
   "--coa-secret", COA_SECRET,
+  "--nas-secret", NAS_RADIUS_SECRET,
+  "--api-secret", API_SECRET,
   "--client-mac", CLIENT_MAC, "--client-ip", CLIENT_IP,
   "--interim-sec", "3",
   "--portal", BASE,
