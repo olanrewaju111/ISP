@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { shouldUseSecureCookie } from "@/lib/auth-cookie";
 
 /**
  * Hotspot credentials are separate from the printable voucher. The raw value
@@ -126,7 +127,7 @@ export function recoveryWindowOpen(expiresAt: Date, attempts: number, now = Date
 export const HOTSPOT_RECONNECT_COOKIE = "mwc_hotspot_reconnect";
 export const HOTSPOT_RECONNECT_COOKIE_OPTIONS = {
   httpOnly: true,
-  secure: process.env.AUTH_COOKIE_SECURE === "true",
+  secure: shouldUseSecureCookie(),
   sameSite: "lax" as const,
   path: "/",
 };
