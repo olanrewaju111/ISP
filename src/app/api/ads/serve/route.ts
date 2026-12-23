@@ -19,7 +19,7 @@ import { parseTargeting, targetingMatches, withinEffectiveWindow, budgetAllowsNe
 import { platformCreativeUrlOrNull } from "@/lib/ad-serving";
 
 export async function GET(req: NextRequest) {
-  return handle(async () => {
+  const response = await handle(async () => {
     const ctx = await requireCustomer(req);
     const now = new Date();
     await enforceRateLimitStrict(`ad-serve:${ctx.account.id}`, 30, 60_000);
@@ -70,12 +70,9 @@ export async function GET(req: NextRequest) {
       if (roll <= 0) { chosen = p; break; }
     }
 
-    // Sweep round 3 + upload rail: creativeImageUrl is fetched by every
-    // authenticated browser (<img src>). Allow (a) platform-hosted uploads
-    // under /uploads/ads/ (same-origin, server-written) and (b) plain http(s)
-    // URLs; strip everything else (rows written before the guard could carry
-    // javascript:/data: or arbitrary schemes) so a poisoned creative can never
-    // become a browser-side fetch from the portal.
+    // Only same-origin platform-hosted uploads are fetched by customer
+    // browsers. Legacy external image URLs are suppressed to prevent
+    // third-party tracking and browser-side requests to private hosts.
     const imageUrl = platformCreativeUrlOrNull(chosen.creativeImageUrl);
 
     return ok({
@@ -90,4 +87,6 @@ export async function GET(req: NextRequest) {
       reason: "OK",
     });
   });
+  response.headers.set("Cache-Control", "private, no-store, max-age=0");
+  return response;
 }
