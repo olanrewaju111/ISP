@@ -76,6 +76,10 @@ jobs:
             echo "dig=missing"
           fi
           echo
+          echo "=== Technitium configuration metadata (values withheld) ==="
+          docker inspect --format 'mounts={{range .Mounts}}{{.Source}} -> {{.Destination}}; {{end}}' technitium-dns
+          docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' technitium-dns | cut -d= -f1 | sort -u
+          echo
           echo "=== Private wildcard certificate metadata ==="
           printf 'certificate -> '
           timeout 5 openssl s_client -connect 10.22.32.10:8443 -servername hotspot.int.heedfx.com </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -dates
