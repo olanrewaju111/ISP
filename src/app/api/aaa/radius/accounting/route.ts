@@ -10,7 +10,7 @@ import { audit, newCorrelationId } from "@/lib/audit";
 function n(v: unknown, max = 4294967295): number | undefined {
   if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) return undefined;
   if (typeof v !== "number" && typeof v !== "string") return undefined;
-  if (typeof v === "string" && !/^\\d+$/.test(v.trim())) return undefined;
+  if (typeof v === "string" && !/^\d+$/.test(v.trim())) return undefined;
   const num = Number(v);
   // RADIUS octet/gigaword attributes are unsigned 32-bit integers; session
   // time is separately capped to Prisma Int32 at its call site. Never clamp an
@@ -77,7 +77,7 @@ export async function POST(req: NextRequest) {
   const invalidUnsigned = (value: unknown, max: number) => {
     if (value === undefined || value === null || (typeof value === "string" && value.trim() === "")) return false;
     if (typeof value !== "number" && typeof value !== "string") return true;
-    if (typeof value === "string" && !/^\\d+$/.test(value.trim())) return true;
+    if (typeof value === "string" && !/^\d+$/.test(value.trim())) return true;
     const num = Number(value);
     return !Number.isSafeInteger(num) || num < 0 || num > max;
   };
