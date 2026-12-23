@@ -24,7 +24,7 @@ import {
   CREATIVE_TITLE_MAX, CREATIVE_BODY_MAX, PRICING_MODELS, derivedSpendKobo, hasCreativeText,
   campaignContentBlockers, PLACEMENT_TRANSITIONS, isLegalPlacementTransition,
   isApprovalGradePlacementTransition, PLACEMENT_EDITABLE_CAMPAIGN_STATUSES,
-  CAMPAIGN_EDITABLE_STATUSES, campaignEditReset, advertiserDeleteBlockers,
+  CAMPAIGN_EDITABLE_STATUSES, campaignEditReset, parseCampaignDate, advertiserDeleteBlockers,
   campaignDeleteBlockers, placementDeleteBlockers,
 } from "@/lib/advertising";
 
@@ -214,8 +214,8 @@ export async function POST(req: NextRequest) {
       if (pricingModel === "CPC" && (cpcNaira === null || cpcNaira === undefined)) throw new ApiError("VALIDATION", "CPC campaigns require cpcNaira");
       const targeting = validateTargeting(body.targeting);
       if (!targeting.ok) throw new ApiError("VALIDATION", targeting.error);
-      const startsAt = body.startsAt ? new Date(String(body.startsAt)) : null;
-      const endsAt = body.endsAt ? new Date(String(body.endsAt)) : null;
+      const startsAt = parseCampaignDate(body.startsAt, "start");
+      const endsAt = parseCampaignDate(body.endsAt, "end");
       for (const [label, d] of [["startsAt", startsAt], ["endsAt", endsAt]] as const) {
         if (d && Number.isNaN(d.getTime())) throw new ApiError("VALIDATION", `${label} is not a valid date`);
       }
@@ -273,8 +273,8 @@ export async function POST(req: NextRequest) {
         }
       }
       if (body.startsAt !== undefined || body.endsAt !== undefined) {
-        const startsAt = body.startsAt !== undefined ? (body.startsAt ? new Date(String(body.startsAt)) : null) : existing.startsAt;
-        const endsAt = body.endsAt !== undefined ? (body.endsAt ? new Date(String(body.endsAt)) : null) : existing.endsAt;
+        const startsAt = body.startsAt !== undefined ? parseCampaignDate(body.startsAt, "start") : existing.startsAt;
+        const endsAt = body.endsAt !== undefined ? parseCampaignDate(body.endsAt, "end") : existing.endsAt;
         for (const [label, d] of [["startsAt", startsAt], ["endsAt", endsAt]] as const) {
           if (d && Number.isNaN(d.getTime())) throw new ApiError("VALIDATION", `${label} is not a valid date`);
         }

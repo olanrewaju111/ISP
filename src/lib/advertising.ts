@@ -218,6 +218,30 @@ export function targetingMatches(
 // ---------------------------------------------------------------------------
 // Effective window (FR-ADV-002: campaigns support placement and effective dates)
 // ---------------------------------------------------------------------------
+/** Parse campaign date inputs. HTML date inputs submit YYYY-MM-DD; the
+ * start is inclusive at UTC midnight and the selected end date is inclusive
+ * by converting it to the following UTC midnight (the serving window treats
+ * endsAt as exclusive). Full ISO timestamps retain their exact instant. */
+export function parseCampaignDate(value: unknown, boundary: "start" | "end"): Date | null {
+  if (value === null || value === undefined || value === "") return null;
+  const raw = String(value);
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (dateOnly) {
+    const year = Number(dateOnly[1]);
+    const month = Number(dateOnly[2]);
+    const day = Number(dateOnly[3]);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    // Date.UTC normalizes impossible dates (for example, February 31);
+    // reject them rather than silently moving a campaign's serving window.
+    if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
+      return new Date(Number.NaN);
+    }
+    if (boundary === "end") parsed.setUTCDate(parsed.getUTCDate() + 1);
+    return parsed;
+  }
+  return new Date(raw);
+}
+
 export function withinEffectiveWindow(startsAt: Date | null | undefined, endsAt: Date | null | undefined, now: Date): boolean {
   if (startsAt && now.getTime() < startsAt.getTime()) return false;
   if (endsAt && now.getTime() >= endsAt.getTime()) return false;
