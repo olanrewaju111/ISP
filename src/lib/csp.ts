@@ -33,7 +33,7 @@ export function nasFormActionOrigins(
   isDevelopment = false,
 ): string[] {
   const endpoint = (registeredEndpoint ?? "").trim();
-  const match = /^([a-zA-Z0-9.-]+)(?::(\\d{1,5}))?$/.exec(endpoint);
+  const match = /^([a-zA-Z0-9.-]+)(?::(\d{1,5}))?$/.exec(endpoint);
   if (!match) return [];
 
   const host = match[1].toLowerCase();
@@ -54,7 +54,7 @@ export function nasFormActionOrigins(
   const uamPort = Number(uamPortText);
   const registeredUamPort = Number(match[2] ?? "3990");
   if (isPrivateIpv4(uamIp) && uamIp === host &&
-      /^\\d{1,5}$/.test(uamPortText) &&
+      /^\d{1,5}$/.test(uamPortText) &&
       Number.isInteger(uamPort) && uamPort >= 1 && uamPort <= 65535 &&
       uamPort === registeredUamPort) {
     origins.add(`http://${uamIp}:${uamPort}`);
