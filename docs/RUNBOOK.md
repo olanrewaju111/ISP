@@ -1251,12 +1251,21 @@ plain `Lock` self-deadlocked the box and made every later CoA reply time out.
 ### Wiring procedure (what an operator actually runs)
 
 ```bash
+# Put independently generated values in the protected local .env (never in argv or source):
+# NAS_RADIUS_SECRET=<64 hex>  HFX_NAS_CREDENTIAL_KEY=<64 hex>
+# NAS_API_SECRET=<64 hex>     RADIUS_REST_SECRET=<48 hex>
+set -a; source .env; set +a
 bash scripts/dev/boot-portal-lab.sh                                   # app + FreeRADIUS
-HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS=1 NODE_ENV=development bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 --register \
-    --ip 127.0.0.1:8080 --hotspot-address 127.0.0.1:8080 --coa-port 3799 --coa-secret <secret> \
-    --api-base http://127.0.0.1:8081 --api-user hfx-api --api-secret <secret>   # local simulator only
-bun scripts/dev/verify-nas-wiring.ts NAS-BENCH-01                     # 35-check CHAP + RADIUS + RouterOS acceptance
-# production: PORTAL_BASE_URL=https://portal.heedfx.ng bun scripts/dev/nas-wiring.ts --code NAS-LKK-01
+bun scripts/dev/verify-nas-wiring.ts NAS-BENCH-01                     # self-contained bench row + CHAP/RADIUS/CoA/REST acceptance
+
+# Print the physical RB5009 config from its existing NASDevice row:
+PORTAL_BASE_URL=https://portal.int.myworldconnect.com bun scripts/dev/nas-wiring.ts --code NAS-LKK-01
+
+# If registering a new physical NAS, pass only non-secret metadata as arguments.
+# Keep NAS_API_SECRET in the protected environment; MikroTik CoA uses NAS_RADIUS_SECRET.
+bun scripts/dev/nas-wiring.ts --code NAS-LKK-01 --register --ip 10.22.32.1 \
+    --hotspot-address 10.32.0.1 --site EPE --api-base https://10.22.32.1 \
+    --api-user hfx-api
 ```
 
 `buildNasRedirect` also honours `ip:port` on the row (bench/labs on
