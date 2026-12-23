@@ -43,8 +43,8 @@ for nas in "${NAS_ARRAY[@]}"; do
   iptables -w -A MWC-RADIUS-IN -s "$nas/32" -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j ACCEPT
 done
 iptables -w -A MWC-RADIUS-IN -p udp -m multiport --dports "$PORTS" -j DROP
-iptables -w -C INPUT -p udp -m multiport --dports "$PORTS" -j MWC-RADIUS-IN 2>/dev/null ||
-  iptables -w -I INPUT 1 -p udp -m multiport --dports "$PORTS" -j MWC-RADIUS-IN
+iptables -w -C INPUT -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j MWC-RADIUS-IN 2>/dev/null ||
+  iptables -w -I INPUT 1 -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j MWC-RADIUS-IN
 
 iptables -w -N MWC-RADIUS-DOCKER 2>/dev/null || true
 iptables -w -F MWC-RADIUS-DOCKER
