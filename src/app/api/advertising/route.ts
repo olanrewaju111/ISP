@@ -357,6 +357,19 @@ export async function POST(req: NextRequest) {
         if (!(CAMPAIGN_EDITABLE_STATUSES as readonly string[]).includes(current.status)) {
           throw new ApiError("CONFLICT", "Campaign is no longer editable. Reload and retry.", 409);
         }
+        if (pricingChanged) {
+          const [impressions, clicks] = await Promise.all([
+            tx.adImpression.count({ where: { campaignId: current.id } }),
+            tx.adClickEvent.count({ where: { campaignId: current.id } }),
+          ]);
+          if (impressions > 0 || clicks > 0 || hasServingHistory(current.placements)) {
+            throw new ApiError(
+              "CONFLICT",
+              "Pricing model and rates are immutable after the first impression or click. Create a new campaign to preserve the historical billing ledger.",
+              409,
+            );
+          }
+        }
         const updated = await tx.advertisingCampaign.update({ where: { id: current.id }, data });
         await auditInTx(tx, { actor: user, action: "CAMPAIGN_UPDATE", entityType: "AdvertisingCampaign", entityId: updated.id, before: { status: current.status }, after: { status: updated.status, fields: Object.keys(data) } });
         return updated;
