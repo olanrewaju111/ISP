@@ -37,7 +37,7 @@ export async function processAccountingEvent(opts: {
 }): Promise<{ processed: boolean; anomaly?: string; subscriptionId?: string }> {
   const corr = opts.correlationId ?? newCorrelationId("rad");
   const reportedAt = opts.reportedAt ?? new Date();
-  let claim: { subscriptionId: string | null; anomaly?: string; usageChanged: boolean } | null = null;
+  let claim: { subscriptionId: string | null; anomaly?: string; usageChanged?: boolean } | null = null;
 
   // Serialize updates per RadiusSession. The previous read/dedupe/create sequence
   // ran outside a transaction: two different cumulative Interim packets could
