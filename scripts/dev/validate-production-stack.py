@@ -25,7 +25,7 @@ def check(name, ok, detail=""):
 d = yaml.safe_load((ROOT / "infra/production/docker-compose.yml").read_text())
 svcs = d["services"]
 
-check("(core) services include DB-backed NAS renderer before FreeRADIUS", set(svcs) == {"postgres", "redis", "app", "radius-client-render", "freeradius"})
+check("(core) services include DB-backed NAS renderer before FreeRADIUS", set(svcs) == {"postgres", "redis", "app", "bootstrap-admin", "hotspot-enforcement", "fup-reconcile", "radius-client-render", "freeradius"})
 app_env = svcs["app"]["environment"]
 core = ["DATABASE_URL", "REDIS_URL", "NODE_ENV", "RADIUS_REST_SECRET"]
 check("(core) env wired into app", all(k in app_env for k in core), ", ".join(core))
@@ -73,7 +73,7 @@ r = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
 rs = r["services"]
 
 check("(unified) services include NAS renderer + migrate + adminer(tools)",
-      set(rs) == {"postgres", "redis", "migrate", "app", "radius-client-render", "freeradius", "adminer"}
+      set(rs) == {"postgres", "redis", "migrate", "app", "bootstrap-admin", "hotspot-enforcement", "fup-reconcile", "radius-client-render", "freeradius", "adminer"}
       and rs["adminer"].get("profiles") == ["tools"], f"{sorted(rs)}")
 renv = rs["app"]["environment"]
 check("(unified) app env covers core + providers + OTP gate",
