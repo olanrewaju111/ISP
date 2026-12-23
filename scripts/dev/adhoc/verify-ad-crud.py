@@ -112,6 +112,14 @@ check("placement edit clears stale approvedBy / approvedAt stamps", bool(p_row)
       and p_row.get("approvedBy") is None and p_row.get("approvedAt") is None)
 d, s = api(reviewer, "/api/advertising", {"action": "SET_PLACEMENT_STATUS", "placementId": pid, "status": "ACTIVE"})
 check("second reviewer can re-approve edited placement", s == 200 and d["data"]["placement"]["status"] == "ACTIVE", s)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_PLACEMENT", "placementId": pid, "creativeImageUrl": None})
+check("removing an uploaded banner returns an approved placement to review", s == 200
+      and d["data"]["placement"]["status"] == "PENDING_APPROVAL", d.get("data", {}).get("placement"))
+d, s = api(admin, "/api/advertising")
+p_row = next((p for a in d["data"]["advertisers"] for camp in a["campaigns"] for p in camp["placements"] if p["id"] == pid), None)
+check("GET confirms the banner was removed", bool(p_row) and p_row.get("creativeImageUrl") is None, (p_row or {}).get("creativeImageUrl"))
+d, s = api(reviewer, "/api/advertising", {"action": "SET_PLACEMENT_STATUS", "placementId": pid, "status": "ACTIVE"})
+check("second reviewer approves the banner removal", s == 200 and d["data"]["placement"]["status"] == "ACTIVE", s)
 
 d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
     "pricingModel": "CPC", "cpcNaira": 0.5, "name": "QA CRUD campaign v2", "budgetNaira": 150})
