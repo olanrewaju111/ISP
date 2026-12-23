@@ -18,7 +18,9 @@ export async function revokeLogoutCredentials(
   revoke: (credential: string) => Promise<unknown>,
 ): Promise<void> {
   const unique = [...new Set(credentials.map((value) => value?.trim()).filter((value): value is string => Boolean(value)))];
-  for (const credential of unique) await revoke(credential);
+  const outcomes = await Promise.allSettled(unique.map((credential) => revoke(credential)));
+  const failure = outcomes.find((outcome) => outcome.status === "rejected");
+  if (failure?.status === "rejected") throw failure.reason;
 }
 
 /** Extract an RFC-compatible Bearer credential (scheme matching is case-insensitive). */
