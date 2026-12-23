@@ -38,7 +38,8 @@ Both supported Compose stacks mount the named Docker volume `aduploads` at `/app
 - Back up the `aduploads` volume together with the database; restoring only PostgreSQL will leave creative records pointing to missing image files.
 - Before adopting this volume on a host with existing uploads, copy the current `public/uploads/ads` directory into the new volume before switching traffic. A newly created volume will not automatically inherit files from an already-running old container.
 - The upload API checks that an uploaded path exists before it can be attached to a placement. Keep the volume mounted on every app instance that serves the portal. A local named volume is single-host storage; multi-host replicas require shared object storage or a shared filesystem before scaling horizontally.
-- Uploads that are completed but never attached to a placement can become orphaned. Review volume usage and include an orphan cleanup process in routine operations; do not delete files based only on age without checking placement references.
+- Uploads that are completed but never attached to a placement can become orphaned. Both supported Compose stacks run a daily authenticated cleanup job. It deletes only generated WebP files that are unreferenced and older than 30 days, with a maximum of 100 removals per run; it rechecks database references immediately before unlinking. Do not shorten the grace period without reviewing operator workflows.
+- The cleanup job uses `HOTSPOT_ENFORCEMENT_CRON_SECRET`; keep it at least 32 characters, unique, and private. Monitor `AD_CREATIVE_CLEANUP_FAILED` logs and the cleanup endpoint's removed/bytesRemoved metrics.
 
 ## Operator-facing response messages
 
@@ -66,3 +67,10 @@ All CRUD and status actions use `POST /api/advertising`:
 - `CREATE_PLACEMENT`, `UPDATE_PLACEMENT`, `DELETE_PLACEMENT`, `SET_PLACEMENT_STATUS`
 
 Upload uses `POST /api/ads/upload`. Public serving and tracking use `/api/ads/serve`, `/api/ads/[id]` and `/api/ads/[id]/click`. Keep the management endpoints behind authenticated staff sessions; never expose write permission to customer or agent roles.
+
+
+## Billing integrity and audit
+
+- The immutable impression/click event ledger is the billing source of truth. Placement counters are reconciled against event rows and shown as `RECONCILED` or `MISMATCH` in the billing console and CSV export. Investigate every mismatch before issuing or settling a statement; the API deliberately does not silently substitute counters for missing event rows.
+- Campaign pricing model and CPM/CPC rates become immutable after the first impression or click. Create a new campaign to change the billing model without rewriting historical accrual.
+- Advertiser, campaign and placement mutations write their audit event in the same database transaction. A failed mutation must not leave a success audit row, and a committed mutation must not lose its audit record.
