@@ -228,7 +228,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
   const requestingNas = req.nasIdentifier
     ? await db.nASDevice.findUnique({ where: { code: req.nasIdentifier }, select: { id: true, status: true, ipAddress: true } })
     : null;
-  if ((!requestingNas || requestingNas.status !== "ONLINE") && process.env.NODE_ENV === "production") {
+  if ((!requestingNas || requestingNas.status !== "ONLINE") && process.env.NODE_ENV !== "test") {
     return { accept: false, reason: requestingNas ? "NAS_NOT_ONLINE" : "UNKNOWN_NAS" };
   }
   if (requestingNas && !radiusSourceMatches(requestingNas.ipAddress, req.radiusSourceIp, process.env.NODE_ENV === "production")) {
