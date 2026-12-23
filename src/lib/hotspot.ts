@@ -20,8 +20,9 @@
 import { db } from "@/lib/db";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { randomBytes } from "node:crypto";
+import { isIP } from "node:net";
 import { redeemVoucher } from "@/lib/voucher";
-import { isPrivateIpv4, isPrivateIpv6 } from "@/lib/url-guard";
+import { isPrivateIpv4 } from "@/lib/url-guard";
 import { maxNumericSuffix } from "@/lib/sequence";
 import { SOCIAL_APPS, parseAppScope } from "@/lib/social-bundles";
 import { remainingMb } from "@/lib/rollover";
@@ -75,15 +76,15 @@ export type NasRedirect =
  * this gate's verdict through to buildNasRedirect.)
  */
 export function chilliHandbackTrusted(uamip: string | null | undefined, knownNasIps: string[] = []): boolean {
-  const ip = (uamip ?? "").trim().replace(/^\[|\]$/g, "");
-  if (!ip) return false;
-  if (knownNasIps.some((n) => n.trim() === ip)) return true;
-  // Strict shape checks FIRST: isPrivateIpv4/isPrivateIpv6 fail CLOSED for the
-  // SSRF guard (unparseable = private = block), which here would mean "unparseable
-  // = LAN = trusted" — exactly backwards for this gate. Garbage must be rejected.
-  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) return isPrivateIpv4(ip);
-  if (ip.includes(":")) return isPrivateIpv6(ip);
-  return false;
+  // uamip/uamport arrive from the visitor's browser and are not proof that the
+  // request traversed a particular controller. RFC1918 membership alone is
+  // insufficient: an attacker on the LAN could nominate another internal host
+  // and cause the voucher username/password to be sent to it in the /logon URL.
+  // Trust only an exact IPv4 literal already registered as a NAS hotspot
+  // address (or its explicitly registered RADIUS address for legacy deployments).
+  const ip = (uamip ?? "").trim();
+  if (isIP(ip) !== 4) return false;
+  return knownNasIps.some((registered) => registered.trim() === ip && isIP(registered.trim()) === 4);
 }
 
 /**
@@ -623,9 +624,7 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
   const uamipTrim = (opts.uamip ?? "").trim();
   const uamipTrusted = chilliHandbackTrusted(
     uamipTrim,
-    uamipTrim
-      ? [(await db.nASDevice.findFirst({ where: { ipAddress: uamipTrim }, select: { ipAddress: true } }))?.ipAddress ?? ""]
-      : [],
+    [nas.ipAddress, nas.hotspotAddress ?? ""],
   );
   const redirect = buildNasRedirect({
     code,
