@@ -80,3 +80,13 @@ describe("pickSessionEvictions — oldest-wins", () => {
     expect(pickSessionEvictions([], 8, NOW)).toEqual({ evictedIds: [], keptCount: 0 });
   });
 });
+
+describe("isSessionExpired", () => {
+  test("treats the exact expiry instant as expired", async () => {
+    const { isSessionExpired } = await import("@/lib/session-policy");
+    expect(isSessionExpired(NOW, NOW)).toBe(true);
+    expect(isSessionExpired(new Date(NOW.getTime() - 1), NOW)).toBe(true);
+    expect(isSessionExpired(new Date(NOW.getTime() + 1), NOW)).toBe(false);
+    expect(isSessionExpired(new Date(Number.NaN), NOW)).toBe(true);
+  });
+});
