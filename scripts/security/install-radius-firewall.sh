@@ -39,9 +39,9 @@ iptables -w -nL DOCKER-USER >/dev/null 2>&1 || {
   echo "Docker DOCKER-USER chain is unavailable; start Docker first." >&2; exit 1;
 }
 
-echo "This will allow only these private NAS address(es): $NAS_IPV4S"
+echo "This will pass only these private NAS address(es) through the MWC policy: $NAS_IPV4S"
 echo "to reach $BIND_IPV4 UDP ports 1812 and 1813."
-echo "Other IPv4 sources and all IPv6 sources will be blocked on those ports."
+echo "Other IPv4 sources and all IPv6 sources will be blocked on those ports; existing INPUT/DOCKER-USER rules still apply to allowed packets."
 echo "No UFW changes, Docker restart, container restart, or unrelated port changes."
 read -r -p "Type APPLY-RADIUS-FIREWALL to continue: " answer
 [[ "$answer" == "APPLY-RADIUS-FIREWALL" ]] || { echo "Cancelled."; exit 1; }
