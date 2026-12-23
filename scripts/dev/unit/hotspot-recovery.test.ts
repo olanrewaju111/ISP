@@ -91,6 +91,13 @@ describe("hotspot recovery cryptography and policy", () => {
   test("requires an online MikroTik with a private hotspot address", () => {
     expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.10.10.1" })).toBe(true);
     expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.10.10.1:8080" })).toBe(true);
+    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "nas-epe-01.int.myworldconnect.com:8088" })).toBe(true);
+    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.0.0.0" })).toBe(false);
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "127.0.0.1:8080" })).toBe(false);
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
     expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "OFFLINE", hotspotAddress: "10.10.10.1" })).toBe(false);
     expect(recoveryNasEligible({ vendor: "OTHER", status: "ONLINE", hotspotAddress: "10.10.10.1" })).toBe(false);
     expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: null })).toBe(false);
