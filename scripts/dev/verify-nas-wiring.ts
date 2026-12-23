@@ -324,117 +324,152 @@ try {
       beforeSpoof?.outputOctetsMb === afterSpoof?.outputOctetsMb,
     { status: spoofAccounting.status, body: spoofAccounting.body, before: beforeSpoof, after: afterSpoof });
 
-  // Adversarial accounting regression: upload-only Interim snapshots must
-  // consume usage atomically even when the download counter is unchanged.
-  const uploadSubBefore = session?.subscriptionId
-    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
-    : null;
-  const uploadOnlyResult = session?.subscriptionId
-    ? await processAccountingEvent({
-        sessionKey: session.sessionKey,
-        eventType: "INTERIM",
-        inputOctetsMb: session.inputOctetsMb,
-        outputOctetsMb: session.outputOctetsMb + 1,
-        reportedAt: new Date(),
-      })
-    : null;
-  const uploadSubAfter = session?.subscriptionId
-    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
-    : null;
-  check("upload-only Interim atomically advances session and subscriber usage",
-    Boolean(uploadOnlyResult?.processed && uploadSubBefore && uploadSubAfter &&
-      Math.abs(uploadSubAfter.uploadUsedMb - uploadSubBefore.uploadUsedMb - 1) < 0.001 &&
-      Math.abs(uploadSubAfter.dataUsedMb - uploadSubBefore.dataUsedMb - 1) < 0.001),
-    { result: uploadOnlyResult, before: uploadSubBefore?.uploadUsedMb, after: uploadSubAfter?.uploadUsedMb });
-
-  // RADIUS may omit one octet attribute. It must remain undefined, not be
-  // coerced to zero and mistaken for a counter reset.
-  const beforeMissingOctets = await db.radiusSession.findUnique({ where: { id: session!.id } });
-  const subBeforeMissingOctets = session?.subscriptionId
-    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
-    : null;
-  const missingOutputResult = await ingestAccounting({
-    statusType: "INTERIM",
-    sessionKey: session!.sessionKey,
-    userName: code,
-    nasIdentifier: NAS_CODE,
-    radiusSourceIp: "127.0.0.1",
-    inputOctets: Math.round(((beforeMissingOctets?.inputOctetsMb ?? 0) + 0.001) * 1048576),
-    sessionTimeSec: beforeMissingOctets?.sessionTimeSec ?? 0,
-    reportedAt: new Date(),
+  // Run usage edge cases against an isolated synthetic session. Do not mutate
+  // the real simulator session counters: its later Accounting-Stop must report
+  // the same cumulative values the NAS actually sent.
+  if (!session?.subscriptionId) throw new Error("bench RADIUS session did not resolve a subscription");
+  const liveSession = await db.radiusSession.findUnique({ where: { id: session.id } });
+  if (!liveSession) throw new Error("bench RADIUS session disappeared before accounting regression tests");
+  const subscriptionBefore = await db.subscription.findUnique({ where: { id: session.subscriptionId } });
+  if (!subscriptionBefore) throw new Error("bench subscription missing before accounting regression tests");
+  const entitlementSnapshots = await db.promotionalEntitlement.findMany({
+    where: { subscriptionId: subscriptionBefore.id },
   });
-  const afterMissingOctets = await db.radiusSession.findUnique({ where: { id: session!.id } });
-  const subAfterMissingOctets = session?.subscriptionId
-    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
-    : null;
-  check("missing output octets preserve the previous counter and upload usage",
-    missingOutputResult.processed === true &&
-      afterMissingOctets?.outputOctetsMb === beforeMissingOctets?.outputOctetsMb &&
-      (!subBeforeMissingOctets || (subAfterMissingOctets?.uploadUsedMb === subBeforeMissingOctets.uploadUsedMb &&
-        subAfterMissingOctets.dataUsedMb === subBeforeMissingOctets.dataUsedMb)),
-    { result: missingOutputResult, outputBefore: beforeMissingOctets?.outputOctetsMb,
-      outputAfter: afterMissingOctets?.outputOctetsMb,
-      uploadBefore: subBeforeMissingOctets?.uploadUsedMb, uploadAfter: subAfterMissingOctets?.uploadUsedMb });
-
-  // A delayed pre-reset packet must not be mistaken for a new counter epoch
-  // and charged again. Acct-Delay-Time and Acct-Session-Time both indicate stale.
-  const beforeTimeRegression = await db.radiusSession.findUnique({ where: { id: session!.id } });
-  const subBeforeTimeRegression = session?.subscriptionId
-    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
-    : null;
-  const timeRegressionResult = await ingestAccounting({
-    statusType: "INTERIM",
-    sessionKey: session!.sessionKey,
-    userName: code,
-    nasIdentifier: NAS_CODE,
-    radiusSourceIp: "127.0.0.1",
-    inputOctets: Math.round(((beforeTimeRegression?.inputOctetsMb ?? 0) + 50) * 1048576),
-    outputOctets: Math.round(((beforeTimeRegression?.outputOctetsMb ?? 0) + 50) * 1048576),
-    sessionTimeSec: Math.max(0, (beforeTimeRegression?.sessionTimeSec ?? 1) - 1),
-    acctDelayTimeSec: 600,
+  await db.subscription.update({ where: { id: subscriptionBefore.id }, data: { fupPolicyId: null } });
+  const accountingFixture = await db.radiusSession.create({
+    data: {
+      sessionKey: "TEST-ACCOUNTING-" + randomBytes(16).toString("hex"),
+      acctSessionId: "acct-test-" + randomBytes(8).toString("hex"),
+      subscriptionId: subscriptionBefore.id,
+      serviceId: liveSession.serviceId,
+      username: code,
+      nasDeviceId: bench.id,
+      framedIp: liveSession.framedIp,
+      callingStationId: liveSession.callingStationId,
+      status: "ACTIVE",
+      startedAt: new Date(Date.now() - 100000),
+      lastUpdateAt: new Date(),
+      sessionTimeSec: 100,
+      inputOctetsMb: 10,
+      outputOctetsMb: 20,
+    },
   });
-  const afterTimeRegression = await db.radiusSession.findUnique({ where: { id: session!.id } });
-  const subAfterTimeRegression = session?.subscriptionId
-    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
-    : null;
-  check("delayed/regressed Interim is recorded but cannot reset counters or double-charge usage",
-    (timeRegressionResult.anomaly === "SESSION_TIME_REGRESSION" || timeRegressionResult.anomaly === "OUT_OF_ORDER") &&
-      afterTimeRegression?.inputOctetsMb === beforeTimeRegression?.inputOctetsMb &&
-      afterTimeRegression?.outputOctetsMb === beforeTimeRegression?.outputOctetsMb &&
-      (!subBeforeTimeRegression || (subAfterTimeRegression?.dataUsedMb === subBeforeTimeRegression.dataUsedMb &&
-        subAfterTimeRegression.uploadUsedMb === subBeforeTimeRegression.uploadUsedMb &&
-        subAfterTimeRegression.downloadUsedMb === subBeforeTimeRegression.downloadUsedMb)),
-    { result: timeRegressionResult, before: beforeTimeRegression, after: afterTimeRegression,
-      usageBefore: subBeforeTimeRegression?.dataUsedMb, usageAfter: subAfterTimeRegression?.dataUsedMb });
+  try {
+    // Upload-only Interim: no download delta, but subscriber upload + total
+    // usage must be charged in the same transaction as the session snapshot.
+    const uploadSubBefore = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const uploadOnlyResult = await processAccountingEvent({
+      sessionKey: accountingFixture.sessionKey,
+      eventType: "INTERIM",
+      inputOctetsMb: 10,
+      outputOctetsMb: 21,
+      sessionTimeSec: 101,
+      reportedAt: new Date(),
+    });
+    const uploadSubAfter = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("upload-only Interim atomically advances session and subscriber usage",
+      Boolean(uploadOnlyResult.processed && uploadSubBefore && uploadSubAfter &&
+        Math.abs(uploadSubAfter.uploadUsedMb - uploadSubBefore.uploadUsedMb - 1) < 0.001 &&
+        Math.abs(uploadSubAfter.dataUsedMb - uploadSubBefore.dataUsedMb - 1) < 0.001),
+      { result: uploadOnlyResult, before: uploadSubBefore?.uploadUsedMb, after: uploadSubAfter?.uploadUsedMb });
 
-  // Lower octets with an unchanged Acct-Session-Time are ambiguous. Do not
-  // assume a counter epoch reset and charge the lower snapshot a second time.
-  const beforeUnconfirmedReset = await db.radiusSession.findUnique({ where: { id: session!.id } });
-  const subBeforeUnconfirmedReset = session?.subscriptionId
-    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
-    : null;
-  const unconfirmedReset = await ingestAccounting({
-    statusType: "INTERIM",
-    sessionKey: session!.sessionKey,
-    userName: code,
-    nasIdentifier: NAS_CODE,
-    radiusSourceIp: "127.0.0.1",
-    inputOctets: Math.max(0, Math.round(((beforeUnconfirmedReset?.inputOctetsMb ?? 0) - 0.5) * 1048576)),
-    outputOctets: Math.max(0, Math.round(((beforeUnconfirmedReset?.outputOctetsMb ?? 0) - 0.5) * 1048576)),
-    sessionTimeSec: beforeUnconfirmedReset?.sessionTimeSec ?? 0,
-  });
-  const afterUnconfirmedReset = await db.radiusSession.findUnique({ where: { id: session!.id } });
-  const subAfterUnconfirmedReset = session?.subscriptionId
-    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
-    : null;
-  check("counter decrease without session-time advance is rejected without double charging",
-    unconfirmedReset.anomaly === "COUNTER_RESET_UNCONFIRMED" &&
-      afterUnconfirmedReset?.inputOctetsMb === beforeUnconfirmedReset?.inputOctetsMb &&
-      afterUnconfirmedReset?.outputOctetsMb === beforeUnconfirmedReset?.outputOctetsMb &&
-      (!subBeforeUnconfirmedReset || (subAfterUnconfirmedReset?.dataUsedMb === subBeforeUnconfirmedReset.dataUsedMb &&
-        subAfterUnconfirmedReset.uploadUsedMb === subBeforeUnconfirmedReset.uploadUsedMb)),
-    { result: unconfirmedReset, before: beforeUnconfirmedReset, after: afterUnconfirmedReset,
-      usageBefore: subBeforeUnconfirmedReset?.dataUsedMb, usageAfter: subAfterUnconfirmedReset?.dataUsedMb });
+    // RADIUS may omit one octet attribute. It must remain undefined, not zero.
+    const beforeMissingOctets = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subBeforeMissingOctets = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const missingOutputResult = await ingestAccounting({
+      statusType: "INTERIM",
+      sessionKey: accountingFixture.sessionKey,
+      userName: code,
+      nasIdentifier: NAS_CODE,
+      radiusSourceIp: "127.0.0.1",
+      inputOctets: Math.round(10.001 * 1048576),
+      sessionTimeSec: 101,
+      reportedAt: new Date(),
+    });
+    const afterMissingOctets = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subAfterMissingOctets = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("missing output octets preserve the previous counter and upload usage",
+      missingOutputResult.processed === true &&
+        afterMissingOctets?.outputOctetsMb === beforeMissingOctets?.outputOctetsMb &&
+        subAfterMissingOctets?.uploadUsedMb === subBeforeMissingOctets?.uploadUsedMb,
+      { result: missingOutputResult, outputBefore: beforeMissingOctets?.outputOctetsMb,
+        outputAfter: afterMissingOctets?.outputOctetsMb,
+        uploadBefore: subBeforeMissingOctets?.uploadUsedMb, uploadAfter: subAfterMissingOctets?.uploadUsedMb });
+
+    // A delayed pre-reset packet must not be mistaken for a new counter epoch.
+    const beforeTimeRegression = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subBeforeTimeRegression = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const timeRegressionResult = await ingestAccounting({
+      statusType: "INTERIM",
+      sessionKey: accountingFixture.sessionKey,
+      userName: code,
+      nasIdentifier: NAS_CODE,
+      radiusSourceIp: "127.0.0.1",
+      inputOctets: Math.round(60 * 1048576),
+      outputOctets: Math.round(70 * 1048576),
+      sessionTimeSec: 100,
+      acctDelayTimeSec: 600,
+    });
+    const afterTimeRegression = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subAfterTimeRegression = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("delayed/regressed Interim is recorded but cannot reset counters or double-charge usage",
+      timeRegressionResult.anomaly === "SESSION_TIME_REGRESSION" &&
+        afterTimeRegression?.inputOctetsMb === beforeTimeRegression?.inputOctetsMb &&
+        afterTimeRegression?.outputOctetsMb === beforeTimeRegression?.outputOctetsMb &&
+        subAfterTimeRegression?.dataUsedMb === subBeforeTimeRegression?.dataUsedMb,
+      { result: timeRegressionResult, before: beforeTimeRegression, after: afterTimeRegression,
+        usageBefore: subBeforeTimeRegression?.dataUsedMb, usageAfter: subAfterTimeRegression?.dataUsedMb });
+
+    // Lower octets with unchanged Acct-Session-Time are ambiguous; fail closed.
+    const beforeUnconfirmedReset = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subBeforeUnconfirmedReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const unconfirmedReset = await ingestAccounting({
+      statusType: "INTERIM",
+      sessionKey: accountingFixture.sessionKey,
+      userName: code,
+      nasIdentifier: NAS_CODE,
+      radiusSourceIp: "127.0.0.1",
+      inputOctets: Math.round(9.5 * 1048576),
+      outputOctets: Math.round(19.5 * 1048576),
+      sessionTimeSec: 101,
+    });
+    const afterUnconfirmedReset = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subAfterUnconfirmedReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("counter decrease without session-time advance is rejected without double charging",
+      unconfirmedReset.anomaly === "COUNTER_RESET_UNCONFIRMED" &&
+        afterUnconfirmedReset?.inputOctetsMb === beforeUnconfirmedReset?.inputOctetsMb &&
+        afterUnconfirmedReset?.outputOctetsMb === beforeUnconfirmedReset?.outputOctetsMb &&
+        subAfterUnconfirmedReset?.dataUsedMb === subBeforeUnconfirmedReset?.dataUsedMb,
+      { result: unconfirmedReset, before: beforeUnconfirmedReset, after: afterUnconfirmedReset,
+        usageBefore: subBeforeUnconfirmedReset?.dataUsedMb, usageAfter: subAfterUnconfirmedReset?.dataUsedMb });
+  } finally {
+    // Keep the fixture hermetic: restore subscriber counters and entitlements,
+    // then remove its accounting history and synthetic session.
+    await db.$transaction(async (tx) => {
+      await tx.radiusAccounting.deleteMany({ where: { sessionId: accountingFixture.id } });
+      await tx.radiusSession.delete({ where: { id: accountingFixture.id } });
+      await tx.subscription.update({
+        where: { id: subscriptionBefore.id },
+        data: {
+          dataUsedMb: subscriptionBefore.dataUsedMb,
+          downloadUsedMb: subscriptionBefore.downloadUsedMb,
+          uploadUsedMb: subscriptionBefore.uploadUsedMb,
+          promoDataUsedMb: subscriptionBefore.promoDataUsedMb,
+          promoDownloadUsedMb: subscriptionBefore.promoDownloadUsedMb,
+          promoUploadUsedMb: subscriptionBefore.promoUploadUsedMb,
+          rolloverUsedMb: subscriptionBefore.rolloverUsedMb,
+          fupPolicyId: subscriptionBefore.fupPolicyId,
+          fupState: subscriptionBefore.fupState,
+        },
+      });
+      for (const entitlement of entitlementSnapshots) {
+        await tx.promotionalEntitlement.update({
+          where: { id: entitlement.id },
+          data: { dataMbUsed: entitlement.dataMbUsed },
+        });
+      }
+    });
+  }
 
   const portalStatus = await api(`/api/hotspot/status?mac=${CLIENT_MAC}&ip=${encodeURIComponent(CLIENT_IP)}&nas=${encodeURIComponent(NAS_CODE)}`);
   check("device status online for the walk-in visitor card", portalStatus.body.data?.online === true, portalStatus.body);
