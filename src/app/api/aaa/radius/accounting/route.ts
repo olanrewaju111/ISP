@@ -9,13 +9,14 @@ import { audit, newCorrelationId } from "@/lib/audit";
 
 function n(v: unknown, max = 4294967295): number | undefined {
   if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) return undefined;
-  if (typeof v !== "number" && typeof v !== "string") return undefined;
-  if (typeof v === "string" && !/^\d+$/.test(v.trim())) return undefined;
+  if (typeof v !== "number" && typeof v !== "string") return Number.NaN;
+  if (typeof v === "string" && !/^\d+$/.test(v.trim())) return Number.NaN;
   const num = Number(v);
   // RADIUS octet/gigaword attributes are unsigned 32-bit integers; session
-  // time is separately capped to Prisma Int32 at its call site. Never clamp an
-  // invalid value into a plausible-looking counter.
-  return Number.isSafeInteger(num) && num >= 0 && num <= max ? num : undefined;
+  // time is separately capped to Prisma Int32. Preserve invalidity as NaN so
+  // ingestAccounting rejects the packet instead of treating a bad counter as
+  // a missing attribute or clamping it into a valid-looking value.
+  return Number.isSafeInteger(num) && num >= 0 && num <= max ? num : Number.NaN;
 }
 
 function pick(body: Record<string, unknown>, ...keys: string[]): unknown {
