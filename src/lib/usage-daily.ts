@@ -167,7 +167,7 @@ export async function fetchServiceAccountingEvents(
     ? await db.radiusAccounting.findMany({
         where: accountingFilter,
         select: { sessionId: true, reportedAt: true, inputOctetsMb: true, outputOctetsMb: true },
-        orderBy: { reportedAt: "asc" },
+        orderBy: [{ reportedAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
         take: opts.caps.rows,
       })
     : [];
