@@ -7,6 +7,9 @@ import { createCipheriv, createDecipheriv, createHmac, createHash, randomBytes, 
  * logged, returned by status endpoints, or stored in plaintext.
  */
 export const HOTSPOT_RECONNECT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES = [
+  "VOUCHER", "WALLET", "PAYMENT", "ADMIN_GRANT", "COMPLIMENTARY", "PROMOTION",
+] as const;
 export const HOTSPOT_RECOVERY_TTL_MS = 10 * 60 * 1000;
 export const HOTSPOT_RECOVERY_MAX_ATTEMPTS = 5;
 
