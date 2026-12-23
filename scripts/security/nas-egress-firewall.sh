@@ -30,16 +30,18 @@ if [[ "$MODE" == "--remove" ]]; then
   exit 0
 fi
 
-APP_ID="$(docker compose -f "$COMPOSE_FILE" ps -q app | head -n1)"
-[[ -n "$APP_ID" ]] || fail "app container not found; start the selected Compose project first"
+mapfile -t APP_CONTAINERS < <(docker compose -f "$COMPOSE_FILE" ps -q app)
+[[ "${#APP_CONTAINERS[@]}" -eq 1 ]] || fail "expected exactly one app container; found ${#APP_CONTAINERS[@]} (refusing partial policy coverage)"
+APP_ID="${APP_CONTAINERS[0]}"
 INSPECT="$(docker inspect "$APP_ID")"
 APP_IPS="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; print(" ".join(n.get("IPAddress","") for n in d["NetworkSettings"]["Networks"].values() if n.get("IPAddress")))' <<<"$INSPECT")"
 APP_IPV6="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; print(" ".join(n.get("GlobalIPv6Address","") for n in d["NetworkSettings"]["Networks"].values() if n.get("GlobalIPv6Address")))' <<<"$INSPECT")"
 [[ -n "$APP_IPS" ]] || fail "app container has no IPv4 address"
 [[ -z "$APP_IPV6" ]] || fail "app container has IPv6 addresses ($APP_IPV6); configure and verify equivalent ip6tables egress restrictions before applying"
 
-RADIUS_ID="$(docker compose -f "$COMPOSE_FILE" ps -q freeradius | head -n1)"
-[[ -n "$RADIUS_ID" ]] || fail "FreeRADIUS container not found; start the selected Compose project first"
+mapfile -t RADIUS_CONTAINERS < <(docker compose -f "$COMPOSE_FILE" ps -q freeradius)
+[[ "${#RADIUS_CONTAINERS[@]}" -eq 1 ]] || fail "expected exactly one FreeRADIUS container; found ${#RADIUS_CONTAINERS[@]} (refusing partial ingress policy coverage)"
+RADIUS_ID="${RADIUS_CONTAINERS[0]}"
 RADIUS_INSPECT="$(docker inspect "$RADIUS_ID")"
 RADIUS_IPS="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; print(" ".join(n.get("IPAddress","") for n in d["NetworkSettings"]["Networks"].values() if n.get("IPAddress")))' <<<"$RADIUS_INSPECT")"
 RADIUS_IPV6="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; print(" ".join(n.get("GlobalIPv6Address","") for n in d["NetworkSettings"]["Networks"].values() if n.get("GlobalIPv6Address")))' <<<"$RADIUS_INSPECT")"
