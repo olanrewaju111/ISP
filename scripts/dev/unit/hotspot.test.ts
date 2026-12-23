@@ -82,7 +82,7 @@ describe("chilliHandbackTrusted — browser-supplied controller address", () => 
 
 describe("buildNasRedirect", () => {
   const code = "HFXV-1234-ABCD-5678";
-  test("CoovaChilli: uamip/uamport win — the controller that intercepted the client does the logon", () => {
+  test("CoovaChilli: browser UAM endpoint must match the selected NAS registered IP/port", () => {
     const r = buildNasRedirect({ code, nasIpAddress: "10.5.50.1", uamip: "10.5.50.1", uamport: "3990", dst: "http://example.com/x" });
     expect(r.adapter).toBe("CHILLI");
     expect(r.url).toBe(`http://10.5.50.1:3990/logon?username=${encodeURIComponent(code)}&password=${encodeURIComponent(code)}`);
