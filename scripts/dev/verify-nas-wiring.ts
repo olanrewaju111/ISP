@@ -374,9 +374,14 @@ try {
       { result: stopOnlyResult, session: stopOnlySession,
         usageBefore: stopOnlyBefore?.dataUsedMb, usageAfter: stopOnlyAfter?.dataUsedMb });
   } finally {
-    if (stopOnlySessionId) {
-      await db.radiusAccounting.deleteMany({ where: { sessionId: stopOnlySessionId } });
-      await db.radiusSession.delete({ where: { id: stopOnlySessionId } });
+    // Resolve by the deterministic synthetic key too: if the ingest call throws
+    // after creating the session, the local ID assignment above may not run.
+    const stopOnlySession = stopOnlySessionId
+      ? await db.radiusSession.findUnique({ where: { id: stopOnlySessionId } })
+      : await db.radiusSession.findUnique({ where: { sessionKey: stopOnlyKey } });
+    if (stopOnlySession) {
+      await db.radiusAccounting.deleteMany({ where: { sessionId: stopOnlySession.id } });
+      await db.radiusSession.delete({ where: { id: stopOnlySession.id } });
     }
     if (stopOnlyBefore) {
       await db.subscription.update({
