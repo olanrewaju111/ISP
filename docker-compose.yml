@@ -215,13 +215,9 @@ services:
         condition: service_healthy
     environment:
       HOTSPOT_ENFORCEMENT_CRON_SECRET: ${HOTSPOT_ENFORCEMENT_CRON_SECRET:?set HOTSPOT_ENFORCEMENT_CRON_SECRET in .env}
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        while true; do
-          curl --silent --show-error --fail --write-out '\nHTTP_STATUS=%{http_code}\n' -X POST -H "Authorization: Bearer ${HOTSPOT_ENFORCEMENT_CRON_SECRET}" "http://app:3000/api/cron/ad-creative-cleanup" || { rc=$?; echo "AD_CREATIVE_CLEANUP_FAILED curl_exit=$rc"; }
-          sleep 86400
-        done
+    volumes:
+      - ./scripts/maintenance/ad-creative-cleanup.sh:/scripts/ad-creative-cleanup.sh:ro
+    entrypoint: ["/bin/sh", "/scripts/ad-creative-cleanup.sh"]
     restart: unless-stopped
   # Build a fresh production RADIUS client allowlist from encrypted, ONLINE
   # NAS records before FreeRADIUS starts. Secrets are written only to the
