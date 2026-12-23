@@ -34,7 +34,7 @@ export const FUNDING_DEMO: Record<FundingKey, string> = {
   funding_account_name: "Heedfx Networks Ltd",
   funding_account_number: "0123456789",
   funding_account_note:
-    "Transfer the exact amount, then send your bank reference and agency code (AG-…) to Heedfx finance to have the funding recorded. Confirmations usually land within business hours.",
+    "Transfer the exact amount, then send your bank reference and agency code (AG-…) to myWorldConnect finance to have the funding recorded. Confirmations usually land within business hours.",
 };
 
 export type FundingSettingSpec = { key: FundingKey; label: string; maxLength: number };
