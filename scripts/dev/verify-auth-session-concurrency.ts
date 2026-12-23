@@ -6,7 +6,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { db } from "../../src/lib/db";
-import { createSession, hashPassword } from "../../src/lib/auth";
+import { createSession, getSessionUser, hashPassword } from "../../src/lib/auth";
 import { customerFromToken, hashCustomerPassword, loginCustomer, resetPassword, verifyCustomerPassword } from "../../src/lib/customer-auth";
 import { codeDigestHmac, storedCodeValueHmac, OTP_TTL_MINUTES } from "../../src/lib/otp";
 import { hashSessionToken } from "../../src/lib/session-token";
@@ -223,6 +223,48 @@ try {
     oldCustomerPasswordRejected = true;
   }
   assert(oldCustomerPasswordRejected, "customer cannot authenticate with password hash invalidated by reset");
+
+  // Expiry and revocation are enforced by the real token resolvers for
+  // both identity planes, not only by list-query filters.
+  const expiredStaffToken = randomUUID().replace(/-/g, "");
+  await db.userSession.create({
+    data: {
+      token: hashSessionToken(expiredStaffToken),
+      userId: staff.id,
+      expiresAt: new Date(Date.now() - 1_000),
+    },
+  });
+  assert(await getSessionUser(expiredStaffToken) === null, "staff authentication rejects an expired database session");
+  const revokedStaffToken = randomUUID().replace(/-/g, "");
+  await db.userSession.create({
+    data: {
+      token: hashSessionToken(revokedStaffToken),
+      userId: staff.id,
+      expiresAt: new Date(Date.now() + 60_000),
+      revokedAt: new Date(),
+    },
+  });
+  assert(await getSessionUser(revokedStaffToken) === null, "staff authentication rejects a revoked but unexpired database session");
+
+  const expiredCustomerToken = randomUUID().replace(/-/g, "");
+  await db.customerSession.create({
+    data: {
+      token: hashSessionToken(expiredCustomerToken),
+      portalUserId: portalUser.id,
+      expiresAt: new Date(Date.now() - 1_000),
+    },
+  });
+  assert(await customerFromToken(expiredCustomerToken) === null, "customer authentication rejects an expired database session");
+  const revokedCustomerToken = randomUUID().replace(/-/g, "");
+  await db.customerSession.create({
+    data: {
+      token: hashSessionToken(revokedCustomerToken),
+      portalUserId: portalUser.id,
+      expiresAt: new Date(Date.now() + 60_000),
+      revokedAt: new Date(),
+    },
+  });
+  assert(await customerFromToken(revokedCustomerToken) === null, "customer authentication rejects a revoked but unexpired database session");
 
   // Verify tokens are stored only as digests, not as usable plaintext.
   const sampleStaff = staffLogins[0];
