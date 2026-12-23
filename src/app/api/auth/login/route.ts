@@ -44,12 +44,23 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // transparent upgrade from legacy unsalted demo hashes
+    // Upgrade legacy hashes with compare-and-swap. A concurrent password
+    // reset must not be overwritten by a login that verified the old hash.
+    let authenticatedPasswordHash = user.passwordHash;
     if (isLegacyHash(user.passwordHash)) {
-      await db.user.update({ where: { id: user.id }, data: { passwordHash: hashPassword(password) } });
+      authenticatedPasswordHash = hashPassword(password);
+      const upgraded = await db.user.updateMany({
+        where: { id: user.id, passwordHash: user.passwordHash, status: "ACTIVE" },
+        data: { passwordHash: authenticatedPasswordHash },
+      });
+      if (upgraded.count !== 1) throw new ApiError("INVALID_CREDENTIALS", "Credentials changed; please sign in again", 401);
     }
 
-    const { token, expiresAt, evicted } = await createSession(user.id, req.headers.get("user-agent") ?? undefined);
+    const { token, expiresAt, evicted } = await createSession(
+      user.id,
+      req.headers.get("user-agent") ?? undefined,
+      authenticatedPasswordHash,
+    );
     await recordAuthEvent("LOGIN_SUCCESS", email, true, `Role ${user.roleCode}${evicted ? ` — BR-045 cap evicted ${evicted} older session(s)` : ""}`);
 
     const res = ok({
