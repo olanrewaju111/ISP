@@ -124,9 +124,7 @@ if (production) {
 
 const portalHost = new URL(portal).host;
 const portalName = new URL(portal).hostname;
-const portalWildcard = /^[a-z-]+(\.[a-z-]+)+$/i.test(portalName)
-  ? `\n/ip hotspot walled-garden add dst-host=*.${portalName.split(".").slice(-2).join(".")} disabled=no`
-  : "";
+// Exact portal host only: never wildcard an entire registrable domain into the walled garden.
 const publicHostIp = (process.env.HFX_PUBLIC_HOST_IP ?? "").trim();
 const mobileDnsAndGarden = publicHostIp
   ? `\n/ip dns static add name=${portalName} address=${publicHostIp} comment="MyWorldConnect captive portal" \\
@@ -143,7 +141,7 @@ console.log(`
     login-by=http-chap              # install the CHAP-aware login.html template
 /ip hotspot walled-garden add dst-host=${portalHost} disabled=no
 /ip hotspot walled-garden add dst-host=checkout.flutterwave.com disabled=no
-/ip hotspot walled-garden add dst-host=api.flutterwave.com disabled=no${portalWildcard}${mobileDnsAndGarden}
+/ip hotspot walled-garden add dst-host=api.flutterwave.com disabled=no${mobileDnsAndGarden}
 /radius add service=hotspot address=${radiusHost} src-address=${nas.ipAddress} secret=${nasRadiusSecret} timeout=3000ms
 /radius incoming set accept=yes port=${nas.coaPort}  # CoA/Disconnect listener
 /ip firewall filter add chain=input action=accept protocol=udp src-address=${radiusHost} dst-port=${nas.coaPort} comment="myWorldConnect RADIUS CoA" place-before=0
