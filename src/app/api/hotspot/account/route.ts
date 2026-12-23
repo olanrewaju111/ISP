@@ -9,7 +9,7 @@ import {
 } from "@/lib/hotspot-credentials";
 import { buildServiceSummary } from "@/lib/customer-view";
 import { buildServiceDailyUsage } from "@/lib/usage-daily";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isRadiusSessionFresh } from "@/lib/radius-session-freshness";
 
 const SESSION_FRESHNESS_MS = 15 * 60_000;
@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
     // A single Starlink/NAT address may represent many subscribers. Keep the
     // IP ceiling broad; per-credential limits below provide the user-level
     // control without throttling an entire hotspot cell.
-    await enforceRateLimit(`hotspot-account:ip:${caller}`, 6000, 60_000);
+    await enforceRateLimitStrict(`hotspot-account:ip:${caller}`, 6000, 60_000);
 
     // Query values are optional selectors for a NAS redirect. The HttpOnly
     // credential is the authority and carries the device/NAS binding, so a
@@ -74,7 +74,7 @@ export async function GET(req: NextRequest) {
     if (!credential) return anonymous();
     // Do not allocate per-credential limiter keys for attacker-chosen,
     // nonexistent usernames. Only rate-limit after resolving a real record.
-    await enforceRateLimit(`hotspot-account:credential:${credential.username}`, 30, 60_000);
+    await enforceRateLimitStrict(`hotspot-account:credential:${credential.username}`, 30, 60_000);
     const now = new Date();
     if (
       credential.revokedAt ||
@@ -88,8 +88,8 @@ export async function GET(req: NextRequest) {
     const mac = credential.deviceMac;
     const historyRequested = req.nextUrl.searchParams.get("history") === "1";
     if (historyRequested) {
-      await enforceRateLimit(`hotspot-account-history:ip:${caller}`, 600, 60_000);
-      await enforceRateLimit(`hotspot-account-history:credential:${username}`, 6, 60_000);
+      await enforceRateLimitStrict(`hotspot-account-history:ip:${caller}`, 600, 60_000);
+      await enforceRateLimitStrict(`hotspot-account-history:credential:${username}`, 6, 60_000);
     }
 
     const [service, credentialSubscription] = await Promise.all([
