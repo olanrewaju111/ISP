@@ -755,6 +755,9 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   }
   const inMb = inputCounter.value;
   const outMb = outputCounter.value;
+  if ((inMb ?? 0) + (outMb ?? 0) > MAX_ACCOUNTING_COUNTER_MB) {
+    return { processed: false, anomaly: "COUNTER_IMPLAUSIBLE" };
+  }
 
   // Session owner resolution. Subscriber credentials resolve through the
   // service networkIdentity; voucher-credential sessions (hotspot captive
