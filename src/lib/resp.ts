@@ -102,11 +102,34 @@ export class RedisClient {
   private parser = new RespParser();
   private queue: Queued[] = [];
   private connecting: Promise<void> | null = null;
+  private readonly commandTimeoutMs: number;
   readonly url: RedisUrl;
   closed = false;
 
-  constructor(url: string | RedisUrl) {
+  constructor(url: string | RedisUrl, commandTimeoutMs = 5000) {
+    if (!Number.isSafeInteger(commandTimeoutMs) || commandTimeoutMs < 1) {
+      throw new Error("Redis command timeout must be a positive safe integer");
+    }
     this.url = typeof url === "string" ? parseRedisUrl(url) : url;
+    this.commandTimeoutMs = commandTimeoutMs;
+  }
+
+  /**
+   * A timed-out RESP command makes request/response pairing ambiguous: its
+   * reply may still arrive after the caller has moved on. Abort the entire
+   * socket and reject every queued command rather than reusing that stream.
+   */
+  private abortConnection(err: Error): void {
+    const sock = this.sock;
+    this.sock = null;
+    this.connecting = null;
+    this.parser = new RespParser();
+    const pending = this.queue.splice(0);
+    for (const q of pending) {
+      clearTimeout(q.timer);
+      q.reject(err);
+    }
+    if (sock && !sock.destroyed) sock.destroy();
   }
 
   /** Establish (or reuse) the connection; sends AUTH/SELECT once. */
