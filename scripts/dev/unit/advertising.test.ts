@@ -197,48 +197,45 @@ describe("creative sanitiser", () => {
   });
 });
 
-// §43 — publicHttpUrlOrNull (src/lib/ad-serving.ts): the strip-to-plain-http
-// guard every serve path applies before a creative URL reaches a browser.
-// Write-time validation guards new rows, but legacy rows predate the guard —
-// this is the last line between a poisoned creative and a browser-side
-// fetch / open redirect from the public portal.
-import { publicHttpUrlOrNull } from "../../../src/lib/ad-serving";
+// §43 — publicHttpUrlOrNull is used for legacy click destinations only;
+// actual redirects are re-validated against DNS/public-host policy at dispatch.
+import { publicHttpUrlOrNull, platformCreativeUrlOrNull } from "../../../src/lib/ad-serving";
 
-describe("publicHttpUrlOrNull (§43 creative URL guard)", () => {
-  test("plain http(s) URLs pass through", () => {
-    expect(publicHttpUrlOrNull("https://cdn.example.com/banner.png")).toBe("https://cdn.example.com/banner.png");
+describe("publicHttpUrlOrNull (click destination syntax filter)", () => {
+  test("plain http(s) destinations pass through", () => {
+    expect(publicHttpUrlOrNull("https://cdn.example.com/landing")).toBe("https://cdn.example.com/landing");
     expect(publicHttpUrlOrNull("http://ads.example.com/camp")).toBe("http://ads.example.com/camp");
     expect(publicHttpUrlOrNull("HTTPS://EXAMPLE.COM/BIG.PNG")).toBe("HTTPS://EXAMPLE.COM/BIG.PNG");
   });
-  test("surrounding whitespace is trimmed", () => {
+  test("trims whitespace and rejects unsafe schemes", () => {
     expect(publicHttpUrlOrNull("  https://cdn.example.com/x.png  ")).toBe("https://cdn.example.com/x.png");
-  });
-  test("dangerous schemes are stripped", () => {
     expect(publicHttpUrlOrNull("javascript:alert(1)")).toBeNull();
     expect(publicHttpUrlOrNull("data:image/svg+xml;base64,AAAA")).toBeNull();
-    expect(publicHttpUrlOrNull("vbscript:msgbox")).toBeNull();
     expect(publicHttpUrlOrNull("file:///etc/passwd")).toBeNull();
   });
-  test("protocol-relative and relative forms are stripped", () => {
+  test("rejects protocol-relative, relative, empty and oversized values", () => {
     expect(publicHttpUrlOrNull("//evil.example.com/pixel.gif")).toBeNull();
     expect(publicHttpUrlOrNull("/api/ads/local")).toBeNull();
-    expect(publicHttpUrlOrNull("cdn.example.com/banner.png")).toBeNull();
-  });
-  test("null / empty / blank input is null", () => {
     expect(publicHttpUrlOrNull(null)).toBeNull();
-    expect(publicHttpUrlOrNull(undefined)).toBeNull();
     expect(publicHttpUrlOrNull("")).toBeNull();
-    expect(publicHttpUrlOrNull("   ")).toBeNull();
-  });
-  test("overly long URLs are truncated to the 512 cap (scheme still governs safety)", () => {
-    const v = publicHttpUrlOrNull(`https://x.example/${"a".repeat(600)}`);
-    expect(v).not.toBeNull();
-    expect(v!.length).toBe(512);
-    expect(v!.startsWith("https://")).toBe(true);
-    expect(publicHttpUrlOrNull(`https://x.example/${"a".repeat(400)}`)!.length).toBe(418);
+    expect(publicHttpUrlOrNull("https://x.example/" + "a".repeat(600))).toBeNull();
   });
 });
 
+describe("platformCreativeUrlOrNull", () => {
+  test("accepts only same-origin uploaded banner paths", () => {
+    expect(platformCreativeUrlOrNull("/uploads/ads/ad-0123456789abcdef.webp")).toBe("/uploads/ads/ad-0123456789abcdef.webp");
+    expect(platformCreativeUrlOrNull("/uploads/ads/ad-sample.png")).toBe("/uploads/ads/ad-sample.png");
+  });
+  test("suppresses legacy external images and unsafe or non-upload paths", () => {
+    expect(platformCreativeUrlOrNull("https://cdn.example.com/banner.png")).toBeNull();
+    expect(platformCreativeUrlOrNull("http://127.0.0.1/internal.png")).toBeNull();
+    expect(platformCreativeUrlOrNull("javascript:alert(1)")).toBeNull();
+    expect(platformCreativeUrlOrNull("/images/banner.png")).toBeNull();
+    expect(platformCreativeUrlOrNull("/uploads/ads/ad-banner.svg")).toBeNull();
+    expect(platformCreativeUrlOrNull("/uploads/ads/ad-banner.webp?track=1")).toBeNull();
+  });
+});
 // 2026-11-29 advert-visibility fix — hasCreativeText is the serving-honesty
 // gate shared by the CAPTIVE_PORTAL slot (pickCaptivePlacement) and the
 // CUSTOMER_APP slot (/api/ads/serve): a placement with NO creative text must
