@@ -162,7 +162,7 @@ contact verification (UI-UX §6.3 gate) now completes and rolls
 
 | Script | Purpose |
 | --- | --- |
-| `verify-all.sh` | One-shot: boots Next.js + FreeRADIUS lab (idempotent) and re-runs every suite below — use after a sandbox/environment restart |
+| `verify-all.sh` | Destructive lab sweep: boots Next.js + FreeRADIUS lab and mutates test records. Requires `HFX_ALLOW_DESTRUCTIVE_DEV_SWEEP=1`; refuses `NODE_ENV=production`. Run only against a disposable dev/staging database. |
 | `verify-payments.sh` | Full Flutterwave/simulated provider suite (10 checks) |
 | `verify-flw-live-path.ts` | Live `api.flutterwave.com` request-path proof (placeholder key) |
 | `radius_lab_client.py` | RFC 2865/2866 UDP client for lab auth/accounting |
