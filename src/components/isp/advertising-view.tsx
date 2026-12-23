@@ -743,7 +743,14 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
         if ((budget ? Number(budget) : null) !== (ec.budgetNaira ?? null)) payload.budgetNaira = budget ? Number(budget) : null;
         if (pricingModel !== ec.pricingModel) payload.pricingModel = pricingModel;
         const existingRate = ec.pricingModel === "CPC" ? ec.cpcNaira : ec.cpmNaira;
-        if ((rate ? Number(rate) : null) !== (existingRate ?? null)) payload[pricingModel === "CPC" ? "cpcNaira" : "cpmNaira"] = rate ? Number(rate) : null;
+        // Switching CPM ↔ CPC must submit the rate for the NEW model even
+        // when the numeric value happens to equal the old model's rate.
+        if (pricingModel !== ec.pricingModel || (rate ? Number(rate) : null) !== (existingRate ?? null)) {
+          payload[pricingModel === "CPC" ? "cpcNaira" : "cpmNaira"] = rate ? Number(rate) : null;
+        }
+        if (pricingModel !== ec.pricingModel) {
+          payload[pricingModel === "CPC" ? "cpmNaira" : "cpcNaira"] = null;
+        }
         if ((startsAt || null) !== (ec.startsAt ? ec.startsAt.slice(0, 10) : null)) payload.startsAt = startsAt || null;
         if ((endsAt || null) !== (ec.endsAt ? ec.endsAt.slice(0, 10) : null)) payload.endsAt = endsAt || null;
         if (JSON.stringify([customerTypes, productCategories]) !== JSON.stringify([ec.targeting.customerTypes ?? [], ec.targeting.productCategories ?? []])) payload.targeting = { customerTypes, productCategories };
@@ -760,8 +767,14 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
         if ((creativeImageUrl || null) !== (ep.creativeImageUrl ?? null)) payload.creativeImageUrl = creativeImageUrl || null;
         if ((targetUrl || null) !== (ep.targetUrl ?? null)) payload.targetUrl = targetUrl || null;
         if (Number(weight) !== (ep.weight ?? 1)) payload.weight = Number(weight);
-        await post("/api/advertising", payload);
-        toast.success("Placement updated — content changes go back to PENDING_APPROVAL for review");
+        if (Object.keys(payload).length === 2) {
+          toast.error("No changes to save");
+          return;
+        }
+        const res = await post<{ reReview?: boolean }>("/api/advertising", payload);
+        toast.success(res.reReview
+          ? "Placement updated — creative returned to PENDING_APPROVAL; a second reviewer must approve it again"
+          : "Placement details updated");
       }
       onDone();
     } catch (e) {
@@ -876,7 +889,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
               <div className="space-y-1.5">
                 <Label>Creative banner image (platform-uploaded)</Label>
                 <div className="flex items-center gap-2">
-                  <Input value={creativeImageUrl} onChange={(e) => setCreativeImageUrl(e.target.value)} placeholder="/uploads/ads/banner.png" className="flex-1 font-mono text-xs" />
+                  <Input value={creativeImageUrl} readOnly placeholder="Upload a PNG, JPEG or WebP banner" className="flex-1 font-mono text-xs" aria-label="Uploaded banner path" />
                   <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => { void uploadCreative(e.target.files?.[0] ?? null); e.target.value = ""; }} />
                   <Button type="button" size="sm" variant="outline" disabled={uploading} onClick={() => fileRef.current?.click()}>
                     {uploading ? "Uploading…" : "Upload"}
