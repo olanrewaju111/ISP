@@ -672,6 +672,30 @@ try {
       },
     });
     lifecycleSessionId = lifecycleSession.id;
+
+    // A different, correctly registered NAS must not invent accounting for a
+    // hotspot service provisioned on the bench NAS.
+    const foreignSessionKey = "TEST-FOREIGN-NAS-" + randomBytes(16).toString("hex");
+    const beforeForeignUsage = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const foreignNasAccounting = await ingestAccounting({
+      statusType: "START",
+      sessionKey: foreignSessionKey,
+      acctSessionId: "acct-foreign-" + randomBytes(8).toString("hex"),
+      userName: code,
+      nasIdentifier: lifecycleNas.code,
+      radiusSourceIp: lifecycleNas.ipAddress,
+      callingStationId: CLIENT_MAC,
+      inputOctets: 1_048_576,
+      sessionTimeSec: 1,
+    });
+    const foreignSession = await db.radiusSession.findUnique({ where: { sessionKey: foreignSessionKey } });
+    const afterForeignUsage = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("registered foreign NAS cannot create accounting for another NAS's hotspot service",
+      foreignNasAccounting.processed === false && foreignNasAccounting.anomaly === "SESSION_NAS_MISMATCH" &&
+        foreignSession === null && beforeForeignUsage?.dataUsedMb === afterForeignUsage?.dataUsedMb,
+      { result: foreignNasAccounting, sessionCreated: Boolean(foreignSession),
+        usageBefore: beforeForeignUsage?.dataUsedMb, usageAfter: afterForeignUsage?.dataUsedMb });
+
     const lifecycleResult = await ingestAccounting({
       statusType: "ACCOUNTING_OFF",
       sessionKey: "",
