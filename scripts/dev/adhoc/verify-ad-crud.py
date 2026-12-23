@@ -5,7 +5,7 @@
 # clearing, and the guarded DELETE actions — including the refusal paths
 # (dependencies, LIVE, serving history). Creates one clearly-labelled QA chain
 # and removes it at the end (audit-log lines remain, by design).
-import json, urllib.request, http.cookiejar
+import json, urllib.request, http.cookiejar, base64, uuid
 
 BASE = "http://localhost:3000"
 
@@ -23,6 +23,19 @@ def api(op, path, body=None):
     except urllib.error.HTTPError as e:
         return json.loads(e.read()), e.code
 
+
+def upload(op, payload, filename="probe.png", content_type="image/png"):
+    boundary = "----MWCAdProbe" + uuid.uuid4().hex
+    body = (f"--{boundary}\\r\\n"
+            f'Content-Disposition: form-data; name="file"; filename="{filename}"\\r\\n'
+            f"Content-Type: {content_type}\\r\\n\\r\\n").encode() + payload + f"\\r\\n--{boundary}--\\r\\n".encode()
+    req = urllib.request.Request(BASE + "/api/ads/upload", data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    try:
+        with op.open(req) as response:
+            return json.loads(response.read()), response.status
+    except urllib.error.HTTPError as error:
+        return json.loads(error.read()), error.code
 def login(email):
     op = mkopener()
     d, s = api(op, "/api/auth/login", {"email": email, "password": "demo123"})
