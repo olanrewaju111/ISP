@@ -5,7 +5,7 @@
 # clearing, and the guarded DELETE actions — including the refusal paths
 # (dependencies, LIVE, serving history). Creates one clearly-labelled QA chain
 # and removes it at the end (audit-log lines remain, by design).
-import json, urllib.request, http.cookiejar, base64, uuid, os, time
+import json, urllib.request, urllib.error, http.cookiejar, base64, uuid, os, time
 
 BASE = "http://localhost:3000"
 
