@@ -212,6 +212,9 @@ export async function POST(req: NextRequest) {
       const configuredCoaSecret = body.coaSecret
         ? String(body.coaSecret)
         : vendor === "MIKROTIK" ? process.env.NAS_RADIUS_SECRET?.trim() : undefined;
+      if (vendor === "MIKROTIK" && status === "ONLINE" && !configuredCoaSecret) {
+        throw new ApiError("VALIDATION", "An ONLINE MikroTik NAS requires an encrypted RADIUS/CoA shared secret");
+      }
       validateMikrotikCoaSecret(vendor, configuredCoaSecret);
       const interimIntervalSec = validateNasInterim(body.interimIntervalSec);
       if (vendor === "MIKROTIK" && !body.hotspotAddress) throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
@@ -280,6 +283,7 @@ export async function POST(req: NextRequest) {
         data.coaPort = port;
       }
       const effectiveVendor = String(data.vendor ?? device.vendor);
+      const effectiveStatus = String(data.status ?? device.status);
       if (effectiveVendor === "MIKROTIK") {
         const existingCoaSecret = decryptNasSecret(device.coaSecret, `${device.code}:coa`);
         const candidateCoaSecret = body.coaSecret
@@ -287,6 +291,9 @@ export async function POST(req: NextRequest) {
           : body.clearCoaSecret
             ? null
             : existingCoaSecret ?? process.env.NAS_RADIUS_SECRET?.trim() ?? null;
+        if (effectiveStatus === "ONLINE" && !candidateCoaSecret) {
+          throw new ApiError("VALIDATION", "An ONLINE MikroTik NAS cannot have its RADIUS/CoA shared secret cleared");
+        }
         validateMikrotikCoaSecret(effectiveVendor, candidateCoaSecret);
         if (!body.coaSecret && !body.clearCoaSecret && !existingCoaSecret && candidateCoaSecret) {
           data.coaSecret = encryptNasSecret(candidateCoaSecret, `${device.code}:coa`);
