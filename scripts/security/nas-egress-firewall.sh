@@ -14,6 +14,21 @@ command -v docker >/dev/null || fail "docker is required"
 command -v iptables >/dev/null || fail "iptables is required"
 command -v python3 >/dev/null || fail "python3 is required"
 
+if [[ "$MODE" == "--remove" ]]; then
+  iptables -w -S DOCKER-USER >/dev/null 2>&1 || fail "DOCKER-USER chain is unavailable; no firewall changes made"
+  while IFS= read -r rule; do
+    [[ "$rule" == *"-j $CHAIN"* ]] || continue
+    read -r -a fields <<<"${rule#-A DOCKER-USER }"
+    iptables -w -D DOCKER-USER "${fields[@]}"
+  done < <(iptables -w -S DOCKER-USER)
+  if iptables -w -S "$CHAIN" >/dev/null 2>&1; then
+    iptables -w -F "$CHAIN"
+    iptables -w -X "$CHAIN"
+  fi
+  echo "Removed all $CHAIN jumps and the owned chain."
+  exit 0
+fi
+
 APP_ID="$(docker compose -f "$COMPOSE_FILE" ps -q app | head -n1)"
 [[ -n "$APP_ID" ]] || fail "app container not found; start the selected Compose project first"
 INSPECT="$(docker inspect "$APP_ID")"
@@ -62,20 +77,6 @@ if [[ "$MODE" == "--dry-run" ]]; then
 fi
 
 iptables -w -S DOCKER-USER >/dev/null 2>&1 || fail "DOCKER-USER chain is unavailable; refusing to alter host firewall state"
-
-if [[ "$MODE" == "--remove" ]]; then
-  while IFS= read -r rule; do
-    [[ "$rule" == *"-j $CHAIN"* ]] || continue
-    read -r -a fields <<<"${rule#-A DOCKER-USER }"
-    iptables -w -D DOCKER-USER "${fields[@]}"
-  done < <(iptables -w -S DOCKER-USER)
-  if iptables -w -S "$CHAIN" >/dev/null 2>&1; then
-    iptables -w -F "$CHAIN"
-    iptables -w -X "$CHAIN"
-  fi
-  echo "Removed all $CHAIN jumps and the owned chain."
-  exit 0
-fi
 
 if ! iptables -w -S "$CHAIN" >/dev/null 2>&1; then
   iptables -w -N "$CHAIN"
