@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { handle, ok, ApiError } from "@/lib/api";
 import { completeHotspotRecovery } from "@/lib/hotspot-recovery";
 import { HOTSPOT_RECONNECT_TTL_MS } from "@/lib/hotspot-credentials";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
@@ -10,7 +10,7 @@ export async function POST(req: NextRequest) {
     if (origin && origin !== req.nextUrl.origin) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
     if (req.headers.get("sec-fetch-site") === "cross-site") throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
     const ip = clientIp(req);
-    await enforceRateLimit(`hotspot-recovery-verify:ip:${ip}`, 10, 60_000);
+    await enforceRateLimitStrict(`hotspot-recovery-verify:ip:${ip}`, 10, 60_000);
     const parsed = await req.json().catch(() => null);
     const body = parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>
@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
     if (!email || !subscriptionReference || !code || !mac || !nas) {
       throw new ApiError("VALIDATION", "Email, subscription reference, code and hotspot device context are required", 400);
     }
-    await enforceRateLimit(`hotspot-recovery-verify:email:${email}`, 5, 60_000);
+    await enforceRateLimitStrict(`hotspot-recovery-verify:email:${email}`, 5, 60_000);
     const issued = await completeHotspotRecovery({ email, subscriptionReference, code, mac, nas, ip });
     const res = ok({ recovered: true, username: issued.username, disconnectedSessions: issued.disconnectedSessions, disconnectPending: issued.disconnectPending }, 200, {
       "Cache-Control": "no-store, private",
