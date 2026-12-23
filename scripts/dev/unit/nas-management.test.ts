@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { requireOnlineMikrotikCoaSecret, validateAdapterBaseUri, validateMikrotikCoaSecret } from "@/app/api/network/route";
+import { requireOnlineNasRadiusSecret, validateAdapterBaseUri, validateMikrotikCoaSecret } from "@/app/api/network/route";
 
 const originalNodeEnv = process.env.NODE_ENV;
 const originalLoopback = process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS;
@@ -55,19 +55,25 @@ describe("NAS management URL allowlist", () => {
   });
 });
 
-describe("online MikroTik shared-secret requirement", () => {
+describe("online NAS shared-secret requirement", () => {
   test("ONLINE MikroTik NAS cannot be created or left without a secret", () => {
-    expect(() => requireOnlineMikrotikCoaSecret("MIKROTIK", "ONLINE", null)).toThrow(/requires an encrypted RADIUS\/CoA shared secret/);
-    expect(() => requireOnlineMikrotikCoaSecret("MIKROTIK", "ONLINE", undefined)).toThrow(/requires an encrypted RADIUS\/CoA shared secret/);
+    expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", null)).toThrow(/requires an encrypted RADIUS\/CoA shared secret/);
+    expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", undefined)).toThrow(/requires an encrypted RADIUS\/CoA shared secret/);
   });
 
   test("ONLINE MikroTik NAS with a configured secret is accepted", () => {
-    expect(() => requireOnlineMikrotikCoaSecret("MIKROTIK", "ONLINE", "ab".repeat(32))).not.toThrow();
+    expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", "ab".repeat(32))).not.toThrow();
   });
 
-  test("OFFLINE MikroTik and non-MikroTik records may omit CoA secret", () => {
-    expect(() => requireOnlineMikrotikCoaSecret("MIKROTIK", "OFFLINE", null)).not.toThrow();
-    expect(() => requireOnlineMikrotikCoaSecret("OPNSENSE", "ONLINE", null)).not.toThrow();
+  test("OFFLINE NAS records may omit CoA secret", () => {
+    expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "OFFLINE", null)).not.toThrow();
+    expect(() => requireOnlineNasRadiusSecret("OPNSENSE", "OFFLINE", null)).not.toThrow();
+  });
+
+  test("ONLINE non-MikroTik NAS also requires a RADIUS shared secret", () => {
+    expect(() => requireOnlineNasRadiusSecret("OPNSENSE", "ONLINE", null)).toThrow(/ONLINE OPNSENSE NAS requires/);
+    expect(() => requireOnlineNasRadiusSecret("CISCO", "ONLINE", undefined)).toThrow(/ONLINE CISCO NAS requires/);
+    expect(() => requireOnlineNasRadiusSecret("OPNSENSE", "ONLINE", "vendor-secret")).not.toThrow();
   });
 });
 
