@@ -472,14 +472,14 @@ async function main() {
       data: {
         sessionKey: `sess-${periodKey(now)}-${String(sessIdx).padStart(4, "0")}`, subscriptionId: s.id, serviceId: s.serviceId, username: s.username,
         nasDeviceId: s.nasId, framedIp: `10.30.${ri(1, 250)}.${ri(2, 250)}`, status: "ACTIVE", startedAt: started, lastUpdateAt: minsAgo(ri(1, 5)), sessionTimeSec: Math.round((now.getTime() - started.getTime()) / 1000),
-        inputOctetsMb: s.usedGb * 1024 * 0.012, outputOctetsMb: s.usedGb * 1024 * 0.004,
+        inputOctetsMb: s.usedGb * 1024 * 0.004, outputOctetsMb: s.usedGb * 1024 * 0.012,
       },
     });
     await db.radiusAccounting.create({ data: { sessionId: sess.id, eventType: "START", acctUniqueId: sess.sessionKey, reportedAt: started, sessionTimeSec: 0 } });
     const interims = ri(2, 5);
     for (let i = 1; i <= interims; i++) {
       await db.radiusAccounting.create({
-        data: { sessionId: sess.id, eventType: "INTERIM", acctUniqueId: sess.sessionKey, inputOctetsMb: s.usedGb * 1024 * 0.012 * (i / (interims + 1)), outputOctetsMb: s.usedGb * 1024 * 0.004 * (i / (interims + 1)), sessionTimeSec: 300 * i, reportedAt: new Date(started.getTime() + 300000 * i), anomaly: i === 2 ? "OUT_OF_ORDER" : null },
+        data: { sessionId: sess.id, eventType: "INTERIM", acctUniqueId: sess.sessionKey, inputOctetsMb: s.usedGb * 1024 * 0.004 * (i / (interims + 1)), outputOctetsMb: s.usedGb * 1024 * 0.012 * (i / (interims + 1)), sessionTimeSec: 300 * i, reportedAt: new Date(started.getTime() + 300000 * i), anomaly: i === 2 ? "OUT_OF_ORDER" : null },
       });
     }
   }
