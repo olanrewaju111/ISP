@@ -63,14 +63,13 @@ Two different secrets, do not mix them up:
 
 | Secret | Where | Purpose |
 | --- | --- | --- |
-| `NAS_RADIUS_SECRET` (generate independently; never commit) | local/protected `.env`, injected into FreeRADIUS and the app runtime | NAS ↔ FreeRADIUS RADIUS protocol secret and MikroTik CoA shared-secret parity |
+| `NAS_RADIUS_SECRET` (generate independently; never commit) | local/protected `.env`; app validates/provisions the encrypted NAS record; lab FreeRADIUS injects it directly, production renders the encrypted DB record into a mode-0600 runtime include | NAS ↔ FreeRADIUS RADIUS protocol secret and MikroTik CoA shared-secret parity |
 | `RADIUS_REST_SECRET` (generate independently; never commit) | platform `.env` + `sites-enabled/heedfx` | FreeRADIUS ↔ platform REST secret (`X-RADIUS-SECRET` header) |
 
 Platform endpoints: `POST /api/aaa/radius/authorize` (returns
 `control:Cleartext-Password` so the local `pap` module does the final check —
 the platform decision alone is never accepted) and
-`POST /api/aaa/radius/accounting` (always 200 once authenticated; anomalies
-are recorded per event row for reconciliation, FR-RAD-013).
+`POST /api/aaa/radius/accounting` (persisted anomalies are acknowledged with 200; transient serializable-retry exhaustion returns 503 so the NAS/FreeRADIUS can retry; anomalies are recorded per event row for reconciliation, FR-RAD-013).
 
 ### Bring-up options
 
