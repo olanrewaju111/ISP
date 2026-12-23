@@ -79,14 +79,14 @@ export function chilliHandbackTrusted(uamip: string | null | undefined, knownNas
   // Trust only an exact IPv4 literal already registered as a NAS hotspot
   // address (or its explicitly registered RADIUS address for legacy deployments).
   const ip = (uamip ?? "").trim();
-  if (isIP(ip) !== 4 || !/^\\d{2,5}$/.test(String(uamport ?? ""))) return false;
+  if (isIP(ip) !== 4 || !/^\d{2,5}$/.test(String(uamport ?? ""))) return false;
   const [first, second] = ip.split(".").map(Number);
   const rfc1918 = first === 10 || (first === 172 && second >= 16 && second <= 31) ||
     (first === 192 && second === 168);
   if (!rfc1918) return false;
   return knownNasIps.some((registered) => {
     const configured = registered.trim();
-    const match = /^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{2,5}))?$/.exec(configured);
+    const match = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{2,5}))?$/.exec(configured);
     if (!match) return false;
     const registeredIp = match[1];
     const registeredPort = match[2] ?? "3990";
