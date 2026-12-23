@@ -225,7 +225,7 @@ export function targetingMatches(
 export function parseCampaignDate(value: unknown, boundary: "start" | "end"): Date | null {
   if (value === null || value === undefined || value === "") return null;
   const raw = String(value);
-  const dateOnly = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(raw);
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
   if (dateOnly) {
     const year = Number(dateOnly[1]);
     const month = Number(dateOnly[2]);
