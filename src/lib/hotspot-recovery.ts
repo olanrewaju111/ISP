@@ -87,6 +87,19 @@ const pepper = () => {
 const contactDigest = (email: string) => createHmac("sha256", pepper()).update(`hotspot-contact:v1:${email.toLowerCase()}`).digest("hex");
 const ipDigest = (ip: string) => createHmac("sha256", pepper()).update(`hotspot-ip:v1:${ip}`).digest("hex");
 
+export function recoveryDisconnectJobRequeuePatch(status: string, now = new Date()) {
+  if (status !== "ESCALATED") return null;
+  return {
+    status: "PENDING",
+    attempts: 0,
+    maxAttempts: 8,
+    nextAttemptAt: now,
+    lastAttemptAt: null,
+    resolvedAt: null,
+    lastError: null,
+  } as const;
+}
+
 export function recoveryFailureConsumesAttempt(requesterIpHash: string | null | undefined, presentedIp: string): boolean {
   // Legacy rows without a requester hash remain fail-closed. For current
   // challenges, only the IP that initiated delivery can consume the shared
@@ -128,18 +141,13 @@ async function enqueueRecoveryDisconnectJob(input: {
     // a fresh retry only when a new recovery attempt has independently failed.
     update: {},
   });
-  await db.hotspotDisconnectJob.updateMany({
-    where: { idempotencyKey, status: "ESCALATED" },
-    data: {
-      status: "PENDING",
-      attempts: 0,
-      maxAttempts: 8,
-      nextAttemptAt: new Date(),
-      lastAttemptAt: null,
-      resolvedAt: null,
-      lastError: null,
-    },
-  });
+  const requeue = recoveryDisconnectJobRequeuePatch("ESCALATED");
+  if (requeue) {
+    await db.hotspotDisconnectJob.updateMany({
+      where: { idempotencyKey, status: "ESCALATED" },
+      data: requeue,
+    });
+  }
 }
 
 export async function disconnectHotspotCredentialSessions(usernames: string[]): Promise<{ disconnected: number; pending: number }> {
