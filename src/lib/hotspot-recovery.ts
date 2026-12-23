@@ -124,7 +124,21 @@ async function enqueueRecoveryDisconnectJob(input: {
       maxAttempts: 8,
       nextAttemptAt: new Date(),
     },
+    // Preserve active and confirmed work. An escalated job is eligible for
+    // a fresh retry only when a new recovery attempt has independently failed.
     update: {},
+  });
+  await db.hotspotDisconnectJob.updateMany({
+    where: { idempotencyKey, status: "ESCALATED" },
+    data: {
+      status: "PENDING",
+      attempts: 0,
+      maxAttempts: 8,
+      nextAttemptAt: new Date(),
+      lastAttemptAt: null,
+      resolvedAt: null,
+      lastError: null,
+    },
   });
 }
 
