@@ -63,7 +63,8 @@ Two different secrets, do not mix them up:
 
 | Secret | Where | Purpose |
 | --- | --- | --- |
-| `NAS_RADIUS_SECRET` (generate independently; never commit) | local/protected `.env`; app validates/provisions the encrypted NAS record; lab FreeRADIUS injects it directly, production renders the encrypted DB record into a mode-0600 runtime include | NAS ↔ FreeRADIUS RADIUS protocol secret and MikroTik CoA shared-secret parity |
+| Per-NAS RADIUS/CoA secret (64 hex; unique per NAS; never commit) | encrypted in each NASDevice row via Admin → Network; production renderer writes a mode-0600 runtime include | that NAS ↔ FreeRADIUS RADIUS protocol and MikroTik incoming CoA |
+| `NAS_RADIUS_SECRET` (lab only) | protected local `.env`; injected only into the isolated lab client/simulator | bench NAS ↔ lab FreeRADIUS |
 | `RADIUS_REST_SECRET` (generate independently; never commit) | platform `.env` + `sites-enabled/heedfx` | FreeRADIUS ↔ platform REST secret (`X-RADIUS-SECRET` header) |
 
 Platform endpoints: `POST /api/aaa/radius/authorize` (returns
@@ -1249,7 +1250,7 @@ plain `Lock` self-deadlocked the box and made every later CoA reply time out.
 
 ```bash
 # Put independently generated values in the protected local .env (never in argv or source):
-# NAS_RADIUS_SECRET=<64 hex>  HFX_NAS_CREDENTIAL_KEY=<64 hex>
+# NAS_RADIUS_SECRET=<64 hex, LAB ONLY>  HFX_NAS_CREDENTIAL_KEY=<64 hex>
 # NAS_API_SECRET=<64 hex>     RADIUS_REST_SECRET=<48 hex>
 # For the physical NAS also set:
 # RADIUS_HOST=10.22.32.10
@@ -1262,7 +1263,8 @@ bun scripts/dev/verify-nas-wiring.ts NAS-BENCH-01                     # self-con
 bun scripts/dev/nas-wiring.ts --code NAS-LKK-01
 
 # If registering a new physical NAS, pass only non-secret metadata as arguments.
-# Keep NAS_API_SECRET in the protected environment; MikroTik CoA uses NAS_RADIUS_SECRET.
+# Keep NAS_API_SECRET in the protected environment. This wiring command is lab-only;
+# production uses the encrypted per-NAS secret configured in Admin → Network.
 bun scripts/dev/nas-wiring.ts --code NAS-LKK-01 --register --ip 10.22.32.1 \
     --hotspot-address 10.32.0.1 --site EPE --api-base https://10.22.32.1 \
     --api-user hfx-api
@@ -1273,8 +1275,8 @@ nonstandard HTTP ports); production hotspot always serves :80 and keeps a bare
 address. The per-NAS RADIUS/CoA shared secret is encrypted in the NAS row. The production
 `radius-client-render` service decrypts ONLINE NAS rows into the ignored,
 mode-0600 `clients.generated.conf`; do not hand-edit or commit that file. For
-MikroTik, the encrypted CoA/RADIUS secret must equal `NAS_RADIUS_SECRET` and
-the RouterOS `/radius` entry.
+MikroTik, each encrypted per-NAS CoA/RADIUS secret must match that router's
+`/radius` entry. Production does not read `NAS_RADIUS_SECRET`.
 
 ### Verification (all live, this lifecycle)
 
