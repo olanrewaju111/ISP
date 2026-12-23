@@ -693,6 +693,16 @@ let portalToken40 = "";
         inflated.json?.anomaly === "COUNTER_IMPLAUSIBLE" &&
         after?.dataUsedMb === beforeInflation?.dataUsedMb,
       `START HTTP ${start}, inflated HTTP ${inflated.status}, anomaly ${inflated.json?.anomaly}, usage before/after ${beforeInflation?.dataUsedMb}/${after?.dataUsedMb}`);
+    const invalidCounter = await fetch(`${BASE}/api/aaa/radius/accounting`, {
+      method: "POST", headers: { ...authHeaders, "X-Forwarded-For": "10.90.0.3" },
+      body: JSON.stringify({ statusType: "INTERIM", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity,
+        nasIdentifier: nasBound.code, inputOctets: 4294967296, outputOctets: 1000, sessionTimeSec: 61 }),
+    }).then(async (x) => ({ status: x.status, json: await x.json().catch(() => null) }));
+    const afterInvalidCounter = await db.subscription.findUnique({ where: { id: sub.id }, select: { dataUsedMb: true } });
+    check("AX-63", "out-of-range unsigned RADIUS counters are rejected without mutating usage",
+      invalidCounter.status === 400 && invalidCounter.json?.anomaly === "COUNTER_INVALID" &&
+        afterInvalidCounter?.dataUsedMb === beforeInflation?.dataUsedMb,
+      `HTTP ${invalidCounter.status}, anomaly ${invalidCounter.json?.anomaly}, usage before/after ${beforeInflation?.dataUsedMb}/${afterInvalidCounter?.dataUsedMb}`);
   } finally {
     // neutralise the AAA fixture chain
     const sessions = await db.radiusSession.findMany({ where: { serviceId: service.id } });
