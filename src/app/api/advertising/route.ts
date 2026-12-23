@@ -75,7 +75,7 @@ async function guardCreativeImageUrl(raw: string): Promise<string> {
   // every portal visitor to third-party tracking and bypass upload validation.
   // Legacy external URLs remain readable for existing rows, but all new writes
   // (create and edit) must use the authenticated upload endpoint.
-  if (!/^\/uploads\/ads\/[A-Za-z0-9._-]+$/.test(trimmed)) {
+  if (!/^\/uploads\/ads\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp)$/i.test(trimmed)) {
     throw new ApiError("VALIDATION", "creativeImageUrl must be a platform upload path — upload the banner using the creative upload control");
   }
   try {
