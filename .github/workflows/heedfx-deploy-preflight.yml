@@ -54,10 +54,16 @@ jobs:
           echo "=== App and proxy HTTP checks ==="
           printf 'app health -> '
           curl --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health || echo "UNREACHABLE"
-          for path in / /hotspot /portal /agent /admin /api/health; do
-            printf 'LAN proxy %-12s -> ' "$path"
+          for path in / /hotspot /portal /agent /api/health; do
+            printf 'hotspot host %-12s -> ' "$path"
             curl --resolve hotspot.int.heedfx.com:8443:10.22.32.10 --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' "https://hotspot.int.heedfx.com:8443$path" || echo "UNREACHABLE"
           done
+          for host in portal agent admin; do
+            printf '%s host root -> ' "$host"
+            curl --resolve "$host.int.heedfx.com:8443:10.22.32.10" --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' "https://$host.int.heedfx.com:8443/" || echo "UNREACHABLE"
+          done
+          printf 'DNS console proxy -> '
+          curl --resolve dns.int.heedfx.com:8443:10.22.32.10 --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' https://dns.int.heedfx.com:8443/ || echo "UNREACHABLE"
           printf 'WireGuard proxy health -> '
           curl --resolve hotspot.int.heedfx.com:8443:10.255.240.2 --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' https://hotspot.int.heedfx.com:8443/api/health || echo "UNREACHABLE"
           printf 'Public edge (expected 503 until upstream cutover) -> '
