@@ -26,6 +26,10 @@ Production clients.conf contains only the explicitly configured physical NAS cli
 
 ## NAS source binding, private management and credential encryption
 
+### Accounting event ordering and counter resets
+
+FreeRADIUS forwards `Acct-Delay-Time` and `Acct-Session-Time`. The platform estimates the NAS event time from the delay attribute and rejects a session-time regression within the same session key. Production accounting requires `Acct-Session-Time` for Start/Interim/Stop. A regression is stored as an unprocessed anomaly and is not charged; the NAS must establish a fresh RADIUS session rather than reusing a reset session key. This is deliberately fail-closed to avoid charging delayed pre-reset counters twice. Investigate `SESSION_TIME_REGRESSION` anomalies before restoring the subscriber session.
+
 ### RADIUS source identity
 
 FreeRADIUS supplies `Packet-Src-IP-Address` to both REST authorize and accounting calls. The application compares this observed packet source with the exact `NASDevice.ipAddress` row selected by `NAS-Identifier`. `NAS-IP-Address` is retained only as packet metadata and is not proof of origin. Production rejects a missing source IP or a mismatch. If FreeRADIUS is behind NAT, configure the registered address as the source address actually observed by FreeRADIUS and ensure that NAT mapping is stable.
