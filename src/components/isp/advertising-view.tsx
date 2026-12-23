@@ -718,6 +718,8 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
   const open = mode !== null;
   const campaignRateInvalid = (mode === "campaign" || mode === "edit-campaign")
     && (!rate.trim() || !Number.isFinite(Number(rate)) || Number(rate) <= 0);
+  const pricingLocked = mode === "edit-campaign"
+    && Boolean(ec?.placements.some((placement) => placement.impressions > 0 || placement.clicks > 0));
   const toggle = (list: string[], setList: (v: string[]) => void, v: string) =>
     setList(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
@@ -837,7 +839,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
               <div><Label>Campaign name</Label><Input value={name} onChange={(e) => setName(e.target.value)} /></div>
               <div className="grid grid-cols-3 gap-2">
                 <div><Label>Pricing</Label>
-                  <Select value={pricingModel} onValueChange={setPricingModel}>
+                  <Select value={pricingModel} onValueChange={setPricingModel} disabled={pricingLocked}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="CPM">CPM / 1000 impr</SelectItem>
@@ -845,9 +847,12 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
                     </SelectContent>
                   </Select>
                 </div>
-                <div><Label>{pricingModel === "CPC" ? "Rate ₦/click" : "Rate ₦/1000"}</Label><Input type="number" step="0.01" value={rate} onChange={(e) => setRate(e.target.value)} placeholder={pricingModel === "CPC" ? "3.00" : "25.00"} /></div>
+                <div><Label>{pricingModel === "CPC" ? "Rate ₦/click" : "Rate ₦/1000"}</Label><Input type="number" step="0.01" value={rate} onChange={(e) => setRate(e.target.value)} placeholder={pricingModel === "CPC" ? "3.00" : "25.00"} disabled={pricingLocked} /></div>
                 <div><Label>Budget ₦ (cap)</Label><Input type="number" value={budget} onChange={(e) => setBudget(e.target.value)} /></div>
               </div>
+              {pricingLocked ? (
+                <p className="text-xs text-amber-700">Pricing model and rate are locked after the first impression or click to preserve historical billing. Create a new campaign to use different pricing.</p>
+              ) : null}
               <div className="grid grid-cols-2 gap-2">
                 <div><Label>Starts (effective window)</Label><Input type="date" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} /></div>
                 <div><Label>Ends</Label><Input type="date" value={endsAt} onChange={(e) => setEndsAt(e.target.value)} /></div>
