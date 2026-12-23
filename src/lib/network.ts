@@ -21,7 +21,7 @@ export async function processAccountingEvent(opts: {
 }): Promise<{ processed: boolean; anomaly?: string; subscriptionId?: string }> {
   const corr = opts.correlationId ?? newCorrelationId("rad");
   const reportedAt = opts.reportedAt ?? new Date();
-  let claim: { subscriptionId: string | null; previousInputMb: number; previousOutputMb: number; anomaly?: string } | null = null;
+  let claim: { subscriptionId: string | null; anomaly?: string; usageChanged: boolean } | null = null;
 
   // Serialize updates per RadiusSession. The previous read/dedupe/create sequence
   // ran outside a transaction: two different cumulative Interim packets could
@@ -122,55 +122,19 @@ export async function processAccountingEvent(opts: {
           });
         }
 
-        return {
-          kind: "processed" as const,
-          subscriptionId: session.subscriptionId,
-          // The session row is the committed cumulative-usage baseline.
-          // Using the last-arriving event would double-charge after stale packets.
-          previousInputMb: session.inputOctetsMb,
-          previousOutputMb: session.outputOctetsMb,
-          anomaly,
-        };
-      }, process.env.DATABASE_URL?.startsWith("file:") ? undefined : { isolationLevel: "Serializable" });
-
-      if (result.kind === "missing") return { processed: false, anomaly: "SESSION_NOT_FOUND" };
-      if (result.kind === "late") return { processed: false, anomaly: "LATE_EVENT_AFTER_STOP", subscriptionId: result.subscriptionId ?? undefined };
-      if (result.kind === "stale") return { processed: false, anomaly: "OUT_OF_ORDER", subscriptionId: result.subscriptionId ?? undefined };
-      if (result.kind === "duplicate") return { processed: false, anomaly: "DUPLICATE", subscriptionId: result.subscriptionId ?? undefined };
-      claim = result;
-    } catch (err) {
-      const code = (err as { code?: string })?.code;
-      if (code === "P2002") return { processed: false, anomaly: "DUPLICATE" };
-      if (code === "P2034") continue; // serialization/deadlock conflict; re-read the baseline
-      throw err;
-    }
-  }
-  if (!claim) return { processed: false, anomaly: "CONCURRENT_ACCOUNTING_UPDATE" };
-
-  // Update per-subscription usage (FR-USG-002, FR-SUB-012)
-  if (claim.subscriptionId && opts.inputOctetsMb !== undefined) {
-    const sub = await db.subscription.findUnique({ where: { id: claim.subscriptionId } });
-    if (sub) {
-      // Usage delta = new cumulative session counters minus what was already applied for this session
-      const prevApplied = claim.previousInputMb;
-      const deltaIn = Math.max(0, (opts.inputOctetsMb ?? 0) - prevApplied);
-      const prevAppliedOut = claim.previousOutputMb;
-      const deltaOut = Math.max(0, (opts.outputOctetsMb ?? 0) - prevAppliedOut);
-      if (deltaIn > 0 || deltaOut > 0) {
-        // Rollover-first attribution: banked unused data (inside its grace window) is
-        // consumed before the paid allowance — expiring data never strands behind
-        // fresh data. dataUsedMb stays TOTAL usage so FUP thresholds keep counting
-        // everything; paid-allowance consumption = dataUsedMb − rolloverUsedMb.
-        const now = new Date();
-        const totalDelta = deltaIn + deltaOut;
-        // Promo balances are consumed before rollover and paid allowance. The
-        // subscription aggregate and each entitlement row are updated in one
-        // transaction. CAS on the aggregate counters serializes simultaneous
-        // accounting updates so two NAS sessions cannot spend the same bonus.
-        await db.$transaction(async (tx) => {
+        // Apply subscriber usage in this SAME transaction as the accounting
+        // event and session counters. A crash/rollback can therefore commit
+        // neither side, rather than advancing counters while losing the charge.
+        let usageChanged = false;
+        if (session.subscriptionId && (nextInputMb > session.inputOctetsMb || nextOutputMb > session.outputOctetsMb)) {
+          const deltaIn = Math.max(0, nextInputMb - session.inputOctetsMb);
+          const deltaOut = Math.max(0, nextOutputMb - session.outputOctetsMb);
+          const totalDelta = deltaIn + deltaOut;
+          const now = new Date();
           let committed = false;
-          for (let attempt = 0; attempt < 5 && !committed; attempt++) {
-            const current = await tx.subscription.findUnique({ where: { id: sub.id } });
+
+          for (let usageAttempt = 0; usageAttempt < 5 && !committed; usageAttempt++) {
+            const current = await tx.subscription.findUnique({ where: { id: session.subscriptionId } });
             if (!current) throw new Error("SUBSCRIPTION_NOT_FOUND_DURING_ACCOUNTING");
             const entitlements = await tx.promotionalEntitlement.findMany({
               where: {
@@ -220,15 +184,39 @@ export async function processAccountingEvent(opts: {
               if (applied.count !== 1) throw new Error("PROMOTIONAL_ENTITLEMENT_CONCURRENT_CHANGE");
             }
             committed = true;
+            usageChanged = true;
           }
           if (!committed) throw new Error("CONCURRENT_SUBSCRIPTION_USAGE_UPDATE");
-        });
-        // FUP evaluation runs after usage updates (BR-020 prompt processing)
-        // Runtime import avoids the network <-> fup module cycle
-        const { evaluateFup } = await import("@/lib/fup");
-        await evaluateFup(sub.id, corr);
-      }
+        }
+
+        return {
+          kind: "processed" as const,
+          subscriptionId: session.subscriptionId,
+          anomaly,
+          usageChanged,
+        };
+      }, process.env.DATABASE_URL?.startsWith("file:") ? undefined : { isolationLevel: "Serializable" });
+
+      if (result.kind === "missing") return { processed: false, anomaly: "SESSION_NOT_FOUND" };
+      if (result.kind === "late") return { processed: false, anomaly: "LATE_EVENT_AFTER_STOP", subscriptionId: result.subscriptionId ?? undefined };
+      if (result.kind === "stale") return { processed: false, anomaly: "OUT_OF_ORDER", subscriptionId: result.subscriptionId ?? undefined };
+      if (result.kind === "duplicate") return { processed: false, anomaly: "DUPLICATE", subscriptionId: result.subscriptionId ?? undefined };
+      claim = result;
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === "P2002") return { processed: false, anomaly: "DUPLICATE" };
+      if (code === "P2034") continue; // serialization/deadlock conflict; re-read the baseline
+      throw err;
     }
+  }
+  if (!claim) return { processed: false, anomaly: "CONCURRENT_ACCOUNTING_UPDATE" };
+
+  // FUP is a post-commit side effect. Usage itself is already durable and
+  // atomic with the RADIUS event; enforcement retry/outbox remains a separate
+  // reliability requirement if this evaluation fails.
+  if (claim.usageChanged && claim.subscriptionId) {
+    const { evaluateFup } = await import("@/lib/fup");
+    await evaluateFup(claim.subscriptionId, corr);
   }
   return { processed: true, anomaly: claim.anomaly, subscriptionId: claim.subscriptionId ?? undefined };
 }
