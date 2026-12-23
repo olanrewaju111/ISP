@@ -89,6 +89,20 @@ try {
   check("email recipient masked (never raw)", em?.to === maskEmail(EMAIL), em?.to);
   check("delivery summary carries no code anywhere", !JSON.stringify(reg.delivery).includes(reg.verifyCode));
   check("dev echo gate is on in this lab run (issue-time echo contract)", otpEchoEnabled());
+  let duplicateStatus = 0;
+  try {
+    await registerCustomerIdentity({ name: "Duplicate OTP Live Verify", email: EMAIL, password: "anotherpassword123", phone: PHONE, type: "RESIDENTIAL" });
+  } catch (error) {
+    duplicateStatus = Number((error as { status?: number }).status ?? 0);
+  }
+  check("duplicate email registration returns 409", duplicateStatus === 409, String(duplicateStatus));
+  const duplicateCounts = await Promise.all([
+    db.customer.count({ where: { email: EMAIL } }),
+    db.customerAccount.count({ where: { customer: { email: EMAIL } } }),
+    db.customerPortalUser.count({ where: { email: EMAIL } }),
+    db.wallet.count({ where: { account: { customer: { email: EMAIL } } } }),
+  ]);
+  check("duplicate registration creates no partial customer/account/portal/wallet rows", duplicateCounts.every((count) => count === 1), JSON.stringify(duplicateCounts));
 
   banner("2. the wire — stub saw bearer auth + raw recipients + code in the MESSAGE only");
   const waWire = captured.find((c) => c.path.includes("whatsapp"));
