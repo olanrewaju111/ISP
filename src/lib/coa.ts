@@ -31,8 +31,10 @@ const RFC5176_RESPONSES = new Set([COA_ACK, COA_NAK, DISCONNECT_ACK, DISCONNECT_
  * `msg` is the full response datagram; `requestAuth` is the 16-byte Request
  * Authenticator sent in the CoA-Request; `secret` is the shared CoA secret.
  */
-export function coaAckAuthenticatorValid(msg: Buffer, requestAuth: Buffer, secret: string): boolean {
-  if (msg.length < 20 || requestAuth.length !== 16) return false;
+export function coaAckAuthenticatorValid(msg: Buffer, requestAuth: Buffer, secret: string, expectedIdentifier: number): boolean {
+  if (msg.length < 20 || requestAuth.length !== 16 ||
+      !Number.isInteger(expectedIdentifier) || expectedIdentifier < 0 || expectedIdentifier > 255 ||
+      msg[1] !== expectedIdentifier || msg.readUInt16BE(2) !== msg.length) return false;
   const code = msg[0];
   if (!RFC5176_RESPONSES.has(code)) return false;
   const expected = createHash("md5")
