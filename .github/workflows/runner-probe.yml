@@ -1,0 +1,52 @@
+name: Self-hosted runner connectivity probe
+
+on:
+  push:
+    branches:
+      - review/runner-probe-20261223
+
+permissions:
+  contents: read
+
+jobs:
+  runner-probe:
+    name: Read-only heedfx runner probe
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Verify runner identity and capabilities
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== Runner identity ==="
+          printf 'hostname='; hostname
+          printf 'user='; id -un
+          printf 'uid='; id
+          echo
+          echo "=== Operating system ==="
+          uname -srm
+          if [ -r /etc/os-release ]; then
+            . /etc/os-release
+            printf 'distribution=%s %s\n' "${NAME:-unknown}" "${VERSION_ID:-unknown}"
+          fi
+          echo
+          echo "=== GitHub runner metadata ==="
+          printf 'runner_name=%s\n' "${RUNNER_NAME:-unset}"
+          printf 'runner_os=%s\n' "${RUNNER_OS:-unset}"
+          printf 'runner_arch=%s\n' "${RUNNER_ARCH:-unset}"
+          printf 'workspace_exists='
+          if [ -d "${GITHUB_WORKSPACE:-/nonexistent}" ]; then echo yes; else echo no; fi
+          echo
+          echo "=== Required command availability ==="
+          for cmd in bash git curl systemctl docker; do
+            if command -v "$cmd" >/dev/null 2>&1; then
+              printf '%s=available\n' "$cmd"
+            else
+              printf '%s=missing\n' "$cmd"
+            fi
+          done
+          echo
+          echo "=== Runner group memberships ==="
+          id -nG
+          echo
+          echo "PROBE_RESULT=PASS"
