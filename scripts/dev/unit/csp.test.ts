@@ -10,6 +10,7 @@ describe("request-scoped Content Security Policy", () => {
     expect(scriptSrc).toContain(`'nonce-${nonce}'`);
     expect(scriptSrc).toContain("'strict-dynamic'");
     expect(scriptSrc).not.toContain("'unsafe-inline'");
+    expect(scriptSrc).not.toContain("'unsafe-eval'");
   });
 
   test("retains required app policy without weakening script execution", () => {
@@ -18,6 +19,14 @@ describe("request-scoped Content Security Policy", () => {
     expect(policy).toContain("base-uri 'self'");
     expect(policy).toContain("frame-ancestors 'none'");
     expect(policy).toContain("style-src 'self' 'unsafe-inline'");
+  });
+
+  test("allows eval only in development, never inline script execution", () => {
+    const nonce = Buffer.from("development-only-csp-nonce").toString("base64");
+    const policy = buildContentSecurityPolicy(nonce, true);
+    const scriptSrc = policy.split("; ").find((part) => part.startsWith("script-src"));
+    expect(scriptSrc).toContain("'unsafe-eval'");
+    expect(scriptSrc).not.toContain("'unsafe-inline'");
   });
 
   test("rejects malformed or insufficient nonces", () => {
