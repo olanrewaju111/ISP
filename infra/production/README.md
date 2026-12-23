@@ -115,10 +115,12 @@ The unified and core Compose stacks bind UDP 1812/1813 to
 address), rather than wildcard IPv4/IPv6 interfaces. Binding is an interface
 restriction, not a source allowlist; install the host firewall rules too.
 
-The checked-in FreeRADIUS client configuration identifies the physical
-`NAS-LKK-01` source as `10.22.32.1`. The firewall defaults to that exact
-private IPv4 address. If additional NAS devices are introduced, supply a
-comma-separated list of their exact private IPv4 addresses.
+The FreeRADIUS allowlist is generated from the `ONLINE` NAS rows in
+PostgreSQL; there is no checked-in production NAS IP or shared secret. Set
+`MWC_RADIUS_NAS_IPV4S` to the comma-separated exact private IPv4 source
+addresses of those ONLINE rows before installing the firewall. The default
+`10.22.32.1` is only a legacy example and must be verified against the
+actual NAS records and packet source seen by FreeRADIUS.
 
 Review the scripts, then apply on the Docker host:
 
@@ -177,36 +179,46 @@ generated init migration, one table per model. `prisma db push` is the
 dev-style clone and must NOT be used against a deployment that later runs
 `deploy`, or drift accumulates.)
 
-## Boot-time injection in the FreeRADIUS container
+## DB-backed FreeRADIUS clients and runtime configuration
 
-The mounted raddb tree (`infra/freeradius/etc`) is shared by the lab and
-production compose stacks. It carries placeholders for the REST and physical
-NAS secrets and the bridge-mode REST upstream `http://app:3000`. In a
-bridge network that upstream dead-ends on the container itself, so the
-container entrypoint injects BOTH values at boot (idempotent, proven by
-`tests/compose-entrypoint-proof.sh`):
+The production `clients.conf` contains only an include for
+`clients.generated.conf`. The `radius-client-render` one-shot Compose service
+queries PostgreSQL for ONLINE NAS rows, decrypts each `coaSecret` using the
+stable `HFX_NAS_CREDENTIAL_KEY`, validates source IPs/vendor/client names and
+writes the generated allowlist with mode 0600 into
+`infra/freeradius/etc/clients.generated.conf`. This generated file is
+Git-ignored and must never be committed, copied into backups, or printed to
+logs. The FreeRADIUS container copies the mounted configuration into a
+private runtime directory, injects only the REST shared secret into the
+virtual server, validates the complete configuration with `freeradius -C`,
+then starts the daemon.
 
-- `X-RADIUS-SECRET` header lines ← `$RADIUS_REST_SECRET` — the swap matches
-  **through** the closing quote and restores exactly one. A replacement that
-  adds a quote after a quote-preserving match doubles it (`value""`) and a
-  real `radiusd` refuses to boot on the stray token — the mirror image of the
-  original Unterminated-string bug (G2). The rotation script also carries a
-  doubled-quote tripwire that aborts before sync.
-- `clients.conf` physical `NAS-LKK-01` secret ← `$NAS_RADIUS_SECRET`.
-- `connect_uri` ← `http://app:3000` (bridge service name). The lab compose
-  pins `127.0.0.1:3000` back on every lab boot, so switching stacks never
-  leaves a dead upstream in the shared tree.
+After adding, changing, disabling, or removing a NAS in Admin → Network,
+regenerate the allowlist and restart FreeRADIUS in a controlled window:
 
-**Secret rotation (Runbook §14 gate).** The REST shared secret must rotate on BOTH sides in the same change window —
-the app's `.env` copy and the FreeRADIUS `sites-enabled/heedfx` header. The
-physical NAS secret must also be changed in the MikroTik `/radius` entry and
-FreeRADIUS `clients.conf`. Restart the app and FreeRADIUS only after both sides
-match
-(the secret is read at process start; a one-sided edit produces the
-documented `401 BAD_SHARED_SECRET` signature). The lab procedure is
-scripted: `bash scripts/dev/rotate-radius-secret.sh` (generate → both sides →
-restart both → wire proof). Flutterwave live keys rotate in the Flutterwave
-dashboard; the platform picks them up from `.env` at restart.
+```bash
+docker compose up -d --force-recreate radius-client-render
+docker compose restart freeradius
+```
+
+Use the corresponding `-f infra/production/docker-compose.yml` prefix for the
+core stack. A failed render or invalid credential blocks the FreeRADIUS
+restart; do not bypass it with a hand-edited static client. The Admin database
+is the source of truth, but FreeRADIUS does not hot-reload the generated file.
+
+**Secret rotation (Runbook §14 gate).** `RADIUS_REST_SECRET` must rotate on
+both sides in the same change window: the app environment and the FreeRADIUS
+`sites-enabled/heedfx` REST header. For MikroTik, the encrypted NAS
+`coaSecret`, the `NAS_RADIUS_SECRET` environment value, and the RouterOS
+`/radius` shared secret must all match. Rotate them together, regenerate
+the DB-backed clients file, and restart FreeRADIUS only after the router and
+server values match. Historical lab literals are compromised and must never
+be reused. The secret is read at process start; a one-sided edit produces
+`401 BAD_SHARED_SECRET` for REST or unknown-client drops for RADIUS. The
+lab procedure is scripted: `bash scripts/dev/rotate-radius-secret.sh`
+(generate → both sides → restart both → wire proof). Flutterwave live keys
+rotate in the provider dashboard; the platform picks them up from `.env`
+at restart.
 
 ## What Redis changes (and what it does not)
 
