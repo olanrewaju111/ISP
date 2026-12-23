@@ -139,6 +139,61 @@ export async function enforceRateLimit(key: string, limit: number, windowMs = 60
   }
 }
 
+/**
+ * Security-sensitive endpoints use this fail-closed variant. In production,
+ * Redis is the shared rate-limit authority; falling back to per-process memory
+ * during an outage would let requests spread across replicas to bypass limits.
+ * Local development without Redis retains the bounded memory implementation.
+ */
+export async function enforceRateLimitStrict(key: string, limit: number, windowMs = 60_000): Promise<void> {
+  const url = redisUrl();
+  if (!url) {
+    if (process.env.NODE_ENV === "production") {
+      throw Object.assign(new Error("Rate-limit service is unavailable"), {
+        code: "RATE_LIMIT_UNAVAILABLE",
+        status: 503,
+      });
+    }
+    const local = memoryHit(key, limit, windowMs, Date.now());
+    if (!local.ok) {
+      throw Object.assign(new Error(`Too many attempts — retry in ${local.retryAfterSec}s`), {
+        code: "RATE_LIMITED",
+        status: 429,
+      });
+    }
+    return;
+  }
+
+  const now = Date.now();
+  if (now < redisBrokenUntil) {
+    throw Object.assign(new Error("Rate-limit service is temporarily unavailable"), {
+      code: "RATE_LIMIT_UNAVAILABLE",
+      status: 503,
+    });
+  }
+  let verdict: RateVerdict;
+  try {
+    if (!redis) redis = new RedisClient(url);
+    verdict = await redisHit(key, limit, windowMs, now);
+  } catch {
+    redisBrokenUntil = now + 30_000;
+    if (!redisWarned) {
+      redisWarned = true;
+      console.warn("[rate-limit] Redis unavailable on a security-sensitive endpoint; failing closed for 30s");
+    }
+    throw Object.assign(new Error("Rate-limit service is temporarily unavailable"), {
+      code: "RATE_LIMIT_UNAVAILABLE",
+      status: 503,
+    });
+  }
+  if (!verdict.ok) {
+    throw Object.assign(new Error(`Too many attempts — retry in ${verdict.retryAfterSec}s`), {
+      code: "RATE_LIMITED",
+      status: 429,
+    });
+  }
+}
+
 /** Test/reset seam — drops all in-memory buckets and closes the Redis client. */
 export function resetRateLimiter(): void {
   buckets.clear();
