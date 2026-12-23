@@ -214,10 +214,10 @@ export function validateHotspotAddress(raw: string): string {
   const hostname = hostnameMatch?.[1]?.toLowerCase() ?? "";
   const labels = hostname.split(".");
   const validHostname = hostname.length <= 253 && labels.every((label) => label.length >= 1 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
-  const internalHostname = validHostname && hostname.endsWith(".int.myworldconnect.com");
+  const internalHostname = validHostname && hostname.endsWith(".int.heedfx.com");
 
   if ((!match || !validIpv4 || !rfc1918 || networkOrBroadcast || !isPrivateIpv4(match[1])) && (!hostnameMatch || !internalHostname)) {
-    throw new ApiError("VALIDATION", "hotspotAddress must be an RFC1918 IPv4 address or an internal myWorldConnect hostname, optionally with a port");
+    throw new ApiError("VALIDATION", "hotspotAddress must be an RFC1918 IPv4 address or an internal myWorldConnect hostname under int.heedfx.com, optionally with a port");
   }
   const port = match?.[2] ? Number(match[2]) : hostnameMatch?.[2] ? Number(hostnameMatch[2]) : 80;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {

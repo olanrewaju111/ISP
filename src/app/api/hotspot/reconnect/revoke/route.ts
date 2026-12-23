@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
-import { HOTSPOT_RECONNECT_COOKIE, reconnectSecretMatches } from "@/lib/hotspot-credentials";
+import { HOTSPOT_RECONNECT_COOKIE, HOTSPOT_RECONNECT_COOKIE_OPTIONS, reconnectSecretMatches } from "@/lib/hotspot-credentials";
 import { disconnectHotspotCredentialSessions } from "@/lib/hotspot-recovery";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
@@ -62,11 +62,7 @@ export async function POST(req: NextRequest) {
       "Pragma": "no-cache",
     });
     res.cookies.set(HOTSPOT_RECONNECT_COOKIE, "", {
-      httpOnly: true,
-      secure: process.env.AUTH_COOKIE_SECURE === "true",
-      sameSite: "lax",
-      path: "/",
-      domain: process.env.HFX_COOKIE_DOMAIN?.trim() || ".int.myworldconnect.com",
+      ...HOTSPOT_RECONNECT_COOKIE_OPTIONS,
       expires: new Date(0),
       maxAge: 0,
     });

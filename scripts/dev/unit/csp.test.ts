@@ -33,7 +33,7 @@ describe("request-scoped Content Security Policy", () => {
     expect(nasFormActionOrigins("10.32.0.1")).toEqual(["http://10.32.0.1"]);
     expect(nasFormActionOrigins("10.32.0.1:8088")).toEqual(["http://10.32.0.1:8088"]);
     expect(nasFormActionOrigins("10.32.0.1:80")).toEqual(["http://10.32.0.1"]);
-    expect(nasFormActionOrigins("nas-epe-01.int.myworldconnect.com:8088")).toEqual(["http://nas-epe-01.int.myworldconnect.com:8088"]);
+    expect(nasFormActionOrigins("nas-epe-01.int.heedfx.com:8088")).toEqual(["http://nas-epe-01.int.heedfx.com:8088"]);
     expect(nasFormActionOrigins("203.0.113.10")).toEqual([]);
     expect(nasFormActionOrigins("169.254.1.1")).toEqual([]);
     expect(nasFormActionOrigins("127.0.0.1:8080")).toEqual([]);

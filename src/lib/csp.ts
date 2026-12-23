@@ -18,7 +18,7 @@ function isInternalNasHostname(host: string): boolean {
   return host.length <= 253 && labels.length >= 3 &&
     labels.every((label) => label.length >= 1 && label.length <= 63 &&
       /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) &&
-    host.toLowerCase().endsWith(".int.myworldconnect.com");
+    host.toLowerCase().endsWith(".int.heedfx.com");
 }
 
 /**

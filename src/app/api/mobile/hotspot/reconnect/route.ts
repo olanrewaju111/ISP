@@ -19,16 +19,14 @@ export async function POST(req: NextRequest) {
     if (origin) {
       const allowedOrigins = new Set([
         req.nextUrl.origin,
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "https://localhost:3000",
+        ...(process.env.NODE_ENV !== "production" ? [
+          "http://localhost:3000",
+          "http://127.0.0.1:3000",
+          "https://localhost:3000",
+        ] : []),
         process.env.HFX_PUBLIC_BASE_URL?.replace(/\/$/, "") ?? "",
-        "http://hotspot.int.myworldconnect.com",
-        "http://portal.int.myworldconnect.com",
-        "http://gateway.int.myworldconnect.com",
-        "https://hotspot.int.myworldconnect.com",
-        "https://portal.int.myworldconnect.com",
-        "https://gateway.int.myworldconnect.com",
+        "https://hotspot.int.heedfx.com",
+        "https://portal.int.heedfx.com",
       ].filter(Boolean));
       if (!allowedOrigins.has(origin)) {
         throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);

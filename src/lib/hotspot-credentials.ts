@@ -129,5 +129,4 @@ export const HOTSPOT_RECONNECT_COOKIE_OPTIONS = {
   secure: process.env.AUTH_COOKIE_SECURE === "true",
   sameSite: "lax" as const,
   path: "/",
-  domain: process.env.HFX_COOKIE_DOMAIN?.trim() || ".int.myworldconnect.com",
 };

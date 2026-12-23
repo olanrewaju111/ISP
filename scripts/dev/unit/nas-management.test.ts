@@ -79,7 +79,7 @@ describe("client-facing HotSpot endpoint validation", () => {
   test("accepts usable RFC1918 IPv4 addresses and internal myWorldConnect hostnames", () => {
     expect(validateHotspotAddress("10.32.0.1")).toBe("10.32.0.1");
     expect(validateHotspotAddress("192.168.88.1:8080")).toBe("192.168.88.1:8080");
-    expect(validateHotspotAddress("nas-epe-01.int.myworldconnect.com:8088")).toBe("nas-epe-01.int.myworldconnect.com:8088");
+    expect(validateHotspotAddress("nas-epe-01.int.heedfx.com:8088")).toBe("nas-epe-01.int.heedfx.com:8088");
   });
 
   test("rejects public, loopback, link-local, network and broadcast endpoints", () => {
@@ -155,7 +155,7 @@ describe("NAS RADIUS source address validation", () => {
     for (const ip of [
       "8.8.8.8", "127.0.0.1", "169.254.1.1", "100.64.0.1",
       "172.15.0.1", "172.32.0.1", "192.0.2.1", "192.0.0.1",
-      "10.22.32.1/32", "10.22.32.1:1812", "router.int.myworldconnect.com", "::1",
+      "10.22.32.1/32", "10.22.32.1:1812", "router.int.heedfx.com", "::1",
     ]) {
       expect(() => validateNasIpAddress(ip)).toThrow();
     }

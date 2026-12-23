@@ -9,7 +9,7 @@ After confirming the NAS exists in Admin → Network, is ONLINE, is a MikroTik, 
 ```sh
 bun scripts/dev/render-mikrotik-hotspot-template.ts \
   --code BASE-MWC-CORE-RB5009 \
-  --portal-origin http://hotspot.int.myworldconnect.com \
+  --portal-origin https://hotspot.int.heedfx.com \
   --output /tmp/myworldconnect-login.html
 ```
 

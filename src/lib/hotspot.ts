@@ -146,7 +146,7 @@ export function buildNasRedirect(opts: {
     labels.length >= 3 &&
     labels.every((label) => label.length >= 1 && label.length <= 63 &&
       /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) &&
-    loginHost.toLowerCase().endsWith(".int.myworldconnect.com");
+    loginHost.toLowerCase().endsWith(".int.heedfx.com");
   // Loopback with an explicit port is retained for the isolated simulator;
   // admin validation and production NAS rendering reject it for real devices.
   const privateLoginHost = (validIpv4 && rfc1918) || validInternalHostname ||

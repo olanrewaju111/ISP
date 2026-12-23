@@ -1,5 +1,5 @@
 // Read-only DB-backed RouterOS login.html renderer.
-// bun scripts/dev/render-mikrotik-hotspot-template.ts --code NAS-CODE --portal-origin http://hotspot.int.myworldconnect.com --output /tmp/login.html
+// bun scripts/dev/render-mikrotik-hotspot-template.ts --code NAS-CODE --portal-origin https://hotspot.int.heedfx.com --output /tmp/login.html
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import { PrismaClient } from "@prisma/client";
 const db = new PrismaClient();
