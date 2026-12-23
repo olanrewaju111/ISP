@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { enforceRateLimitStrict, clientIp } from "@/lib/rate-limit";
 import { createHmac } from "node:crypto";
 import { getServable, recordImpression } from "@/lib/ad-serving";
+import { requireCustomer } from "@/lib/customer-auth";
 
 const PIXEL = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 const pixelResponse = () => new NextResponse(PIXEL, { headers: { "Content-Type": "image/gif", "Cache-Control": "no-store" } });
@@ -31,7 +32,17 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     await enforceRateLimitStrict(`ad-imp:${ipKey}:${id}`, 10, 60_000);
     const servable = await getServable(id, now, "IMPRESSION");
     if (servable) {
-      await recordImpression(servable.placement.id, servable.campaign.id, servable.placement.surface, ip, now);
+      let consentGranted = false;
+      if (servable.placement.surface === "CUSTOMER_APP") {
+        try {
+          const customer = await requireCustomer(req);
+          consentGranted = customer.account.adConsent === true;
+        } catch {
+          return pixelResponse();
+        }
+        if (!consentGranted) return pixelResponse();
+      }
+      await recordImpression(servable.placement.id, servable.campaign.id, servable.placement.surface, ip, now, consentGranted);
     }
   } catch {
     // Public pixels must remain non-fatal; no event is counted on rate-limit,
