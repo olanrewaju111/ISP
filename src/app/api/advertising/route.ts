@@ -27,6 +27,24 @@ import {
   campaignDeleteBlockers, placementDeleteBlockers,
 } from "@/lib/advertising";
 
+/** Convert user-entered naira to Prisma Int kobo without silently rounding
+ *  sub-kobo precision or overflowing the signed 32-bit database column. */
+function nairaToKobo(raw: unknown, field: string, allowZero = false): number {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0 || (!allowZero && value <= 0)) {
+    throw new ApiError("VALIDATION", `${field} must be ${allowZero ? "a non-negative" : "a positive"} naira amount`);
+  }
+  const scaled = value * 100;
+  const kobo = Math.round(scaled);
+  if (Math.abs(scaled - kobo) > 1e-7) {
+    throw new ApiError("VALIDATION", `${field} must have no more than 2 decimal places`);
+  }
+  if (!Number.isSafeInteger(kobo) || kobo > 2_147_483_647 || (!allowZero && kobo < 1)) {
+    throw new ApiError("VALIDATION", `${field} is outside the supported amount range`);
+  }
+  return kobo;
+}
+
 async function guardPublicUrl(raw: string, field: string): Promise<string> {
   const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
   let u: URL;
@@ -181,19 +199,16 @@ export async function POST(req: NextRequest) {
       const advertiser = await db.advertiser.findUnique({ where: { id: String(body.advertiserId) } });
       if (!advertiser) throw new ApiError("NOT_FOUND", "Advertiser not found", 404);
       if (advertiser.status !== "ACTIVE") throw new ApiError("VALIDATION", "campaigns can only be created for ACTIVE advertisers");
-      const budgetNaira = body.budgetNaira === undefined ? null : Number(body.budgetNaira);
-      if (budgetNaira !== null && (!Number.isFinite(budgetNaira) || budgetNaira < 0)) {
-        throw new ApiError("VALIDATION", "budgetNaira must be a non-negative number");
-      }
+      const budgetNaira = body.budgetNaira === undefined || body.budgetNaira === null ? null : Number(body.budgetNaira);
+      const budgetKobo = budgetNaira === null ? null : nairaToKobo(budgetNaira, "budgetNaira", true);
       const pricingModel = String(body.pricingModel ?? "CPM");
       if (!PRICING_MODELS.includes(pricingModel as never)) {
         throw new ApiError("VALIDATION", `pricingModel must be one of ${PRICING_MODELS.join(", ")}`);
       }
-      const cpmNaira = body.cpmNaira === undefined ? null : Number(body.cpmNaira);
-      const cpcNaira = body.cpcNaira === undefined ? null : Number(body.cpcNaira);
-      for (const [label, v] of [["cpmNaira", cpmNaira], ["cpcNaira", cpcNaira]] as const) {
-        if (v !== null && (!Number.isFinite(v) || v <= 0)) throw new ApiError("VALIDATION", `${label} must be a positive number`);
-      }
+      const cpmNaira = body.cpmNaira === undefined || body.cpmNaira === null ? null : Number(body.cpmNaira);
+      const cpcNaira = body.cpcNaira === undefined || body.cpcNaira === null ? null : Number(body.cpcNaira);
+      const cpmKobo = cpmNaira === null ? null : nairaToKobo(cpmNaira, "cpmNaira");
+      const cpcKobo = cpcNaira === null ? null : nairaToKobo(cpcNaira, "cpcNaira");
       if (pricingModel === "CPM" && (cpmNaira === null || cpmNaira === undefined)) throw new ApiError("VALIDATION", "CPM campaigns require cpmNaira");
       if (pricingModel === "CPC" && (cpcNaira === null || cpcNaira === undefined)) throw new ApiError("VALIDATION", "CPC campaigns require cpcNaira");
       const targeting = validateTargeting(body.targeting);
@@ -212,10 +227,10 @@ export async function POST(req: NextRequest) {
           name,
           status: "PENDING_APPROVAL", // FR-ADV-003 approval workflow
           startsAt, endsAt,
-          budgetKobo: budgetNaira !== null ? Math.round(budgetNaira * 100) : null,
+          budgetKobo,
           pricingModel,
-          cpmKobo: cpmNaira !== null ? Math.round(cpmNaira * 100) : null,
-          cpcKobo: cpcNaira !== null ? Math.round(cpcNaira * 100) : null,
+          cpmKobo,
+          cpcKobo,
           targetingJson: Object.keys(targeting.value).length ? JSON.stringify(targeting.value) : null,
           createdBy: user.userId, // four-eyes base: this actor can never approve it
           notes: body.notes ? sanitizeCreativeText(String(body.notes), 500) : null,
@@ -253,9 +268,7 @@ export async function POST(req: NextRequest) {
         if (body.budgetNaira === null) {
           data.budgetKobo = null;
         } else {
-          const v = Number(body.budgetNaira);
-          if (!Number.isFinite(v) || v < 0) throw new ApiError("VALIDATION", "budgetNaira must be a non-negative number");
-          data.budgetKobo = Math.round(v * 100);
+          data.budgetKobo = nairaToKobo(body.budgetNaira, "budgetNaira", true);
         }
       }
       if (body.startsAt !== undefined || body.endsAt !== undefined) {
@@ -273,14 +286,13 @@ export async function POST(req: NextRequest) {
         if (!PRICING_MODELS.includes(pricingModel as never)) throw new ApiError("VALIDATION", `pricingModel must be one of ${PRICING_MODELS.join(", ")}`);
         const cpmNaira = body.cpmNaira !== undefined ? (body.cpmNaira === null ? null : Number(body.cpmNaira)) : (existing.cpmKobo !== null ? existing.cpmKobo / 100 : null);
         const cpcNaira = body.cpcNaira !== undefined ? (body.cpcNaira === null ? null : Number(body.cpcNaira)) : (existing.cpcKobo !== null ? existing.cpcKobo / 100 : null);
-        for (const [label, v] of [["cpmNaira", cpmNaira], ["cpcNaira", cpcNaira]] as const) {
-          if (v !== null && (!Number.isFinite(v!) || v! <= 0)) throw new ApiError("VALIDATION", `${label} must be a positive number`);
-        }
-        if (pricingModel === "CPM" && (cpmNaira === null || cpmNaira === undefined)) throw new ApiError("VALIDATION", "CPM campaigns require cpmNaira");
-        if (pricingModel === "CPC" && (cpcNaira === null || cpcNaira === undefined)) throw new ApiError("VALIDATION", "CPC campaigns require cpcNaira");
+        const cpmKobo = cpmNaira === null ? null : nairaToKobo(cpmNaira, "cpmNaira");
+        const cpcKobo = cpcNaira === null ? null : nairaToKobo(cpcNaira, "cpcNaira");
+        if (pricingModel === "CPM" && cpmKobo === null) throw new ApiError("VALIDATION", "CPM campaigns require cpmNaira");
+        if (pricingModel === "CPC" && cpcKobo === null) throw new ApiError("VALIDATION", "CPC campaigns require cpcNaira");
         data.pricingModel = pricingModel;
-        data.cpmKobo = cpmNaira !== null && cpmNaira !== undefined ? Math.round(cpmNaira * 100) : null;
-        data.cpcKobo = cpcNaira !== null && cpcNaira !== undefined ? Math.round(cpcNaira * 100) : null;
+        data.cpmKobo = cpmKobo;
+        data.cpcKobo = cpcKobo;
       }
       if (body.targeting !== undefined) {
         const targeting = validateTargeting(body.targeting);
