@@ -162,6 +162,7 @@ def handle_auth(sock: socket.socket, data: bytes, addr) -> None:
         "userName": user,
         "password": clear,
         "nasIdentifier": nas,
+        "radiusSourceIp": addr[0],
     })
 
     if status == 200:
@@ -218,6 +219,7 @@ def handle_acct(sock: socket.socket, data: bytes, addr) -> None:
         "sessionKey": unique,
         "userName": user,
         "nasIdentifier": nas,
+        "radiusSourceIp": addr[0],
         "framedIp": dotted(attrs.get(A_FRAMED_IP, b"")) if A_FRAMED_IP in attrs else None,
         "inputOctets": u32(attrs.get(A_INPUT, b"")),
         "outputOctets": u32(attrs.get(A_OUTPUT, b"")),
