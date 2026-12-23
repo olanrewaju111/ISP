@@ -79,6 +79,7 @@ export async function POST(req: NextRequest) {
     userName,
     nasIdentifier,
     nasIp: pick(body, "nasIp", "NAS-IP-Address") ? String(pick(body, "nasIp", "NAS-IP-Address")).slice(0, 45) : undefined,
+    radiusSourceIp: pick(body, "radiusSourceIp") ? String(pick(body, "radiusSourceIp")).slice(0, 45) : undefined,
     framedIp: pick(body, "framedIp", "Framed-IP-Address") ? String(pick(body, "framedIp", "Framed-IP-Address")).slice(0, 45) : undefined,
     inputOctets: n(pick(body, "inputOctets", "Acct-Input-Octets")),
     inputGigawords: n(pick(body, "inputGigawords", "Acct-Input-Gigawords")),
