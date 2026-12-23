@@ -43,26 +43,28 @@ if (("${#NAS_ARRAY[@]}" == 0)); then echo "NAS allowlist is empty." >&2; exit 1;
 # Rebuild only our own chains. Existing unrelated firewall rules are untouched.
 iptables -w -N MWC-RADIUS-IN 2>/dev/null || true
 iptables -w -F MWC-RADIUS-IN
+# Install the deny rule first; allowed sources are inserted ahead of it.
+iptables -w -A MWC-RADIUS-IN -p udp -m multiport --dports "$PORTS" -j DROP
 for nas in "${NAS_ARRAY[@]}"; do
   nas="$(echo "$nas" | xargs)"
-  iptables -w -A MWC-RADIUS-IN -s "$nas/32" -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j RETURN
+  iptables -w -I MWC-RADIUS-IN 1 -s "$nas/32" -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j RETURN
 done
-iptables -w -A MWC-RADIUS-IN -p udp -m multiport --dports "$PORTS" -j DROP
 iptables -w -C INPUT -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j MWC-RADIUS-IN 2>/dev/null ||
   iptables -w -I INPUT 1 -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j MWC-RADIUS-IN
 
 iptables -w -N MWC-RADIUS-DOCKER 2>/dev/null || true
 iptables -w -F MWC-RADIUS-DOCKER
-for nas in "${NAS_ARRAY[@]}"; do
-  nas="$(echo "$nas" | xargs)"
-  for port in 1812 1813; do
-    iptables -w -A MWC-RADIUS-DOCKER -s "$nas/32" -p udp \
-      -m conntrack --ctorigdst "$BIND_IPV4" --ctorigdstport "$port" -j RETURN
-  done
-done
+# Deny first, then insert exact source exceptions ahead of the deny rules.
 for port in 1812 1813; do
   iptables -w -A MWC-RADIUS-DOCKER -p udp \
     -m conntrack --ctorigdst "$BIND_IPV4" --ctorigdstport "$port" -j DROP
+done
+for nas in "${NAS_ARRAY[@]}"; do
+  nas="$(echo "$nas" | xargs)"
+  for port in 1812 1813; do
+    iptables -w -I MWC-RADIUS-DOCKER 1 -s "$nas/32" -p udp \
+      -m conntrack --ctorigdst "$BIND_IPV4" --ctorigdstport "$port" -j RETURN
+  done
 done
 iptables -w -C DOCKER-USER -j MWC-RADIUS-DOCKER 2>/dev/null ||
   iptables -w -I DOCKER-USER 1 -j MWC-RADIUS-DOCKER
