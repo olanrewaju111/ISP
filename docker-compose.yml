@@ -213,6 +213,7 @@ services:
     environment:
       DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
       HFX_NAS_CREDENTIAL_KEY: ${HFX_NAS_CREDENTIAL_KEY:?set HFX_NAS_CREDENTIAL_KEY in .env}
+      RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
     volumes:
       - ./infra/freeradius/etc:/runtime/raddb
     depends_on:
