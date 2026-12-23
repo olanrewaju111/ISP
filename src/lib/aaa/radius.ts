@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 // RADIUS REST service core — FR-RAD-001..014, TAD §10.
 // Consumed by /api/aaa/radius/authorize and /api/aaa/radius/accounting, which are in
 // turn called by the FreeRADIUS rlm_rest module (see infra/freeradius/).
@@ -664,7 +665,7 @@ export function radiusSourceMatches(configured: string, observed: string | undef
   // do not accept NAS-IP-Address or any caller-provided forwarded header here.
   const expected = configured.trim().replace(/^\[|\]$/g, "").toLowerCase();
   const actual = observed.trim().replace(/^\[|\]$/g, "").toLowerCase();
-  return Boolean(expected && actual && expected === actual);
+  return isIP(expected) === 4 && isIP(actual) === 4 && expected === actual;
 }
 
 /** Resolve only a pre-registered NAS. Accounting must never provision trust. */
