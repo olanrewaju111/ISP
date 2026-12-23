@@ -48,8 +48,19 @@ export async function processAccountingEvent(opts: {
       const result = await db.$transaction(async (tx) => {
         const session = await tx.radiusSession.findUnique({ where: { sessionKey: opts.sessionKey } });
         if (!session) return { kind: "missing" as const };
-        if (session.status === "STOPPED" && opts.eventType !== "STOP") {
-          return { kind: "late" as const, subscriptionId: session.subscriptionId };
+        if (session.status === "STOPPED") {
+          const terminalStop = await tx.radiusAccounting.findFirst({
+            where: { sessionId: session.id, eventType: "STOP" },
+            orderBy: { reportedAt: "desc" },
+          });
+          const repeatsTerminalStop = opts.eventType === "STOP" && terminalStop &&
+            terminalStop.inputOctetsMb === (opts.inputOctetsMb ?? session.inputOctetsMb) &&
+            terminalStop.outputOctetsMb === (opts.outputOctetsMb ?? session.outputOctetsMb) &&
+            terminalStop.sessionTimeSec === (opts.sessionTimeSec ?? session.sessionTimeSec);
+          return {
+            kind: repeatsTerminalStop ? "duplicate" as const : "late" as const,
+            subscriptionId: session.subscriptionId,
+          };
         }
 
         if (opts.sessionTimeSec !== undefined && opts.sessionTimeSec < session.sessionTimeSec) {
