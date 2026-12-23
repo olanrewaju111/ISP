@@ -3,7 +3,7 @@
 // Authenticator must NEVER count as enforcement receipts.
 import { describe, expect, test } from "bun:test";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { clampAttrValue, coaAckAuthenticatorValid, COA_ACK, COA_NAK, DISCONNECT_ACK, DISCONNECT_NAK, MAX_RADIUS_ATTR_VALUE } from "../../../src/lib/coa";
+import { clampAttrValue, coaAckAuthenticatorValid, coaResponsePeerMatches, COA_ACK, COA_NAK, DISCONNECT_ACK, DISCONNECT_NAK, MAX_RADIUS_ATTR_VALUE } from "../../../src/lib/coa";
 
 const SECRET = "test-coa-secret";
 const REQUEST_AUTH = randomBytes(16);
@@ -78,6 +78,17 @@ describe("coaAckAuthenticatorValid", () => {
     const tampered = Buffer.from(ack);
     tampered[tampered.length - 1] ^= 0x01;
     expect(coaAckAuthenticatorValid(tampered, REQUEST_AUTH, SECRET)).toBe(false);
+  });
+});
+
+describe("coaResponsePeerMatches", () => {
+  test("accepts only the exact registered IPv4 NAS source", () => {
+    expect(coaResponsePeerMatches("10.22.32.1", "10.22.32.1")).toBe(true);
+    expect(coaResponsePeerMatches("10.22.32.1", "10.22.32.2")).toBe(false);
+    expect(coaResponsePeerMatches("10.22.32.1", "192.168.1.1")).toBe(false);
+    expect(coaResponsePeerMatches("10.22.32.1", "::ffff:10.22.32.1")).toBe(false);
+    expect(coaResponsePeerMatches("nas.example.test", "10.22.32.1")).toBe(false);
+    expect(coaResponsePeerMatches("10.22.32.1/32", "10.22.32.1")).toBe(false);
   });
 });
 
