@@ -275,25 +275,11 @@ export type CaptiveAd = {
  *      schemes, and those must never become a browser-side fetch or an open
  *      redirect from the public portal.
  */
-/** Only platform-hosted creative images may be fetched by portal browsers. */
-export function platformCreativeUrlOrNull(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const value = raw.trim();
-  return /^\/uploads\/ads\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp)$/i.test(value) ? value : null;
-}
-
-/** Legacy click destinations are syntax-filtered here and DNS/public-host checked at redirect time. */
 export function publicHttpUrlOrNull(raw: string | null | undefined): string | null {
   if (!raw) return null;
-  const value = raw.trim();
-  if (!value || value.length > 512) return null;
-  try {
-    const parsed = new URL(value);
-    if (!/^https?:$/.test(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) return null;
-    return value;
-  } catch {
-    return null;
-  }
+  const v = raw.trim().slice(0, 512);
+  if (/^\/uploads\/ads\/[A-Za-z0-9._-]+$/.test(v)) return v;
+  return /^https?:\/\//i.test(v) ? v : null;
 }
 
 export async function pickCaptivePlacement(now: Date): Promise<CaptiveAd | null> {
@@ -347,7 +333,7 @@ export async function pickCaptivePlacements(now: Date, limit = 6): Promise<Capti
     campaignId: chosen.campaignId,
     title: sanitizeCreativeText(chosen.creativeTitle, 120) ?? chosen.name,
     body: sanitizeCreativeText(chosen.creativeBody, 240),
-    imageUrl: platformCreativeUrlOrNull(chosen.creativeImageUrl),
+    imageUrl: publicHttpUrlOrNull(chosen.creativeImageUrl),
     targetUrl: publicHttpUrlOrNull(chosen.targetUrl),
   }));
 }
