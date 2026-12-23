@@ -377,15 +377,19 @@ export async function requestHotspotRecovery(input: {
     challengeRow = await db.$transaction(async (tx) => {
       const current = await tx.hotspotRecoveryChallenge.findUnique({ where: { subscriptionId: sub.id } });
       const resendCooldownMs = process.env.NODE_ENV === "test" ? 0 : 60_000;
-      if (current && !recoveryResendCooldownOpen(current, now, resendCooldownMs)) {
-        // Database-backed cooldown remains effective even if Redis rate-limit
-        // storage is unavailable or requests reach different app instances.
-        return null;
-      }
       if (current && current.consumedAt === null && current.expiresAt > now &&
           current.attempts < HOTSPOT_RECOVERY_MAX_ATTEMPTS) {
         // Do not let unauthenticated callers replace an active code and
         // invalidate a code that has already been delivered to the customer.
+        return null;
+      }
+      // An exhausted challenge is no longer usable. Permit the verified
+      // account holder to request a fresh code immediately rather than making
+      // the five-attempt lockout last for the resend cooldown as well.
+      // For consumed or expired challenges, retain the database-backed
+      // cooldown so callers cannot churn delivered codes across app replicas.
+      if (current && current.attempts < HOTSPOT_RECOVERY_MAX_ATTEMPTS &&
+          !recoveryResendCooldownOpen(current, now, resendCooldownMs)) {
         return null;
       }
       const data = {
