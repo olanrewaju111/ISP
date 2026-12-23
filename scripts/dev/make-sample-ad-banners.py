@@ -56,7 +56,7 @@ def banner(fname, c1, c2, c3, accent, kicker, line1, line2, sub, cta, glyph_col)
     d = ImageDraw.Draw(img)
     wifi_glyph(d, 1062, 128, 64, glyph_col)
     # brand row
-    d.text((70, 56), "HEEDFX  WiFi", font=f_brand, fill=glyph_col)
+    d.text((70, 56), "myWorldConnect WiFi", font=f_brand, fill=glyph_col)
     d.text((70, 92), "Heedfx Limited  ·  FreeRADIUS-secured network", font=f_tag, fill=(255, 255, 255, 255) if False else lerp(glyph_col, (255, 255, 255), 0.35))
     # kicker chip
     kw = d.textlength(kicker, font=f_cta)
