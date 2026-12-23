@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { MAX_ACCOUNTING_COUNTER_MB, processAccountingEvent } from "@/lib/network";
 import { accountingCounterTransition } from "@/lib/network";
 
 describe("RADIUS cumulative counter epochs", () => {
@@ -30,5 +31,19 @@ describe("RADIUS cumulative counter epochs", () => {
     expect(accountingCounterTransition(100, -5)).toEqual({
       valueMb: 0, deltaMb: 0, reset: true,
     });
+  });
+});
+
+
+describe("processAccountingEvent direct counter validation", () => {
+  test("rejects non-finite, negative and implausibly large direct counter values before DB access", async () => {
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, -1, MAX_ACCOUNTING_COUNTER_MB + 1]) {
+      const result = await processAccountingEvent({
+        sessionKey: "invalid-counter-test",
+        eventType: "INTERIM",
+        inputOctetsMb: value,
+      });
+      expect(result).toEqual({ processed: false, anomaly: "COUNTER_IMPLAUSIBLE" });
+    }
   });
 });
