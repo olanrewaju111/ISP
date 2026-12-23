@@ -9,7 +9,7 @@
 //      email payload carries subject+body to the raw email
 //   3. REDACTION: Notification rows, audit rows and the SystemSetting code row are
 //      all code-free; the code row is hashed at rest (h1: format)
-//   4. hashed-at-rest verification round-trip: wrong code rejected (+attempt bump),
+//   4. HMAC-at-rest verification: wrong code rejected (+attempt bump),
 //      right code verifies and deletes the row; LEGACY plaintext rows still verify
 //   5. anti-enumeration: unknown email → silent { code: null, delivery: [] }
 //   6. password-reset dispatch: WhatsApp leg uses the portal/customer phone on file
@@ -118,6 +118,10 @@ try {
   }), JSON.stringify(audits.map((a) => a.afterJson)));
 
   banner("4. HMAC-at-rest verification, purpose isolation, atomic one-time use (+ legacy compatibility)");
+  let registrationCodeRejectedForReset = false;
+  try { await resetPassword(EMAIL, reg.verifyCode, "registration-code-must-not-reset"); } catch { registrationCodeRejectedForReset = true; }
+  check("registration OTP cannot reset an account password", registrationCodeRejectedForReset);
+  check("registration OTP remains available after wrong-purpose use", await db.systemSetting.findUnique({ where: { key: registerCodeKey } }) !== null);
   let threw = false;
   try { await verifyContactCode(EMAIL, "000000"); } catch { threw = true; }
   check("wrong code rejected", threw);
@@ -143,6 +147,20 @@ try {
   check("reset legs: WhatsApp + email both accepted", reset.delivery.every((d) => d.sent));
   const waResetWire = captured.filter((c) => c.path.includes("whatsapp")).at(-1);
   check("reset WhatsApp payload reached the raw phone", waResetWire?.body.to === PHONE);
+  const resetKey = `portal_verify:reset:${EMAIL}`;
+  const resetRow = await db.systemSetting.findUnique({ where: { key: resetKey } });
+  check("password-reset OTP uses a separate HMAC-protected slot", !!resetRow && resetRow.value.startsWith("h2:"));
+  let resetCodeRejectedForContactVerify = false;
+  try { await verifyContactCode(EMAIL, reset.code!); } catch { resetCodeRejectedForContactVerify = true; }
+  check("password-reset OTP cannot be replayed as registration verification", resetCodeRejectedForContactVerify);
+  const concurrent = await Promise.allSettled([
+    resetPassword(EMAIL, reset.code!, "concurrent-reset-one"),
+    resetPassword(EMAIL, reset.code!, "concurrent-reset-two"),
+  ]);
+  check("one-time reset OTP succeeds exactly once under concurrency", concurrent.filter((x) => x.status === "fulfilled").length === 1 && concurrent.filter((x) => x.status === "rejected").length === 1, JSON.stringify(concurrent.map((x) => x.status)));
+  const finalPortalUser = await db.customerPortalUser.findUnique({ where: { email: EMAIL } });
+  check("only the winning password reset is persisted", !!finalPortalUser && (verifyCustomerPassword("concurrent-reset-one", finalPortalUser.passwordHash) !== verifyCustomerPassword("concurrent-reset-two", finalPortalUser.passwordHash)));
+  check("successful password reset consumes the reset OTP", await db.systemSetting.findUnique({ where: { key: resetKey } }) === null);
 
   banner("7. per-recipient budget — 4th WhatsApp send inside an hour is refused, no provider call");
   resetRateLimiter(); // fresh budget window for this stage
