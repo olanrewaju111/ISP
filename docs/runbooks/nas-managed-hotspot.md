@@ -17,6 +17,8 @@ Use the intended portal origin for the deployment. HTTP is supported only for th
 
 The generator is read-only against the database. It refuses missing, offline, non-MikroTik or incomplete NAS records, and it never writes RouterOS configuration itself.
 
+For CoovaChilli hand-back, the browser-supplied `uamip` must exactly match the selected NAS row's registered private `hotspotAddress` or RADIUS source IP, and `uamport` must be `3990`. Private-network membership alone is not trusted; arbitrary LAN addresses and alternate ports are rejected because the legacy `/logon` protocol carries the voucher credentials in its query string.
+
 ## FreeRADIUS client trust boundary
 
 Production `clients.conf` includes a runtime-generated `clients.generated.conf`. The `radius-client-render` Compose service reads ONLINE NASDevice rows from PostgreSQL, decrypts each NAS's field-bound AES-256-GCM `coaSecret`, validates the registered IPv4 source and secret shape, and writes the allowlist atomically with mode 0600. FreeRADIUS refuses to start if the generated file is missing, empty, contains no clients, or has unresolved placeholders. The generated file is gitignored and must never be copied into source control or support bundles. The broad lab clients remain isolated in `clients.lab.conf` and are mounted only by the lab Compose stack.
