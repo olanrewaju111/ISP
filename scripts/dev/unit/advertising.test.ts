@@ -31,9 +31,10 @@ describe("campaign lifecycle", () => {
     expect(isLegalTransition("ENDED", "LIVE")).toBe(false);
     expect(isLegalTransition("LIVE", "APPROVED")).toBe(false);
   });
-  test("terminal statuses have no outgoing transitions", () => {
+  test("ENDED is terminal; a rejected campaign can only return to review via resubmission", () => {
     expect(isLegalTransition("ENDED", "ENDED")).toBe(false);
-    expect(isLegalTransition("REJECTED", "PENDING_APPROVAL")).toBe(false);
+    expect(isLegalTransition("REJECTED", "PENDING_APPROVAL")).toBe(true);
+    expect(isLegalTransition("REJECTED", "LIVE")).toBe(false);
   });
   test("only APPROVED/LIVE are approval-grade (four-eyes scope)", () => {
     expect(isApprovalGradeTransition("APPROVED")).toBe(true);
