@@ -12,6 +12,7 @@
 //   bun scripts/dev/nas-wiring.ts --code NAS-LKK-01            # print only
 import { PrismaClient } from "@prisma/client";
 import { isIP } from "node:net";
+import { encryptNasSecret } from "@/lib/nas-credentials";
 
 const db = new PrismaClient();
 
@@ -49,10 +50,10 @@ if (flag("register")) {
         capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: Boolean(arg("api-base")), strictQuota: false, benchSim: true }),
         interimIntervalSec: 300,
         coaPort: Number(arg("coa-port") ?? 3799),
-        coaSecret: arg("coa-secret") ?? null,
+        coaSecret: arg("coa-secret") ? encryptNasSecret(arg("coa-secret")!, `${code}:coa`) : null,
         apiBaseUri: arg("api-base") ?? null,
         apiUsername: arg("api-user") ?? null,
-        apiSecret: arg("api-secret") ?? null,
+        apiSecret: arg("api-secret") ? encryptNasSecret(arg("api-secret")!, `${code}:api`) : null,
         lastSeenAt: new Date(),
       },
     });
@@ -62,8 +63,8 @@ if (flag("register")) {
     const patch: Record<string, unknown> = {};
     for (const [k, v] of Object.entries({
       ipAddress: arg("ip"), hotspotAddress: arg("hotspot-address"), coaPort: arg("coa-port") ? Number(arg("coa-port")) : undefined,
-      coaSecret: arg("coa-secret"), apiBaseUri: arg("api-base"),
-      apiUsername: arg("api-user"), apiSecret: arg("api-secret"),
+      coaSecret: arg("coa-secret") ? encryptNasSecret(arg("coa-secret")!, `${code}:coa`) : undefined, apiBaseUri: arg("api-base"),
+      apiUsername: arg("api-user"), apiSecret: arg("api-secret") ? encryptNasSecret(arg("api-secret")!, `${code}:api`) : undefined,
     })) {
       if (v !== undefined && !(existing as Record<string, unknown>)[k]) patch[k] = v;
     }
