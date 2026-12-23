@@ -5,7 +5,7 @@
 # clearing, and the guarded DELETE actions — including the refusal paths
 # (dependencies, LIVE, serving history). Creates one clearly-labelled QA chain
 # and removes it at the end (audit-log lines remain, by design).
-import json, urllib.request, http.cookiejar, base64, uuid
+import json, urllib.request, urllib.error, http.cookiejar, base64, uuid, os, time
 
 BASE = "http://localhost:3000"
 
@@ -36,6 +36,17 @@ def upload(op, payload, filename="probe.png", content_type="image/png"):
             return json.loads(response.read()), response.status
     except urllib.error.HTTPError as error:
         return json.loads(error.read()), error.code
+def cron_cleanup():
+    secret = os.environ.get("HOTSPOT_ENFORCEMENT_CRON_SECRET", "")
+    assert len(secret) >= 32, "HOTSPOT_ENFORCEMENT_CRON_SECRET is required for cleanup verification"
+    req = urllib.request.Request(BASE + "/api/cron/ad-creative-cleanup", data=b"",
+        headers={"Authorization": "Bearer " + secret}, method="POST")
+    try:
+        with urllib.request.urlopen(req) as response:
+            return json.loads(response.read()), response.status
+    except urllib.error.HTTPError as error:
+        return json.loads(error.read()), error.code
+
 def login(email):
     op = mkopener()
     d, s = api(op, "/api/auth/login", {"email": email, "password": "demo123"})
@@ -98,6 +109,16 @@ check("QA placement created (PENDING_APPROVAL)", s == 201, pid)
 d, s = api(admin, "/api/advertising")
 p_uploaded = next((p for a in d["data"]["advertisers"] for camp in a["campaigns"] for p in camp["placements"] if p["id"] == pid), None)
 check("uploaded banner is attached to placement and returned by GET", bool(p_uploaded) and p_uploaded.get("creativeImageUrl") == uploaded_url, (p_uploaded or {}).get("creativeImageUrl"))
+
+# An aged asset must remain while a placement references it.
+asset_path = os.path.join("public", uploaded_url.lstrip("/"))
+asset_exists = os.path.isfile(asset_path)
+if asset_exists:
+    aged = time.time() - (31 * 24 * 60 * 60)
+    os.utime(asset_path, (aged, aged))
+cleanup_data, cleanup_status = cron_cleanup()
+check("30-day cleanup preserves an old creative still referenced by a placement",
+      asset_exists and cleanup_status == 200 and os.path.isfile(asset_path), cleanup_data)
 # Four-eyes placement edit round: a second reviewer approves; a creative edit
 # must clear the old approval stamp and return the placement to review.
 d, s = api(reviewer, "/api/advertising", {"action": "SET_PLACEMENT_STATUS", "placementId": pid, "status": "ACTIVE"})
@@ -194,6 +215,24 @@ d, s = api(admin, "/api/advertising", {"action": "DELETE_CAMPAIGN", "campaignId"
 check("DELETE_CAMPAIGN succeeds once placements are gone", s == 200, err(d))
 d, s = api(admin, "/api/advertising", {"action": "DELETE_ADVERTISER", "advertiserId": adv_id})
 check("DELETE_ADVERTISER succeeds once campaigns are gone", s == 200, err(d))
+cleanup_data, cleanup_status = cron_cleanup()
+check("30-day cleanup removes the now-unreferenced generated creative",
+      cleanup_status == 200 and not os.path.exists(asset_path), cleanup_data)
+
+# Every business mutation and its audit event must commit together. Query the
+# audit API after the full CRUD lifecycle; these rows must survive entity deletes.
+adv_audit, adv_audit_status = api(admin, "/api/audit?q=" + adv_id)
+camp_audit, camp_audit_status = api(admin, "/api/audit?q=" + cid)
+place_audit, place_audit_status = api(admin, "/api/audit?q=" + pid)
+adv_actions = {x.get("action") for x in (adv_audit.get("data") or {}).get("logs", [])}
+camp_actions = {x.get("action") for x in (camp_audit.get("data") or {}).get("logs", [])}
+place_actions = {x.get("action") for x in (place_audit.get("data") or {}).get("logs", [])}
+check("advertiser create, update and delete all have durable audit rows",
+      adv_audit_status == 200 and {"ADVERTISER_CREATE", "ADVERTISER_STATUS", "ADVERTISER_DELETE"}.issubset(adv_actions), adv_actions)
+check("campaign create, update, approval, status and delete all have durable audit rows",
+      camp_audit_status == 200 and {"CAMPAIGN_CREATE", "CAMPAIGN_UPDATE", "CAMPAIGN_STATUS", "CAMPAIGN_DELETE"}.issubset(camp_actions), camp_actions)
+check("placement create, update, approval and delete all have durable audit rows",
+      place_audit_status == 200 and {"PLACEMENT_CREATE", "PLACEMENT_UPDATE", "PLACEMENT_STATUS", "PLACEMENT_DELETE"}.issubset(place_actions), place_actions)
 d, s = api(admin, "/api/advertising")
 gone = not any(a["id"] == adv_id for a in d["data"]["advertisers"])
 check("GET confirms the QA chain is fully removed", gone)
