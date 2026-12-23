@@ -43,7 +43,7 @@ For an existing accounting session, NAS identity, subscriber/service ownership a
 
 ### Voucher attempt throttling
 
-The public voucher-connect route keeps a broad shared-egress IP safety ceiling and a per-device flood ceiling. Tight voucher failure buckets are incremented only after a failed redemption, scoped by a hashed voucher code and device/IP. They are not checked before a valid redemption, so an attacker cannot exhaust a shared-IP voucher bucket and lock out the legitimate holder. Do not reintroduce a pre-connect per-voucher hard lockout.
+The public voucher-connect and MikroTik CHAP hand-back routes keep broad shared-egress IP safety ceilings and per-device flood ceilings. Tight voucher failure buckets are incremented only after a failed redemption, scoped by a hashed voucher code and device/IP. They are not checked before a valid redemption, so an attacker cannot exhaust a shared-IP voucher bucket and lock out the legitimate holder. Do not reintroduce a pre-connect per-voucher hard lockout.
 
 ### Accounting counter plausibility
 
