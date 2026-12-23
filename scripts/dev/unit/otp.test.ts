@@ -7,7 +7,7 @@
 import { test, expect, describe } from "bun:test";
 import { createHash } from "node:crypto";
 import {
-  codeDigest, storedCodeValue, parseStoredCodeValue,
+  codeDigest, codeDigestHmac, storedCodeValue, storedCodeValueHmac, parseStoredCodeValue,
   maskPhone, maskEmail,
   otpOutboundText, otpEmailSubject, otpLogBody, OTP_TTL_MINUTES,
 } from "../../../src/lib/otp";
@@ -39,6 +39,18 @@ describe("storedCodeValue / parseStoredCodeValue — the h1: at-rest format", ()
     expect(parsed!.digest).toBe(digest);
     expect(parsed!.attempts).toBe(0);
     expect(parsed!.expired).toBe(false);
+  });
+
+  test("h2 uses a keyed digest and cannot be checked without the pepper", () => {
+    const pepper = "test-only-portal-otp-pepper-with-at-least-32-bytes";
+    const digest = codeDigestHmac("482915", pepper);
+    const row = storedCodeValueHmac(digest, exp, 0);
+    expect(row).toMatch(/^h2:[0-9a-f]{64}:\\d+:\\d+$/);
+    const parsed = parseStoredCodeValue(row);
+    expect(parsed?.scheme).toBe("h2");
+    expect(parsed?.digest).toBe(digest);
+    expect(digest).not.toBe(codeDigest("482915"));
+    expect(codeDigestHmac("482915", "a-different-32-byte-pepper-value")).not.toBe(digest);
   });
 
   test("a plaintext code in storage NEVER yields its plaintext on read — digest only", () => {
