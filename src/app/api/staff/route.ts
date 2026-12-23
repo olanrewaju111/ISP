@@ -107,6 +107,10 @@ export async function PATCH(req: NextRequest) {
       action = "STAFF_ROLE_SET";
       // Role changes invalidate the old permission space in the same transaction.
       revokeSessions = true;
+      if (resultingRoleCode !== "AGENT" && body.agentCode === undefined) {
+        data.agentId = null;
+        resultingAgentId = null;
+      }
     }
     if (body.agentCode !== undefined) {
       if (body.agentCode) {
