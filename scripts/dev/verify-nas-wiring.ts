@@ -345,6 +345,54 @@ try {
     where: { subscriptionId: subscriptionBefore.id },
   });
   await db.subscription.update({ where: { id: subscriptionBefore.id }, data: { fupPolicyId: null } });
+  // A terminal Stop can be the first event retained after a NAS/FreeRADIUS
+  // restart. Its final cumulative octets must still be charged exactly once.
+  const stopOnlyKey = "TEST-STOP-WITHOUT-START-" + randomBytes(16).toString("hex");
+  const stopOnlyBefore = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+  let stopOnlySessionId: string | null = null;
+  try {
+    const stopOnlyResult = await ingestAccounting({
+      statusType: "STOP",
+      sessionKey: stopOnlyKey,
+      acctSessionId: "acct-stop-only-" + randomBytes(8).toString("hex"),
+      userName: code,
+      nasIdentifier: NAS_CODE,
+      radiusSourceIp: "127.0.0.1",
+      inputOctets: 1_048_576,
+      outputOctets: 2_097_152,
+      sessionTimeSec: 17,
+      callingStationId: CLIENT_MAC,
+    });
+    const stopOnlySession = await db.radiusSession.findUnique({ where: { sessionKey: stopOnlyKey } });
+    stopOnlySessionId = stopOnlySession?.id ?? null;
+    const stopOnlyAfter = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("Accounting-Stop without retained Start records final counters and closes session",
+      stopOnlyResult.processed === true && stopOnlySession?.status === "STOPPED" &&
+        stopOnlySession.inputOctetsMb === 1 && stopOnlySession.outputOctetsMb === 2 &&
+        Boolean(stopOnlyBefore && stopOnlyAfter &&
+          Math.abs(stopOnlyAfter.dataUsedMb - stopOnlyBefore.dataUsedMb - 3) < 0.001),
+      { result: stopOnlyResult, session: stopOnlySession,
+        usageBefore: stopOnlyBefore?.dataUsedMb, usageAfter: stopOnlyAfter?.dataUsedMb });
+  } finally {
+    if (stopOnlySessionId) {
+      await db.radiusAccounting.deleteMany({ where: { sessionId: stopOnlySessionId } });
+      await db.radiusSession.delete({ where: { id: stopOnlySessionId } });
+    }
+    if (stopOnlyBefore) {
+      await db.subscription.update({
+        where: { id: subscriptionBefore.id },
+        data: {
+          dataUsedMb: stopOnlyBefore.dataUsedMb,
+          downloadUsedMb: stopOnlyBefore.downloadUsedMb,
+          uploadUsedMb: stopOnlyBefore.uploadUsedMb,
+          promoDataUsedMb: stopOnlyBefore.promoDataUsedMb,
+          promoDownloadUsedMb: stopOnlyBefore.promoDownloadUsedMb,
+          promoUploadUsedMb: stopOnlyBefore.promoUploadUsedMb,
+          rolloverUsedMb: stopOnlyBefore.rolloverUsedMb,
+        },
+      });
+    }
+  }
   const accountingFixture = await db.radiusSession.create({
     data: {
       sessionKey: "TEST-ACCOUNTING-" + randomBytes(16).toString("hex"),
