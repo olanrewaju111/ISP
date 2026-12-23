@@ -9,6 +9,7 @@ import { ApiError } from "@/lib/api";
 import { codeDigest, codeDigestHmac, OTP_TTL_MINUTES, parseStoredCodeValue, storedCodeValueHmac } from "@/lib/otp";
 import { dispatchOtp, type OtpDeliveryAttempt } from "@/lib/otp-delivery";
 import { hashSessionToken, isSessionDigest } from "@/lib/session-token";
+import { bearerTokenFromHeader } from "@/lib/logout-policy";
 import { CUSTOMER_SESSION_CAP, isSessionExpired, pickSessionEvictions } from "@/lib/session-policy";
 import { maxNumericSuffix } from "@/lib/sequence";
 import type { Customer, CustomerAccount, CustomerPortalUser } from "@prisma/client";
@@ -359,8 +360,7 @@ export async function customerFromToken(token: string | undefined): Promise<Cust
 
 /** FR-CUS-010: every mobile route resolves its caller; missing/bad token -> 401. */
 export async function requireCustomer(req: NextRequest): Promise<CustomerContext> {
-  const auth = req.headers.get("authorization");
-  const token = auth?.startsWith("Bearer ") ? auth.slice(7) : req.cookies.get(CUSTOMER_COOKIE)?.value;
+  const token = bearerTokenFromHeader(req.headers.get("authorization")) ?? req.cookies.get(CUSTOMER_COOKIE)?.value;
   const ctx = await customerFromToken(token);
   if (!ctx) throw new ApiError("UNAUTHENTICATED", "Customer authentication required", 401);
   if (ctx.account.status !== "ACTIVE" || ctx.account.customer.status !== "ACTIVE") {
