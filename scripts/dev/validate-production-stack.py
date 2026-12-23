@@ -200,7 +200,9 @@ rollback = (ROOT / "scripts/security/remove-radius-firewall.sh").read_text()
 check("(firewall) exact private NAS allowlist + Docker DNAT and host INPUT coverage",
       "MWC_RADIUS_NAS_IPV4S" in fw and "MWC-RADIUS-IN" in fw
       and "MWC-RADIUS-DOCKER" in fw and "--ctorigdstport" in fw
-      and '"-I INPUT 1"'.replace('"', "") in fw)
+      and '"-I INPUT 1"'.replace('"', "") in fw
+      and "-j RETURN" in fw and "-j ACCEPT" not in fw
+      and "MWC-RADIUS-IN -p udp" in fw)
 check("(firewall) IPv6 RADIUS ingress blocked",
       "MWC-RADIUS6-IN" in fw and "MWC-RADIUS6-DOCKER" in fw and "ip6tables" in fw)
 check("(firewall) installer is explicit, preflighted, and reapplies after Docker restart",
