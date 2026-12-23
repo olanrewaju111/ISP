@@ -765,6 +765,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
         // trigger the re-review reset on the API.
         const payload: Record<string, unknown> = { action: "UPDATE_PLACEMENT", placementId: ep.id };
         if (name !== (ep.name ?? "")) payload.name = name;
+        if (surface !== ep.surface) payload.surface = surface;
         if ((creativeTitle || null) !== (ep.creativeTitle ?? null)) payload.creativeTitle = creativeTitle || null;
         if ((creativeBody || null) !== (ep.creativeBody ?? null)) payload.creativeBody = creativeBody || null;
         if ((creativeImageUrl || null) !== (ep.creativeImageUrl ?? null)) payload.creativeImageUrl = creativeImageUrl || null;
@@ -860,7 +861,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
           {mode === "placement" || mode === "edit-placement" ? (
             <>
               {mode === "edit-placement" ? (
-                <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Review guard: any change to the creative text, image or target URL sends this placement back to PENDING_APPROVAL — a second reviewer must re-approve before it serves again.</p>
+                <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Review guard: any change to the surface, creative text, image or target URL sends this placement back to PENDING_APPROVAL — a second reviewer must re-approve before it serves again.</p>
               ) : (
                 <div><Label>Campaign</Label>
                   <Select value={campaignId} onValueChange={setCampaignId}>
@@ -871,20 +872,16 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
               )}
               <div><Label>Placement name</Label><Input value={name} onChange={(e) => setName(e.target.value)} /></div>
               <div className="grid grid-cols-2 gap-2">
-                {mode === "edit-placement" ? (
-                  <div><Label>Surface</Label><Input value={surface.replace(/_/g, " ")} disabled /></div>
-                ) : (
-                  <div><Label>Surface</Label>
-                    <Select value={surface} onValueChange={setSurface}>
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="CAPTIVE_PORTAL">Captive portal</SelectItem>
-                        <SelectItem value="CUSTOMER_APP">Customer app (consent-gated)</SelectItem>
-                        <SelectItem value="SMS_FOOTER">SMS footer</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
+                <div><Label>Surface</Label>
+                  <Select value={surface} onValueChange={setSurface}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="CAPTIVE_PORTAL">Captive portal</SelectItem>
+                      <SelectItem value="CUSTOMER_APP">Customer app (consent-gated)</SelectItem>
+                      <SelectItem value="SMS_FOOTER">SMS footer</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
                 <div><Label>Rotation weight 1..100</Label><Input type="number" value={weight} onChange={(e) => setWeight(e.target.value)} /></div>
               </div>
               <div><Label>Creative title</Label><Input value={creativeTitle} onChange={(e) => setCreativeTitle(e.target.value)} maxLength={120} placeholder="Double your weekend speed" /></div>
