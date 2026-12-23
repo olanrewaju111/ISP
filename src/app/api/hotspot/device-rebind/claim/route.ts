@@ -23,6 +23,9 @@ const fail = (code: string, status: number) => NextResponse.json(
 
 export async function POST(req: NextRequest) {
   if (!isTrustedHotspotOrigin(req)) return fail("FORBIDDEN", 403);
+  if (req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+    return fail("UNSUPPORTED_MEDIA_TYPE", 415);
+  }
   try {
     await enforceRateLimitStrict(`hotspot-device-rebind-claim:${clientIp(req)}`, 10, 60_000);
   } catch (error) {
