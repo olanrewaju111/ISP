@@ -147,6 +147,13 @@ export function publicHttpUrlOrNull(raw: string | null | undefined): string | nu
   return /^https?:\/\//i.test(v) ? v : null;
 }
 
+/** Only same-origin platform uploads may be fetched as ad creative images. */
+export function platformCreativeUrlOrNull(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const value = raw.trim();
+  return /^\/uploads\/ads\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp)$/i.test(value) ? value : null;
+}
+
 export async function pickCaptivePlacement(now: Date): Promise<CaptiveAd | null> {
   const picks = await pickCaptivePlacements(now, 1);
   return picks[0] ?? null;
@@ -198,7 +205,7 @@ export async function pickCaptivePlacements(now: Date, limit = 6): Promise<Capti
     campaignId: chosen.campaignId,
     title: sanitizeCreativeText(chosen.creativeTitle, 120) ?? chosen.name,
     body: sanitizeCreativeText(chosen.creativeBody, 240),
-    imageUrl: publicHttpUrlOrNull(chosen.creativeImageUrl),
+    imageUrl: platformCreativeUrlOrNull(chosen.creativeImageUrl),
     targetUrl: publicHttpUrlOrNull(chosen.targetUrl),
   }));
 }
