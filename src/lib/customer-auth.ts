@@ -296,17 +296,26 @@ export async function loginCustomer(email: string, password: string, deviceLabel
     });
     throw new ApiError("UNAUTHENTICATED", "Invalid credentials", 401);
   }
-  if (isLegacyCustomerHash(portalUser.passwordHash)) {
-    await db.customerPortalUser.update({ where: { id: portalUser.id }, data: { passwordHash: hashCustomerPassword(password) } });
-  }
+  const passwordHash = isLegacyCustomerHash(portalUser.passwordHash)
+    ? hashCustomerPassword(password)
+    : portalUser.passwordHash;
   const token = randomBytes(32).toString("hex");
   // Sweep round 3: hashed at rest (s1: digest) — a DB dump no longer yields
   // usable 14-day customer credentials.
   const expiresAt = new Date(Date.now() + SESSION_MIN * 60000);
-  // BR-045: create + trim atomically — a concurrent login racing the same
-  // account can never see MORE than cap+1 rows even momentarily, and an
-  // eviction that failed to commit cannot strand the excess.
+  const loginAt = new Date();
+  // The password-hash compare-and-swap and session creation share one
+  // transaction. If a password reset commits first, this login cannot create
+  // a session with the old password; if login commits first, reset revokes it.
+  // Session-cap enforcement remains in the same transaction.
   const { evicted } = await db.$transaction(async (tx) => {
+    const passwordGuard = await tx.customerPortalUser.updateMany({
+      where: { id: portalUser.id, status: "ACTIVE", passwordHash: portalUser.passwordHash },
+      data: { passwordHash, lastLoginAt: loginAt },
+    });
+    if (passwordGuard.count !== 1) {
+      throw new ApiError("UNAUTHENTICATED", "Invalid credentials", 401);
+    }
     const created = await tx.customerSession.create({
       data: { token: hashSessionToken(token), portalUserId: portalUser.id, expiresAt, deviceLabel: deviceLabel?.slice(0, 120), ipAddress: ip?.slice(0, 60) },
     });
@@ -324,7 +333,6 @@ export async function loginCustomer(email: string, password: string, deviceLabel
     }
     return { evicted: n };
   });
-  await db.customerPortalUser.update({ where: { id: portalUser.id }, data: { lastLoginAt: new Date() } });
   await db.auditLog.create({
     data: { actorType: "CUSTOMER", actorId: null, actorName: portalUser.email, action: "PORTAL_LOGIN", entityType: "CustomerPortalUser", entityId: portalUser.id, afterJson: JSON.stringify({ evictedSessions: evicted }), source: "customer_app" },
   });
