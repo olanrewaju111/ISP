@@ -261,6 +261,11 @@ export type SpendCampaign = {
   budgetKobo: number | null;
 };
 
+/** A campaign's pricing model/rate becomes immutable after its first event. */
+export function hasServingHistory(placements: { impressions: number; clicks: number }[]): boolean {
+  return placements.some((placement) => placement.impressions > 0 || placement.clicks > 0);
+}
+
 export function derivedSpendKobo(
   campaign: Pick<SpendCampaign, "pricingModel" | "cpmKobo" | "cpcKobo">,
   placements: { impressions: number; clicks: number }[],
