@@ -680,11 +680,15 @@ async function resolveNas(identifier: string, sourceIp?: string) {
   await db.nASDevice.update({ where: { id: nas.id }, data: { lastSeenAt: new Date() } });
   return nas;
 }
+/** Estimate NAS event time from RFC 2866 Acct-Delay-Time, capped to one day. */
+export function accountingReportedAt(receivedAt: Date, acctDelayTimeSec?: number): Date {
+  const delay = Math.max(0, Math.min(86400, acctDelayTimeSec ?? 0));
+  return new Date(receivedAt.getTime() - delay * 1000);
+}
+
 export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ processed: boolean; anomaly?: string; sessionId?: string }> {
   const corr = newCorrelationId("rad");
-  const eventReportedAt = p.reportedAt ?? new Date(
-    Date.now() - Math.max(0, Math.min(86400, p.acctDelayTimeSec ?? 0)) * 1000,
-  );
+  const eventReportedAt = p.reportedAt ?? accountingReportedAt(new Date(), p.acctDelayTimeSec);
   // Defensive length caps — rlm_rest payloads are attacker-shapeable once the
   // secret leaks; unbounded strings poison rows and logs (adversarial sweep).
   if (!p.statusType || !p.nasIdentifier) return { processed: false, anomaly: "VALIDATION" };
