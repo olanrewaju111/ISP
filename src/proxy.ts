@@ -15,7 +15,7 @@ export function proxy(request: NextRequest) {
   // The captive portal hands the browser back to the exact registered NAS
   // endpoint. Resolve only the selected NAS from the DB; never trust a
   // browser-supplied destination or permit a broad http: form-action source.
-  if (request.nextUrl.pathname === "/hotspot" && request.method === "GET") {
+  if ((request.nextUrl.pathname === "/hotspot" || request.nextUrl.pathname.startsWith("/hotspot/")) && request.method === "GET") {
     const nasReference = request.nextUrl.searchParams.get("nas")?.trim() ?? "";
     if (nasReference.length > 0 && nasReference.length <= 60) {
       try {
