@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { NextRequest } from "next/server";
-import { createStaffLogoutHandler } from "@/app/api/auth/logout/route";
-import { createCustomerLogoutHandler } from "@/app/api/mobile/auth/logout/route";
+import { createStaffLogoutHandler, createCustomerLogoutHandler } from "@/lib/logout-handlers";
 
 describe("staff logout HTTP handler", () => {
   test("revokes the presented cookie before returning success and clears it securely", async () => {
     const events: string[] = [];
     const post = createStaffLogoutHandler({
+      cookieName: "hfx_session",
       readToken: (req) => req.cookies.get("hfx_session")?.value,
       revoke: async (token) => { events.push(`revoked:${token}`); },
     });
@@ -44,6 +44,7 @@ describe("customer logout HTTP handler", () => {
   test("revokes both Bearer and cookie credentials before clearing the cookie", async () => {
     const events: string[] = [];
     const post = createCustomerLogoutHandler({
+      cookieName: "hfx_customer_session",
       revokeCredential: async (credential) => { events.push(credential); },
     });
     const response = await post(new NextRequest("http://localhost/api/mobile/auth/logout", {
