@@ -236,7 +236,7 @@ services:
         - |
           set -eu
 
-          printf '%s' "$$${RADIUS_REST_SECRET}" |
+          printf '%s' "$${RADIUS_REST_SECRET}" |
             grep -Eq '^[0-9a-fA-F]{48}$' ||
             { echo "Invalid RADIUS_REST_SECRET" >&2; exit 1; }
 
@@ -247,7 +247,7 @@ services:
             exit 1
           fi
 
-          NAS_COUNT=$(awk '$$1 == "client" { n++ } END { print n+0 }' "$${RUNTIME_RADDB}/clients.generated.conf")
+          NAS_COUNT=$$(awk '$$1 == "client" { n++ } END { print n+0 }' "$${RUNTIME_RADDB}/clients.generated.conf")
           if [ "$${NAS_COUNT}" -lt 1 ]; then
             echo "No ONLINE NAS clients were rendered; refusing to start FreeRADIUS" >&2
             exit 1
