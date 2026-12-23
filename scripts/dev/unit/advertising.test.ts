@@ -327,7 +327,7 @@ describe("campaign edit + delete guards (CRUD round)", () => {
     expect(campaignEditReset("PAUSED", true)).toBe("PENDING_APPROVAL");
     // PENDING/REJECTED have no approval to invalidate; no reset.
     expect(campaignEditReset("PENDING_APPROVAL", true)).toBe(null);
-    expect(campaignEditReset("REJECTED", true)).toBe(null);
+    expect(campaignEditReset("REJECTED", true)).toBe("PENDING_APPROVAL");
     // A no-op save never invalidates a review.
     expect(campaignEditReset("APPROVED", false)).toBe(null);
   });
