@@ -7,7 +7,7 @@ import {
   isLegalTransition, isApprovalGradeTransition,
   validateTargeting, parseTargeting, targetingMatches,
   withinEffectiveWindow, parseCampaignDate,
-  derivedSpendKobo, budgetAllowsNextEvent, hasServingHistory,
+  derivedSpendKobo, budgetAllowsNextEvent, hasServingHistory, reconcileCampaignSpend,
   daySalt, viewerHashOf,
   sanitizeCreativeText,
   CAMPAIGN_EDITABLE_STATUSES, campaignEditReset,
@@ -141,6 +141,21 @@ describe("spend + budget math (billing)", () => {
   test("CPC spend is exact per click", () => {
     expect(derivedSpendKobo(cpcCamp, [{ impressions: 0, clicks: 3 }])).toBe(900);
     expect(derivedSpendKobo(cpcCamp, [{ impressions: 5000, clicks: 1 }])).toBe(300);
+  });
+  test("billing reconciliation matches event ledger and placement counters", () => {
+    const cpm = reconcileCampaignSpend(cpmCamp, [{ impressions: 1000, clicks: 2 }], 1000, 2, 0);
+    expect(cpm.status).toBe("RECONCILED");
+    expect(cpm.eventSpendKobo).toBe(2500);
+    const cpc = reconcileCampaignSpend(cpcCamp, [{ impressions: 10, clicks: 2 }], 10, 2, 600);
+    expect(cpc.status).toBe("RECONCILED");
+    expect(cpc.eventSpendKobo).toBe(600);
+  });
+  test("billing reconciliation flags counter drift and CPC rate-history mismatch", () => {
+    const drift = reconcileCampaignSpend(cpcCamp, [{ impressions: 0, clicks: 3 }], 0, 2, 600);
+    expect(drift.status).toBe("MISMATCH");
+    const repriced = reconcileCampaignSpend(cpcCamp, [{ impressions: 0, clicks: 3 }], 0, 3, 450);
+    expect(repriced.status).toBe("MISMATCH");
+    expect(repriced.eventSpendKobo).toBe(450);
   });
   test("CPM budget gate: the 1000th impression fits, 4000th (beyond cap) does not", () => {
     expect(budgetAllowsNextEvent(cpmCamp, [{ impressions: 999, clicks: 0 }], "IMPRESSION")).toBe(true);
