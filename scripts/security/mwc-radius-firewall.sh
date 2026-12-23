@@ -45,7 +45,7 @@ iptables -w -N MWC-RADIUS-IN 2>/dev/null || true
 iptables -w -F MWC-RADIUS-IN
 for nas in "${NAS_ARRAY[@]}"; do
   nas="$(echo "$nas" | xargs)"
-  iptables -w -A MWC-RADIUS-IN -s "$nas/32" -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j ACCEPT
+  iptables -w -A MWC-RADIUS-IN -s "$nas/32" -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j RETURN
 done
 iptables -w -A MWC-RADIUS-IN -p udp -m multiport --dports "$PORTS" -j DROP
 iptables -w -C INPUT -d "$BIND_IPV4/32" -p udp -m multiport --dports "$PORTS" -j MWC-RADIUS-IN 2>/dev/null ||
@@ -57,7 +57,7 @@ for nas in "${NAS_ARRAY[@]}"; do
   nas="$(echo "$nas" | xargs)"
   for port in 1812 1813; do
     iptables -w -A MWC-RADIUS-DOCKER -s "$nas/32" -p udp \
-      -m conntrack --ctorigdst "$BIND_IPV4" --ctorigdstport "$port" -j ACCEPT
+      -m conntrack --ctorigdst "$BIND_IPV4" --ctorigdstport "$port" -j RETURN
   done
 done
 for port in 1812 1813; do
