@@ -34,12 +34,14 @@ export async function POST(req: NextRequest) {
       }).catch(() => undefined);
     };
     await trace("REQUEST", "STARTED", { origin: req.headers.get("origin") ?? null, secFetchSite: req.headers.get("sec-fetch-site") ?? null });
-    const caller = clientIp(req);
-    await enforceRateLimitStrict(`hotspot-reconnect-handback:ip:${caller}`, 20, 60_000);
     if (!isTrustedHotspotOrigin(req)) {
       await trace("ORIGIN", "FAIL", { originPresent: Boolean(req.headers.get("origin")), secFetchSite: req.headers.get("sec-fetch-site") ?? null });
       throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
     }
+    const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
+    const caller = clientIp(req);
+    await enforceRateLimitStrict(`hotspot-reconnect-handback:ip:${caller}`, 20, 60_000);
 
     const cookie = req.cookies.get(HOTSPOT_RECONNECT_COOKIE)?.value ?? "";
     const split = cookie.indexOf(".");
