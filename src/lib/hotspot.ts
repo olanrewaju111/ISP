@@ -64,16 +64,12 @@ export type NasRedirect =
   | { adapter: "NONE"; url: null };
 
 /**
- * Trust gate for CoovaChilli hand-back params (sweep round 3). uamip/uamport
- * are CLIENT-supplied query parameters: the old code happily built
- * `http://<uamip>:<uamport>/logon?username=<code>&password=<code>` for any
- * value, so a phishing link (?uamip=6.6.6.6&uamport=80) redirected the victim
- * — and the freshly minted voucher code riding the query string — to any
- * attacker host after the 2.5s auto-redirect. A chilli controller always sits
- * on the LAN it serves, so the params are trusted only when the controller is
- * a private/scope-restricted address OR the exact ipAddress of a registered
- * NAS. Public targets fail closed. (Caller is responsible for only passing
- * this gate's verdict through to buildNasRedirect.)
+ * Trust gate for CoovaChilli hand-back params. Both uamip and uamport are
+ * browser-supplied and therefore untrusted. The only accepted destination is
+ * an exact registered private IPv4 address on the selected NAS record, using
+ * CoovaChilli's standard UAM HTTP listener port 3990. This prevents voucher
+ * credentials in the required /logon query from reaching arbitrary LAN hosts
+ * or other services on the NAS itself.
  */
 export function chilliHandbackTrusted(uamip: string | null | undefined, knownNasIps: string[] = [], uamport?: string | null): boolean {
   // uamip/uamport arrive from the visitor's browser and are not proof that the
