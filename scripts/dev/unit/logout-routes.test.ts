@@ -27,6 +27,7 @@ describe("staff logout HTTP handler", () => {
 
   test("database failure returns HTTP 500 and does not clear the live cookie", async () => {
     const post = createStaffLogoutHandler({
+      cookieName: "hfx_session",
       readToken: (req) => req.cookies.get("hfx_session")?.value,
       revoke: async () => { throw new Error("database unavailable"); },
     });
@@ -68,6 +69,7 @@ describe("customer logout HTTP handler", () => {
   test("a database failure returns HTTP 500, attempts all credentials and retains the cookie", async () => {
     const attempted: string[] = [];
     const post = createCustomerLogoutHandler({
+      cookieName: "hfx_customer_session",
       revokeCredential: async (credential) => {
         attempted.push(credential);
         if (credential === "cookie-token") throw new Error("database unavailable");
@@ -89,6 +91,7 @@ describe("customer logout HTTP handler", () => {
   test("missing credentials still returns success and clears a stale browser cookie", async () => {
     const attempted: string[] = [];
     const post = createCustomerLogoutHandler({
+      cookieName: "hfx_customer_session",
       revokeCredential: async (credential) => { attempted.push(credential); },
     });
     const response = await post(new NextRequest("http://localhost/api/mobile/auth/logout", {
