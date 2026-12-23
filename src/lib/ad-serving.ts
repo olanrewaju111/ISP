@@ -112,10 +112,12 @@ export async function recordImpression(
   surface: string,
   ip: string,
   now: Date,
+  consentGranted = false,
 ): Promise<boolean> {
   const vh = viewerHash(ip, now);
   const accepted = await withBillableCampaignLock(campaignId, placementId, now, "IMPRESSION", async (tx, placement) => {
     if (placement.surface !== surface) return false;
+    if (placement.surface === "CUSTOMER_APP" && !consentGranted) return false;
     await tx.advertisementPlacement.update({
       where: { id: placementId },
       data: { impressions: { increment: 1 } },
@@ -140,6 +142,7 @@ export async function recordClick(
   ip: string,
   now: Date,
   _legacyRevenueKobo?: number,
+  consentGranted = false,
 ): Promise<boolean> {
   const vh = viewerHash(ip, now);
   const accepted = await withBillableCampaignLock(campaignId, placementId, now, "CLICK", async (tx, placement, campaign) => {
@@ -147,6 +150,7 @@ export async function recordClick(
     // This check is repeated under the placement lock, so a removed target
     // cannot be raced by a stale preflight request.
     if (!placement.targetUrl?.trim()) return false;
+    if (placement.surface === "CUSTOMER_APP" && !consentGranted) return false;
     const revenueKobo = campaign.pricingModel === "CPC" ? Math.max(0, campaign.cpcKobo ?? 0) : 0;
     await tx.advertisementPlacement.update({
       where: { id: placementId },
