@@ -9,7 +9,7 @@ path.
 
 | File | Purpose |
 | --- | --- |
-| `docker-compose.yml` | Minimal core stack: `postgres:16` + `redis:7` + app (Next.js standalone) + DB-backed FreeRADIUS client renderer + FreeRADIUS (runtime config validated before start) |
+| `docker-compose.yml` | Production core stack: PostgreSQL + Redis + app (Next.js standalone) + one-shot DB-backed FreeRADIUS client renderer + FreeRADIUS + bootstrap/enforcement/FUP workers |
 | `Dockerfile` | Multi-stage build → `.next/standalone`; a `migrate` target (Prisma CLI + migrations) for the one-shot migration service; non-root runtime user |
 | `nginx-site.conf` | Host Nginx HTTPS reverse-proxy example; replace the example hostname and certificate paths before enabling. |
 | `../../docker-compose.yml` | **Unified full stack** — the same core 4 + one-shot `migrate` + optional Adminer (tools profile). Prefer this for bring-up. |
@@ -21,10 +21,10 @@ refused by Compose — pick one file per host:
 
 - **Unified (root `docker-compose.yml`)** — full platform: database →
   migration → app → AAA, chained by healthchecks. One command.
-- **Core (`infra/production/docker-compose.yml`)** — the audited minimal
-  four-service core when migrations are managed elsewhere (external
-  proxy/LB in front of the app, externally run migrations). Requires the
-  manual migrate step below.
+- **Core (`infra/production/docker-compose.yml`)** — the audited production
+  stack when migrations are managed elsewhere (external proxy/LB in front of
+  the app, externally run migrations). Includes the bootstrap, enforcement,
+  FUP and NAS-client-rendering one-shot services.
 
 ## Bring-up sequence (unified stack)
 
