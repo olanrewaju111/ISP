@@ -9,7 +9,7 @@ path.
 
 | File | Purpose |
 | --- | --- |
-| `docker-compose.yml` | Minimal core stack: `postgres:16` + `redis:7` + app (Next.js standalone) + FreeRADIUS (lab config tree mounted, secret + upstream injected at boot) |
+| `docker-compose.yml` | Minimal core stack: `postgres:16` + `redis:7` + app (Next.js standalone) + DB-backed FreeRADIUS client renderer + FreeRADIUS (runtime config validated before start) |
 | `Dockerfile` | Multi-stage build → `.next/standalone`; a `migrate` target (Prisma CLI + migrations) for the one-shot migration service; non-root runtime user |
 | `nginx-site.conf` | Host Nginx HTTPS reverse-proxy example; replace the example hostname and certificate paths before enabling. |
 | `../../docker-compose.yml` | **Unified full stack** — the same core 4 + one-shot `migrate` + optional Adminer (tools profile). Prefer this for bring-up. |
@@ -50,15 +50,30 @@ refused by Compose — pick one file per host:
    while `fup-reconcile` runs the FUP sweep every 60 seconds. The FUP worker
    catches up threshold enforcement if the immediate post-accounting FUP call
    failed after usage committed. Do not reuse RADIUS/provider secrets.
-3. **Bring up everything** (schema migration is automatic):
+3. **Bring up the application and database first** (schema migration is automatic):
    ```bash
-   docker compose up -d --build
+   docker compose up -d --build postgres redis migrate app
    ```
-   The one-shot `migrate` service runs `prisma migrate deploy` against
-   `prisma/migrations/` as soon as postgres is healthy; the app waits for it
-   to exit 0 (`service_completed_successfully`), so first boot needs no
-   manual migrate step and later `up`s are no-ops. FreeRADIUS waits on the
-   app healthcheck.
+   The one-shot `migrate` service applies `prisma/migrations/`; the app waits
+   for it to exit successfully. This staged first boot lets you create the
+   initial administrator and register the NAS in the database before
+   FreeRADIUS builds its allowlist.
+4. **Create the initial administrator**, then create the physical NAS under
+   Admin → Network. Set its exact IPv4 RADIUS source address, vendor
+   `MIKROTIK`, status `ONLINE`, and ensure its CoA secret is encrypted in the
+   NAS row. For MikroTik, the API defaults this encrypted value from
+   `NAS_RADIUS_SECRET`; the router's `/radius` shared secret must be identical.
+5. **Render and start FreeRADIUS**:
+   ```bash
+   docker compose up -d --force-recreate radius-client-render
+   docker compose up -d freeradius hotspot-enforcement fup-reconcile
+   ```
+   The renderer reads only `ONLINE` `NASDevice` rows, decrypts each shared
+   secret using `HFX_NAS_CREDENTIAL_KEY`, rejects duplicate/non-routable
+   source addresses and secret mismatches, and writes a mode-0600
+   `clients.generated.conf` ignored by Git. FreeRADIUS includes that file,
+   validates its runtime configuration, and refuses to start if no client was
+   rendered. The app remains available if no NAS has yet been registered.
 4. **Smoke it**: `BASE=http://127.0.0.1:3000 bash scripts/dev/staging-smoke.sh`
    — 11 read-only/auth checks (reachability, staff+customer logins,
    catalogue, authz walls, OTP-echo gate, RADIUS wire pair). Set
