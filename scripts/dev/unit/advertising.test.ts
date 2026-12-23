@@ -212,6 +212,7 @@ describe("publicHttpUrlOrNull (click destination syntax filter)", () => {
     expect(publicHttpUrlOrNull("javascript:alert(1)")).toBeNull();
     expect(publicHttpUrlOrNull("data:image/svg+xml;base64,AAAA")).toBeNull();
     expect(publicHttpUrlOrNull("file:///etc/passwd")).toBeNull();
+    expect(publicHttpUrlOrNull("https://user:password@cdn.example.com/banner.png")).toBeNull();
   });
   test("rejects protocol-relative, relative, empty and oversized values", () => {
     expect(publicHttpUrlOrNull("//evil.example.com/pixel.gif")).toBeNull();
