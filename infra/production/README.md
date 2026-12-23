@@ -45,10 +45,11 @@ refused by Compose — pick one file per host:
   `HFX_PUBLIC_BASE_URL` to the canonical HTTPS origin before enabling
   Flutterwave or OPay; checkout return URLs are restricted to that origin.
    Set `HOTSPOT_ENFORCEMENT_CRON_SECRET` to a fresh secret generated with
-   `openssl rand -hex 32`. The app and the Compose
-   `hotspot-enforcement` worker require it. The worker invokes the private
-   disconnect-reconciliation endpoint every 30 seconds; do not reuse the
-   RADIUS/provider secrets.
+   `openssl rand -hex 32`. The app and both Compose workers require it:
+   `hotspot-enforcement` reconciles durable disconnect jobs every 30 seconds,
+   while `fup-reconcile` runs the FUP sweep every 60 seconds. The FUP worker
+   catches up threshold enforcement if the immediate post-accounting FUP call
+   failed after usage committed. Do not reuse RADIUS/provider secrets.
 3. **Bring up everything** (schema migration is automatic):
    ```bash
    docker compose up -d --build
