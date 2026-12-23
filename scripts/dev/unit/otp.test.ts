@@ -45,7 +45,7 @@ describe("storedCodeValue / parseStoredCodeValue — the h1: at-rest format", ()
     const pepper = "test-only-portal-otp-pepper-with-at-least-32-bytes";
     const digest = codeDigestHmac("482915", pepper);
     const row = storedCodeValueHmac(digest, exp, 0);
-    expect(row).toMatch(/^h2:[0-9a-f]{64}:\\d+:\\d+$/);
+    expect(row).toMatch(/^h2:[0-9a-f]{64}:\d+:\d+$/);
     const parsed = parseStoredCodeValue(row);
     expect(parsed?.scheme).toBe("h2");
     expect(parsed?.digest).toBe(digest);
