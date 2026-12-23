@@ -10,6 +10,7 @@
 // Usage: bun scripts/dev/verify-nas-wiring.ts [NAS_CODE]   (default NAS-BENCH-01)
 import { PrismaClient } from "@prisma/client";
 import { randomBytes } from "node:crypto";
+import { encryptNasSecret } from "@/lib/nas-credentials";
 import { dispatchEnforcement } from "@/lib/gateway";
 import { buildSocialRuleset } from "@/lib/social-bundles";
 
@@ -28,6 +29,9 @@ const COA_PORT = 3799;
 const COA_SECRET = randomBytes(32).toString("hex");
 const API_SECRET = randomBytes(32).toString("hex");
 const NAS_RADIUS_SECRET = process.env.NAS_RADIUS_SECRET?.trim();
+if (!/^[0-9a-fA-F]{64}$/.test(process.env.HFX_NAS_CREDENTIAL_KEY ?? "")) {
+  throw new Error("HFX_NAS_CREDENTIAL_KEY must be supplied by the lab/CI environment");
+}
 if (!NAS_RADIUS_SECRET || NAS_RADIUS_SECRET.length < 32) {
   throw new Error("NAS_RADIUS_SECRET must be supplied by the lab/CI environment; no committed test default is allowed");
 }
@@ -134,16 +138,16 @@ const bench = await db.nASDevice.upsert({
     capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: true, strictQuota: false, benchSim: true }),
     interimIntervalSec: 300,
     coaPort: COA_PORT,
-    coaSecret: COA_SECRET,
+    coaSecret: encryptNasSecret(COA_SECRET, `${NAS_CODE}:coa`),
     apiBaseUri: `http://127.0.0.1:${REST_PORT}`,
     apiUsername: "hfx-api",
-    apiSecret: API_SECRET,
+    apiSecret: encryptNasSecret(API_SECRET, `${NAS_CODE}:api`),
     lastSeenAt: new Date(),
   },
   update: {
     ipAddress: "127.0.0.1", hotspotAddress: `127.0.0.1:${HTTP_PORT}`,
-    coaPort: COA_PORT, coaSecret: COA_SECRET,
-    apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: API_SECRET,
+    coaPort: COA_PORT, coaSecret: encryptNasSecret(COA_SECRET, `${NAS_CODE}:coa`),
+    apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: encryptNasSecret(API_SECRET, `${NAS_CODE}:api`),
     status: "ONLINE", lastSeenAt: new Date(),
   },
 });
