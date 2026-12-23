@@ -24,8 +24,9 @@ describe("RADIUS observed NAS source IP binding", () => {
     expect(radiusSourceMatches("10.22.32.1", " 10.22.32.1 ", true)).toBe(true);
   });
 
-  test("does not confuse IPv4-mapped IPv6 with the registered IPv4 literal", () => {
+  test("rejects IPv4-mapped and native IPv6 because current RADIUS binding is IPv4-only", () => {
     expect(radiusSourceMatches("10.22.32.1", "::ffff:10.22.32.1", true)).toBe(false);
+    expect(radiusSourceMatches("2001:db8::1", "2001:db8::1", true)).toBe(false);
   });
 
   test("FreeRADIUS REST payloads forward the daemon-observed packet source for both AAA paths", () => {
