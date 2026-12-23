@@ -123,14 +123,14 @@ check("second reviewer approves the banner removal", s == 200 and d["data"]["pla
 
 d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
     "pricingModel": "CPC", "cpcNaira": 0.5, "name": "QA CRUD campaign v2", "budgetNaira": 150})
-d, get_status = api(admin, "/api/advertising")
-camp = next((c for a in d["data"]["advertisers"] for c in a["campaigns"] if c["id"] == cid), None)
+read_data, get_status = api(admin, "/api/advertising")
+camp = next((c for a in read_data["data"]["advertisers"] for c in a["campaigns"] if c["id"] == cid), None)
 check("CPM to CPC edit stores the selected model and rate", s == 200 and get_status == 200 and bool(camp)
       and camp["pricingModel"] == "CPC" and camp["cpcNaira"] == 0.5 and camp["cpmNaira"] is None, camp)
 d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
     "pricingModel": "CPM", "cpmNaira": 25})
-d, get_status = api(admin, "/api/advertising")
-camp = next((c for a in d["data"]["advertisers"] for c in a["campaigns"] if c["id"] == cid), None)
+read_data, get_status = api(admin, "/api/advertising")
+camp = next((c for a in read_data["data"]["advertisers"] for c in a["campaigns"] if c["id"] == cid), None)
 check("CPC to CPM edit clears the previous CPC rate", s == 200 and get_status == 200 and bool(camp)
       and camp["pricingModel"] == "CPM" and camp["cpmNaira"] == 25 and camp["cpcNaira"] is None, camp)
 check("campaign edit on PENDING_APPROVAL: applied, no re-review needed", s == 200 and d["data"]["campaign"]["reReview"] == False, d["data"]["campaign"])
