@@ -159,16 +159,20 @@ export async function fetchServiceAccountingEvents(
   const truncatedSessions = ids.length === opts.caps.sessions
     && (await db.radiusSession.count({ where: sessionFilter })) > opts.caps.sessions;
 
+  // Only events that actually advanced the subscriber accounting transaction
+  // belong in the customer usage projection. OUT_OF_ORDER and other rejected
+  // snapshots are retained for audit, but must not inflate charts.
+  const accountingFilter = { sessionId: { in: ids }, processed: true };
   const rows = ids.length
     ? await db.radiusAccounting.findMany({
-        where: { sessionId: { in: ids } },
+        where: accountingFilter,
         select: { sessionId: true, reportedAt: true, inputOctetsMb: true, outputOctetsMb: true },
         orderBy: { reportedAt: "asc" },
         take: opts.caps.rows,
       })
     : [];
   const truncatedRows = rows.length === opts.caps.rows
-    && (await db.radiusAccounting.count({ where: { sessionId: { in: ids } } })) > opts.caps.rows;
+    && (await db.radiusAccounting.count({ where: accountingFilter })) > opts.caps.rows;
 
   return { events: rows, truncated: truncatedSessions || truncatedRows };
 }
