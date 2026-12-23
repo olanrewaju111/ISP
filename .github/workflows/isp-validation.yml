@@ -137,6 +137,7 @@ jobs:
           bun scripts/dev/verify-register-to-portal.ts
           bun scripts/dev/verify-otp-delivery.ts
           bun scripts/dev/verify-nas-wiring.ts
+          python3 scripts/dev/adhoc/verify-ad-crud.py
       - name: Production application build
         run: bun run build
 
