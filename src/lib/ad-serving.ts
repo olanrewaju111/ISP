@@ -131,7 +131,7 @@ export async function recordImpression(
   const vh = viewerHash(ip, now);
   const accepted = await withBillableCampaignLock(campaignId, placementId, now, "IMPRESSION", async (tx, placement) => {
     if (placement.surface !== surface) return false;
-    if (placement.surface === "CUSTOMER_APP" && !consentGranted) return false;
+    if ((placement.surface === "CUSTOMER_APP" || placement.surface === "SMS_FOOTER") && !consentGranted) return false;
     await tx.advertisementPlacement.update({
       where: { id: placementId },
       data: { impressions: { increment: 1 } },
@@ -202,7 +202,9 @@ export type SmsFooter = {
 
 const SMS_FOOTER_MAX = 90; // keeps the sponsored tail within ~1 extra SMS segment
 
-export async function pickSmsFooter(now: Date): Promise<SmsFooter | null> {
+export async function pickSmsFooter(now: Date, consentGranted = false): Promise<SmsFooter | null> {
+  // Sponsored SMS is never appended to a customer notification without explicit opt-in.
+  if (!consentGranted) return null;
   const placements = await db.advertisementPlacement.findMany({
     where: { surface: "SMS_FOOTER", status: "ACTIVE" },
     include: {
