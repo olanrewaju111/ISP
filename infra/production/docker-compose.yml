@@ -59,6 +59,7 @@ services:
       # header below (injected there at boot). Generate per deployment:
       #   openssl rand -hex 24 > .env   # RADIUS_REST_SECRET=...
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
+      NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
       HFX_NAS_CREDENTIAL_KEY: ${HFX_NAS_CREDENTIAL_KEY:?set HFX_NAS_CREDENTIAL_KEY in .env (64 hex chars)}
       HFX_HOTSPOT_RECOVERY_PEPPER: ${HFX_HOTSPOT_RECOVERY_PEPPER:?set HFX_HOTSPOT_RECOVERY_PEPPER in .env}
       HFX_HOTSPOT_CREDENTIAL_KEY: ${HFX_HOTSPOT_CREDENTIAL_KEY:?set HFX_HOTSPOT_CREDENTIAL_KEY in .env}
