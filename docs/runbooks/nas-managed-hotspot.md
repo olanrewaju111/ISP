@@ -22,3 +22,40 @@ The generator is read-only against the database. It refuses missing, offline, no
 Production clients.conf contains only the explicitly configured physical NAS client. The broad 10.10.0.0/16 lab client is isolated in clients.lab.conf and mounted only by the lab Compose stack. Never mount the lab client file in production.
 
 **Remaining integration gap:** production FreeRADIUS client trust is still provisioned from the production Compose environment/static client entry, not automatically synchronized from every Admin NAS record. Adding or changing a NAS in Admin alone does not yet update FreeRADIUS clients.conf. Do not treat an Admin NAS record as proof that RADIUS trusts the NAS. This needs a separately tested, atomic DB-to-FreeRADIUS client synchronization mechanism with unique per-NAS RADIUS secrets and validated reload/rollback before multi-NAS production use.
+
+
+## NAS source binding, private management and credential encryption
+
+### RADIUS source identity
+
+FreeRADIUS supplies `Packet-Src-IP-Address` to both REST authorize and accounting calls. The application compares this observed packet source with the exact `NASDevice.ipAddress` row selected by `NAS-Identifier`. `NAS-IP-Address` is retained only as packet metadata and is not proof of origin. Production rejects a missing source IP or a mismatch. If FreeRADIUS is behind NAT, configure the registered address as the source address actually observed by FreeRADIUS and ensure that NAT mapping is stable.
+
+### Private RouterOS management
+
+The RouterOS API URL host must be the exact IPv4 literal registered in that NAS row. Hostnames, DNS aliases, alternate IPs, URL credentials, paths and redirects are rejected. The socket is pinned to the registered address. Production requires HTTPS with normal certificate verification; install a certificate trusted by the application host and containing the NAS IP in its SAN. Do not disable TLS verification to accommodate RouterOS's default self-signed certificate. The HTTP exception is restricted to the explicit non-production loopback simulator.
+
+The application-level exact-IP pin is not a substitute for host firewall policy. Before enabling the API adapter in production, allow the application container/host to reach only the registered NAS management IPs on TCP 443 (or the explicitly approved management port), and deny other private-network egress from that workload. Apply firewall rules with a tested rollback path; do not flush or replace existing host firewall chains.
+
+### Encrypt existing NAS credentials
+
+`apiSecret` and `coaSecret` are stored as AES-256-GCM ciphertext, bound to NAS code and credential purpose. Set a dedicated stable key; do not reuse `RADIUS_REST_SECRET` or `NAS_RADIUS_SECRET`.
+
+```sh
+# Generate once and store in the deployment secret manager / protected .env.
+openssl rand -hex 32
+# Set HFX_NAS_CREDENTIAL_KEY=<64 hex characters>
+
+# Back up the database and preserve the key before proceeding.
+bun scripts/maintenance/encrypt-nas-credentials.ts
+bun scripts/maintenance/encrypt-nas-credentials.ts --apply
+```
+
+The migration is transactional and idempotent. Production refuses legacy plaintext NAS credentials, so encrypt existing rows before deploying the code that requires `HFX_NAS_CREDENTIAL_KEY`. Losing or changing the key makes encrypted NAS API/CoA credentials unrecoverable; restore the matching key from secure backup or re-enter/rotate the NAS credentials. Never commit the key or database backup.
+
+### NAS source IP uniqueness
+
+The migration `20261223000000_unique_nas_source_ip` creates a unique index on `NASDevice.ipAddress`. It deliberately aborts if legacy duplicate addresses exist. Resolve duplicate NAS records and confirm each NAS's actual FreeRADIUS-observed source IP before retrying migration.
+
+### Multi-NAS limitation
+
+This branch still uses a static FreeRADIUS client configuration and a deployment-level `NAS_RADIUS_SECRET`. The observed source-IP check is defense in depth, not a replacement for per-NAS RADIUS client secrets. Do not onboard multiple production NAS devices until per-NAS secret provisioning, config generation/validation, atomic reload and rollback are implemented and tested.
