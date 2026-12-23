@@ -6,12 +6,14 @@ import { createHash } from "node:crypto";
 // under the dev OTP gate (HFX_EXPOSE_OTP_IN_RESPONSE=1 / non-production), at
 // ISSUE time — codes are hashed at rest, so there is no storage peek to leak.
 import { NextRequest } from "next/server";
-import { handle, ok } from "@/lib/api";
+import { handle, ok, ApiError } from "@/lib/api";
 import { otpEchoEnabled, requestPasswordReset } from "@/lib/customer-auth";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
+    const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     await enforceRateLimitStrict(`reset:${clientIp(req)}`, 5);
     const body = await req.json();
     const email = String(body.email ?? "").trim().toLowerCase().slice(0, 200);
