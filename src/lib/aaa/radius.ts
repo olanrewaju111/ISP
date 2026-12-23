@@ -802,18 +802,25 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   // NAS must not be able to invent sessions/usage for a service provisioned
   // on another NAS. Mirror the NAS and device bindings enforced at Access-
   // Accept before creating a new RadiusSession.
-  if (service.nasDeviceId && service.nasDeviceId !== nas.id) {
-    return { processed: false, anomaly: "SESSION_NAS_MISMATCH", ...(session ? { sessionId: session.id } : {}) };
-  }
-  const observedStation = p.callingStationId ?? session?.callingStationId ?? undefined;
-  if (service.type === "HOTSPOT" &&
-      (!service.nasDeviceId || service.nasDeviceId !== nas.id ||
-        !observedStation || !voucherRadiusDeviceMatches(service.networkIdentity ?? "", observedStation))) {
-    return { processed: false, anomaly: "CALLING_STATION_MISMATCH", ...(session ? { sessionId: session.id } : {}) };
-  }
-  if (service.type === "PPPOE" && service.boundDeviceIdentity &&
-      pppoeDeviceVerdict(service.boundDeviceIdentity, observedStation) !== "MATCH") {
-    return { processed: false, anomaly: "CALLING_STATION_MISMATCH", ...(session ? { sessionId: session.id } : {}) };
+  if (!session) {
+    // Apply the current service-to-NAS/device binding when a packet would
+    // create a new session (including Stop-without-Start). For an existing
+    // session, the immutable RadiusSession NAS/owner/Calling-Station bindings
+    // below are authoritative even if an admin has since re-provisioned the
+    // service onto a different NAS.
+    const observedStation = p.callingStationId;
+    if (service.nasDeviceId && service.nasDeviceId !== nas.id) {
+      return { processed: false, anomaly: "SESSION_NAS_MISMATCH" };
+    }
+    if (service.type === "HOTSPOT" &&
+        (!service.nasDeviceId || service.nasDeviceId !== nas.id ||
+          !observedStation || !voucherRadiusDeviceMatches(service.networkIdentity ?? "", observedStation))) {
+      return { processed: false, anomaly: "CALLING_STATION_MISMATCH" };
+    }
+    if (service.type === "PPPOE" && service.boundDeviceIdentity &&
+        pppoeDeviceVerdict(service.boundDeviceIdentity, observedStation) !== "MATCH") {
+      return { processed: false, anomaly: "CALLING_STATION_MISMATCH" };
+    }
   }
 
   let sessionToUpdate = session;
@@ -854,7 +861,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
         throw err;
       }
     }
-    if (sessionToUpdate && acctSessionId && !session.acctSessionId) {
+    if (sessionToUpdate && acctSessionId && !sessionToUpdate.acctSessionId) {
       sessionToUpdate = await db.radiusSession.update({ where: { id: sessionToUpdate.id }, data: { acctSessionId } });
     }
     // Missing Start is not a reason to discard final counters. The session
