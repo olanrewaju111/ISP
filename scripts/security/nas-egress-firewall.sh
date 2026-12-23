@@ -36,10 +36,11 @@ if [[ "$MODE" != "--remove" ]]; then
 import ipaddress, sys
 value = sys.argv[1]
 try:
-    host, port = value.rsplit(":", 1)
+    endpoint, proto = value.rsplit("/", 1)
+    host, port = endpoint.rsplit(":", 1)
     ipaddress.IPv4Address(host)
     p = int(port)
-    if not 1 <= p <= 65535: raise ValueError()
+    if not 1 <= p <= 65535 or proto not in ("tcp", "udp"): raise ValueError()
 except Exception:
     print(f"Invalid NAS allowlist entry {value!r}; expected IPv4:port/tcp or IPv4:port/udp", file=sys.stderr)
     sys.exit(1)
@@ -51,7 +52,7 @@ fi
 echo "Compose: $COMPOSE_FILE"
 echo "App container: $APP_ID"
 echo "App IPv4 source(s): ${APP_SOURCES[*]}"
-echo "NAS TCP allowlist: ${TARGETS[*]:-(none)}"
+echo "NAS endpoint allowlist: ${TARGETS[*]:-(none)}"
 echo "Mode: $MODE"
 
 if [[ "$MODE" == "--dry-run" ]]; then
@@ -72,7 +73,7 @@ if [[ "$MODE" == "--remove" ]]; then
     iptables -w -F "$CHAIN"
     iptables -w -X "$CHAIN"
   fi
-  echo "Removed $CHAIN jumps for current app IP(s)."
+  echo "Removed all $CHAIN jumps and the owned chain."
   exit 0
 fi
 
