@@ -21,6 +21,7 @@ import socket
 import struct
 import sys
 import threading
+from pathlib import Path
 import urllib.request
 
 HOST = "127.0.0.1"
@@ -29,7 +30,7 @@ ACCT_PORT = 1813
 SECRET = b""  # supplied at runtime as NAS_RADIUS_SECRET
 
 # platform REST (mods-enabled/rest contract); secret read from .env to stay in sync
-PROJECT = "/home/z/my-project"
+PROJECT = Path(__file__).resolve().parents[2]
 PLATFORM = "http://127.0.0.1:3000"
 REST_SECRET = ""
 
@@ -37,7 +38,7 @@ REST_SECRET = ""
 def load_env() -> None:
     global REST_SECRET, SECRET
     try:
-        with open(os.path.join(PROJECT, ".env")) as fh:
+        with open(PROJECT / ".env") as fh:
             for line in fh:
                 line = line.strip()
                 if line.startswith("RADIUS_REST_SECRET="):
