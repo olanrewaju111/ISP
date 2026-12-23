@@ -35,10 +35,12 @@ refused by Compose — pick one file per host:
    bun scripts/dev/build-postgres-schema.ts --check  # CI-style staleness gate
    ```
 2. **Set secrets** in the project-root `.env`: `POSTGRES_PASSWORD`,
-   `RADIUS_REST_SECRET` (48 hex chars) and `NAS_RADIUS_SECRET` (64 hex chars).
-   All are `:?`-gated. Generate the RADIUS pair with
-   `bash scripts/dev/rotate-radius-secret.sh`; update the MikroTik `/radius`
-   client secret to the generated `NAS_RADIUS_SECRET` before restarting. `REDIS_URL` is wired
+   `RADIUS_REST_SECRET` (48 hex chars), `NAS_RADIUS_SECRET` (64 hex chars), and
+   `HFX_NAS_CREDENTIAL_KEY` (64 hex chars). The app and renderer require the
+   NAS credential key; the renderer also validates the NAS shared secret.
+   `bash scripts/dev/rotate-radius-secret.sh` rotates only the REST secret.
+   Set `NAS_RADIUS_SECRET` independently and make it match the encrypted
+   Admin → Network NAS `coaSecret` and the MikroTik `/radius` client secret. `REDIS_URL` is wired
    to `redis://redis:6379` automatically. Optional provider keys
    (Flutterwave/Termii/Resend, `AD_VIEWER_SALT`) pass through the
   `app` service; unset simply means the provider is not configured. Set
