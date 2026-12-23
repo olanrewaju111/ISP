@@ -59,7 +59,7 @@ try {
   staffId = staff.id;
 
   const staffLogins = await runConcurrent("staff logins", 24, (index) =>
-    createSession(staff.id, "postgres-ci-staff-" + index, initialStaffPasswordHash),
+    createSession(staff.id, "postgres-ci-staff-" + index, initialStaffPasswordHash, "SUPER_ADMIN", null),
   );
   const activeStaff = await db.userSession.count({
     where: { userId: staff.id, revokedAt: null, expiresAt: { gt: new Date() } },
@@ -90,7 +90,7 @@ try {
   assert(activeAfterStaffReset === 0, "staff password reset transaction revokes all previously active sessions");
   let staleStaffLoginRejected = false;
   try {
-    await createSession(staff.id, "postgres-ci-stale-password", initialStaffPasswordHash);
+    await createSession(staff.id, "postgres-ci-stale-password", initialStaffPasswordHash, "SUPER_ADMIN", null);
   } catch {
     staleStaffLoginRejected = true;
   }
