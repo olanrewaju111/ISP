@@ -728,7 +728,7 @@ export async function POST(req: NextRequest) {
           tx.adClickEvent.count({ where: { placementId: existing.id } }),
         ]);
         if (impressionEvents > 0 || clickEvents > 0) {
-          throw new ApiError("CONFLICT", `placement carries immutable serving history (${impressionEvents} impression event(s), ${clickEvents} click event(s))`, 409);
+          throw new ApiError("VALIDATION", `placement carries immutable serving history (${impressionEvents} impression event(s), ${clickEvents} click event(s))`);
         }
         const blockers = placementDeleteBlockers(existing.status, existing.campaign.status, existing.impressions, existing.clicks);
         if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
