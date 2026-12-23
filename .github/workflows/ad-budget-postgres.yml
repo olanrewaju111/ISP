@@ -1,0 +1,55 @@
+name: Advertising PostgreSQL budget concurrency
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: advertising-postgres-budget-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres-budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: myworldconnect
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d myworldconnect"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/myworldconnect?schema=public
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pin npm version
+        run: npm install --global npm@11.21.3 --no-audit --no-fund
+      - name: Install locked dependencies
+        run: npm ci
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Generate PostgreSQL Prisma client
+        run: npx prisma generate --schema prisma/schema.postgres.prisma
+      - name: Apply migrations to disposable PostgreSQL
+        run: npx prisma migrate deploy --schema prisma/schema.postgres.prisma
+      - name: Verify concurrent impression and click budget enforcement
+        run: bun scripts/dev/verify-ad-budget-concurrency.ts
