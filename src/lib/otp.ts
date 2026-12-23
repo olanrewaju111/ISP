@@ -26,7 +26,13 @@ export function codeDigestHmac(code: string, pepper: string): string {
 /** HMACed recipient budget key: Redis never stores raw email addresses or phone numbers. */
 export function otpRecipientBudgetKey(channel: "wa" | "email", recipient: string, pepper: string): string {
   if (pepper.length < 32) throw new Error("OTP budget pepper must contain at least 32 characters");
-  const normalized = recipient.trim().toLowerCase();
+  const trimmed = recipient.trim();
+  // WhatsApp gateways commonly accept E.164 numbers with presentation
+  // separators, or the international 00 prefix. Canonicalise those forms so
+  // formatting changes cannot multiply a single recipient's send allowance.
+  const normalized = channel === "wa"
+    ? trimmed.replace(/[\\s().-]/g, "").replace(/^00/, "+")
+    : trimmed.toLowerCase();
   if (!normalized) throw new Error("OTP budget recipient is required");
   const digest = createHmac("sha256", pepper)
     .update(`myworldconnect:otp-budget:v1:${channel}:${normalized}`)
