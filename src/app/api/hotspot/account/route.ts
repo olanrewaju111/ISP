@@ -70,11 +70,13 @@ export async function GET(req: NextRequest) {
     // lost-cookie recovery must pass the verified-contact OTP flow.
     if (!/^HFXD-[A-F0-9]{32}$/.test(username) || !secret) return anonymous();
 
-    await enforceRateLimit(`hotspot-account:credential:${username}`, 30, 60_000);
     const credential = await db.hotspotReconnectCredential.findUnique({ where: { username } });
+    if (!credential) return anonymous();
+    // Do not allocate per-credential limiter keys for attacker-chosen,
+    // nonexistent usernames. Only rate-limit after resolving a real record.
+    await enforceRateLimit(`hotspot-account:credential:${credential.username}`, 30, 60_000);
     const now = new Date();
     if (
-      !credential ||
       credential.revokedAt ||
       credential.expiresAt <= now ||
       !reconnectSecretMatches(secret, credential.secretDigest) ||
