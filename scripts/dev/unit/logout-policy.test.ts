@@ -44,9 +44,12 @@ describe("logout policy", () => {
 
   test("propagates a failure while revoking any presented credential", async () => {
     const failure = new Error("database unavailable");
+    const attempted: string[] = [];
     await expect(revokeLogoutCredentials(["first", "second"], async (token) => {
+      attempted.push(token);
       if (token === "second") throw failure;
     })).rejects.toBe(failure);
+    expect(attempted).toEqual(["first", "second"]);
   });
 
   test("parses Bearer credentials case-insensitively and rejects empty or malformed values", () => {
