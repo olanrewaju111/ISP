@@ -130,14 +130,11 @@ export class RedisClient {
           else q.resolve(reply);
         }
       });
+      let failed = false;
       const fail = (err: Error) => {
-        this.sock = null;
-        this.connecting = null;
-        const pending = this.queue.splice(0);
-        for (const q of pending) {
-          clearTimeout(q.timer);
-          q.reject(err);
-        }
+        if (failed) return;
+        failed = true;
+        this.abortConnection(err);
         reject(err);
       };
       sock.on("error", fail);
@@ -153,10 +150,10 @@ export class RedisClient {
       () =>
         new Promise<RedisReply>((resolve, reject) => {
           const q: Queued = { resolve, reject, timer: setTimeout(() => {
-            const idx = this.queue.indexOf(q);
-            if (idx >= 0) this.queue.splice(idx, 1);
-            reject(new Error(`Redis command timed out: ${args[0]}`));
-          }, 5000) };
+            // Do not remove only this queue entry: a late reply would then be
+            // consumed by the next command and silently desynchronise RESP.
+            this.abortConnection(new Error(`Redis command timed out: ${args[0]}`));
+          }, this.commandTimeoutMs) };
           this.queue.push(q);
           this.sock!.write(encodeCommand(args));
         }),
