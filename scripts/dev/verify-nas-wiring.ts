@@ -162,13 +162,10 @@ const simErr = Bun.file("/tmp/nas-sim-stderr.log").writer();
 const sim = Bun.spawn(["python3", "-u", "scripts/dev/mikrotik-nas-sim.py",
   "--nas-code", NAS_CODE,
   "--http-port", String(HTTP_PORT), "--rest-port", String(REST_PORT), "--coa-port", String(COA_PORT),
-  "--coa-secret", COA_SECRET,
-  "--nas-secret", NAS_RADIUS_SECRET,
-  "--api-secret", API_SECRET,
   "--client-mac", CLIENT_MAC, "--client-ip", CLIENT_IP,
   "--interim-sec", "3",
   "--portal", BASE,
-], { stdout: "pipe", stderr: "pipe" });
+], { stdout: "pipe", stderr: "pipe", env: { ...process.env, NAS_RADIUS_SECRET, NAS_COA_SECRET: COA_SECRET, NAS_API_SECRET: API_SECRET } });
 const cleanup = () => { try { sim.kill(); } catch { /* gone */ } };
 
 function pump(stream: ReadableStream<Uint8Array>, sink: { write: (b: Uint8Array) => number; flush?: () => void; end?: () => void }): void {
