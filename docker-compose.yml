@@ -206,6 +206,23 @@ services:
         done
     restart: unless-stopped
 
+  # Daily cleanup of old, unreferenced, platform-hosted advertising creatives.
+  # The API applies a 30-day grace period and never removes referenced assets.
+  ad-creative-cleanup:
+    image: curlimages/curl:8.12.1
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      HOTSPOT_ENFORCEMENT_CRON_SECRET: ${HOTSPOT_ENFORCEMENT_CRON_SECRET:?set HOTSPOT_ENFORCEMENT_CRON_SECRET in .env}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          curl --silent --show-error --fail --max-time 120 -X POST -H "Authorization: Bearer ${HOTSPOT_ENFORCEMENT_CRON_SECRET}" "http://app:3000/api/cron/ad-creative-cleanup" || { rc=$?; echo "AD_CREATIVE_CLEANUP_FAILED curl_exit=$rc"; }
+          sleep 86400
+        done
+    restart: unless-stopped
   # Build a fresh production RADIUS client allowlist from encrypted, ONLINE
   # NAS records before FreeRADIUS starts. Secrets are written only to the
   # mode-0600 bind-mounted runtime file, never to the repository or logs.
