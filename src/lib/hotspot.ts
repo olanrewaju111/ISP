@@ -115,9 +115,12 @@ export function buildNasRedirect(opts: {
   // actually intercepted the client, which a NAS row cannot.
   const uamip = (opts.uamip ?? "").trim();
   const uamport = (opts.uamport ?? "").trim();
-  if (isIP(uamip) === 4 && uamport === "3990") {
+  const uamPortNumber = Number(uamport);
+  if (isIP(uamip) === 4 && isPrivateIpv4(uamip) &&
+      /^\d{1,5}$/.test(uamport) && Number.isInteger(uamPortNumber) &&
+      uamPortNumber >= 1 && uamPortNumber <= 65535) {
     const q = new URLSearchParams({ username: opts.code, password: opts.code });
-    return { adapter: "CHILLI", url: `http://${uamip}:${uamport}/logon?${q.toString()}` };
+    return { adapter: "CHILLI", url: `http://${uamip}:${uamPortNumber}/logon?${q.toString()}` };
   }
   const nasIp = (opts.nasIpAddress ?? "").trim();
   // An explicit host:port is a bench/lab NAS on a nonstandard HTTP port (the
