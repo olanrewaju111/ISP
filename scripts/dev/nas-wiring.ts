@@ -46,7 +46,10 @@ if (!code) {
 if (flag("register")) {
   const existing = await db.nASDevice.findUnique({ where: { code } });
   if (!existing) {
-    const ip = arg("ip") ?? "127.0.0.1";
+    const ip = arg("ip");
+    if (!ip) throw new Error("--register for a new NAS requires an explicit --ip (bare IPv4 RADIUS source address)");
+    const hotspotAddress = arg("hotspot-address");
+    if (!hotspotAddress) throw new Error("--register for a MikroTik NAS requires --hotspot-address");
     if (isIP(ip) !== 4) throw new Error("--ip must be the bare IPv4 address observed by FreeRADIUS (no port or hostname)");
     const device = await db.nASDevice.create({
       data: {
@@ -56,7 +59,7 @@ if (flag("register")) {
         model: arg("model") ?? "hAP ax² (sim)",
         softwareVersion: arg("sw") ?? "7.14 (sim)",
         ipAddress: ip,
-        hotspotAddress: arg("hotspot-address") ?? null,
+        hotspotAddress,
         site: arg("site") ?? "LAB",
         status: "ONLINE",
         capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: Boolean(arg("api-base")), strictQuota: false, benchSim: true }),
