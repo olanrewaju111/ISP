@@ -23,6 +23,17 @@ export function codeDigestHmac(code: string, pepper: string): string {
   return createHmac("sha256", pepper).update(`myworldconnect:portal-otp:v2:${code.trim()}`).digest("hex");
 }
 
+/** HMACed recipient budget key: Redis never stores raw email addresses or phone numbers. */
+export function otpRecipientBudgetKey(channel: "wa" | "email", recipient: string, pepper: string): string {
+  if (pepper.length < 32) throw new Error("OTP budget pepper must contain at least 32 characters");
+  const normalized = recipient.trim().toLowerCase();
+  if (!normalized) throw new Error("OTP budget recipient is required");
+  const digest = createHmac("sha256", pepper)
+    .update(`myworldconnect:otp-budget:v1:${channel}:${normalized}`)
+    .digest("hex");
+  return `otp:${channel}:${digest}`;
+}
+
 /** At-rest value: `h1:<sha256hex>:<expiryMs>:<failedAttempts>`. */
 export function storedCodeValue(digest: string, expiryMs: number, attempts = 0): string {
   return `h1:${digest}:${expiryMs}:${attempts}`;
