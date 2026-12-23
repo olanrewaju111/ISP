@@ -10,6 +10,7 @@
 import { db } from "@/lib/db";
 import { buildSocialRuleset, socialRuleComment } from "@/lib/social-bundles";
 import { fetchPinnedNasHttp } from "@/lib/pinned-http";
+import { decryptNasSecret } from "@/lib/nas-credentials";
 
 export type RouterOsDisconnectTarget =
   | { kind: "PPPOE_USERNAME"; value: string }
@@ -175,7 +176,7 @@ function routerOsRecordId(record: MikrotikRecord): string {
 }
 
 async function mikrotikFetch(
-  device: { apiBaseUri: string | null; apiUsername: string | null; apiSecret: string | null; ipAddress: string },
+  device: { code: string; apiBaseUri: string | null; apiUsername: string | null; apiSecret: string | null; ipAddress: string },
   path: string,
   init?: RequestInit,
 ): Promise<{ ok: boolean; status: number; body: unknown }> {
@@ -184,7 +185,9 @@ async function mikrotikFetch(
   }
 
   const method = (init?.method ?? "GET").toUpperCase();
-  const auth = Buffer.from(`${device.apiUsername}:${device.apiSecret}`).toString("base64");
+  const apiSecret = decryptNasSecret(device.apiSecret, `${device.code}:api`);
+  if (!apiSecret) throw new Error("MikroTik API secret is not configured");
+  const auth = Buffer.from(`${device.apiUsername}:${apiSecret}`).toString("base64");
   let base: URL;
   try {
     base = new URL(device.apiBaseUri);
@@ -590,8 +593,9 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     const device = await db.nASDevice.findUnique({ where: { id: opts.nasDeviceId } });
     if (!device) throw new Error(`NAS device ${opts.nasDeviceId} was not found`);
 
+    const coaSecret = decryptNasSecret(device.coaSecret, `${device.code}:coa`);
     const sessionScoped =
-      Boolean(device.coaSecret) &&
+      Boolean(coaSecret) &&
       Boolean(opts.radiusUserName || opts.acctSessionId || opts.sessionKey) &&
       !["PROVISION", "SOCIAL_SCOPE_APPLY", "SOCIAL_SCOPE_REMOVE"].includes(opts.operation);
 
@@ -616,7 +620,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
         throw new Error(`Unsupported session-scoped RADIUS operation: ${opts.operation}`);
       }
 
-      const packet = buildCoaPacket(disconnect ? 40 : 43, device.coaSecret!, attrs);
+      const packet = buildCoaPacket(disconnect ? 40 : 43, coaSecret!, attrs);
       const coaHost = coaHostFromNasAddress(device.ipAddress);
       if (!Number.isInteger(device.coaPort) || device.coaPort < 1 || device.coaPort > 65535) {
         throw new Error("NAS CoA port must be an integer between 1 and 65535");
@@ -716,7 +720,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
         throw new Error(`Unsupported RADIUS enforcement operation: ${opts.operation}`);
       }
 
-      const packet = buildCoaPacket(disconnect ? 40 : 43, device.coaSecret, attrs);
+      const packet = buildCoaPacket(disconnect ? 40 : 43, coaSecret!, attrs);
       const coaHost = coaHostFromNasAddress(device.ipAddress);
       if (!Number.isInteger(device.coaPort) || device.coaPort < 1 || device.coaPort > 65535) {
         throw new Error("NAS CoA port must be an integer between 1 and 65535");
