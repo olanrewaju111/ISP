@@ -17,6 +17,8 @@ import { mkdir, writeFile } from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
 import { handle, ok, ApiError, requirePermission } from "@/lib/api";
+import { enforceRateLimitStrict } from "@/lib/rate-limit";
+import sharp from "sharp";
 
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB — plenty for a 1200x675 banner at WebP quality
 
@@ -34,7 +36,8 @@ const EXT: Record<string, string> = { png: "png", jpg: "jpg", webp: "webp" };
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
-    await requirePermission(req, "advertising.write");
+    const user = await requirePermission(req, "advertising.write");
+    await enforceRateLimitStrict(`ad-upload:${user.userId}`, 20, 10 * 60_000);
     const form = await req.formData();
     const file = form.get("file");
     if (!(file instanceof File)) {
@@ -43,19 +46,42 @@ export async function POST(req: NextRequest) {
     if (file.size > MAX_BYTES) {
       throw new ApiError("VALIDATION", "Banner must be 2 MB or smaller", 400);
     }
-    const buf = Buffer.from(await file.arrayBuffer());
-    const kind = sniffedImageKind(buf);
+    const input = Buffer.from(await file.arrayBuffer());
+    const kind = sniffedImageKind(input);
     if (!kind) {
       throw new ApiError("VALIDATION", "Only PNG, JPEG or WebP images are accepted — the file's magic bytes must match an image", 400);
     }
-    const name = `ad-${randomUUID().replace(/-/g, "").slice(0, 16)}.${EXT[kind]}`;
+
+    // Decode and re-encode rather than trusting file signatures. This strips
+    // EXIF/metadata, rejects malformed/polyglot inputs and caps decoded pixels
+    // to protect the portal/browser from decompression bombs.
+    let output: Buffer;
+    try {
+      const image = sharp(input, { limitInputPixels: 16_000_000, failOn: "error" });
+      const metadata = await image.metadata();
+      if (!metadata.width || !metadata.height || metadata.width > 4096 || metadata.height > 4096
+        || metadata.width * metadata.height > 16_000_000) {
+        throw new Error("image dimensions exceed the 4096px / 16MP limit");
+      }
+      output = await image.rotate().webp({ quality: 82, effort: 4 }).toBuffer();
+    } catch (error) {
+      throw new ApiError("VALIDATION", error instanceof Error && error.message.includes("dimensions")
+        ? error.message
+        : "The uploaded file is not a valid, decodable PNG, JPEG or WebP image", 400);
+    }
+    if (output.length > MAX_BYTES) {
+      throw new ApiError("VALIDATION", "Optimised banner is still larger than 2 MB — resize or compress the image and try again", 400);
+    }
+    const name = `ad-${randomUUID().replace(/-/g, "").slice(0, 16)}.webp`;
     const dir = path.join(process.cwd(), "public", "uploads", "ads");
     await mkdir(dir, { recursive: true });
-    await writeFile(path.join(dir, name), buf);
+    await writeFile(path.join(dir, name), output, { flag: "wx", mode: 0o640 });
     return ok({
       url: `/uploads/ads/${name}`,
-      bytes: buf.length,
-      contentType: `image/${kind === "jpg" ? "jpeg" : kind}`,
+      bytes: output.length,
+      contentType: "image/webp",
+      width: (await sharp(output).metadata()).width,
+      height: (await sharp(output).metadata()).height,
     });
   });
 }
