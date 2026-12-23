@@ -85,7 +85,7 @@ export async function getSessionUser(token: string | undefined): Promise<Session
   if (session.user.status !== "ACTIVE") return null;
   // FR-AGT-003 deepening: role AGENT is identity-linked to an agency — a live
   // session is only valid while that agency is ACTIVE (see the header note).
-  if (session.user.roleCode === "AGENT" && session.user.agent && session.user.agent.status !== "ACTIVE") return null;
+  if (session.user.roleCode === "AGENT" && (!session.user.agent || session.user.agent.status !== "ACTIVE")) return null;
   return {
     sessionId: session.id,
     userId: session.user.id,
