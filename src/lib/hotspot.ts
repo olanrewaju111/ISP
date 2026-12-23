@@ -142,7 +142,7 @@ export function buildNasRedirect(opts: {
   // Loopback with an explicit port is retained for the isolated simulator;
   // admin validation and production NAS rendering reject it for real devices.
   const privateLoginHost = (validIpv4 && rfc1918) || validInternalHostname ||
-    (explicitPort && loginHost === "127.0.0.1");
+    (process.env.NODE_ENV !== "production" && explicitPort && loginHost === "127.0.0.1");
   if (endpointMatch && privateLoginHost && Number.isInteger(loginPort) && loginPort >= 1 && loginPort <= 65535) {
     const q = new URLSearchParams({ popup: "true" });
     if (dst) q.set("dst", dst);
