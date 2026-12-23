@@ -58,7 +58,7 @@ The migration is transactional and idempotent. Production refuses legacy plainte
 
 ### NAS source IP uniqueness
 
-The migration `20261223000000_unique_nas_source_ip` creates a unique index on `NASDevice.ipAddress`. It deliberately aborts if legacy duplicate addresses exist. Resolve duplicate NAS records and confirm each NAS's actual FreeRADIUS-observed source IP before retrying migration.
+The migration `20261223000000_unique_nas_source_ip` creates a unique index on `NASDevice.ipAddress`. It deliberately aborts if legacy duplicate addresses exist or if an address is IPv6, CIDR, host:port or non-canonical. Convert every NAS row to its canonical bare IPv4 source address, resolve duplicates, and confirm the actual FreeRADIUS-observed source IP before retrying migration.
 
 ### RADIUS secret rotation
 
