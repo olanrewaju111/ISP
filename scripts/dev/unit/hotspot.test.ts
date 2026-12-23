@@ -62,16 +62,21 @@ describe("safeDst", () => {
 
 describe("chilliHandbackTrusted — browser-supplied controller address", () => {
   test("accepts only an exact registered IPv4 hotspot/controller address", () => {
-    expect(chilliHandbackTrusted("10.5.50.1", ["10.5.50.1"])).toBe(true);
-    expect(chilliHandbackTrusted("10.5.50.1", ["10.5.50.2", "10.5.50.1"])).toBe(true);
+    expect(chilliHandbackTrusted("10.5.50.1", ["10.5.50.1"], "3990")).toBe(true);
+    expect(chilliHandbackTrusted("10.5.50.1", ["10.5.50.2", "10.5.50.1"], "3990")).toBe(true);
   });
   test("rejects arbitrary private, loopback, link-local, public and malformed destinations", () => {
     for (const ip of ["10.5.50.99", "192.168.1.1", "172.16.0.1", "127.0.0.1", "169.254.1.1", "8.8.8.8", "not-an-ip", "::1"]) {
-      expect(chilliHandbackTrusted(ip, ["10.5.50.1"])).toBe(false);
+      expect(chilliHandbackTrusted(ip, ["10.5.50.1"], "3990")).toBe(false);
+    }
+  });
+  test("rejects alternate ports even when the controller IP is registered", () => {
+    for (const port of ["22", "80", "443", "8728", "8729", "3991", "99999", "0"]) {
+      expect(chilliHandbackTrusted("10.5.50.1", ["10.5.50.1"], port)).toBe(false);
     }
   });
   test("does not treat an empty allowlist as permission to target every private host", () => {
-    expect(chilliHandbackTrusted("10.5.50.1")).toBe(false);
+    expect(chilliHandbackTrusted("10.5.50.1", [], "3990")).toBe(false);
   });
 });
 
