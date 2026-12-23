@@ -19,7 +19,7 @@ import { db } from "@/lib/db";
 import { audit, auditInTx } from "@/lib/audit";
 import { checkPublicHttpUrl } from "@/lib/url-guard";
 import {
-  ADVERTISER_STATUSES, ADVERTISER_TRANSITIONS, CAMPAIGN_TRANSITIONS, isApprovalGradeTransition,
+  AD_SURFACES, ADVERTISER_STATUSES, ADVERTISER_TRANSITIONS, CAMPAIGN_TRANSITIONS, isApprovalGradeTransition,
   isLegalTransition, isLegalAdvertiserTransition, validateTargeting, sanitizeCreativeText,
   CREATIVE_TITLE_MAX, CREATIVE_BODY_MAX, PRICING_MODELS, derivedSpendKobo, hasCreativeText,
   campaignContentBlockers, PLACEMENT_TRANSITIONS, isLegalPlacementTransition,
@@ -416,7 +416,18 @@ export async function POST(req: NextRequest) {
       if (!(PLACEMENT_EDITABLE_CAMPAIGN_STATUSES as readonly string[]).includes(existing.campaign.status)) {
         throw new ApiError("VALIDATION", `placements of a ${existing.campaign.status} campaign cannot be edited — pause the campaign first`);
       }
+      let contentChanged = false;
       const data: Record<string, unknown> = {};
+      if (body.surface !== undefined) {
+        const surface = String(body.surface);
+        if (!AD_SURFACES.includes(surface as never)) {
+          throw new ApiError("VALIDATION", `surface must be one of ${AD_SURFACES.join(", ")}`);
+        }
+        if (surface !== existing.surface) {
+          data.surface = surface;
+          contentChanged = true;
+        }
+      }
       if (body.name !== undefined) {
         const name = String(body.name).trim();
         if (!name) throw new ApiError("VALIDATION", "name cannot be empty");
@@ -428,7 +439,6 @@ export async function POST(req: NextRequest) {
         data.weight = weight;
       }
       if (body.note !== undefined) data.note = body.note === null ? null : sanitizeCreativeText(String(body.note), 500);
-      let contentChanged = false;
       if (body.creativeTitle !== undefined) { data.creativeTitle = sanitizeCreativeText(body.creativeTitle == null ? null : String(body.creativeTitle), CREATIVE_TITLE_MAX); contentChanged = true; }
       if (body.creativeBody !== undefined) { data.creativeBody = sanitizeCreativeText(body.creativeBody == null ? null : String(body.creativeBody), CREATIVE_BODY_MAX); contentChanged = true; }
       if (body.creativeImageUrl !== undefined) {
