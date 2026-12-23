@@ -26,7 +26,7 @@ const ADS = [
   {
     name: "Home Fiber launch banner",
     image: "/uploads/ads/ad-home-fiber.png",
-    title: "Heedfx Home Fiber is here — 20 Mbps from NGN 8,500/month",
+    title: "myWorldConnect Home Fiber is here — 20 Mbps from NGN 8,500/month",
     body: "Unlimited household internet with fair-usage transparency. Sign up at the customer portal.",
     weight: 8,
   },
