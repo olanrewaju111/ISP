@@ -7,8 +7,8 @@ import { isIP } from "node:net";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { assertPublicHttpUrl, isPrivateIpv4 } from "@/lib/url-guard";
-import { fetchPinnedPublicHttp } from "@/lib/pinned-http";
+import { isPrivateIpv4 } from "@/lib/url-guard";
+import { fetchPinnedNasHttp } from "@/lib/pinned-http";
 
 
 const NAS_VENDORS = new Set(["MIKROTIK", "OPNSENSE", "CISCO", "OTHER"]);
@@ -65,9 +65,29 @@ export function validateAdapterBaseUriShape(raw: string): string {
   return raw.trim();
 }
 
-/** Full validation: shape + resolved-IP public check (async — DNS resolution). */
-export async function validateAdapterBaseUri(raw: string): Promise<string> {
-  return assertPublicHttpUrl(validateAdapterBaseUriShape(raw));
+/**
+ * NAS API management is restricted to the exact IP already registered for
+ * that NAS's RADIUS source. This deliberately disallows hostnames/DNS and
+ * arbitrary private targets: a compromised NAS row cannot turn the app into
+ * a general RFC1918/metadata proxy.
+ */
+export function validateAdapterBaseUri(raw: string, registeredNasIp: string): string {
+  const value = validateAdapterBaseUriShape(raw);
+  const url = new URL(value);
+  const loopbackTest = process.env.NODE_ENV !== "production" &&
+    process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS === "1" &&
+    url.protocol === "http:" && url.hostname === "127.0.0.1" &&
+    registeredNasIp === "127.0.0.1";
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new ApiError("VALIDATION", "apiBaseUri must be an origin without credentials, path, query or fragment");
+  }
+  if (isIP(url.hostname) !== 4 || url.hostname !== registeredNasIp) {
+    throw new ApiError("VALIDATION", "apiBaseUri host must exactly match this NAS registered IPv4 address; DNS names and alternate IPs are not allowed");
+  }
+  if (url.protocol !== "https:" && !loopbackTest) {
+    throw new ApiError("VALIDATION", "NAS management must use HTTPS (HTTP is permitted only for the explicit loopback simulator)");
+  }
+  return value;
 }
 /** Client-facing RouterOS HotSpot address; unlike apiBaseUri this must be private. */
 export function validateHotspotAddress(raw: string): string {
@@ -198,7 +218,7 @@ export async function POST(req: NextRequest) {
           ipAddress, hotspotAddress: body.hotspotAddress ? validateHotspotAddress(nasText(body.hotspotAddress, "hotspotAddress", 253)) : null, site,
           status,
           interimIntervalSec,
-          apiBaseUri: body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null,
+          apiBaseUri: body.apiBaseUri ? validateAdapterBaseUri(String(body.apiBaseUri), ipAddress) : null,
           apiUsername: body.apiUsername ? String(body.apiUsername) : null,
           apiSecret: body.apiSecret ? String(body.apiSecret) : null,
           coaPort,
@@ -240,7 +260,7 @@ export async function POST(req: NextRequest) {
         data.coaPort = port;
       }
       // Credentials: write-only — empty string clears, absent leaves untouched
-      if (body.apiBaseUri !== undefined) data.apiBaseUri = body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null;
+      if (body.apiBaseUri !== undefined) data.apiBaseUri = body.apiBaseUri ? validateAdapterBaseUri(String(body.apiBaseUri), String(data.ipAddress ?? device.ipAddress)) : null;
       if (body.apiUsername !== undefined) data.apiUsername = body.apiUsername ? String(body.apiUsername) : null;
       if (body.apiSecret !== undefined && body.apiSecret !== "") data.apiSecret = String(body.apiSecret);
       if (body.clearApiSecret) data.apiSecret = null;
@@ -317,9 +337,9 @@ export async function POST(req: NextRequest) {
         try {
           // Re-validate the stored URI at dispatch time (defence in depth — the
           // device row may predate the guard, and DNS pinning changes over time).
-          await validateAdapterBaseUri(device.apiBaseUri);
+          validateAdapterBaseUri(device.apiBaseUri, device.ipAddress);
           const auth = Buffer.from(`${device.apiUsername}:${device.apiSecret}`).toString("base64");
-          const res = await fetchPinnedPublicHttp(`${device.apiBaseUri.replace(/\/$/, "")}/rest/system/resource`, {
+          const res = await fetchPinnedNasHttp(`${device.apiBaseUri.replace(/\/$/, "")}/rest/system/resource`, device.ipAddress, {
             headers: { Authorization: `Basic ${auth}` },
             signal: AbortSignal.timeout(8000),
           });
