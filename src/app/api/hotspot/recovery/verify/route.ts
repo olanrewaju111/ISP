@@ -9,6 +9,8 @@ import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 export async function POST(req: NextRequest) {
   return handle(async () => {
     if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     const ip = clientIp(req);
     await enforceRateLimitStrict(`hotspot-recovery-verify:ip:${ip}`, 10, 60_000);
     const parsed = await req.json().catch(() => null);
