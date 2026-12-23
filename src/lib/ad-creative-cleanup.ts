@@ -1,4 +1,4 @@
-import { readdir, stat, unlink } from "node:fs/promises";
+import { lstat, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { db } from "@/lib/db";
 
@@ -50,11 +50,11 @@ export async function cleanupOrphanedAdCreatives(
     if (referenced.has(publicPath)) continue;
 
     const absolutePath = path.join(directory, entry.name);
-    const file = await stat(absolutePath).catch((error: NodeJS.ErrnoException) => {
+    const file = await lstat(absolutePath).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
-    if (!file || file.mtimeMs > cutoff) continue;
+    if (!file || !file.isFile() || file.mtimeMs > cutoff) continue;
 
     // Re-check references immediately before unlinking. The long grace window
     // makes reuse unlikely; this second read narrows the remaining race window.
