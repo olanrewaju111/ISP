@@ -137,6 +137,7 @@ jobs:
           bun scripts/dev/verify-register-to-portal.ts
           bun scripts/dev/verify-otp-delivery.ts
           bun scripts/dev/verify-nas-wiring.ts
+          python3 scripts/dev/adhoc/verify-ad-crud.py
       - name: Production application build
         run: bun run build
 
@@ -157,6 +158,7 @@ jobs:
           bash -n scripts/dev/rotate-radius-secret.sh
           bash -n scripts/maintenance/reconcile-freeradius-clients.sh
           python3 -m py_compile scripts/dev/validate-production-stack.py
+          python3 -m py_compile scripts/dev/adhoc/verify-ad-crud.py
           node --check scripts/maintenance/render-freeradius-clients.mjs
           python3 -m py_compile scripts/dev/mikrotik-nas-sim.py scripts/dev/freeradius_lab_shim.py scripts/dev/radius_lab_client.py scripts/dev/coa-probe.py
       - name: Validate Compose files

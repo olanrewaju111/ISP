@@ -5,7 +5,7 @@
 # clearing, and the guarded DELETE actions — including the refusal paths
 # (dependencies, LIVE, serving history). Creates one clearly-labelled QA chain
 # and removes it at the end (audit-log lines remain, by design).
-import json, urllib.request, http.cookiejar
+import json, urllib.request, http.cookiejar, base64, uuid
 
 BASE = "http://localhost:3000"
 
@@ -23,6 +23,19 @@ def api(op, path, body=None):
     except urllib.error.HTTPError as e:
         return json.loads(e.read()), e.code
 
+
+def upload(op, payload, filename="probe.png", content_type="image/png"):
+    boundary = "----MWCAdProbe" + uuid.uuid4().hex
+    body = (f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n").encode() + payload + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(BASE + "/api/ads/upload", data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    try:
+        with op.open(req) as response:
+            return json.loads(response.read()), response.status
+    except urllib.error.HTTPError as error:
+        return json.loads(error.read()), error.code
 def login(email):
     op = mkopener()
     d, s = api(op, "/api/auth/login", {"email": email, "password": "demo123"})
@@ -41,6 +54,18 @@ def check(label, cond, detail=""):
 
 admin = login(ADEBAYO)
 reviewer = login(AMAKA)
+
+# ---- 0. creative upload validation ------------------------------------------
+valid_png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=")
+upload_data, upload_status = upload(admin, valid_png)
+uploaded_url = (upload_data.get("data") or {}).get("url")
+check("valid PNG upload returns a same-origin WebP asset", upload_status == 200
+      and isinstance(uploaded_url, str) and uploaded_url.startswith("/uploads/ads/ad-")
+      and uploaded_url.endswith(".webp")
+      and (upload_data.get("data") or {}).get("contentType") == "image/webp", upload_data)
+bad_upload, bad_upload_status = upload(admin, b"not an image", filename="bad.png")
+check("invalid image bytes are rejected with validation", bad_upload_status == 400
+      and "image" in err(bad_upload).lower(), err(bad_upload))
 
 # ---- 1. advertiser edit + guarded delete ------------------------------------
 d, s = api(admin, "/api/advertising", {"action": "CREATE_ADVERTISER", "name": "QA CRUD Probe", "contactEmail": "crud.probe@example.com"})
@@ -67,9 +92,12 @@ check("DELETE_ADVERTISER refused while a campaign remains", s == 400 and "campai
 # ---- 2. campaign edit + re-review reset + budget clearing --------------------
 d, s = api(admin, "/api/advertising", {"action": "CREATE_PLACEMENT", "campaignId": cid,
     "name": "QA creative", "surface": "CAPTIVE_PORTAL",
-    "creativeTitle": "CRUD probe banner", "creativeBody": "Verify the CRUD round."})
+    "creativeTitle": "CRUD probe banner", "creativeBody": "Verify the CRUD round.", "creativeImageUrl": uploaded_url})
 pid = d["data"]["placement"]["id"]
 check("QA placement created (PENDING_APPROVAL)", s == 201, pid)
+d, s = api(admin, "/api/advertising")
+p_uploaded = next((p for a in d["data"]["advertisers"] for camp in a["campaigns"] for p in camp["placements"] if p["id"] == pid), None)
+check("uploaded banner is attached to placement and returned by GET", bool(p_uploaded) and p_uploaded.get("creativeImageUrl") == uploaded_url, (p_uploaded or {}).get("creativeImageUrl"))
 # Four-eyes placement edit round: a second reviewer approves; a creative edit
 # must clear the old approval stamp and return the placement to review.
 d, s = api(reviewer, "/api/advertising", {"action": "SET_PLACEMENT_STATUS", "placementId": pid, "status": "ACTIVE"})
