@@ -145,7 +145,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/raddb"
           cp -a infra/freeradius/etc/. "$RUNNER_TEMP/raddb/"
           sed -i "s/__RADIUS_REST_SECRET__/$REST_SECRET/g" "$RUNNER_TEMP/raddb/sites-enabled/heedfx"
-          sed -i "s/__NAS_RADIUS_SECRET__/$NAS_SECRET/g" "$RUNNER_TEMP/raddb/clients.conf"
+          cat > "$RUNNER_TEMP/raddb/clients.generated.conf" <<EOF
+          client ci-nas {
+            ipaddr = 10.22.32.1
+            secret = $NAS_SECRET
+            shortname = CI-NAS
+            nas_type = mikrotik
+            require_message_authenticator = yes
+          }
+          EOF
+          chmod 600 "$RUNNER_TEMP/raddb/clients.generated.conf"
           docker run --rm \
             -v "$RUNNER_TEMP/raddb:/etc/raddb" \
             freeradius/freeradius-server:3.2.11 freeradius -XC
