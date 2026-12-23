@@ -1058,12 +1058,9 @@ The RouterOS template passes the CHAP ID/challenge and client/NAS context to `/h
 
 **Important:** this deployment template has passed repository CI and FreeRADIUS config parsing, but the actual physical-router/browser hand-back still requires staging validation. Do not treat the runbook as evidence that a live router has already passed this test.
 
-**CoovaChilli**: `uamserver=https://portal.heedfx.ng/hotspot` — chilli appends
-`uamip`/`uamport`/`challenge`/`mac`/`ip`; the portal prefers those params over
-the NAS row and hands back `http://uamip:uamport/logon?username=<code>&password=<code>`.
+**CoovaChilli**: configure `uamserver` from the deployment's `PORTAL_BASE_URL` (for example, its `/hotspot` path). Chilli appends `uamip`/`uamport`/`challenge`/`mac`/`ip`; the portal accepts the UAM endpoint only when its private IPv4 address and port exactly match the selected NAS's registered `hotspotAddress`, then hands back `http://uamip:uamport/logon?username=<code>&password=<code>`.
 
-Docker stack: nothing new to deploy — the portal ships inside the `app`
-image; FreeRADIUS (§2/§15) already carries the voucher credential path.
+This implementation is not deployment-neutral: the current security branch adds the DB-backed FreeRADIUS client renderer, stricter NAS identity checks and host/container firewall controls. Follow `docs/runbooks/nas-managed-hotspot.md` for the release gates; do not assume that updating only the app image is sufficient.
 
 ### Verification (all live, this lifecycle)
 
@@ -2160,11 +2157,12 @@ pins the new pure guards); `npx tsc --noEmit` stays clean.
   client bundle stays clean) mirrors the server's `safeDst` for both the
   receipt URL and the fallback.
 - **Chilli hand-back trust.** Browser-supplied `uamip` and `uamport` are not
-  controller identity. `chilliHandbackTrusted()` now requires an exact registered
-  private IPv4 address from the selected NAS record and the standard CoovaChilli
-  UAM listener port `3990`. Arbitrary RFC1918 hosts, public targets, IPv6,
-  malformed values and alternate ports are rejected so voucher credentials
-  cannot be sent to another LAN service.
+  controller identity. `chilliHandbackTrusted()` and `buildNasRedirect()` require the browser-supplied
+  private IPv4 address and UAM port to match the selected NAS's registered
+  `hotspotAddress`. A registered address without a port defaults to `3990`;
+  an explicit registered port must match exactly. Arbitrary RFC1918 hosts,
+  public targets, IPv6, malformed values and port mismatches are rejected so
+  voucher credentials cannot be sent to another LAN service.
   `ipAddress` and `hotspotAddress` are supplied from the selected DB-registered NAS. If the UAM tuple is untrusted, it is discarded and the redirect uses only the registered NAS fallback (or no redirect if no safe address exists).
 - **Poll resilience.** Persistent poll errors were swallowed forever; the buy
   panel now surfaces flaky connections after 5 consecutive failures, offers
