@@ -19,7 +19,7 @@ import { parseTargeting, targetingMatches, withinEffectiveWindow, budgetAllowsNe
 import { publicHttpUrlOrNull } from "@/lib/ad-serving";
 
 export async function GET(req: NextRequest) {
-  return handle(async () => {
+  const response = await handle(async () => {
     const ctx = await requireCustomer(req);
     const now = new Date();
     await enforceRateLimitStrict(`ad-serve:${ctx.account.id}`, 30, 60_000);
@@ -90,4 +90,6 @@ export async function GET(req: NextRequest) {
       reason: "OK",
     });
   });
+  response.headers.set("Cache-Control", "private, no-store, max-age=0");
+  return response;
 }
