@@ -7,8 +7,9 @@
 // approve or go-live their own campaign or wave their own creative onto a
 // public surface); pricing/targeting/creatives are validated; every mutation
 // is audit-logged; target URLs re-run the public-host guard at write time and
-// image URLs accept a platform upload path (/uploads/ads/<file>) or a public
-// web address. Approval decisions are stamped (approvedBy/approvedAt) so the review
+// creative images must use a verified platform upload path (/uploads/ads/<file>);
+// external image URLs are rejected for new writes. Approval decisions are stamped
+// (approvedBy/approvedAt) so the review
 // trail is data-backed, not just an audit-log line.
 import { NextRequest } from "next/server";
 import { access } from "node:fs/promises";
