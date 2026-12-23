@@ -98,8 +98,23 @@ export function requireOnlineNasRadiusSecret(
   }
 }
 
+function isUsableNasRfc1918Ipv4(ipAddress: string): boolean {
+  if (isIP(ipAddress) !== 4 || !isPrivateIpv4(ipAddress)) return false;
+  const [a, b, c, d] = ipAddress.split(".").map(Number);
+  const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  if (!rfc1918) return false;
+  // Do not accept the network or directed-broadcast address for the
+  // corresponding private block as a NAS host address.
+  if (a === 10 && ((b === 0 && c === 0 && d === 0) || (b === 255 && c === 255 && d === 255))) return false;
+  if (a === 172 && b === 16 && c === 0 && d === 0) return false;
+  if (a === 172 && b === 31 && c === 255 && d === 255) return false;
+  if (a === 192 && b === 168 && c === 0 && d === 0) return false;
+  if (a === 192 && b === 168 && c === 255 && d === 255) return false;
+  return true;
+}
+
 export function requireOnlineNasPrivateSource(status: string, ipAddress: string): void {
-  if (status === "ONLINE" && !isPrivateIpv4(ipAddress)) {
+  if (status === "ONLINE" && !isUsableNasRfc1918Ipv4(ipAddress)) {
     throw new ApiError("VALIDATION", "An ONLINE NAS must use a usable RFC1918 private IPv4 source address");
   }
 }
