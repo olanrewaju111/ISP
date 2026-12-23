@@ -231,7 +231,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
   if ((!requestingNas || requestingNas.status !== "ONLINE") && process.env.NODE_ENV !== "test") {
     return { accept: false, reason: requestingNas ? "NAS_NOT_ONLINE" : "UNKNOWN_NAS" };
   }
-  if (requestingNas && !radiusSourceMatches(requestingNas.ipAddress, req.radiusSourceIp, process.env.NODE_ENV === "production")) {
+  if (requestingNas && !radiusSourceMatches(requestingNas.ipAddress, req.radiusSourceIp, process.env.NODE_ENV !== "test")) {
     return { accept: false, reason: "NAS_SOURCE_IP_MISMATCH" };
   }
 
@@ -251,7 +251,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     }
     if (!credential.nasDeviceId) return { accept: false, reason: "HOTSPOT_CREDENTIAL_NAS_UNBOUND" };
     const nas = await db.nASDevice.findUnique({ where: { id: credential.nasDeviceId }, select: { code: true, status: true, ipAddress: true } });
-    if (!nas || nas.status !== "ONLINE" || !timingSafeStrEq(req.nasIdentifier, nas.code) || !radiusSourceMatches(nas.ipAddress, req.radiusSourceIp, process.env.NODE_ENV === "production")) {
+    if (!nas || nas.status !== "ONLINE" || !timingSafeStrEq(req.nasIdentifier, nas.code) || !radiusSourceMatches(nas.ipAddress, req.radiusSourceIp, process.env.NODE_ENV !== "test")) {
       return { accept: false, reason: "HOTSPOT_CREDENTIAL_NAS_MISMATCH" };
     }
     const sub = await db.subscription.findUnique({
@@ -674,7 +674,7 @@ async function resolveNas(identifier: string, sourceIp?: string) {
   if (!identifier) return null;
   const nas = await db.nASDevice.findUnique({ where: { code: identifier } });
   if (!nas) return null;
-  if (!radiusSourceMatches(nas.ipAddress, sourceIp, process.env.NODE_ENV === "production")) return null;
+  if (!radiusSourceMatches(nas.ipAddress, sourceIp, process.env.NODE_ENV !== "test")) return null;
 
   // Update liveness only after the observed UDP source has been verified.
   await db.nASDevice.update({ where: { id: nas.id }, data: { lastSeenAt: new Date() } });
