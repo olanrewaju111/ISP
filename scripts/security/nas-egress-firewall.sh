@@ -37,6 +37,24 @@ APP_IPV6="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; prin
 [[ -n "$APP_IPS" ]] || fail "app container has no IPv4 address"
 [[ -z "$APP_IPV6" ]] || fail "app container has IPv6 addresses ($APP_IPV6); configure and verify equivalent ip6tables egress restrictions before applying"
 
+# Preserve required app-to-DB/cache traffic. These are resolved from the same
+# Compose project, not accepted as operator-supplied arbitrary destinations.
+DEPENDENCY_TARGETS=()
+for service in postgres redis; do
+  dep_id="$(docker compose -f "$COMPOSE_FILE" ps -q "$service" | head -n1)"
+  [[ -n "$dep_id" ]] || fail "required Compose dependency '$service' is not running; refusing to apply a policy that could break the app"
+  dep_inspect="$(docker inspect "$dep_id")"
+  dep_ip="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; ips=[n.get("IPAddress","") for n in d["NetworkSettings"]["Networks"].values() if n.get("IPAddress")]; print(" ".join(ips))' <<<"$dep_inspect")"
+  dep_ipv6="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; ips=[n.get("GlobalIPv6Address","") for n in d["NetworkSettings"]["Networks"].values() if n.get("GlobalIPv6Address")]; print(" ".join(ips))' <<<"$dep_inspect")"
+  [[ -n "$dep_ip" && -z "$dep_ipv6" ]] || fail "dependency '$service' has no IPv4 or has IPv6; review dual-stack firewall policy first"
+  read -r -a dep_ips <<<"$dep_ip"
+  dep_port=5432
+  [[ "$service" != "redis" ]] || dep_port=6379
+  for ip in "${dep_ips[@]}"; do
+    DEPENDENCY_TARGETS+=("$ip:$dep_port/tcp")
+  done
+done
+
 if [[ "$MODE" != "--remove" ]]; then
   [[ -n "$ALLOWLIST" ]] || fail "set HFX_NAS_EGRESS_ALLOWLIST=IPv4:port/tcp[,IPv4:port/udp...] to the exact NAS management endpoints"
 fi
@@ -68,10 +86,11 @@ echo "Compose: $COMPOSE_FILE"
 echo "App container: $APP_ID"
 echo "App IPv4 source(s): ${APP_SOURCES[*]}"
 echo "NAS endpoint allowlist: ${TARGETS[*]:-(none)}"
+echo "Required Compose dependencies: ${DEPENDENCY_TARGETS[*]}"
 echo "Mode: $MODE"
 
 if [[ "$MODE" == "--dry-run" ]]; then
-  echo "Would create $CHAIN, allow only the listed NAS destination IP:port pairs, then drop other private/link-local/CGNAT IPv4 egress from the app container."
+  echo "Would allow required Compose DB/cache endpoints plus the listed NAS endpoints, then drop other private/link-local/CGNAT IPv4 egress from the app container."
   echo "No firewall state changed."
   exit 0
 fi
@@ -89,7 +108,7 @@ iptables -w -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
 
 # Permit only exact NAS management endpoints. RETURN hands the packet back to
 # Docker's normal forwarding path; it does not bypass the host's other rules.
-for target in "${TARGETS[@]}"; do
+for target in "${DEPENDENCY_TARGETS[@]}" "${TARGETS[@]}"; do
   endpoint="${target%/*}"
   protocol="${target##*/}"
   host="${endpoint%:*}"
