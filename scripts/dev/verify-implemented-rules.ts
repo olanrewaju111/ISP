@@ -629,7 +629,7 @@ try {
     const cpcCamp = await db.advertisingCampaign.create({
       data: { advertiserId: advertiser.id, name: `ADV CPC ${TS}`, status: "LIVE", pricingModel: "CPC", cpcKobo: 300, budgetKobo: 600, createdBy: "verify-suite-creator", startsAt: new Date(Date.now() - 60_000) },
     });
-    const cpcPlace = await db.advertisementPlacement.create({ data: { campaignId: cpcCamp.id, name: "app interstitial", surface: "CUSTOMER_APP", status: "ACTIVE" } });
+    const cpcPlace = await db.advertisementPlacement.create({ data: { campaignId: cpcCamp.id, name: "app interstitial", surface: "CUSTOMER_APP", status: "ACTIVE", targetUrl: "https://example.com/landing" } });
     const concurrentClickResults = await Promise.all(
       Array.from({ length: 20 }, (_, i) => recordClick(cpcPlace.id, cpcCamp.id, `10.79.${i}.4`, new Date(), 999_999)),
     );
