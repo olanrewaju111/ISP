@@ -89,7 +89,7 @@ jobs:
 
           # Verify the live Next.js 16 Proxy emits a fresh nonce, forbids
           # unsafe-inline scripts, and Next.js applies that nonce to HTML scripts.
-          STATUS1=$(curl -sS -D /tmp/portal-csp-headers-1.txt -o /tmp/portal-csp-page-1.html -w "%{http_code}" http://127.0.0.1:3000/hotspot/__csp_nonce_probe_not_found?nas=NAS-LKK-01%26uamip=10.32.0.1%26uamport=3990)
+          STATUS1=$(curl -sS -D /tmp/portal-csp-headers-1.txt -o /tmp/portal-csp-page-1.html -w "%{http_code}" "http://127.0.0.1:3000/hotspot/__csp_nonce_probe_not_found?nas=NAS-LKK-01&uamip=10.32.0.1&uamport=3990")
           case "$STATUS1" in 200|404) ;; *) echo "CSP probe returned HTTP $STATUS1"; tail -n 160 /tmp/isp-hotspot-recovery-next.log; exit 1 ;; esac
           CSP1="$(awk 'tolower($1) == "content-security-policy:" { $1=""; sub(/^ /, ""); print; exit }' /tmp/portal-csp-headers-1.txt)"
           NONCE1="$(printf '%s' "$CSP1" | sed -n "s/.*'nonce-\\([^']*\\)'.*/\\1/p")"
@@ -100,7 +100,7 @@ jobs:
           case "$SCRIPT_SRC1" in *unsafe-inline*) echo "CSP script-src still allows unsafe-inline"; exit 1 ;; esac
           grep -Fq "nonce=\"$NONCE1\"" /tmp/portal-csp-page-1.html
 
-          STATUS2=$(curl -sS -D /tmp/portal-csp-headers-2.txt -o /tmp/portal-csp-page-2.html -w "%{http_code}" http://127.0.0.1:3000/hotspot/__csp_nonce_probe_not_found?nas=NAS-LKK-01%26uamip=10.32.0.1%26uamport=3990)
+          STATUS2=$(curl -sS -D /tmp/portal-csp-headers-2.txt -o /tmp/portal-csp-page-2.html -w "%{http_code}" "http://127.0.0.1:3000/hotspot/__csp_nonce_probe_not_found?nas=NAS-LKK-01&uamip=10.32.0.1&uamport=3990")
           case "$STATUS2" in 200|404) ;; *) echo "Second CSP probe returned HTTP $STATUS2"; tail -n 160 /tmp/isp-hotspot-recovery-next.log; exit 1 ;; esac
           CSP2="$(awk 'tolower($1) == "content-security-policy:" { $1=""; sub(/^ /, ""); print; exit }' /tmp/portal-csp-headers-2.txt)"
           NONCE2="$(printf '%s' "$CSP2" | sed -n "s/.*'nonce-\\([^']*\\)'.*/\\1/p")"
