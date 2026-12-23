@@ -123,6 +123,28 @@ describe("maskPhone / maskEmail — recipients are masked before any human-reada
   });
 });
 
+describe("HMACed OTP recipient budget keys", () => {
+  const pepper = "test-recipient-budget-pepper-with-32-bytes-minimum";
+
+  test("same normalized recipient maps to a stable opaque key", () => {
+    const first = otpRecipientBudgetKey("email", " Person@Example.com ", pepper);
+    expect(first).toBe(otpRecipientBudgetKey("email", "person@example.com", pepper));
+    expect(first).not.toContain("person@example.com");
+    expect(first).toMatch(/^otp:email:[a-f0-9]{64}$/);
+  });
+
+  test("channel and pepper separation prevent cross-channel or cross-deployment collisions", () => {
+    const email = otpRecipientBudgetKey("email", "person@example.com", pepper);
+    expect(otpRecipientBudgetKey("wa", "+2348012345678", pepper)).not.toBe(email);
+    expect(otpRecipientBudgetKey("email", "person@example.com", "another-recipient-budget-pepper-with-32-bytes")).not.toBe(email);
+  });
+
+  test("rejects weak peppers and empty recipients", () => {
+    expect(() => otpRecipientBudgetKey("email", "person@example.com", "weak")).toThrow();
+    expect(() => otpRecipientBudgetKey("email", "  ", pepper)).toThrow();
+  });
+});
+
 describe("otpOutboundText / otpEmailSubject — the outbound copy", () => {
   test("carries the code, the TTL and the ignore-safety line", () => {
     const t = otpOutboundText("REGISTER", "482915");
