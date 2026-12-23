@@ -73,15 +73,6 @@ export function validateAdapterBaseUriShape(raw: string): string {
  * arbitrary private targets: a compromised NAS row cannot turn the app into
  * a general RFC1918/metadata proxy.
  */
-export function validateMikrotikCoaSecret(vendor: string, candidate: string | null | undefined): void {
-  if (vendor !== "MIKROTIK" || !candidate) return;
-  const configured = process.env.NAS_RADIUS_SECRET?.trim() ?? "";
-  const left = Buffer.from(candidate, "utf8");
-  const right = Buffer.from(configured, "utf8");
-  if (!configured || left.length !== right.length || !timingSafeEqual(left, right)) {
-    throw new ApiError("VALIDATION", "For MikroTik, CoA must use the same shared secret as the NAS /radius entry (NAS_RADIUS_SECRET)");
-  }
-}
 
 export function requireOnlineNasRadiusSecret(
   vendor: string,
@@ -223,11 +214,10 @@ export async function POST(req: NextRequest) {
       const ipAddress = validateNasIpAddress(body.ipAddress);
       const vendor = validateNasVendor(body.vendor);
       const status = validateNasStatus(body.status);
-      const configuredCoaSecret = body.coaSecret
-        ? String(body.coaSecret)
-        : vendor === "MIKROTIK" ? process.env.NAS_RADIUS_SECRET?.trim() : undefined;
+      // Each NAS receives its own RADIUS/CoA secret. Never silently reuse a
+      // deployment-wide secret when onboarding another MikroTik.
+      const configuredCoaSecret = body.coaSecret ? String(body.coaSecret) : undefined;
       requireOnlineNasRadiusSecret(vendor, status, configuredCoaSecret);
-      validateMikrotikCoaSecret(vendor, configuredCoaSecret);
       const interimIntervalSec = validateNasInterim(body.interimIntervalSec);
       if (vendor === "MIKROTIK" && !body.hotspotAddress) throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
       const [exists, duplicateIp] = await Promise.all([
@@ -304,9 +294,8 @@ export async function POST(req: NextRequest) {
         ? null
         : body.coaSecret
           ? String(body.coaSecret)
-          : existingCoaSecret ?? (effectiveVendor === "MIKROTIK" ? process.env.NAS_RADIUS_SECRET?.trim() ?? null : null);
+          : existingCoaSecret;
       requireOnlineNasRadiusSecret(effectiveVendor, effectiveStatus, candidateCoaSecret);
-      if (effectiveVendor === "MIKROTIK") validateMikrotikCoaSecret(effectiveVendor, candidateCoaSecret);
       if (!body.coaSecret && !body.clearCoaSecret && !existingCoaSecret && candidateCoaSecret) {
         data.coaSecret = encryptNasSecret(candidateCoaSecret, `${device.code}:coa`);
       }
