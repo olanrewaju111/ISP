@@ -13,7 +13,7 @@
 import { NextRequest } from "next/server";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
+import { audit, auditInTx } from "@/lib/audit";
 import { checkPublicHttpUrl } from "@/lib/url-guard";
 import {
   ADVERTISER_STATUSES, ADVERTISER_TRANSITIONS, CAMPAIGN_TRANSITIONS, isApprovalGradeTransition,
@@ -469,46 +469,55 @@ export async function POST(req: NextRequest) {
     if (action === "DELETE_ADVERTISER") {
       const user = await requirePermission(req, "advertising.write");
       if (!body.advertiserId) throw new ApiError("VALIDATION", "advertiserId is required");
-      const existing = await db.advertiser.findUnique({
-        where: { id: String(body.advertiserId) },
-        include: { campaigns: { select: { id: true } } },
+      const deleted = await db.$transaction(async (tx) => {
+        const existing = await tx.advertiser.findUnique({
+          where: { id: String(body.advertiserId) },
+          include: { campaigns: { select: { id: true } } },
+        });
+        if (!existing) throw new ApiError("NOT_FOUND", "Advertiser not found", 404);
+        const blockers = advertiserDeleteBlockers(existing.campaigns.length);
+        if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
+        await tx.advertiser.delete({ where: { id: existing.id } });
+        await auditInTx(tx, { actor: user, action: "ADVERTISER_DELETE", entityType: "Advertiser", entityId: existing.id, before: { name: existing.name, status: existing.status, contactEmail: existing.contactEmail } });
+        return existing.id;
       });
-      if (!existing) throw new ApiError("NOT_FOUND", "Advertiser not found", 404);
-      const blockers = advertiserDeleteBlockers(existing.campaigns.length);
-      if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
-      await db.advertiser.delete({ where: { id: existing.id } });
-      await audit({ actor: user, action: "ADVERTISER_DELETE", entityType: "Advertiser", entityId: existing.id, before: { name: existing.name, status: existing.status, contactEmail: existing.contactEmail } });
-      return ok({ deleted: existing.id });
+      return ok({ deleted });
     }
 
     if (action === "DELETE_CAMPAIGN") {
       const user = await requirePermission(req, "advertising.write");
       if (!body.campaignId) throw new ApiError("VALIDATION", "campaignId is required");
-      const existing = await db.advertisingCampaign.findUnique({
-        where: { id: String(body.campaignId) },
-        include: { placements: { select: { id: true } } },
+      const deleted = await db.$transaction(async (tx) => {
+        const existing = await tx.advertisingCampaign.findUnique({
+          where: { id: String(body.campaignId) },
+          include: { placements: { select: { id: true } } },
+        });
+        if (!existing) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+        const blockers = campaignDeleteBlockers(existing.status, existing.placements.length);
+        if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
+        await tx.advertisingCampaign.delete({ where: { id: existing.id } });
+        await auditInTx(tx, { actor: user, action: "CAMPAIGN_DELETE", entityType: "AdvertisingCampaign", entityId: existing.id, before: { name: existing.name, status: existing.status, advertiserId: existing.advertiserId } });
+        return existing.id;
       });
-      if (!existing) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
-      const blockers = campaignDeleteBlockers(existing.status, existing.placements.length);
-      if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
-      await db.advertisingCampaign.delete({ where: { id: existing.id } });
-      await audit({ actor: user, action: "CAMPAIGN_DELETE", entityType: "AdvertisingCampaign", entityId: existing.id, before: { name: existing.name, status: existing.status, advertiserId: existing.advertiserId } });
-      return ok({ deleted: existing.id });
+      return ok({ deleted });
     }
 
     if (action === "DELETE_PLACEMENT") {
       const user = await requirePermission(req, "advertising.write");
       if (!body.placementId) throw new ApiError("VALIDATION", "placementId is required");
-      const existing = await db.advertisementPlacement.findUnique({
-        where: { id: String(body.placementId) },
-        include: { campaign: { select: { id: true, name: true, status: true } } },
+      const deleted = await db.$transaction(async (tx) => {
+        const existing = await tx.advertisementPlacement.findUnique({
+          where: { id: String(body.placementId) },
+          include: { campaign: { select: { id: true, name: true, status: true } } },
+        });
+        if (!existing) throw new ApiError("NOT_FOUND", "Placement not found", 404);
+        const blockers = placementDeleteBlockers(existing.status, existing.campaign.status, existing.impressions, existing.clicks);
+        if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
+        await tx.advertisementPlacement.delete({ where: { id: existing.id } });
+        await auditInTx(tx, { actor: user, action: "PLACEMENT_DELETE", entityType: "AdvertisementPlacement", entityId: existing.id, before: { name: existing.name, surface: existing.surface, campaign: existing.campaign.name, impressions: existing.impressions, clicks: existing.clicks } });
+        return existing.id;
       });
-      if (!existing) throw new ApiError("NOT_FOUND", "Placement not found", 404);
-      const blockers = placementDeleteBlockers(existing.status, existing.campaign.status, existing.impressions, existing.clicks);
-      if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
-      await db.advertisementPlacement.delete({ where: { id: existing.id } });
-      await audit({ actor: user, action: "PLACEMENT_DELETE", entityType: "AdvertisementPlacement", entityId: existing.id, before: { name: existing.name, surface: existing.surface, campaign: existing.campaign.name, impressions: existing.impressions, clicks: existing.clicks } });
-      return ok({ deleted: existing.id });
+      return ok({ deleted });
     }
 
     throw new ApiError("VALIDATION", `Unknown action '${action}'`);
