@@ -83,6 +83,16 @@ export function validateMikrotikCoaSecret(vendor: string, candidate: string | nu
   }
 }
 
+export function requireOnlineMikrotikCoaSecret(
+  vendor: string,
+  status: string,
+  candidate: string | null | undefined,
+): void {
+  if (vendor === "MIKROTIK" && status === "ONLINE" && !candidate) {
+    throw new ApiError("VALIDATION", "An ONLINE MikroTik NAS requires an encrypted RADIUS/CoA shared secret");
+  }
+}
+
 export function validateAdapterBaseUri(raw: string, registeredNasIp: string): string {
   const value = validateAdapterBaseUriShape(raw);
   const url = new URL(value);
@@ -212,9 +222,7 @@ export async function POST(req: NextRequest) {
       const configuredCoaSecret = body.coaSecret
         ? String(body.coaSecret)
         : vendor === "MIKROTIK" ? process.env.NAS_RADIUS_SECRET?.trim() : undefined;
-      if (vendor === "MIKROTIK" && status === "ONLINE" && !configuredCoaSecret) {
-        throw new ApiError("VALIDATION", "An ONLINE MikroTik NAS requires an encrypted RADIUS/CoA shared secret");
-      }
+      requireOnlineMikrotikCoaSecret(vendor, status, configuredCoaSecret);
       validateMikrotikCoaSecret(vendor, configuredCoaSecret);
       const interimIntervalSec = validateNasInterim(body.interimIntervalSec);
       if (vendor === "MIKROTIK" && !body.hotspotAddress) throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
@@ -291,9 +299,7 @@ export async function POST(req: NextRequest) {
           : body.clearCoaSecret
             ? null
             : existingCoaSecret ?? process.env.NAS_RADIUS_SECRET?.trim() ?? null;
-        if (effectiveStatus === "ONLINE" && !candidateCoaSecret) {
-          throw new ApiError("VALIDATION", "An ONLINE MikroTik NAS cannot have its RADIUS/CoA shared secret cleared");
-        }
+        requireOnlineMikrotikCoaSecret(effectiveVendor, effectiveStatus, candidateCoaSecret);
         validateMikrotikCoaSecret(effectiveVendor, candidateCoaSecret);
         if (!body.coaSecret && !body.clearCoaSecret && !existingCoaSecret && candidateCoaSecret) {
           data.coaSecret = encryptNasSecret(candidateCoaSecret, `${device.code}:coa`);
