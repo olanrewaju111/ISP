@@ -657,14 +657,13 @@ export type RadiusAccountingPayload = {
 };
 
 /** Compare the packet source with the exact configured RADIUS source address. */
-function radiusSourceMatches(configured: string, observed: string | undefined, required: boolean): boolean {
+export function radiusSourceMatches(configured: string, observed: string | undefined, required = true): boolean {
   if (!observed) return !required;
-  const clean = (value: string) => value.trim().replace(/^\[|\]$/g, "").replace(/:\d{1,5}$/, (suffix) => {
-    // A colon suffix is a port only for IPv4; IPv6 literals remain intact.
-    return value.includes(".") ? "" : suffix;
-  });
-  const expected = clean(configured);
-  const actual = observed.trim().replace(/^\[|\]$/g, "");
+  // NASDevice.ipAddress is validated and stored as a bare IP literal (no port,
+  // CIDR, hostname or URL). Compare the FreeRADIUS packet-source literal exactly;
+  // do not accept NAS-IP-Address or any caller-provided forwarded header here.
+  const expected = configured.trim().replace(/^\[|\]$/g, "").toLowerCase();
+  const actual = observed.trim().replace(/^\[|\]$/g, "").toLowerCase();
   return Boolean(expected && actual && expected === actual);
 }
 
