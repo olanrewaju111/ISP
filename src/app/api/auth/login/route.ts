@@ -7,6 +7,7 @@ import { db } from "@/lib/db";
 import { createSession, hashPassword, isLegacyHash, recordAuthEvent, verifyPassword, SESSION_COOKIE } from "@/lib/auth";
 import { handle, ApiError, ok } from "@/lib/api";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { shouldUseSecureCookie } from "@/lib/auth-cookie";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
@@ -58,7 +59,7 @@ export async function POST(req: NextRequest) {
     });
     res.cookies.set(SESSION_COOKIE, token, {
       httpOnly: true, sameSite: "lax", path: "/", expires: expiresAt,
-      secure: process.env.AUTH_COOKIE_SECURE === "true",
+      secure: shouldUseSecureCookie(),
     });
     return res;
   });
