@@ -50,8 +50,12 @@ async function guardPublicUrl(raw: string, field: string): Promise<string> {
  *  trips write→serve; anything else still has to be a public http(s) address. */
 async function guardCreativeImageUrl(raw: string): Promise<string> {
   const trimmed = raw.trim();
+  // Advertising creatives must be platform-hosted. External image URLs expose
+  // every portal visitor to third-party tracking and bypass upload validation.
+  // Legacy external URLs remain readable for existing rows, but all new writes
+  // (create and edit) must use the authenticated upload endpoint.
   if (/^\/uploads\/ads\/[A-Za-z0-9._-]+$/.test(trimmed)) return trimmed;
-  return guardPublicUrl(trimmed, "creativeImageUrl");
+  throw new ApiError("VALIDATION", "creativeImageUrl must be a platform upload path — upload the banner using the creative upload control");
 }
 
 export async function GET(req: NextRequest) {
