@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { ensureHotspotPortalCredential } from "@/lib/hotspot-portal";
 import { HOTSPOT_RECONNECT_COOKIE_OPTIONS } from "@/lib/hotspot-credentials";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 import { rebindClaimCodeFormatValid, rebindClaimUsable } from "@/lib/hotspot-device-rebind";
 
 export const dynamic = "force-dynamic";
@@ -21,14 +22,12 @@ const fail = (code: string, status: number) => NextResponse.json(
 );
 
 export async function POST(req: NextRequest) {
-  const origin = req.headers.get("origin");
-  if ((origin && origin !== req.nextUrl.origin) || req.headers.get("sec-fetch-site") === "cross-site") {
-    return fail("FORBIDDEN", 403);
-  }
+  if (!isTrustedHotspotOrigin(req)) return fail("FORBIDDEN", 403);
   try {
     await enforceRateLimitStrict(`hotspot-device-rebind-claim:${clientIp(req)}`, 10, 60_000);
-  } catch {
-    return fail("RATE_LIMITED", 429);
+  } catch (error) {
+    const status = (error as { status?: number }).status === 429 ? 429 : 503;
+    return fail(status === 429 ? "RATE_LIMITED" : "RATE_LIMIT_UNAVAILABLE", status);
   }
 
   let body: Record<string, unknown>;
