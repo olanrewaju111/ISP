@@ -63,15 +63,15 @@ The application-level exact-IP pin is not a substitute for host firewall policy.
 
 The repository has two separate, scoped firewall controls:
 
-1. **RADIUS ingress (\`mwc-radius-firewall.sh\`)** restricts UDP 1812/1813 to exact registered NAS source IPs. It covers both host INPUT (userland-proxy path) and Docker DOCKER-USER (DNAT path), and explicitly blocks IPv6 RADIUS ingress. The installer creates a systemd oneshot service that reapplies the owned rules after Docker restarts. It does not restart Docker or FreeRADIUS, modify UFW, or flush unrelated chains.
-2. **App private egress (\`nas-egress-firewall.sh\`)** preserves established app flows and the Compose PostgreSQL/Redis endpoints, allows only exact RFC1918 NAS management endpoints (RouterOS REST TCP 443 and CoA UDP 3799), and drops other private/link-local/CGNAT IPv4 destinations from the app container. It defaults to dry-run and changes only its dedicated DOCKER-USER chain.
+1. **RADIUS ingress (`mwc-radius-firewall.sh`)** restricts UDP 1812/1813 to exact registered NAS source IPs. It covers both host INPUT (userland-proxy path) and Docker DOCKER-USER (DNAT path), and explicitly blocks IPv6 RADIUS ingress. The installer creates a systemd oneshot service that reapplies the owned rules after Docker restarts. It does not restart Docker or FreeRADIUS, modify UFW, or flush unrelated chains.
+2. **App private egress (`nas-egress-firewall.sh`)** preserves established app flows and the Compose PostgreSQL/Redis endpoints, allows only exact RFC1918 NAS management endpoints (RouterOS REST TCP 443 and CoA UDP 3799), and drops other private/link-local/CGNAT IPv4 destinations from the app container. It defaults to dry-run and changes only its dedicated DOCKER-USER chain.
 
 First install the RADIUS ingress policy after confirming every ONLINE NAS source IP in Admin → Network. The installer requires typing the explicit confirmation phrase before creating the persistent service:
 
-\`\`\`bash
-MWC_RADIUS_BIND_IPV4="10.22.32.10" \\
-MWC_RADIUS_NAS_IPV4S="10.22.32.1" \\
-  sudo --preserve-env=MWC_RADIUS_BIND_IPV4,MWC_RADIUS_NAS_IPV4S \\
+```bash
+MWC_RADIUS_BIND_IPV4="10.22.32.10" \
+MWC_RADIUS_NAS_IPV4S="10.22.32.1" \
+  sudo --preserve-env=MWC_RADIUS_BIND_IPV4,MWC_RADIUS_NAS_IPV4S \
   bash scripts/security/install-radius-firewall.sh
 
 # Inspect the persistent service and exact rules:
@@ -79,19 +79,19 @@ sudo systemctl status mwc-radius-firewall.service --no-pager
 sudo iptables -S MWC-RADIUS-IN
 sudo iptables -S MWC-RADIUS-DOCKER
 sudo ip6tables -S MWC-RADIUS6-IN
-\`\`\`
+```
 
 Then review and apply the app egress policy:
 
-\`\`\`bash
+```bash
 # Review only; no firewall state changes:
-HFX_NAS_EGRESS_ALLOWLIST="10.22.32.1:443/tcp,10.22.32.1:3799/udp" \\
-  sudo --preserve-env=HFX_NAS_EGRESS_ALLOWLIST \\
+HFX_NAS_EGRESS_ALLOWLIST="10.22.32.1:443/tcp,10.22.32.1:3799/udp" \
+  sudo --preserve-env=HFX_NAS_EGRESS_ALLOWLIST \
   bash scripts/security/nas-egress-firewall.sh --dry-run
 
 # Apply only after confirming app, PostgreSQL, Redis and NAS endpoints:
-HFX_NAS_EGRESS_ALLOWLIST="10.22.32.1:443/tcp,10.22.32.1:3799/udp" \\
-  sudo --preserve-env=HFX_NAS_EGRESS_ALLOWLIST \\
+HFX_NAS_EGRESS_ALLOWLIST="10.22.32.1:443/tcp,10.22.32.1:3799/udp" \
+  sudo --preserve-env=HFX_NAS_EGRESS_ALLOWLIST \
   bash scripts/security/nas-egress-firewall.sh --apply
 
 # Remove only the app-egress MWC-NAS-EGRESS chain/jumps:
@@ -99,9 +99,9 @@ sudo bash scripts/security/nas-egress-firewall.sh --remove
 
 # Remove only the persistent RADIUS ingress MWC-owned chains/service:
 sudo bash scripts/security/remove-radius-firewall.sh
-\`\`\`
+```
 
-Keep \`MWC_RADIUS_NAS_IPV4S\` identical to the IPv4 source addresses of every ONLINE NAS in Admin. Update and reinstall the persistent service whenever a NAS source IP or online state changes. Keep \`HFX_NAS_EGRESS_ALLOWLIST\` aligned with the exact NAS management/CoA endpoints. Re-run the egress dry-run after container recreation because Docker may assign a new app-container IP. The egress policy intentionally refuses dual-stack app/dependency networks until equivalent IPv6 egress restrictions are designed and verified. For the physical RB5009, use TCP 443 only if RouterOS REST is configured with a trusted certificate; do not weaken TLS to make the API check pass.
+Keep `MWC_RADIUS_NAS_IPV4S` identical to the IPv4 source addresses of every ONLINE NAS in Admin. Update and reinstall the persistent service whenever a NAS source IP or online state changes. Keep `HFX_NAS_EGRESS_ALLOWLIST` aligned with the exact NAS management/CoA endpoints. Re-run the egress dry-run after container recreation because Docker may assign a new app-container IP. The egress policy intentionally refuses dual-stack app/dependency networks until equivalent IPv6 egress restrictions are designed and verified. For the physical RB5009, use TCP 443 only if RouterOS REST is configured with a trusted certificate; do not weaken TLS to make the API check pass.
 
 ### Encrypt existing NAS credentials
 
