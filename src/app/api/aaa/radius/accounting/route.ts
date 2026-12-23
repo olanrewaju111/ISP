@@ -10,9 +10,10 @@ import { audit, newCorrelationId } from "@/lib/audit";
 function n(v: unknown, max = 4294967295): number | undefined {
   if (v === undefined || v === null || v === "") return undefined;
   const num = Number(v);
-  // RADIUS octet and gigaword attributes are unsigned 32-bit integers; session time
-  // is separately capped to Prisma Int32 at its call site.
-  return Number.isSafeInteger(num) && num >= 0 ? Math.min(num, max) : undefined;
+  // RADIUS octet/gigaword attributes are unsigned 32-bit integers; session
+  // time is separately capped to Prisma Int32 at its call site. Never clamp an
+  // invalid value into a plausible-looking counter.
+  return Number.isSafeInteger(num) && num >= 0 && num <= max ? num : undefined;
 }
 
 function pick(body: Record<string, unknown>, ...keys: string[]): unknown {
@@ -71,6 +72,22 @@ export async function POST(req: NextRequest) {
   }
 
   const nasIdentifier = String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas");
+  const invalidUnsigned = (value: unknown, max: number) => {
+    if (value === undefined || value === null || value === "") return false;
+    const num = Number(value);
+    return !Number.isSafeInteger(num) || num < 0 || num > max;
+  };
+  const rawCounters = [
+    [pick(body, "inputOctets", "Acct-Input-Octets"), 0xffffffff],
+    [pick(body, "inputGigawords", "Acct-Input-Gigawords"), 0xffffffff],
+    [pick(body, "outputOctets", "Acct-Output-Octets"), 0xffffffff],
+    [pick(body, "outputGigawords", "Acct-Output-Gigawords"), 0xffffffff],
+    [pick(body, "sessionTimeSec", "Acct-Session-Time"), 2147483647],
+    [pick(body, "acctDelayTimeSec", "Acct-Delay-Time"), 86400],
+  ] as const;
+  if (rawCounters.some(([value, max]) => invalidUnsigned(value, max))) {
+    return NextResponse.json({ processed: false, anomaly: "COUNTER_INVALID" }, { status: 400 });
+  }
 
   const payload: RadiusAccountingPayload = {
     statusType,
