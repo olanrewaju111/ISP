@@ -6,10 +6,23 @@
 //   effective window (FR-ADV-002) · budget headroom for the next event.
 // Budget exhaustion and window expiry never 4xx/5xx the public endpoints —
 // they simply stop counting, so a dead campaign degrades to a silent pixel.
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { viewerHashOf, withinEffectiveWindow, budgetAllowsNextEvent, sanitizeCreativeText, hasCreativeText } from "@/lib/advertising";
 
 export type ServablePlacement = Awaited<ReturnType<typeof getServable>>;
+
+type BillablePlacement = Prisma.AdvertisementPlacementGetPayload<{
+  include: {
+    campaign: {
+      include: {
+        advertiser: { select: { status: true } };
+        placements: { select: { impressions: true; clicks: true } };
+      };
+    };
+  };
+}>;
+type BillableCampaign = BillablePlacement["campaign"];
 
 export async function getServable(placementId: string, now: Date, eventType: "IMPRESSION" | "CLICK") {
   const placement = await db.advertisementPlacement.findUnique({
@@ -47,11 +60,17 @@ async function withBillableCampaignLock<T>(
   placementId: string,
   now: Date,
   eventType: "IMPRESSION" | "CLICK",
-  write: (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0], placement: any, campaign: any) => Promise<T>,
+  write: (tx: Prisma.TransactionClient, placement: BillablePlacement, campaign: BillableCampaign) => Promise<T>,
 ): Promise<T | null> {
   return db.$transaction(async (tx) => {
-    const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdvertisingCampaign" WHERE "id" = ${campaignId} FOR UPDATE`;
+    // Lock in a consistent parent-to-child order. Status changes to campaign,
+    // advertiser or placement then serialize against the billable event too.
+    const locked = await tx.$queryRaw<Array<{ id: string; advertiserId: string }>>`SELECT "id", "advertiserId" FROM "AdvertisingCampaign" WHERE "id" = ${campaignId} FOR UPDATE`;
     if (!locked.length) return null;
+    const advertiserLock = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Advertiser" WHERE "id" = ${locked[0].advertiserId} FOR UPDATE`;
+    if (!advertiserLock.length) return null;
+    const placementLock = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdvertisementPlacement" WHERE "id" = ${placementId} AND "campaignId" = ${campaignId} FOR UPDATE`;
+    if (!placementLock.length) return null;
 
     const placement = await tx.advertisementPlacement.findUnique({
       where: { id: placementId },
@@ -69,7 +88,7 @@ async function withBillableCampaignLock<T>(
     const campaign = placement.campaign;
     if (campaign.status !== "LIVE" || campaign.advertiser.status !== "ACTIVE") return null;
     if (!withinEffectiveWindow(campaign.startsAt, campaign.endsAt, now)) return null;
-    const totals = campaign.placements.map((p: { impressions: number; clicks: number }) => ({
+    const totals = campaign.placements.map((p) => ({
       impressions: p.impressions,
       clicks: p.clicks,
     }));
