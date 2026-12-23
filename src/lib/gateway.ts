@@ -46,7 +46,7 @@ export type EnforcementDispatch = {
 // ---------------------------------------------------------------- RADIUS CoA (RFC 5176)
 import { createSocket, type RemoteInfo } from "node:dgram";
 import { isIP } from "node:net";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { clampAttrValue, coaAckAuthenticatorValid, COA_ACK, COA_NAK, DISCONNECT_ACK, DISCONNECT_NAK } from "@/lib/coa";
 
 /**
@@ -121,6 +121,20 @@ function coaHostFromNasAddress(raw: string): string {
  * datagrams (spoofed ACKs) are ignored, never accepted as enforcement receipts
  * (adversarial sweep finding).
  */
+function secretsEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a, "utf8");
+  const right = Buffer.from(b, "utf8");
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function assertMikrotikCoaUsesRadiusSecret(vendor: string, coaSecret: string): void {
+  if (vendor !== "MIKROTIK") return;
+  const radiusSecret = process.env.NAS_RADIUS_SECRET?.trim();
+  if (!radiusSecret || !secretsEqual(coaSecret, radiusSecret)) {
+    throw new Error("MikroTik CoA secret must match NAS_RADIUS_SECRET configured in RouterOS /radius; RouterOS uses that RADIUS entry's shared secret for incoming CoA");
+  }
+}
+
 function sendCoa(nasIp: string, port: number, secret: string, packet: Buffer, expectAck: number, expectNak: number, timeoutMs = 5000): Promise<void> {
   return new Promise((resolve, reject) => {
     const sock = createSocket("udp4");
@@ -600,6 +614,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       !["PROVISION", "SOCIAL_SCOPE_APPLY", "SOCIAL_SCOPE_REMOVE"].includes(opts.operation);
 
     if (sessionScoped) {
+      assertMikrotikCoaUsesRadiusSecret(device.vendor, coaSecret!);
       outcome.adapter = "RADIUS_COA";
 
       const username = opts.radiusUserName;
@@ -700,6 +715,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       device.coaSecret &&
       !["PROVISION", "SOCIAL_SCOPE_APPLY", "SOCIAL_SCOPE_REMOVE"].includes(opts.operation)
     ) {
+      assertMikrotikCoaUsesRadiusSecret(device.vendor, coaSecret!);
       outcome.adapter = "RADIUS_COA";
 
       const username = opts.radiusUserName;
