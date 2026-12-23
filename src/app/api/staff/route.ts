@@ -93,12 +93,13 @@ export async function PATCH(req: NextRequest) {
     }
     const data: Record<string, unknown> = {};
     let action = "STAFF_UPDATE";
+    let revokeSessions = false;
     if (body.roleCode) {
       if (!ROLE_CODES.includes(String(body.roleCode))) throw new ApiError("VALIDATION", `Unknown role '${body.roleCode}'`);
       data.roleCode = String(body.roleCode);
       action = "STAFF_ROLE_SET";
-      // Role change must invalidate the old permission space
-      await db.userSession.updateMany({ where: { userId: target.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      // Role changes invalidate the old permission space in the same transaction.
+      revokeSessions = true;
     }
     if (body.agentCode !== undefined) {
       if (body.agentCode) {
@@ -112,17 +113,29 @@ export async function PATCH(req: NextRequest) {
       data.status = String(body.status);
       action = body.status === "SUSPENDED" ? "STAFF_SUSPEND" : "STAFF_ACTIVATE";
       if (body.status === "SUSPENDED") {
-        await db.userSession.updateMany({ where: { userId: target.id, revokedAt: null }, data: { revokedAt: new Date() } });
+        revokeSessions = true;
       }
     }
     if (body.newPassword) {
       if (String(body.newPassword).length < 8) throw new ApiError("VALIDATION", "Password must be at least 8 characters");
       data.passwordHash = await hashPassword(String(body.newPassword));
       action = "STAFF_PASSWORD_RESET";
-      await db.userSession.updateMany({ where: { userId: target.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      revokeSessions = true;
     }
     if (Object.keys(data).length === 0) throw new ApiError("VALIDATION", "Nothing to update — supply roleCode, agentCode, status or newPassword");
-    await db.user.update({ where: { id: target.id }, data });
+    // Identity mutation and session revocation must commit atomically. Updating
+    // the parent User row first serializes with createSession's password-hash
+    // compare-and-swap: a racing login either fails on the new hash or commits
+    // first and is included in this revocation sweep.
+    await db.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: target.id }, data });
+      if (revokeSessions) {
+        await tx.userSession.updateMany({
+          where: { userId: target.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+    });
     await audit({ actor: user, action, entityType: "User", entityId: target.id, before: { roleCode: target.roleCode, status: target.status }, after: { ...data, passwordHash: data.passwordHash ? "«rotated»" : undefined } });
     return ok({ id: target.id, action });
   });
