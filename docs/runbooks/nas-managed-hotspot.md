@@ -17,7 +17,7 @@ Use the intended portal origin for the deployment. HTTP is supported only for th
 
 The generator is read-only against the database. It refuses missing, offline, non-MikroTik or incomplete NAS records, and it never writes RouterOS configuration itself.
 
-For CoovaChilli hand-back, the browser-supplied `uamip` must exactly match the selected NAS row's registered private `hotspotAddress` or RADIUS source IP, and `uamport` must be `3990`. Private-network membership alone is not trusted; arbitrary LAN addresses and alternate ports are rejected because the legacy `/logon` protocol carries the voucher credentials in its query string.
+For CoovaChilli hand-back, the browser-supplied `uamip` and `uamport` must exactly match the selected NAS row's registered private `hotspotAddress` endpoint. If the registered address has no explicit port, the expected UAM port is `3990`; if it includes a port, that exact port is required. Private-network membership alone is not trusted; arbitrary LAN addresses, public targets and port mismatches are rejected because the legacy `/logon` protocol carries voucher credentials in its query string.
 
 ## FreeRADIUS client trust boundary
 
