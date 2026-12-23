@@ -6,8 +6,9 @@
 // so a placement created before the guard (or edited out-of-band) can never
 // 302 captive-portal traffic to an internal target. Click events carry only an
 // anonymised viewer hash + the CPC revenue accrual (billing trail).
+import { createHmac } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { rateLimitAsync, clientIp } from "@/lib/rate-limit";
+import { enforceRateLimitStrict, clientIp } from "@/lib/rate-limit";
 import { checkPublicHttpUrl } from "@/lib/url-guard";
 import { getServable, recordClick } from "@/lib/ad-serving";
 
@@ -18,25 +19,35 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   const { id } = await ctx.params;
   const ip = clientIp(req);
   const now = new Date();
-  // Per IP+placement: 5 clicks/minute — a human revisits an ad rarely.
-  const verdict = await rateLimitAsync(`ad-click:${ip}:${id}`, 5, 60_000);
-  if (verdict.ok) {
-    const servable = await getServable(id, now, "CLICK");
-    if (servable) {
-      const { placement, campaign } = servable;
-      const revenue = campaign.pricingModel === "CPC" ? campaign.cpcKobo ?? 0 : 0;
-      if (placement.targetUrl) {
-        const target = placement.targetUrl.startsWith("http") ? placement.targetUrl : `https://${placement.targetUrl}`;
-        // Dispatch-time re-check of the stored target (open-redirect defence).
-        const ok = await checkPublicHttpUrl(target);
-        if (ok.allowed) {
-          await recordClick(placement.id, campaign.id, ip, now, revenue);
-          return NextResponse.redirect(target, 302);
-        }
-        return pixelResponse(); // stored target no longer public — never redirect
+  // Per IP+placement: 5 clicks/minute. HMAC the address so Redis does not
+  // retain raw client IPs; fail closed so Redis outages cannot enable CPC fraud.
+  const pepper = process.env.HFX_PORTAL_OTP_PEPPER
+    || process.env.AUTH_SECRET
+    || process.env.NEXTAUTH_SECRET
+    || (process.env.NODE_ENV === "production" ? "" : "myworldconnect-local-ad-click-pepper-2026");
+  if (pepper.length < 32) return pixelResponse();
+  const ipKey = createHmac("sha256", pepper).update(`myworldconnect:ad-click:v1:${ip}`).digest("hex");
+  try {
+    await enforceRateLimitStrict(`ad-click:${ipKey}:${id}`, 5, 60_000);
+  } catch {
+    return pixelResponse();
+  }
+
+  const servable = await getServable(id, now, "CLICK");
+  if (servable) {
+    const { placement, campaign } = servable;
+    const revenue = campaign.pricingModel === "CPC" ? campaign.cpcKobo ?? 0 : 0;
+    if (placement.targetUrl) {
+      const target = placement.targetUrl.startsWith("http") ? placement.targetUrl : `https://${placement.targetUrl}`;
+      // Dispatch-time re-check of the stored target (open-redirect defence).
+      const ok = await checkPublicHttpUrl(target);
+      if (ok.allowed) {
+        await recordClick(placement.id, campaign.id, ip, now, revenue);
+        return NextResponse.redirect(target, 302);
       }
-      await recordClick(placement.id, campaign.id, ip, now, revenue);
+      return pixelResponse(); // stored target no longer public — never redirect
     }
+    await recordClick(placement.id, campaign.id, ip, now, revenue);
   }
   return pixelResponse();
 }
