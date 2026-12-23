@@ -2152,12 +2152,12 @@ pins the new pure guards); `npx tsc --noEmit` stays clean.
   `safeBrowsingTarget()` (`src/lib/portal-url.ts`, dependency-free so the
   client bundle stays clean) mirrors the server's `safeDst` for both the
   receipt URL and the fallback.
-- **Chilli hand-back trust.** `?uamip=6.6.6.6&uamport=80` built
-  `http://<uamip>:<uamport>/logon?username=<code>&password=<code>` for ANY
-  host — voucher-code exfiltration via phishing link. `chilliHandbackTrusted()`
-  accepts only LAN-scope addresses (strict IPv4/IPv6 shape checks FIRST —
-  `isPrivateIpv4` fails closed for SSRF, which for THIS gate would mean
-  "unparseable = LAN = trusted", exactly backwards) or a registered NAS
+- **Chilli hand-back trust.** Browser-supplied `uamip` and `uamport` are not
+  controller identity. `chilliHandbackTrusted()` now requires an exact registered
+  private IPv4 address from the selected NAS record and the standard CoovaChilli
+  UAM listener port `3990`. Arbitrary RFC1918 hosts, public targets, IPv6,
+  malformed values and alternate ports are rejected so voucher credentials
+  cannot be sent to another LAN service.
   ipAddress (DB-checked in connectVoucher). Public targets drop to the NAS-row
   fallback.
 - **Poll resilience.** Persistent poll errors were swallowed forever; the buy
