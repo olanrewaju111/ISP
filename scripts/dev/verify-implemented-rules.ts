@@ -534,21 +534,20 @@ try {
   check("ROL-POOL", "usage draws the banked pool first, then the paid allowance", afterUse.rolloverUsedMb === 1024 && afterUse.dataUsedMb === 1500 && Math.abs(rem - 2596) < 1,
     `900MB delta vs 1024MB pool -> rolloverUsedMb ${afterUse.rolloverUsedMb} (pool exhausted first), dataUsedMb ${afterUse.dataUsedMb} total, remaining ${rem} MB = 3072 - (1500-1024)`);
 
-  // Output-only Interim updates must still be attributed. The old accounting
-  // path gated all subscription usage on inputOctetsMb being present, silently
-  // dropping upload-only snapshots.
+  // Input-only Interim updates are subscriber upload (Acct-Input-Octets).
+  // The cumulative input baseline is 1500MB from the preceding events.
   const beforeUploadOnly = await db.subscription.findUnique({ where: { id: rolW.subscriptionId } });
   await processAccountingEvent({
-    sessionKey: sess.sessionKey, eventType: "INTERIM", outputOctetsMb: 25,
+    sessionKey: sess.sessionKey, eventType: "INTERIM", inputOctetsMb: 1525,
     reportedAt: new Date(t1.getTime() + 120000),
   });
   const afterUploadOnly = await db.subscription.findUnique({ where: { id: rolW.subscriptionId } });
   const afterUploadSession = await db.radiusSession.findUnique({ where: { id: sess.id } });
   const uploadDelta = beforeUploadOnly && afterUploadOnly ? afterUploadOnly.uploadUsedMb - beforeUploadOnly.uploadUsedMb : null;
   const totalDelta = beforeUploadOnly && afterUploadOnly ? afterUploadOnly.dataUsedMb - beforeUploadOnly.dataUsedMb : null;
-  check("RAD-UPLOAD-ONLY", "output-only accounting snapshots are charged atomically",
-    uploadDelta === 25 && totalDelta === 25 && afterUploadSession?.outputOctetsMb === 25,
-    `upload +25MB -> subscription upload +${uploadDelta}MB, total +${totalDelta}MB, session output counter ${afterUploadSession?.outputOctetsMb}MB`);
+  check("RAD-UPLOAD-ONLY", "input-only accounting snapshots are charged atomically as upload",
+    uploadDelta === 25 && totalDelta === 25 && afterUploadSession?.inputOctetsMb === 1525,
+    `upload +25MB -> subscription upload +${uploadDelta}MB, total +${totalDelta}MB, session input counter ${afterUploadSession?.inputOctetsMb}MB`);
 
   // (g) forfeit sweep: pool remainder dies at the grace deadline, consumption trail kept
   await db.subscription.update({ where: { id: rolAG.subscriptionId }, data: { rolloverMb: 1024, rolloverUsedMb: 100, rolloverExpiresAt: new Date(Date.now() - 36e5) } });
