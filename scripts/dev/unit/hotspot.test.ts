@@ -8,7 +8,7 @@
 // an active code and no internet), and the public plan-board projection.
 import { test, expect, describe } from "bun:test";
 import {
-  normalizeMac, deviceIdentity, safeDst, buildNasRedirect,
+  normalizeMac, deviceIdentity, safeDst, buildNasRedirect, chilliHandbackTrusted,
   classifyVoucher, connectMessage, planBoardRow, voucherDeviceMatches,
 } from "../../../src/lib/hotspot";
 
@@ -57,6 +57,21 @@ describe("safeDst", () => {
   });
   test("caps length — NAS login URLs have practical limits", () => {
     expect(safeDst(`http://x.com/${"a".repeat(600)}`)).toHaveLength(512);
+  });
+});
+
+describe("chilliHandbackTrusted — browser-supplied controller address", () => {
+  test("accepts only an exact registered IPv4 hotspot/controller address", () => {
+    expect(chilliHandbackTrusted("10.5.50.1", ["10.5.50.1"])).toBe(true);
+    expect(chilliHandbackTrusted("10.5.50.1", ["10.5.50.2", "10.5.50.1"])).toBe(true);
+  });
+  test("rejects arbitrary private, loopback, link-local, public and malformed destinations", () => {
+    for (const ip of ["10.5.50.99", "192.168.1.1", "172.16.0.1", "127.0.0.1", "169.254.1.1", "8.8.8.8", "not-an-ip", "::1"]) {
+      expect(chilliHandbackTrusted(ip, ["10.5.50.1"])).toBe(false);
+    }
+  });
+  test("does not treat an empty allowlist as permission to target every private host", () => {
+    expect(chilliHandbackTrusted("10.5.50.1")).toBe(false);
   });
 });
 
