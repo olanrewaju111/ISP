@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { accountingReportedAt, assembleRadiusCounterMb, radiusSourceMatches } from "@/lib/aaa/radius";
+import { accountingReportedAt, assembleRadiusCounterMb, ingestAccounting, radiusSourceMatches } from "@/lib/aaa/radius";
 
 describe("RADIUS 32-bit octet and gigaword assembly", () => {
   test("combines unsigned octets and gigawords across the 4 GiB rollover", () => {
@@ -20,6 +20,15 @@ describe("RADIUS 32-bit octet and gigaword assembly", () => {
 
   test("rejects implausible gigaword inflation without clamping or charging it", () => {
     expect(assembleRadiusCounterMb(0, 2_000_000_000).anomaly).toBe("COUNTER_IMPLAUSIBLE");
+  });
+});
+
+describe("RADIUS accounting timestamp validation", () => {
+  test("rejects invalid session time and delay before NAS/database lookup", async () => {
+    const base = { statusType: "INTERIM" as const, sessionKey: "invalid-time", userName: "x", nasIdentifier: "NAS-X" };
+    expect(await ingestAccounting({ ...base, sessionTimeSec: -1 })).toEqual({ processed: false, anomaly: "SESSION_TIME_INVALID" });
+    expect(await ingestAccounting({ ...base, sessionTimeSec: Number.POSITIVE_INFINITY })).toEqual({ processed: false, anomaly: "SESSION_TIME_INVALID" });
+    expect(await ingestAccounting({ ...base, acctDelayTimeSec: 86401 })).toEqual({ processed: false, anomaly: "ACCT_DELAY_INVALID" });
   });
 });
 
