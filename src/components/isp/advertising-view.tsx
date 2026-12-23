@@ -424,8 +424,9 @@ export function AdvertisingView({ me }: ViewProps) {
                                     ) : null}
                                     {c.status !== "LIVE" ? (
                                       <Button size="sm" variant="outline" className="h-6 border-red-200 px-2 text-[10px] text-red-600 hover:bg-red-50"
-                                        title={p.impressions || p.clicks ? "Has serving history — deletion is refused (billing trail)" : "Delete this placement"}
-                                        onClick={() => setDeleteFor({ kind: "placement", id: p.id, name: p.name, context: (p.impressions || p.clicks) ? `${p.impressions} impr / ${p.clicks} clicks of history — the delete will be refused` : "no serving history" })}>
+                                        disabled={c.status === "LIVE" || p.impressions > 0 || p.clicks > 0}
+                                        title={c.status === "LIVE" ? "Pause the campaign before deleting a placement" : p.impressions || p.clicks ? "Serving history is retained for billing — pause or reject this placement instead" : "Delete this placement"}
+                                        onClick={() => setDeleteFor({ kind: "placement", id: p.id, name: p.name, context: (p.impressions || p.clicks) ? `${p.impressions} impr / ${p.clicks} clicks of history — billing records must be retained` : "no serving history" })}>
                                         <Trash2 className="h-2.5 w-2.5" /> Delete
                                       </Button>
                                     ) : null}
@@ -479,8 +480,9 @@ export function AdvertisingView({ me }: ViewProps) {
                                       onClick={() => setEditCampaignFor({ c, advertiserName: adv.name })}><Pencil className="h-3 w-3" /> Edit</Button>
                                   ) : null}
                                   <Button size="sm" variant="outline" className="h-7 border-red-200 px-2 text-red-600 hover:bg-red-50"
-                                    title={c.status === "LIVE" ? "Blocked while LIVE — pause first" : c.placements.length ? "Blocked while placements exist" : "Delete this campaign"}
-                                    onClick={() => setDeleteFor({ kind: "campaign", id: c.id, name: c.name, context: c.status === "LIVE" ? "LIVE — pause it first" : c.placements.length ? `${c.placements.length} placement(s) attached — the delete will be refused` : "no placements attached" })}>
+                                    disabled={c.status === "LIVE" || c.placements.length > 0}
+                                    title={c.status === "LIVE" ? "Pause the campaign before deleting it" : c.placements.length ? "Delete all placements first; placements with serving history must be retained" : "Delete this campaign"}
+                                    onClick={() => setDeleteFor({ kind: "campaign", id: c.id, name: c.name, context: c.status === "LIVE" ? "LIVE — pause it first" : c.placements.length ? `${c.placements.length} placement(s) attached — delete them first; serving history cannot be deleted` : "no placements attached" })}>
                                     <Trash2 className="h-3 w-3" /> Delete
                                   </Button>
                                 </>
@@ -684,7 +686,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
       const res = await fetch("/api/ads/upload", { method: "POST", body: fd });
       const data = await res.json().catch(() => null);
       const url = data?.data?.url as string | undefined;
-      if (!res.ok || !url) throw new Error((data?.message as string) ?? "Upload failed");
+      if (!res.ok || !url) throw new Error((data?.error?.message as string) ?? (data?.message as string) ?? "Banner upload failed");
       setCreativeImageUrl(url);
       toast.success("Banner uploaded to the platform — image path attached");
     } catch (e) {
@@ -897,7 +899,10 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
                 </div>
                 <p className="text-[11px] text-muted-foreground">PNG / JPEG / WebP up to 2 MB — stored on the platform, never an external URL.</p>
                 {creativeImageUrl ? (
-                  <img src={creativeImageUrl} alt="Creative banner preview" className="h-20 rounded-md border object-cover" />
+                  <div className="flex items-center gap-2">
+                    <img src={creativeImageUrl} alt="Creative banner preview" className="h-20 max-w-[70%] rounded-md border object-cover" />
+                    <Button type="button" size="sm" variant="outline" onClick={() => setCreativeImageUrl("")}>Remove banner</Button>
+                  </div>
                 ) : null}
               </div>
               <div><Label>Click target URL (enables the click tracker)</Label><Input value={targetUrl} onChange={(e) => setTargetUrl(e.target.value)} placeholder="https://advertiser.example/offer" /></div>
