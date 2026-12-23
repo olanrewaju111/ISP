@@ -104,7 +104,7 @@ For the currently supported single-MikroTik-client deployment, rotate `NAS_RADIU
 
 ### Multi-NAS limitation
 
-This branch still uses a static FreeRADIUS client configuration and a deployment-level `NAS_RADIUS_SECRET`. The observed source-IP check is defense in depth, not a replacement for per-NAS RADIUS client secrets. Do not onboard multiple production NAS devices until per-NAS secret provisioning, config generation/validation, atomic reload and rollback are implemented and tested.
+Production FreeRADIUS now builds its client allowlist from all ONLINE NASDevice rows and their encrypted per-NAS credentials. The observed source-IP check is defense in depth, not a replacement for the per-NAS shared secret. Admin changes are not hot-reloaded: rerun the `radius-client-render` Compose service and restart FreeRADIUS in a controlled window. The renderer validates duplicate addresses, vendor values and secret parity before writing the mode-0600 generated file. Physical multi-NAS rollout still requires hardware acceptance for each vendor.
 
 
 ### Scoped Docker egress firewall (opt-in)
