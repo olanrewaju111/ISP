@@ -104,19 +104,29 @@ async function storeVerifyCode(email: string, code: string, purpose: VerifyPurpo
   });
 }
 
-async function readVerifyCode(email: string, purpose: VerifyPurpose): Promise<{ digest: string; attempts: number; scheme: "h2" | "h1" | "legacy" } | null> {
+type StoredVerifyCode = {
+  digest: string;
+  attempts: number;
+  scheme: "h2" | "h1" | "legacy";
+  storageKey: string;
+  storageValue: string;
+};
+
+async function readVerifyCode(email: string, purpose: VerifyPurpose): Promise<StoredVerifyCode | null> {
   const row = await db.systemSetting.findUnique({ where: { key: verifyKey(email, purpose) } });
   if (row) {
-    const parsed = parseStoredCodeValue(row.value); // handles h1: rows AND legacy plaintext
-    if (parsed && !parsed.expired) return { digest: parsed.digest, attempts: parsed.attempts, scheme: parsed.scheme };
+    const parsed = parseStoredCodeValue(row.value);
+    if (parsed && !parsed.expired) {
+      return { digest: parsed.digest, attempts: parsed.attempts, scheme: parsed.scheme, storageKey: row.key, storageValue: row.value };
+    }
     return null;
   }
-  // Legacy fallback: rows written before purpose-scoping lived at `portal_verify:<email>`
+  // Legacy fallback: rows written before purpose-scoping lived at `portal_verify:<email>`.
   const legacy = await db.systemSetting.findUnique({ where: { key: `portal_verify:${email.toLowerCase()}` } });
   if (!legacy) return null;
   const parsed = parseStoredCodeValue(legacy.value);
   if (!parsed || parsed.expired) return null;
-  return { digest: parsed.digest, attempts: parsed.attempts, scheme: parsed.scheme };
+  return { digest: parsed.digest, attempts: parsed.attempts, scheme: parsed.scheme, storageKey: legacy.key, storageValue: legacy.value };
 }
 
 /** Timing-safe comparison of the presented code against the stored digest. */
@@ -129,8 +139,8 @@ function codeMatches(given: string, stored: { digest: string; scheme: "h2" | "h1
 }
 
 /** Record a failed guess; locks the code out once the attempt budget is exhausted. */
-async function recordVerifyFailure(email: string, purpose: VerifyPurpose): Promise<void> {
-  const key = verifyKey(email, purpose);
+async function recordVerifyFailure(email: string, purpose: VerifyPurpose, storageKey = verifyKey(email, purpose)): Promise<void> {
+  const key = storageKey;
   // Compare-and-swap the complete serialized value. Concurrent wrong guesses
   // cannot overwrite one another's increment or evade the attempt ceiling.
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -352,66 +362,88 @@ export async function requireCustomer(req: NextRequest): Promise<CustomerContext
 
 export async function verifyContactCode(email: string, code: string): Promise<void> {
   const key = email.trim().toLowerCase();
-  // The register flow verifies contact ownership with REGISTER-purposed codes;
-  // the reset flow (resetPassword) verifies with RESET-purposed codes before
-  // calling in here. A legacy unscoped row still verifies through the fallback.
-  let stored = await readVerifyCode(key, "register");
-  let purpose: VerifyPurpose = "register";
-  if (!stored) {
-    const resetStored = await readVerifyCode(key, "reset");
-    if (resetStored) {
-      stored = resetStored;
-      purpose = "reset";
-    }
-  }
-  if (!stored) throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
-  if (!codeMatches(code, stored)) {
-    // Brute-force budget: a 6-digit code with 15-min TTL must not survive unlimited
-    // guessing (found by the L5 sweep — the verify endpoint had NO rate limit and
-    // NO attempt counter; mode=password_reset made it a full account-takeover path).
-    await recordVerifyFailure(key, purpose);
+  // Contact verification accepts registration OTPs only. Password-reset OTPs
+  // are purpose-isolated and cannot be replayed to verify a registration.
+  const stored = await readVerifyCode(key, "register");
+  if (!stored || !codeMatches(code, stored)) {
+    if (stored) await recordVerifyFailure(key, "register", stored.storageKey);
     throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
   }
+
   const portalUser = await db.customerPortalUser.findUnique({
     where: { email: key },
-    include: { account: { select: { customerId: true } } }, // needed for the verifiedEmail/verifiedPhone roll-up
+    include: { account: { select: { customerId: true } } },
   });
   if (!portalUser) throw new ApiError("NOT_FOUND", "No portal account for this email", 404);
-  await db.$transaction([
-    db.customerPortalUser.update({ where: { id: portalUser.id }, data: { contactVerified: true } }),
-    db.customer.update({ where: { id: portalUser.account.customerId }, data: { verifiedEmail: true, verifiedPhone: Boolean(portalUser.phone) } }),
-  ]);
-  // Consume whichever purpose held the verified code (scoped key first, then the
-  // legacy unscoped slot).
-  await db.systemSetting.delete({ where: { key: verifyKey(key, purpose) } }).catch(() => { });
-  await db.systemSetting.delete({ where: { key: `portal_verify:${key}` } }).catch(() => { });
+
+  // Compare-and-delete inside the same transaction as the verified-state
+  // updates. Concurrent submissions of one valid OTP cannot both succeed.
+  await db.$transaction(async (tx) => {
+    const consumed = await tx.systemSetting.deleteMany({
+      where: { key: stored.storageKey, value: stored.storageValue },
+    });
+    if (consumed.count !== 1) {
+      throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
+    }
+    await tx.customerPortalUser.update({ where: { id: portalUser.id }, data: { contactVerified: true } });
+    await tx.customer.update({
+      where: { id: portalUser.account.customerId },
+      data: { verifiedEmail: true, verifiedPhone: Boolean(portalUser.phone) },
+    });
+  });
 }
 
 export async function resetPassword(email: string, code: string, newPassword: string): Promise<void> {
   if (newPassword.length < 8) throw new ApiError("VALIDATION", "Password must be at least 8 characters");
   if (newPassword.length > 128) throw new ApiError("VALIDATION", "Password must be at most 128 characters");
-  await verifyContactCode(email, code); // same code channel proves contact ownership
-  const portalUser = await db.customerPortalUser.update({
-    where: { email: email.trim().toLowerCase() },
-    data: { passwordHash: hashCustomerPassword(newPassword) },
+
+  const key = email.trim().toLowerCase();
+  // A reset request must prove possession of a RESET-purpose code. A pending
+  // registration code must never be accepted as a password-reset credential.
+  const stored = await readVerifyCode(key, "reset");
+  if (!stored || !codeMatches(code, stored)) {
+    if (stored) await recordVerifyFailure(key, "reset", stored.storageKey);
+    throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
+  }
+
+  const portalUser = await db.customerPortalUser.findUnique({
+    where: { email: key },
+    include: { account: { select: { customerId: true } } },
   });
-  // Credential-change hygiene (adversarial sweep): a stolen/over-the-shoulder
-  // session previously survived the password reset (14-day sessions, logout was
-  // the only revocation path). Every session dies with the old credential.
-  await db.customerSession.updateMany({
-    where: { portalUserId: portalUser.id, revokedAt: null },
-    data: { revokedAt: new Date() },
-  });
-  await db.auditLog.create({
-    data: {
-      actorType: "CUSTOMER", actorId: null, actorName: portalUser.email,
-      action: "PORTAL_PASSWORD_RESET", entityType: "CustomerPortalUser", entityId: portalUser.id,
-      afterJson: JSON.stringify({ sessionsRevoked: true }),
-      source: "customer_app",
-    },
+  if (!portalUser) throw new ApiError("NOT_FOUND", "No portal account for this email", 404);
+  const passwordHash = hashCustomerPassword(newPassword);
+
+  // Consume the OTP, change the password, mark the verified contact and revoke
+  // every existing session atomically. A competing reset loses the CAS delete.
+  await db.$transaction(async (tx) => {
+    const consumed = await tx.systemSetting.deleteMany({
+      where: { key: stored.storageKey, value: stored.storageValue },
+    });
+    if (consumed.count !== 1) {
+      throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
+    }
+    await tx.customerPortalUser.update({
+      where: { id: portalUser.id },
+      data: { contactVerified: true, passwordHash },
+    });
+    await tx.customer.update({
+      where: { id: portalUser.account.customerId },
+      data: { verifiedEmail: true, verifiedPhone: Boolean(portalUser.phone) },
+    });
+    await tx.customerSession.updateMany({
+      where: { portalUserId: portalUser.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    await tx.auditLog.create({
+      data: {
+        actorType: "CUSTOMER", actorId: null, actorName: portalUser.email,
+        action: "PORTAL_PASSWORD_RESET", entityType: "CustomerPortalUser", entityId: portalUser.id,
+        afterJson: JSON.stringify({ sessionsRevoked: true }),
+        source: "customer_app",
+      },
+    });
   });
 }
-
 /**
  * Password reset code request — anti-enumeration: behaves identically for known
  * and unknown emails (silent no-op returns `{ code: null, delivery: [] }`).
