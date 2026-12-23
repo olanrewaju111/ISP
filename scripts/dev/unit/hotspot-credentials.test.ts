@@ -6,6 +6,7 @@ import {
   encryptReconnectSecret,
   HOTSPOT_RECOVERY_MAX_ATTEMPTS,
   HOTSPOT_RECONNECT_COOKIE_OPTIONS,
+  HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES,
   HOTSPOT_RECONNECT_TTL_MS,
   issueReconnectCredential,
   newHotspotRecoveryCode,
@@ -67,6 +68,12 @@ describe("hotspot reconnect credentials", () => {
     } finally {
       if (previous !== undefined) process.env.HFX_HOTSPOT_CREDENTIAL_KEY = previous;
     }
+  });
+
+  test("portal credential eligibility covers all supported hotspot entitlement sources", () => {
+    expect(HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES).toEqual([
+      "VOUCHER", "WALLET", "PAYMENT", "ADMIN_GRANT", "COMPLIMENTARY", "PROMOTION",
+    ]);
   });
 
   test("reconnect cookie is HttpOnly, same-site and path-scoped", () => {
