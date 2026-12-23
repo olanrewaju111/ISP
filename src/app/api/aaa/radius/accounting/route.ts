@@ -109,8 +109,16 @@ export async function POST(req: NextRequest) {
       source: "radius_rest",
       correlationId: newCorrelationId("rad-acct"),
     }).catch(() => undefined);
-    // Accounting deliveries are always 200 once authenticated — anomalies are recorded
-    // on the event row for reconciliation (FR-RAD-013 monitoring), not surfaced as HTTP errors.
+    // A bounded serializable retry exhaustion is transient and no accounting
+    // event was committed. Return 503 (not an acknowledged 200) so FreeRADIUS /
+    // the NAS can retry the same cumulative snapshot. Persisted anomalies and
+    // idempotent duplicates remain 200 to avoid retry storms.
+    if (result.anomaly === "CONCURRENT_ACCOUNTING_UPDATE") {
+      return NextResponse.json({ ok: false, ...result, retryable: true }, {
+        status: 503,
+        headers: { "Retry-After": "2" },
+      });
+    }
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
     // PII redaction: log only the error class, never the payload (usernames, framed IPs)
