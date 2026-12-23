@@ -104,6 +104,8 @@ describe("campaign date input boundaries", () => {
   test("empty and invalid values are handled without throwing", () => {
     expect(parseCampaignDate(null, "start")).toBeNull();
     expect(Number.isNaN(parseCampaignDate("not-a-date", "end")?.getTime())).toBe(true);
+    expect(Number.isNaN(parseCampaignDate("2026-02-31", "end")?.getTime())).toBe(true);
+    expect(parseCampaignDate("2024-02-29", "end")?.toISOString()).toBe("2024-03-01T00:00:00.000Z");
   });
 });
 
