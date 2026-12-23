@@ -15,9 +15,10 @@
 //   - no caller-supplied amount — the price comes from the product row;
 //   - lifecycle/stock outcomes are explained messages, never raw 500s.
 import { NextRequest } from "next/server";
-import { handle, ok } from "@/lib/api";
+import { handle, ok, ApiError } from "@/lib/api";
 import { initiatePortalPurchase } from "@/lib/hotspot-purchase";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 
 function str(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
@@ -27,14 +28,17 @@ function str(v: unknown, max: number): string | null {
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
+    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     const ip = clientIp(req);
-    await enforceRateLimit(`hotspot-buy:${ip}`, 5, 60_000);
+    await enforceRateLimitStrict(`hotspot-buy:${ip}`, 5, 60_000);
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
     const planCode = str(body.planCode, 60) ?? "";
     // Tighter per-plan bucket: a repeated single plan stalls after 3 — an
     // initiator hammering one plan cannot spam provider sessions either.
-    await enforceRateLimit(`hotspot-buy:${ip}:${planCode.slice(0, 20)}`, 3, 60_000);
-    const origin = req.nextUrl.origin;
+    await enforceRateLimitStrict(`hotspot-buy:${ip}:${planCode.slice(0, 20)}`, 3, 60_000);
+    const origin = process.env.HFX_PUBLIC_BASE_URL ? new URL(process.env.HFX_PUBLIC_BASE_URL).origin : req.nextUrl.origin;
     // Provider redirect lands back on the portal page itself, preserving the
     // NAS context and carrying the buyer's ref+token for the status poll.
     const redirectUrl = `${origin}/hotspot`;
