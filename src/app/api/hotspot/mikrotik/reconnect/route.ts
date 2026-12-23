@@ -76,7 +76,10 @@ export async function POST(req: NextRequest) {
     }
     await trace("COOKIE", "PASS", { credentialUserName: `${username.slice(0, 9)}••••••••`, secretPresent: true });
 
-    const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+    const parsed = await req.json().catch(() => null);
+    const body = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : {};
     const mac = typeof body.mac === "string" ? normalizeMac(body.mac) : null;
     const nasCode = typeof body.nas === "string" ? body.nas.trim().slice(0, 60) : "";
     const chapIdHex = typeof body.chapIdHex === "string" ? body.chapIdHex.trim() : "";
