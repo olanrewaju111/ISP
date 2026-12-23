@@ -164,6 +164,8 @@ export async function recordClick(
     // This check is repeated under the placement lock, so a removed target
     // cannot be raced by a stale preflight request.
     if (!placement.targetUrl?.trim()) return false;
+    // SMS_FOOTER creatives are appended as plain text and have no click URL.
+    if (placement.surface === "SMS_FOOTER") return false;
     if (placement.surface === "CUSTOMER_APP" && !consentGranted) return false;
     const revenueKobo = campaign.pricingModel === "CPC" ? Math.max(0, campaign.cpcKobo ?? 0) : 0;
     await tx.advertisementPlacement.update({
