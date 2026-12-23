@@ -161,8 +161,6 @@ export async function PATCH(req: NextRequest) {
         if (!linkedAgent || linkedAgent.status !== "ACTIVE") {
           throw new ApiError("AGENT_INACTIVE", "An AGENT user must be linked to an ACTIVE agency", 409);
         }
-      } else if (effectiveAgentId) {
-        throw new ApiError("VALIDATION", "Only AGENT users may be linked to an agency");
       }
       // Serializable isolation protects the global invariant against two
       // administrators concurrently demoting/suspending different last admins.
