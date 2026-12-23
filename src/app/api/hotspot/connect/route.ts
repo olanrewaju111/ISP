@@ -47,9 +47,9 @@ export async function POST(req: NextRequest) {
     if (normalizedMac && nas) {
       // A per-device ceiling protects the NAS from request floods. Keep it
       // high enough for captive-portal retries on shared public NAT addresses.
-      await enforceRateLimit(`hotspot-conn:device:${nas.toUpperCase()}:${normalizedMac}`, 60, 60_000);
+      await enforceRateLimit(`hotspot-conn:device:${nas.toUpperCase()}:${normalizedMac}`, 600, 60_000);
     }
-    let result;
+    let result: Awaited<ReturnType<typeof connectVoucher>>;
     try {
       result = await connectVoucher({
         code,
