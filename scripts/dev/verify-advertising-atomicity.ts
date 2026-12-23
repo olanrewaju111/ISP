@@ -161,6 +161,43 @@ try {
     "writer rechecks advertiser ACTIVE status inside the transaction",
   );
 
+  const consentCampaign = await db.advertisingCampaign.create({
+    data: {
+      advertiserId: advertiser.id,
+      name: `Customer consent gate ${suffix}`,
+      status: "LIVE",
+      pricingModel: "CPC",
+      cpcKobo: 100,
+      startsAt: new Date(Date.now() - 60_000),
+    },
+  });
+  campaignIds.push(consentCampaign.id);
+  const consentPlacement = await db.advertisementPlacement.create({
+    data: {
+      campaignId: consentCampaign.id,
+      surface: "CUSTOMER_APP",
+      name: `Consent placement ${suffix}`,
+      status: "ACTIVE",
+      targetUrl: "https://example.com/consent",
+    },
+  });
+  assert(
+    !(await recordImpression(consentPlacement.id, consentCampaign.id, "CUSTOMER_APP", "192.0.2.20", new Date())),
+    "writer rejects customer-app impressions without explicit consent",
+  );
+  assert(
+    !(await recordClick(consentPlacement.id, consentCampaign.id, "192.0.2.20", new Date(), undefined, false)),
+    "writer rejects customer-app clicks without explicit consent",
+  );
+  assert(
+    await recordImpression(consentPlacement.id, consentCampaign.id, "CUSTOMER_APP", "192.0.2.20", new Date(), true),
+    "writer accepts customer-app impressions only with verified consent",
+  );
+  assert(
+    await recordClick(consentPlacement.id, consentCampaign.id, "192.0.2.20", new Date(), undefined, true),
+    "writer accepts customer-app clicks only with verified consent",
+  );
+
   console.log("Advertising atomicity verification completed.");
 } catch (error) {
   console.error("FAIL  Advertising atomicity verification", error);
