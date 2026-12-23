@@ -26,11 +26,13 @@ function request(origin?: string, secFetchSite?: string, requestUrl = "https://a
 describe("captive portal origin policy", () => {
   test("accepts the deployed portal hosts only on their default ports", () => {
     process.env.NODE_ENV = "production";
-    expect(isTrustedHotspotOrigin(request("https://hotspot.int.myworldconnect.com"))).toBe(true);
-    expect(isTrustedHotspotOrigin(request("https://portal.int.myworldconnect.com"))).toBe(true);
-    expect(isTrustedHotspotOrigin(request("https://gateway.int.myworldconnect.com"))).toBe(true);
-    expect(isTrustedHotspotOrigin(request("https://hotspot.int.myworldconnect.com:8443"))).toBe(false);
-    expect(isTrustedHotspotOrigin(request("http://hotspot.int.myworldconnect.com"))).toBe(false);
+    expect(isTrustedHotspotOrigin(request("https://hotspot.int.heedfx.com"))).toBe(true);
+    expect(isTrustedHotspotOrigin(request("https://portal.int.heedfx.com"))).toBe(true);
+    expect(isTrustedHotspotOrigin(request("https://agent.int.heedfx.com"))).toBe(false);
+    expect(isTrustedHotspotOrigin(request("https://admin.int.heedfx.com"))).toBe(false);
+    expect(isTrustedHotspotOrigin(request("https://hotspot.int.myworldconnect.com"))).toBe(false);
+    expect(isTrustedHotspotOrigin(request("https://hotspot.int.heedfx.com:8443"))).toBe(false);
+    expect(isTrustedHotspotOrigin(request("http://hotspot.int.heedfx.com"))).toBe(false);
     expect(isTrustedHotspotOrigin(request("https://evil.example"))).toBe(false);
     expect(isTrustedHotspotOrigin(request("https://evil.example", undefined, "https://evil.example/api/test"))).toBe(false);
   });
@@ -44,7 +46,7 @@ describe("captive portal origin policy", () => {
 
   test("rejects cross-site Fetch Metadata even when Origin is otherwise trusted", () => {
     process.env.NODE_ENV = "production";
-    expect(isTrustedHotspotOrigin(request("https://hotspot.int.myworldconnect.com", "cross-site"))).toBe(false);
+    expect(isTrustedHotspotOrigin(request("https://hotspot.int.heedfx.com", "cross-site"))).toBe(false);
   });
 
   test("allows loopback origins only outside production", () => {
