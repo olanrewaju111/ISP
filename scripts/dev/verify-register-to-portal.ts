@@ -4,6 +4,9 @@
 // contact code at the portal (the promise the hotspot success panel makes).
 // Usage: bun scripts/dev/verify-register-to-portal.ts
 import { PrismaClient } from "@prisma/client";
+if (process.env.NODE_ENV === "production") {
+  throw new Error("Register-to-portal integration verification creates test customers and must never run in production");
+}
 
 const db = new PrismaClient();
 const BASE = "http://127.0.0.1:3000";
