@@ -82,3 +82,6 @@ sudo bash scripts/security/nas-egress-firewall.sh --remove
 ```
 
 Run the script again after recreating the app container because Docker may assign new container IPs. The script also discovers the same Compose project's PostgreSQL and Redis container IPs and permits their required TCP ports (5432 and 6379); it refuses to apply if either dependency is not running or is dual-stack. It allows only those dependency endpoints plus the listed NAS destination/protocol/port combinations, then drops other private, loopback, link-local, CGNAT and special-use IPv4 egress from the app container. Established flows are preserved during rollout. It does not change the NAS firewall or inbound client traffic. Re-run after app or dependency container recreation because container IPs can change. Do not apply without reviewing other app dependencies that legitimately require private-network egress.
+
+
+For acceptance evidence, verify the RADIUS source address at the FreeRADIUS host (for example, with a narrowly scoped packet capture on UDP 1812/1813) and register that exact source literal on the NAS record. Do not infer it from the NAS-IP-Address RADIUS attribute; that attribute is NAS-supplied and is not an origin-authentication signal.
