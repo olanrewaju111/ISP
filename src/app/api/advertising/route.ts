@@ -417,13 +417,19 @@ export async function POST(req: NextRequest) {
       const user = await requirePermission(req, "advertising.write");
       if (!body.placementId) throw new ApiError("VALIDATION", "placementId is required");
       const status = String(body.status ?? "");
-      const existing = await db.advertisementPlacement.findUnique({ where: { id: String(body.placementId) } });
+      const existing = await db.advertisementPlacement.findUnique({
+        where: { id: String(body.placementId) },
+        include: { campaign: { select: { id: true, status: true } } },
+      });
       if (!existing) throw new ApiError("NOT_FOUND", "Placement not found", 404);
       if (!Object.prototype.hasOwnProperty.call(PLACEMENT_TRANSITIONS, status)) {
         throw new ApiError("VALIDATION", `status must be one of ${Object.keys(PLACEMENT_TRANSITIONS).join(", ")}`);
       }
       if (!isLegalPlacementTransition(existing.status, status)) {
         throw new ApiError("VALIDATION", `illegal placement transition ${existing.status} -> ${status} — allowed: ${(PLACEMENT_TRANSITIONS[existing.status] ?? []).join(", ") || "none"}`);
+      }
+      if (status === "ACTIVE" && ["ENDED", "REJECTED"].includes(existing.campaign.status)) {
+        throw new ApiError("CONFLICT", `cannot activate a placement under a ${existing.campaign.status} campaign`, 409);
       }
       // FOUR-EYES (BR-042): approving a creative onto a public surface is
       // approval-grade — the creative's author can never approve their own
@@ -442,12 +448,22 @@ export async function POST(req: NextRequest) {
         data.approvedAt = new Date();
       }
       const placement = await db.$transaction(async (tx) => {
-        const locked = await tx.$executeRaw`UPDATE "AdvertisementPlacement" SET "name" = "name" WHERE "id" = ${existing.id}`;
-        if (locked === 0) throw new ApiError("NOT_FOUND", "Placement not found", 404);
-        const current = await tx.advertisementPlacement.findUnique({ where: { id: existing.id } });
+        // Keep the same campaign → placement lock order as creative edits and
+        // billable events so a terminal campaign transition cannot race approval.
+        const campaignLock = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "name" = "name" WHERE "id" = ${existing.campaignId}`;
+        if (campaignLock === 0) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+        const placementLock = await tx.$executeRaw`UPDATE "AdvertisementPlacement" SET "name" = "name" WHERE "id" = ${existing.id} AND "campaignId" = ${existing.campaignId}`;
+        if (placementLock === 0) throw new ApiError("NOT_FOUND", "Placement not found", 404);
+        const current = await tx.advertisementPlacement.findUnique({
+          where: { id: existing.id },
+          include: { campaign: { select: { id: true, status: true } } },
+        });
         if (!current) throw new ApiError("NOT_FOUND", "Placement not found", 404);
         if (JSON.stringify(current) !== JSON.stringify(existing)) {
-          throw new ApiError("CONFLICT", "Placement changed while its status was being updated. Reload and retry.", 409);
+          throw new ApiError("CONFLICT", "Placement or campaign changed while its status was being updated. Reload and retry.", 409);
+        }
+        if (status === "ACTIVE" && ["ENDED", "REJECTED"].includes(current.campaign.status)) {
+          throw new ApiError("CONFLICT", `cannot activate a placement under a ${current.campaign.status} campaign`, 409);
         }
         const updated = await tx.advertisementPlacement.update({ where: { id: current.id }, data });
         await auditInTx(tx, { actor: user, action: "PLACEMENT_STATUS", entityType: "AdvertisementPlacement", entityId: updated.id, before: { status: current.status }, after: { status: updated.status } });
