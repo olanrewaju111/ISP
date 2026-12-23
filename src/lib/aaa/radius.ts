@@ -899,11 +899,11 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
     // identity. Preserve the original value and quarantine the packet.
     return { processed: false, anomaly: "CALLING_STATION_MISMATCH", sessionId: sessionToUpdate.id };
   }
-  if (session && ((acctSessionId && !session.acctSessionId) || (p.callingStationId && !sessionToUpdate.callingStationId))) {
-    sessionToUpdate = await db.radiusSession.update({ where: { id: sessionToUpdate.id }, data: {
-      ...(acctSessionId && !session.acctSessionId ? { acctSessionId } : {}),
-      ...(p.callingStationId && !sessionToUpdate.callingStationId ? { callingStationId: p.callingStationId.slice(0, 64) } : {}),
-    } });
+  if (session && sessionToUpdate && p.callingStationId && !sessionToUpdate.callingStationId) {
+    sessionToUpdate = await db.radiusSession.update({
+      where: { id: sessionToUpdate.id },
+      data: { callingStationId: p.callingStationId.slice(0, 64) },
+    });
   }
 
   return processAccountingEvent({
