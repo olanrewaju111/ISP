@@ -16,6 +16,10 @@ import { processAccountingEvent } from "@/lib/network";
 import { ingestAccounting } from "@/lib/aaa/radius";
 import { buildSocialRuleset } from "@/lib/social-bundles";
 
+if (process.env.NODE_ENV === "production") {
+  throw new Error("NAS wiring integration verification is destructive lab tooling and must never run in production");
+}
+
 // This integration harness is the only caller that may target its own local
 // simulator. Production code never receives this opt-in from the app config.
 process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS = "1";
