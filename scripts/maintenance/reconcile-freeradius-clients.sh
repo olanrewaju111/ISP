@@ -9,7 +9,9 @@ cd "$ROOT_DIR"
 COMPOSE_FILE="${MWC_COMPOSE_FILE:-infra/production/docker-compose.yml}"
 RADIUS_DIR="${MWC_RADIUS_CONFIG_DIR:-$ROOT_DIR/infra/freeradius/etc}"
 GENERATED="$RADIUS_DIR/clients.generated.conf"
-BACKUP="$GENERATED.bak"
+ROLLBACK_FILE="$(mktemp /tmp/mwc-radius-clients.XXXXXX)"
+chmod 0600 "$ROLLBACK_FILE"
+cp -- "$GENERATED" "$ROLLBACK_FILE"
 
 dc() {
   docker compose -f "$COMPOSE_FILE" "$@"
@@ -33,11 +35,11 @@ restart_started=0
 committed=0
 
 restore_previous() {
-  if [[ ! -s "$BACKUP" ]]; then
+  if [[ ! -s "$ROLLBACK_FILE" ]]; then
     echo "FATAL: previous RADIUS client backup is missing; manual recovery required." >&2
     return 1
   fi
-  cp -- "$BACKUP" "$GENERATED"
+  cp -- "$ROLLBACK_FILE" "$GENERATED"
   chmod 0600 "$GENERATED"
 }
 
@@ -54,17 +56,20 @@ on_exit() {
       echo "FATAL: could not restore previous NAS allowlist." >&2
     fi
   fi
+  rm -f -- "$ROLLBACK_FILE"
   exit "$status"
 }
 trap on_exit EXIT
 
+# Mark the candidate as uncommitted before invoking the renderer: if it fails
+# after replacing the file, the EXIT handler still restores this exact snapshot.
+candidate_installed=1
 echo "Rendering ONLINE NAS records into the protected runtime allowlist..."
 dc run --rm radius-client-render
-[[ -s "$GENERATED" && -s "$BACKUP" ]] || {
-  echo "Renderer did not produce both candidate and rollback files." >&2
+[[ -s "$GENERATED" ]] || {
+  echo "Renderer did not produce the candidate client file." >&2
   exit 1
 }
-candidate_installed=1
 chmod 0600 "$GENERATED"
 
 echo "Validating candidate FreeRADIUS configuration without interrupting live traffic..."
