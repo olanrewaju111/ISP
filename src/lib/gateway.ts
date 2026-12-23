@@ -150,7 +150,7 @@ function sendCoa(nasIp: string, port: number, secret: string, packet: Buffer, ex
         // Spoofed or corrupt datagrams are silently ignored — keep listening for
         // the genuine reply until the timeout closes the window.
         if (!coaResponsePeerMatches(nasIp, rinfo.address)) return;
-        if (!coaAckAuthenticatorValid(msg, requestAuth, secret)) return;
+        if (!coaAckAuthenticatorValid(msg, requestAuth, secret, packet[1])) return;
         clearTimeout(timer);
         try { sock.close(); } catch { /* already closed */ }
         if (msg[0] === expectAck) resolve(); // CoA-ACK / Disconnect-ACK
