@@ -7,7 +7,8 @@
 // counted impression writes an AdImpression event row carrying ONLY an
 // anonymised daily-rotating viewer hash — no IPs, no customer identifiers.
 import { NextRequest, NextResponse } from "next/server";
-import { rateLimitAsync, clientIp } from "@/lib/rate-limit";
+import { enforceRateLimitStrict, clientIp } from "@/lib/rate-limit";
+import { createHmac } from "node:crypto";
 import { getServable, recordImpression } from "@/lib/ad-serving";
 
 const PIXEL = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
@@ -17,13 +18,24 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   const { id } = await ctx.params;
   const ip = clientIp(req);
   const now = new Date();
-  // Per IP+placement: 10 impressions/minute — captive portals legitimately poll
-  // a handful of times, impression farms do not. Rate-limited hits still get
-  // the pixel but never count an event (ad-billing fraud guard).
-  const verdict = await rateLimitAsync(`ad-imp:${ip}:${id}`, 10, 60_000);
-  if (verdict.ok) {
+  // Per IP+placement: 10 impressions/minute. Use a keyed digest rather than
+  // putting the raw address in Redis, and fail closed when shared Redis is
+  // unavailable: per-process fallback would let replicas multiply the cap.
+  const pepper = process.env.HFX_PORTAL_OTP_PEPPER
+    || process.env.AUTH_SECRET
+    || process.env.NEXTAUTH_SECRET
+    || (process.env.NODE_ENV === "production" ? "" : "myworldconnect-local-ad-impression-pepper-2026");
+  if (pepper.length < 32) return pixelResponse();
+  const ipKey = createHmac("sha256", pepper).update(`myworldconnect:ad-impression:v1:${ip}`).digest("hex");
+  try {
+    await enforceRateLimitStrict(`ad-imp:${ipKey}:${id}`, 10, 60_000);
     const servable = await getServable(id, now, "IMPRESSION");
-    if (servable) await recordImpression(servable.placement.id, servable.campaign.id, servable.placement.surface, ip, now);
+    if (servable) {
+      await recordImpression(servable.placement.id, servable.campaign.id, servable.placement.surface, ip, now);
+    }
+  } catch {
+    // Public pixels must remain non-fatal; no event is counted on rate-limit,
+    // Redis or database failure.
   }
   return pixelResponse();
 }
