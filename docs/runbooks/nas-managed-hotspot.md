@@ -49,7 +49,7 @@ Accounting-event insertion, session-counter advancement, and subscription/promo/
 
 ### RADIUS source identity
 
-FreeRADIUS supplies `Packet-Src-IP-Address` to both REST authorize and accounting calls. The application compares this observed packet source with the exact `NASDevice.ipAddress` row selected by `NAS-Identifier`. `NAS-IP-Address` is retained only as packet metadata and is not proof of origin. Production rejects a missing source IP or a mismatch. If FreeRADIUS is behind NAT, configure the registered address as the source address actually observed by FreeRADIUS and ensure that NAT mapping is stable.
+FreeRADIUS supplies `Packet-Src-IP-Address` to both REST authorize and accounting calls. The application compares this observed packet source with the exact `NASDevice.ipAddress` row selected by `NAS-Identifier`. `NAS-IP-Address` is retained only as packet metadata and is not proof of origin. Production rejects a missing source IP or a mismatch. For MikroTik, set `/radius src-address` to the registered NAS `ipAddress`; do not rely on RouterOS selecting an interface address implicitly. If FreeRADIUS is behind NAT, register the stable source address actually observed by FreeRADIUS and ensure the NAT mapping is stable.
 
 ### Private RouterOS management
 
