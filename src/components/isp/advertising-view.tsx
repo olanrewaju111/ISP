@@ -701,6 +701,8 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
 
   const campaigns = advertisers.flatMap((a) => a.campaigns.map((c) => ({ id: c.id, label: `${a.name} / ${c.name}` })));
   const open = mode !== null;
+  const campaignRateInvalid = (mode === "campaign" || mode === "edit-campaign")
+    && (!rate.trim() || !Number.isFinite(Number(rate)) || Number(rate) <= 0);
   const toggle = (list: string[], setList: (v: string[]) => void, v: string) =>
     setList(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
@@ -918,7 +920,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
         </div>
         <DialogFooter>
           <Button variant="outline" disabled={busy || uploading} onClick={onClose}>Cancel</Button>
-          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || uploading || !name.trim() || ((mode === "campaign" || mode === "edit-campaign") && !rate) || (mode === "campaign" && !advertiserId) || (mode === "placement" && !campaignId)} onClick={submit}>
+          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || uploading || !name.trim() || campaignRateInvalid || (mode === "campaign" && !advertiserId) || (mode === "placement" && !campaignId)} onClick={submit}>
             {busy ? "Saving..." : mode === "edit-placement" || mode === "edit-advertiser" || mode === "edit-campaign" ? "Save changes" : "Create"}
           </Button>
         </DialogFooter>
