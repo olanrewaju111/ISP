@@ -120,8 +120,16 @@ export function requireOnlineNasPrivateSource(status: string, ipAddress: string)
 }
 
 export function requireOnlineNasNotBench(status: string, capabilities: unknown): void {
-  if (status !== "ONLINE" || !capabilities || typeof capabilities !== "object") return;
-  if ((capabilities as Record<string, unknown>).benchSim === true) {
+  if (status !== "ONLINE" || capabilities === undefined || capabilities === null) return;
+  let value = capabilities;
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); }
+    catch { throw new ApiError("VALIDATION", "NAS capabilities must be a valid JSON object"); }
+  }
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new ApiError("VALIDATION", "NAS capabilities must be a JSON object");
+  }
+  if ((value as Record<string, unknown>).benchSim === true) {
     throw new ApiError("VALIDATION", "Bench/simulator NAS records cannot be marked ONLINE in production-capable configuration");
   }
 }
