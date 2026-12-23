@@ -58,19 +58,12 @@ jobs:
           curl --resolve hotspot.int.heedfx.com:8443:10.22.32.10 --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' https://hotspot.int.heedfx.com:8443/api/health || echo "UNREACHABLE"
           echo
           echo "=== Private wildcard certificate metadata ==="
-          cert=/etc/letsencrypt/live/heedfx-internal-wildcard/fullchain.pem
-          if docker inspect mwc-private-proxy >/dev/null 2>&1 && [ "$(docker inspect -f '{{.State.Running}}' mwc-private-proxy)" = true ]; then
-            docker exec mwc-private-proxy openssl x509 -in "$cert" -noout -subject -issuer -dates
-          else
-            echo "CERT_METADATA_UNAVAILABLE_VIA_RUNNING_PROXY"
-          fi
+          printf 'certificate -> '
+          timeout 5 openssl s_client -connect 10.22.32.10:8443 -servername hotspot.int.heedfx.com </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -dates
           echo
           echo "=== Proxy config validation ==="
           if docker inspect mwc-private-proxy >/dev/null 2>&1; then
-            sudo docker run --rm --network host \
-              -v /opt/mwc-private-proxy/default.conf:/etc/nginx/conf.d/default.conf:ro \
-              -v /etc/letsencrypt:/etc/letsencrypt:ro \
-              nginx:1.28-alpine nginx -t
+            docker exec mwc-private-proxy nginx -t
           else
             echo "PRIVATE_PROXY_CONTAINER_MISSING"
           fi
