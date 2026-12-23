@@ -172,6 +172,34 @@ try {
     },
   });
   campaignIds.push(consentCampaign.id);
+  const smsCampaign = await db.advertisingCampaign.create({
+    data: {
+      advertiserId: advertiser.id,
+      name: "SMS consent gate verification",
+      status: "LIVE",
+      pricingModel: "CPM",
+      cpmKobo: 1000,
+      startsAt: new Date(Date.now() - 60_000),
+    },
+  });
+  campaignIds.push(smsCampaign.id);
+  const smsPlacement = await db.advertisementPlacement.create({
+    data: {
+      campaignId: smsCampaign.id,
+      surface: "SMS_FOOTER",
+      name: "SMS consent placement",
+      status: "ACTIVE",
+    },
+  });
+  assert(
+    !(await recordImpression(smsPlacement.id, smsCampaign.id, "SMS_FOOTER", "sms:masked-recipient", new Date())),
+    "writer rejects sponsored SMS impressions without explicit advertising consent",
+  );
+  assert(
+    await recordImpression(smsPlacement.id, smsCampaign.id, "SMS_FOOTER", "sms:masked-recipient", new Date(), true),
+    "writer accepts sponsored SMS impressions only after consent verification",
+  );
+
   const consentPlacement = await db.advertisementPlacement.create({
     data: {
       campaignId: consentCampaign.id,
