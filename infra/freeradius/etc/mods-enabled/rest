@@ -21,6 +21,6 @@ rest {
 		uri = "${..connect_uri}/api/aaa/radius/accounting"
 		method = 'post'
 		body = 'json'
-		data = '{"statusType":"%{Acct-Status-Type}","sessionKey":"%{%{Acct-Unique-Session-Id}:-%{Acct-Session-ID}}","acctSessionId":"%{Acct-Session-ID}","userName":"%{User-Name}","nasIdentifier":"%{NAS-Identifier}","radiusSourceIp":"%{Packet-Src-IP-Address}","nasIp":"%{NAS-IP-Address}","framedIp":"%{Framed-IP-Address}","inputOctets":"%{Acct-Input-Octets}","inputGigawords":"%{Acct-Input-Gigawords}","outputOctets":"%{Acct-Output-Octets}","outputGigawords":"%{Acct-Output-Gigawords}","sessionTimeSec":"%{Acct-Session-Time}","calledStationId":"%{Called-Station-Id}","callingStationId":"%{Calling-Station-Id}"}'
+		data = '{"statusType":"%{Acct-Status-Type}","sessionKey":"%{%{Acct-Unique-Session-Id}:-%{Acct-Session-ID}}","acctSessionId":"%{Acct-Session-ID}","userName":"%{User-Name}","nasIdentifier":"%{NAS-Identifier}","radiusSourceIp":"%{Packet-Src-IP-Address}","nasIp":"%{NAS-IP-Address}","framedIp":"%{Framed-IP-Address}","inputOctets":"%{Acct-Input-Octets}","inputGigawords":"%{Acct-Input-Gigawords}","outputOctets":"%{Acct-Output-Octets}","outputGigawords":"%{Acct-Output-Gigawords}","sessionTimeSec":"%{Acct-Session-Time}","acctDelayTimeSec":"%{Acct-Delay-Time}","calledStationId":"%{Called-Station-Id}","callingStationId":"%{Calling-Station-Id}"}'
 	}
 }
