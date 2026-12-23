@@ -9,6 +9,7 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { isPrivateIpv4 } from "@/lib/url-guard";
 import { fetchPinnedNasHttp } from "@/lib/pinned-http";
+import { encryptNasSecret, decryptNasSecret } from "@/lib/nas-credentials";
 
 
 const NAS_VENDORS = new Set(["MIKROTIK", "OPNSENSE", "CISCO", "OTHER"]);
@@ -220,9 +221,9 @@ export async function POST(req: NextRequest) {
           interimIntervalSec,
           apiBaseUri: body.apiBaseUri ? validateAdapterBaseUri(String(body.apiBaseUri), ipAddress) : null,
           apiUsername: body.apiUsername ? String(body.apiUsername) : null,
-          apiSecret: body.apiSecret ? String(body.apiSecret) : null,
+          apiSecret: body.apiSecret ? encryptNasSecret(String(body.apiSecret), `${code}:api`) : null,
           coaPort,
-          coaSecret: body.coaSecret ? String(body.coaSecret) : null,
+          coaSecret: body.coaSecret ? encryptNasSecret(String(body.coaSecret), `${code}:coa`) : null,
           capabilitiesJson: JSON.stringify(body.capabilities ?? {}),
         },
       });
@@ -262,9 +263,9 @@ export async function POST(req: NextRequest) {
       // Credentials: write-only — empty string clears, absent leaves untouched
       if (body.apiBaseUri !== undefined) data.apiBaseUri = body.apiBaseUri ? validateAdapterBaseUri(String(body.apiBaseUri), String(data.ipAddress ?? device.ipAddress)) : null;
       if (body.apiUsername !== undefined) data.apiUsername = body.apiUsername ? String(body.apiUsername) : null;
-      if (body.apiSecret !== undefined && body.apiSecret !== "") data.apiSecret = String(body.apiSecret);
+      if (body.apiSecret !== undefined && body.apiSecret !== "") data.apiSecret = encryptNasSecret(String(body.apiSecret), `${device.code}:api`);
       if (body.clearApiSecret) data.apiSecret = null;
-      if (body.coaSecret !== undefined && body.coaSecret !== "") data.coaSecret = String(body.coaSecret);
+      if (body.coaSecret !== undefined && body.coaSecret !== "") data.coaSecret = encryptNasSecret(String(body.coaSecret), `${device.code}:coa`);
       if (body.clearCoaSecret) data.coaSecret = null;
       await db.nASDevice.update({ where: { id: device.id }, data });
       await audit({ actor: user, action: "NAS_DEVICE_UPDATE", entityType: "NASDevice", entityId: device.id, after: { ...data, apiSecret: data.apiSecret ? "«set»" : undefined, coaSecret: data.coaSecret ? "«set»" : undefined } });
@@ -338,7 +339,9 @@ export async function POST(req: NextRequest) {
           // Re-validate the stored URI at dispatch time (defence in depth — the
           // device row may predate the guard, and DNS pinning changes over time).
           validateAdapterBaseUri(device.apiBaseUri, device.ipAddress);
-          const auth = Buffer.from(`${device.apiUsername}:${device.apiSecret}`).toString("base64");
+          const apiSecret = decryptNasSecret(device.apiSecret, `${device.code}:api`);
+          if (!apiSecret) throw new Error("NAS API secret is not configured");
+          const auth = Buffer.from(`${device.apiUsername}:${apiSecret}`).toString("base64");
           const res = await fetchPinnedNasHttp(`${device.apiBaseUri.replace(/\/$/, "")}/rest/system/resource`, device.ipAddress, {
             headers: { Authorization: `Basic ${auth}` },
             signal: AbortSignal.timeout(8000),
