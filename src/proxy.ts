@@ -51,6 +51,10 @@ export async function proxy(request: NextRequest) {
     request: { headers: requestHeaders },
   });
   response.headers.set("Content-Security-Policy", policy);
+  // Never let an intermediary replay nonce-bearing HTML to another request.
+  if (request.method === "GET" && request.headers.get("accept")?.toLowerCase().includes("text/html")) {
+    response.headers.set("Cache-Control", "private, no-store, max-age=0");
+  }
   return response;
 }
 
