@@ -7,7 +7,10 @@ export async function POST(req: NextRequest) {
   return handle(async () => {
     const ip = clientIp(req);
     await enforceRateLimit(`hotspot-recovery-request:ip:${ip}`, 5, 60_000);
-    const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+    const parsed = await req.json().catch(() => null);
+    const body = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : {};
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase().slice(0, 254) : "";
     const subscriptionReference = typeof body.subscriptionReference === "string"
       ? body.subscriptionReference.trim().toUpperCase().slice(0, 48) : "";
