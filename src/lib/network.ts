@@ -1,5 +1,7 @@
 // Network/AAA helpers — FR-GW-001..008, FR-RAD-001..014, BR-020..025
 import { db } from "@/lib/db";
+
+export const MAX_ACCOUNTING_COUNTER_MB = 100 * 1024 * 1024; // 100 TB per RADIUS session
 import { audit, newCorrelationId } from "@/lib/audit";
 import { allocatePromoUsage } from "@/lib/promo-accounting";
 
@@ -27,6 +29,14 @@ export function accountingCounterTransition(previousMb: number, reportedMb?: num
 }
 
 export async function processAccountingEvent(opts: {
+  if (
+    (opts.inputOctetsMb !== undefined &&
+      (!Number.isFinite(opts.inputOctetsMb) || opts.inputOctetsMb < 0 || opts.inputOctetsMb > MAX_ACCOUNTING_COUNTER_MB)) ||
+    (opts.outputOctetsMb !== undefined &&
+      (!Number.isFinite(opts.outputOctetsMb) || opts.outputOctetsMb < 0 || opts.outputOctetsMb > MAX_ACCOUNTING_COUNTER_MB))
+  ) {
+    return { processed: false, anomaly: "COUNTER_IMPLAUSIBLE" };
+  }
   sessionKey: string;
   eventType: "START" | "INTERIM" | "STOP";
   inputOctetsMb?: number;
