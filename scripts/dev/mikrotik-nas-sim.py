@@ -743,7 +743,6 @@ def main():
     ap.add_argument("--http-port", type=int, default=8080)
     ap.add_argument("--rest-port", type=int, default=8081)
     ap.add_argument("--coa-port", type=int, default=3799)
-    ap.add_argument("--coa-secret", default=os.environ.get("NAS_COA_SECRET"))
     ap.add_argument("--client-mac", default="AA:BB:CC:DD:EE:F0")
     ap.add_argument("--client-ip", default="10.5.50.41")
     ap.add_argument("--identity-mac", default="CC:2D:E0:11:22:33")
@@ -751,12 +750,15 @@ def main():
                     help="lab acceleration: cap the accepted Acct-Interim-Interval to this many seconds (physical boxes use the accepted value verbatim)")
     ap.add_argument("--portal", default="http://127.0.0.1:3000")
     ap.add_argument("--freeradius", default="127.0.0.1")
-    ap.add_argument("--nas-secret", default=os.environ.get("NAS_RADIUS_SECRET"))
-    ap.add_argument("--api-secret", default=os.environ.get("NAS_API_SECRET"))
     args = ap.parse_args()
+    # Never accept shared secrets in argv: process listings and crash reports can
+    # expose them. The acceptance harness supplies these through its environment.
+    args.nas_secret = os.environ.get("NAS_RADIUS_SECRET", "")
+    args.coa_secret = os.environ.get("NAS_COA_SECRET", "")
+    args.api_secret = os.environ.get("NAS_API_SECRET", "")
     missing = [name for name in ("nas_secret", "coa_secret", "api_secret") if not getattr(args, name)]
     if missing:
-        ap.error("missing runtime secret(s): " + ", ".join(missing) + "; supply CLI flags or NAS_RADIUS_SECRET/NAS_COA_SECRET/NAS_API_SECRET")
+        ap.error("missing protected environment variable(s): NAS_RADIUS_SECRET, NAS_COA_SECRET, NAS_API_SECRET")
     STATE = NasState(args)
 
     threading.Thread(target=coa_listener, daemon=True).start()
