@@ -1687,6 +1687,13 @@ Design — derived from the accounting rail, never fabricated:
   `Acct-Input-Octets → uploadUsedMb` (bytes received from the client) and
   `Acct-Output-Octets → downloadUsedMb` (bytes sent to the client). Daily and
   monthly charts use the same direction mapping as subscription/FUP accounting.
+- **Historical directional counters:** before this correction, stored
+  `downloadUsedMb` and `uploadUsedMb` (and their promotional split fields)
+  may have been accumulated with the directions reversed. `dataUsedMb` and
+  total quota consumption were not reversed. Before relying on historical
+  download/upload splits, reconcile existing rows from the retained RADIUS
+  accounting events; do not blindly swap counters where manual adjustments
+  may exist.
 - **Bounded by caps, honestly degraded.** 200 most recent sessions
   (walk-in services are the high-cardinality case) and 5000 accounting
   rows fetched OLDEST-FIRST so every baseline is real — a DESC fetch would
