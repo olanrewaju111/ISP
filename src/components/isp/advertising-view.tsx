@@ -334,8 +334,9 @@ export function AdvertisingView({ me }: ViewProps) {
                         <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" title="Edit name, contact and notes"
                           onClick={() => setEditAdvertiserFor({ a: adv })}><Pencil className="h-2.5 w-2.5" /> Edit</Button>
                         <Button size="sm" variant="outline" className="h-6 border-red-200 px-2 text-[10px] text-red-600 hover:bg-red-50"
-                          title={adv.campaigns.length ? `Blocked while ${adv.campaigns.length} campaign(s) remain` : "Delete this advertiser"}
-                          onClick={() => setDeleteFor({ kind: "advertiser", id: adv.id, name: adv.name, context: adv.campaigns.length ? `${adv.campaigns.length} campaign(s) attached — the delete will be refused` : "no campaigns attached" })}>
+                          disabled={adv.campaigns.length > 0}
+                          title={adv.campaigns.length ? `Delete the ${adv.campaigns.length} campaign(s) first` : "Delete this advertiser"}
+                          onClick={() => setDeleteFor({ kind: "advertiser", id: adv.id, name: adv.name, context: adv.campaigns.length ? `${adv.campaigns.length} campaign(s) attached — delete them first` : "no campaigns attached" })}>
                           <Trash2 className="h-2.5 w-2.5" /> Delete
                         </Button>
                       </div>
@@ -787,7 +788,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
   };
 
   return (
-    <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
+    <Dialog open={open} onOpenChange={(v) => { if (!v && !busy && !uploading) onClose(); }}>
       <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{mode === "advertiser" ? "New advertiser" : mode === "edit-advertiser" ? "Edit advertiser" : mode === "campaign" ? "New campaign (PENDING_APPROVAL)" : mode === "edit-campaign" ? `Edit campaign — ${editCampaign?.advertiserName ?? ""}` : mode === "edit-placement" ? `Edit placement — ${editPlacement?.campaignName ?? ""}` : "New placement with creatives + tracking"}</DialogTitle>
@@ -916,8 +917,8 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
           ) : null}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !name.trim() || ((mode === "campaign" || mode === "edit-campaign") && !rate) || (mode === "campaign" && !advertiserId) || (mode === "placement" && !campaignId)} onClick={submit}>
+          <Button variant="outline" disabled={busy || uploading} onClick={onClose}>Cancel</Button>
+          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || uploading || !name.trim() || ((mode === "campaign" || mode === "edit-campaign") && !rate) || (mode === "campaign" && !advertiserId) || (mode === "placement" && !campaignId)} onClick={submit}>
             {busy ? "Saving..." : mode === "edit-placement" || mode === "edit-advertiser" || mode === "edit-campaign" ? "Save changes" : "Create"}
           </Button>
         </DialogFooter>
