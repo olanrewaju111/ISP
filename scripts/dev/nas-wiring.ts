@@ -36,6 +36,7 @@ if (flag("register")) {
   const existing = await db.nASDevice.findUnique({ where: { code } });
   if (!existing) {
     const ip = arg("ip") ?? "127.0.0.1";
+    if (isIP(ip) !== 4) throw new Error("--ip must be the bare IPv4 address observed by FreeRADIUS (no port or hostname)");
     const device = await db.nASDevice.create({
       data: {
         code,
@@ -78,6 +79,7 @@ if (!nas) {
   console.log(`no NAS row ${code} — run with --register first`);
   process.exit(1);
 }
+if (isIP(nas.ipAddress) !== 4) throw new Error(`NAS ${code} ipAddress must be a bare IPv4 RADIUS source address`);
 
 // Secrets are never defaulted to committed lab values. The operator must supply
 // a generated NAS↔FreeRADIUS secret through the environment for every wiring run.
