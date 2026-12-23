@@ -266,10 +266,10 @@ at restart.
 ## Verification gates
 
 ```bash
-python3 scripts/dev/validate-production-stack.py                    # 38 static checks, both stacks
+python3 scripts/dev/validate-production-stack.py                    # static invariants for both stacks
 bash tests/compose-entrypoint-proof.sh                              # runtime secret/URI injection proofs
 DATABASE_URL="postgresql://u:p@h:5432/db" bunx prisma validate --schema prisma/schema.postgres.prisma
-bun test scripts/dev/unit/                                          # 88 unit checks
+bun test scripts/dev/unit/                                          # complete unit suite
 bash scripts/dev/verify-all.sh                                      # full integration re-baseline (lab profile)
 ```
 
