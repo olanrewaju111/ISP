@@ -1,5 +1,5 @@
 import { PrismaClient } from "@prisma/client";
-import { encryptNasSecret, isEncryptedNasSecret } from "@/lib/nas-credentials";
+import { decryptNasSecret, encryptNasSecret, isEncryptedNasSecret } from "@/lib/nas-credentials";
 
 const db = new PrismaClient();
 const apply = process.argv.includes("--apply");
@@ -13,6 +13,12 @@ try {
     select: { id: true, code: true, apiSecret: true, coaSecret: true },
     orderBy: { code: "asc" },
   });
+  // Validate every pre-existing ciphertext before writing anything. A prefix
+  // alone is not proof of a valid GCM tag or the expected NAS/field binding.
+  for (const row of rows) {
+    if (row.apiSecret && isEncryptedNasSecret(row.apiSecret)) decryptNasSecret(row.apiSecret, `${row.code}:api`);
+    if (row.coaSecret && isEncryptedNasSecret(row.coaSecret)) decryptNasSecret(row.coaSecret, `${row.code}:coa`);
+  }
   const pending = rows.flatMap((row) => [
     ...(row.apiSecret && !isEncryptedNasSecret(row.apiSecret) ? [{ id: row.id, code: row.code, field: "apiSecret" as const, value: row.apiSecret }] : []),
     ...(row.coaSecret && !isEncryptedNasSecret(row.coaSecret) ? [{ id: row.id, code: row.code, field: "coaSecret" as const, value: row.coaSecret }] : []),
@@ -38,7 +44,11 @@ try {
       ...(row.coaSecret && !isEncryptedNasSecret(row.coaSecret) ? [`${row.code}:coaSecret`] : []),
     ]);
     if (plaintextRemaining.length) throw new Error(`Migration verification failed; plaintext remains: ${plaintextRemaining.join(", ")}`);
-    console.log(`Encrypted ${pending.length} credentials; verification found zero plaintext NAS credentials.`);
+    for (const row of remaining) {
+      if (row.apiSecret && decryptNasSecret(row.apiSecret, `${row.code}:api`) === null) throw new Error(`API credential verification failed for ${row.code}`);
+      if (row.coaSecret && decryptNasSecret(row.coaSecret, `${row.code}:coa`) === null) throw new Error(`CoA credential verification failed for ${row.code}`);
+    }
+    console.log(`Encrypted ${pending.length} credentials; verified every stored ciphertext and NAS/field binding.`);
   }
 } finally {
   await db.$disconnect();
