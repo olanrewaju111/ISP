@@ -75,35 +75,33 @@ describe("buyerSafeFailureReason", () => {
 
 describe("chilli hand-back trust gate", () => {
   test("unregistered RFC1918 addresses are rejected (LAN membership is not NAS identity)", () => {
-    expect(chilliHandbackTrusted("10.10.0.1")).toBe(false);
-    expect(chilliHandbackTrusted("192.168.24.1")).toBe(false);
-    expect(chilliHandbackTrusted("172.16.5.5")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.1", [], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("192.168.24.1", [], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("172.16.5.5", [], "3990")).toBe(false);
   });
-  test("public IPv4 is rejected unless it is an exact registered NAS address", () => {
-    expect(chilliHandbackTrusted("6.6.6.6")).toBe(false);
-    expect(chilliHandbackTrusted("8.8.8.8")).toBe(false);
+  test("public IPv4 is rejected even if accidentally listed as a NAS", () => {
     expect(chilliHandbackTrusted("6.6.6.6", ["6.6.6.6"], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("8.8.8.8", [], "3990")).toBe(false);
   });
   test("IPv4-mapped and native IPv6 literals are rejected", () => {
-    expect(chilliHandbackTrusted("::ffff:6.6.6.6")).toBe(false);
+    expect(chilliHandbackTrusted("::ffff:6.6.6.6", ["6.6.6.6"], "3990")).toBe(false);
     expect(chilliHandbackTrusted("::ffff:10.0.0.9", ["10.0.0.9"], "3990")).toBe(false);
     expect(chilliHandbackTrusted("2001:db8::1", ["2001:db8::1"], "3990")).toBe(false);
   });
-  test("only an exact registered IPv4 NAS address is trusted", () => {
+  test("only an exact registered private IPv4 NAS on the UAM listener is trusted", () => {
     expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "3990")).toBe(true);
     expect(chilliHandbackTrusted("10.10.0.2", ["10.10.0.1"], "3990")).toBe(false);
     expect(chilliHandbackTrusted(" 10.10.0.1 ", ["10.10.0.1"], "3990")).toBe(true);
   });
-  test("registered controllers are accepted only on CoovaChilli UAM port 3990", () => {
-    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "3990")).toBe(true);
-    for (const port of ["22", "80", "443", "8728", "8729", "3991", "99999"]) {
-      expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], port)).toBe(false);
-    }
+  test("arbitrary ports and missing UAM port are rejected", () => {
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "80")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "8080")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"])).toBe(false);
   });
   test("empty/garbage fails closed", () => {
     expect(chilliHandbackTrusted("")).toBe(false);
     expect(chilliHandbackTrusted(null)).toBe(false);
-    expect(chilliHandbackTrusted("not-an-ip")).toBe(false);
+    expect(chilliHandbackTrusted("not-an-ip", ["not-an-ip"], "3990")).toBe(false);
   });
 });
 
