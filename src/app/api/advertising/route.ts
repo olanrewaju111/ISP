@@ -260,7 +260,7 @@ export async function POST(req: NextRequest) {
         await auditInTx(tx, { actor: user, action: "CAMPAIGN_CREATE", entityType: "AdvertisingCampaign", entityId: created.id, after: { name: created.name, advertiser: currentAdvertiser.name, pricingModel, budgetKobo: created.budgetKobo } });
         return created;
       });
-      return ok({ campaign: { id: camp.id, name: camp.name, status: camp.status } }, 201);
+      return ok({ campaign: { id: camp.id, name: camp.name, status: camp.status, pricingModel: camp.pricingModel, cpmNaira: camp.cpmKobo === null ? null : camp.cpmKobo / 100, cpcNaira: camp.cpcKobo === null ? null : camp.cpcKobo / 100, budgetNaira: camp.budgetKobo === null ? null : camp.budgetKobo / 100 } }, 201);
     }
 
     if (action === "UPDATE_CAMPAIGN") {
@@ -385,7 +385,7 @@ export async function POST(req: NextRequest) {
         await auditInTx(tx, { actor: user, action: "CAMPAIGN_UPDATE", entityType: "AdvertisingCampaign", entityId: updated.id, before: { status: current.status }, after: { status: updated.status, fields: Object.keys(data) } });
         return updated;
       });
-      return ok({ campaign: { id: camp.id, status: camp.status, reReview: reset === "PENDING_APPROVAL" } });
+      return ok({ campaign: { id: camp.id, name: camp.name, status: camp.status, pricingModel: camp.pricingModel, cpmNaira: camp.cpmKobo === null ? null : camp.cpmKobo / 100, cpcNaira: camp.cpcKobo === null ? null : camp.cpcKobo / 100, budgetNaira: camp.budgetKobo === null ? null : camp.budgetKobo / 100, reReview: reset === "PENDING_APPROVAL" } });
     }
 
     if (action === "CREATE_PLACEMENT") {
@@ -662,7 +662,7 @@ export async function POST(req: NextRequest) {
         await auditInTx(tx, { actor: user, action: "CAMPAIGN_STATUS", entityType: "AdvertisingCampaign", entityId: updated.id, before: { status: current.status }, after: { status: updated.status } });
         return updated;
       });
-      return ok({ campaign: { id: camp.id, status: camp.status } });
+      return ok({ campaign: { id: camp.id, name: camp.name, status: camp.status, pricingModel: camp.pricingModel, cpmNaira: camp.cpmKobo === null ? null : camp.cpmKobo / 100, cpcNaira: camp.cpcKobo === null ? null : camp.cpcKobo / 100, budgetNaira: camp.budgetKobo === null ? null : camp.budgetKobo / 100 } });
     }
 
     if (action === "DELETE_ADVERTISER") {
