@@ -90,6 +90,7 @@ except Exception:
 PY
     RADIUS_SOURCES+=("$source")
   done
+  [[ "${#RADIUS_SOURCES[@]}" -gt 0 ]] || fail "RADIUS source allowlist must contain at least one private IPv4 address"
   IFS=',' read -r -a RAW_TARGETS <<<"$ALLOWLIST"
   for target in "${RAW_TARGETS[@]}"; do
     python3 - "$target" <<'PY' || exit 1
