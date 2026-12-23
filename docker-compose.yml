@@ -161,6 +161,9 @@ services:
     ports:
       # Host Nginx is the only public HTTP(S) entrypoint; keep Next private.
       - "127.0.0.1:${HFX_APP_PORT:-3000}:3000"
+    volumes:
+      # Persist platform-hosted advertising creatives across app image rebuilds.
+      - aduploads:/app/public/uploads/ads
     networks:
       - default
       - proxy
@@ -297,6 +300,7 @@ services:
 volumes:
   pgdata:
   redisdata:
+  aduploads:
 
 networks:
   proxy:
