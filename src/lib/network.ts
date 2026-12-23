@@ -51,7 +51,7 @@ export async function processAccountingEvent(opts: {
         if (session.status === "STOPPED") {
           const terminalStop = await tx.radiusAccounting.findFirst({
             where: { sessionId: session.id, eventType: "STOP" },
-            orderBy: { reportedAt: "desc" },
+            orderBy: [{ reportedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
           });
           const repeatsTerminalStop = opts.eventType === "STOP" && terminalStop &&
             terminalStop.inputOctetsMb === (opts.inputOctetsMb ?? session.inputOctetsMb) &&
@@ -118,7 +118,7 @@ export async function processAccountingEvent(opts: {
 
         const lastSameType = await tx.radiusAccounting.findFirst({
           where: { sessionId: session.id, eventType: opts.eventType },
-          orderBy: { reportedAt: "desc" },
+          orderBy: [{ reportedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
         });
         if (
           lastSameType &&
@@ -136,7 +136,7 @@ export async function processAccountingEvent(opts: {
 
         const last = await tx.radiusAccounting.findFirst({
           where: { sessionId: session.id },
-          orderBy: { reportedAt: "desc" },
+          orderBy: [{ reportedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
         });
         let anomaly: string | undefined;
         if (last && reportedAt < last.reportedAt) {
