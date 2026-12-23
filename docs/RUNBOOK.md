@@ -376,9 +376,10 @@ by the extended suites (41 rules / 47 AX / 54 unit / tsc clean).
 
 **AAA / RADIUS**
 - Accounting plane trusted: one INTERIM with `inputGigawords=2e9`
-  (~8.6×10¹² MB) tripped FUP and fired a REAL CoA disconnect. Cumulative
-  counters clamp at a 5 TB plausibility ceiling; `sessionTimeSec` caps at
-  Int32; strings capped; logs redacted. AX-45.
+  (~8.6×10¹² MB) previously tripped FUP and fired a REAL CoA disconnect.
+  Cumulative counters above the 100 TB per-session plausibility ceiling are
+  now rejected as `COUNTER_IMPLAUSIBLE` without mutating session or usage;
+  malformed unsigned 32-bit attributes are rejected as `COUNTER_INVALID`.
 - Secret brute force was unthrottled and XFF-rotatable: failed-attempt
   buckets (per-IP 10/min + global 60/min) accumulate BEFORE the
   comparison. AX-46.
