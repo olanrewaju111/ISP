@@ -29,9 +29,6 @@ if (!outputPath || outputPath.startsWith("--")) throw new Error("--output requir
 const keyHex = (process.env.HFX_NAS_CREDENTIAL_KEY ?? "").trim();
 if (!/^[0-9a-fA-F]{64}$/.test(keyHex)) throw new Error("HFX_NAS_CREDENTIAL_KEY must be a 64-character hex key");
 const key = Buffer.from(keyHex, "hex");
-const mikrotikSecret = (process.env.NAS_RADIUS_SECRET ?? "").trim();
-if (!/^[0-9a-fA-F]{64}$/.test(mikrotikSecret)) throw new Error("NAS_RADIUS_SECRET must be a 64-character hex secret");
-
 try {
   const nasRows = await db.nASDevice.findMany({
     where: { status: "ONLINE" },
@@ -75,9 +72,8 @@ try {
     }
     const secret = decryptCoaSecret(nas.coaSecret, nas.code, key);
     if (!/^[0-9a-fA-F]{64}$/.test(secret)) throw new Error(`NAS ${nas.code} RADIUS secret must be 64 hexadecimal characters`);
-    if (vendor === "MIKROTIK" && secret !== mikrotikSecret) {
-      throw new Error(`NAS ${nas.code} encrypted CoA/RADIUS secret does not match NAS_RADIUS_SECRET; rotate both sides together`);
-    }
+    // The per-NAS encrypted secret is shared by RouterOS /radius and its
+    // incoming CoA listener, but is independent of every other NAS.
     const nasType = vendor === "MIKROTIK" ? "mikrotik" : "other";
     const requireMessageAuthenticator = vendor === "MIKROTIK" ? "yes" : "no";
     blocks.push(`client ${clientName} {\n        ipaddr = ${nas.ipAddress}\n        secret = ${secret}\n        shortname = ${nas.code}\n        nas_type = ${nasType}\n        require_message_authenticator = ${requireMessageAuthenticator}\n}`);
