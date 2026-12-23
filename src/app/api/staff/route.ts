@@ -107,6 +107,7 @@ export async function PATCH(req: NextRequest) {
         if (!agent) throw new ApiError("AGENT_NOT_FOUND", "Agent code not found", 404);
         data.agentId = agent.id;
       } else data.agentId = null;
+      revokeSessions = true;
     }
     if (body.status) {
       if (!["ACTIVE", "SUSPENDED"].includes(String(body.status))) throw new ApiError("VALIDATION", "status must be ACTIVE or SUSPENDED");
