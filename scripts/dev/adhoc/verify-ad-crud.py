@@ -114,7 +114,15 @@ d, s = api(reviewer, "/api/advertising", {"action": "SET_PLACEMENT_STATUS", "pla
 check("second reviewer can re-approve edited placement", s == 200 and d["data"]["placement"]["status"] == "ACTIVE", s)
 
 d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
-    "name": "QA CRUD campaign v2", "budgetNaira": 150})
+    "pricingModel": "CPC", "cpcNaira": 0.5, "name": "QA CRUD campaign v2", "budgetNaira": 150})
+check("CPM to CPC edit stores the selected model and rate", s == 200
+      and d["data"]["campaign"]["pricingModel"] == "CPC" and d["data"]["campaign"]["cpcNaira"] == 0.5
+      and d["data"]["campaign"]["cpmNaira"] is None, d.get("data", {}).get("campaign"))
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
+    "pricingModel": "CPM", "cpmNaira": 25})
+check("CPC to CPM edit clears the previous CPC rate", s == 200
+      and d["data"]["campaign"]["pricingModel"] == "CPM" and d["data"]["campaign"]["cpmNaira"] == 25
+      and d["data"]["campaign"]["cpcNaira"] is None, d.get("data", {}).get("campaign"))
 check("campaign edit on PENDING_APPROVAL: applied, no re-review needed", s == 200 and d["data"]["campaign"]["reReview"] == False, d["data"]["campaign"])
 d, s = api(admin, "/api/advertising")
 row = next((a for a in d["data"]["advertisers"] if a["id"] == adv_id), None)
