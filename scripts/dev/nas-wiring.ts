@@ -100,8 +100,13 @@ const storedCoaSecret = decryptNasSecret(nas.coaSecret, `${nas.code}:coa`);
 if (nas.vendor === "MIKROTIK" && storedCoaSecret !== nasRadiusSecret) {
   throw new Error(`MikroTik NAS ${nas.code}: encrypted coaSecret must equal NAS_RADIUS_SECRET; run with --register to backfill or rotate both together`);
 }
-const portal = (process.env.PORTAL_BASE_URL ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const isBench = Boolean((JSON.parse(nas.capabilitiesJson || "{}") as Record<string, unknown>).benchSim);
+const portal = (process.env.PORTAL_BASE_URL?.trim() || (isBench ? "http://127.0.0.1:3000" : "")).replace(/\/$/, "");
+if (!portal) throw new Error("Set PORTAL_BASE_URL to the client-reachable portal origin for a physical NAS");
+const portalUrl = new URL(portal);
+if (!isBench && portalUrl.protocol !== "https:") {
+  throw new Error("A physical NAS requires an HTTPS PORTAL_BASE_URL; HTTP is bench-only");
+}
 const radiusHost = process.env.RADIUS_HOST?.trim() || (isBench ? "127.0.0.1" : "");
 if (!radiusHost || isIP(radiusHost) !== 4 || (!isBench && radiusHost.startsWith("127."))) {
   throw new Error("Set RADIUS_HOST to the FreeRADIUS server's reachable IPv4 address for a physical NAS; loopback is bench-only");
