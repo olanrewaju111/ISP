@@ -66,6 +66,15 @@ describe("strict security-sensitive rate limiting", () => {
     });
   });
 
+  test("fails closed when Redis is configured but unreachable", async () => {
+    process.env.NODE_ENV = "production";
+    process.env.REDIS_URL = "redis://127.0.0.1:1";
+    await expect(enforceRateLimitStrict("strict-prod-redis-down", 5)).rejects.toMatchObject({
+      code: "RATE_LIMIT_UNAVAILABLE",
+      status: 503,
+    });
+  });
+
   test("uses bounded memory limits in local development without Redis", async () => {
     process.env.NODE_ENV = "test";
     await expect(enforceRateLimitStrict("strict-local-memory", 1)).resolves.toBeUndefined();
