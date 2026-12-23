@@ -1,0 +1,147 @@
+/**
+ * PostgreSQL concurrency proof for staff and customer session caps.
+ *
+ * Uses real concurrent Prisma transactions against PostgreSQL. Do not run
+ * against SQLite: its locking model cannot prove cross-worker row serialization.
+ */
+import { randomUUID } from "node:crypto";
+import { db } from "../../src/lib/db";
+import { createSession } from "../../src/lib/auth";
+import { hashCustomerPassword, loginCustomer } from "../../src/lib/customer-auth";
+import { hashSessionToken } from "../../src/lib/session-token";
+import { CUSTOMER_SESSION_CAP, STAFF_SESSION_CAP } from "../../src/lib/session-policy";
+
+if (process.env.NODE_ENV === "production") {
+  throw new Error("Authentication concurrency verification must never run in production");
+}
+if (!process.env.DATABASE_URL?.startsWith("postgres")) {
+  throw new Error("Authentication concurrency verification requires PostgreSQL");
+}
+
+const suffix = randomUUID().replace(/-/g, "").slice(0, 12);
+const staffEmail = `ci-session-staff-${suffix}@example.invalid`;
+const customerEmail = `ci-session-customer-${suffix}@example.invalid`;
+let staffId: string | null = null;
+let portalUserId: string | null = null;
+let accountId: string | null = null;
+let customerId: string | null = null;
+
+function assert(condition: boolean, message: string): void {
+  if (!condition) throw new Error(message);
+  console.log(`PASS  ${message}`);
+}
+
+async function runConcurrent<T>(label: string, count: number, fn: (index: number) => Promise<T>): Promise<T[]> {
+  const results = await Promise.allSettled(Array.from({ length: count }, (_, index) => fn(index)));
+  const rejected = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (rejected.length) {
+    throw new Error(`${label}: ${rejected.length}/${count} transactions failed: ${rejected.map((item) => String(item.reason)).join(" | ")}`);
+  }
+  return results.map((result) => (result as PromiseFulfilledResult<T>).value);
+}
+
+try {
+  await db.role.upsert({
+    where: { code: "SUPER_ADMIN" },
+    create: { code: "SUPER_ADMIN", name: "CI Session Test Admin", description: "Ephemeral CI fixture" },
+    update: {},
+  });
+  const staff = await db.user.create({
+    data: {
+      email: staffEmail,
+      name: "CI Session Test Staff",
+      passwordHash: "not-used-by-createSession",
+      roleCode: "SUPER_ADMIN",
+      status: "ACTIVE",
+    },
+  });
+  staffId = staff.id;
+
+  const staffLogins = await runConcurrent("staff logins", 24, (index) =>
+    createSession(staff.id, `postgres-ci-staff-${index}`),
+  );
+  const activeStaff = await db.userSession.count({
+    where: { userId: staff.id, revokedAt: null, expiresAt: { gt: new Date() } },
+  });
+  assert(
+    staffLogins.length === 24 && activeStaff === STAFF_SESSION_CAP,
+    `24 concurrent staff logins complete; active sessions=${activeStaff}, cap=${STAFF_SESSION_CAP}`,
+  );
+  const staffRows = await db.userSession.findMany({ where: { userId: staff.id } });
+  assert(
+    staffRows.length === 24 && staffRows.filter((row) => row.revokedAt !== null).length === 24 - STAFF_SESSION_CAP,
+    "staff login race revokes every excess session and leaves no hidden active overflow",
+  );
+
+  const customer = await db.customer.create({
+    data: {
+      code: `HFX-C-CI-${suffix}`,
+      name: "CI Session Test Customer",
+      type: "RESIDENTIAL",
+      email: customerEmail,
+    },
+  });
+  customerId = customer.id;
+  const account = await db.customerAccount.create({
+    data: { accountNumber: `HFX-A-CI-${suffix}`, customerId: customer.id },
+  });
+  accountId = account.id;
+  const portalUser = await db.customerPortalUser.create({
+    data: {
+      email: customerEmail,
+      passwordHash: hashCustomerPassword("CI-only-password-NotForProduction-2026"),
+      customerAccountId: account.id,
+      status: "ACTIVE",
+    },
+  });
+  portalUserId = portalUser.id;
+
+  const customerLogins = await runConcurrent("customer logins", 24, (index) =>
+    loginCustomer(customerEmail, "CI-only-password-NotForProduction-2026", `postgres-ci-customer-${index}`),
+  );
+  const activeCustomer = await db.customerSession.count({
+    where: { portalUserId: portalUser.id, revokedAt: null, expiresAt: { gt: new Date() } },
+  });
+  assert(
+    customerLogins.length === 24 && activeCustomer === CUSTOMER_SESSION_CAP,
+    `24 concurrent customer logins complete; active sessions=${activeCustomer}, cap=${CUSTOMER_SESSION_CAP}`,
+  );
+  const customerRows = await db.customerSession.findMany({ where: { portalUserId: portalUser.id } });
+  assert(
+    customerRows.length === 24 && customerRows.filter((row) => row.revokedAt !== null).length === 24 - CUSTOMER_SESSION_CAP,
+    "customer login race revokes every excess session and leaves no hidden active overflow",
+  );
+
+  // Verify tokens are stored only as digests, not as usable plaintext.
+  const sampleStaff = staffLogins[0];
+  const sampleCustomer = customerLogins[0];
+  assert(
+    staffRows.every((row) => row.token !== sampleStaff.token) &&
+      customerRows.every((row) => row.token !== sampleCustomer.token) &&
+      staffRows.some((row) => row.token === hashSessionToken(sampleStaff.token)) &&
+      customerRows.some((row) => row.token === hashSessionToken(sampleCustomer.token)),
+    "staff and customer session credentials are persisted as token digests",
+  );
+
+  console.log("Authentication session concurrency verification completed.");
+} catch (error) {
+  console.error("FAIL  Authentication session concurrency verification", error);
+  process.exitCode = 1;
+} finally {
+  try {
+    if (portalUserId) {
+      await db.customerSession.deleteMany({ where: { portalUserId } });
+      await db.customerPortalUser.delete({ where: { id: portalUserId } });
+    }
+    if (accountId) await db.customerAccount.delete({ where: { id: accountId } });
+    if (customerId) await db.customer.delete({ where: { id: customerId } });
+    if (staffId) {
+      await db.userSession.deleteMany({ where: { userId: staffId } });
+      await db.user.delete({ where: { id: staffId } });
+    }
+  } catch (cleanupError) {
+    console.error("FAIL  Authentication session fixture cleanup", cleanupError);
+    process.exitCode = 1;
+  }
+  await db.$disconnect();
+}
