@@ -301,10 +301,9 @@ services:
 volumes:
   pgdata:
   redisdata:
+  aduploads:
 
 networks:
   proxy:
     external: true
     name: myworldconnect-proxy
-
-  aduploads:
