@@ -694,8 +694,8 @@ async function resolveNas(identifier: string, sourceIp?: string) {
 }
 /** Estimate NAS event time from RFC 2866 Acct-Delay-Time, capped to one day. */
 export function accountingReportedAt(receivedAt: Date, acctDelayTimeSec?: number): Date {
-  const delay = Number.isSafeInteger(acctDelayTimeSec) && (acctDelayTimeSec ?? 0) >= 0 && (acctDelayTimeSec ?? 0) <= 86400
-    ? acctDelayTimeSec ?? 0
+  const delay = Number.isSafeInteger(acctDelayTimeSec) && (acctDelayTimeSec ?? 0) >= 0 && (acctDelayTimeSec ?? 0) <= 4294967295
+    ? Math.min(86400, acctDelayTimeSec ?? 0)
     : 0;
   return new Date(receivedAt.getTime() - delay * 1000);
 }
@@ -706,7 +706,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
     return { processed: false, anomaly: "SESSION_TIME_INVALID" };
   }
   if (p.acctDelayTimeSec !== undefined &&
-      (!Number.isSafeInteger(p.acctDelayTimeSec) || p.acctDelayTimeSec < 0 || p.acctDelayTimeSec > 86400)) {
+      (!Number.isSafeInteger(p.acctDelayTimeSec) || p.acctDelayTimeSec < 0 || p.acctDelayTimeSec > 4294967295)) {
     return { processed: false, anomaly: "ACCT_DELAY_INVALID" };
   }
   if (p.reportedAt && !Number.isFinite(p.reportedAt.getTime())) {
