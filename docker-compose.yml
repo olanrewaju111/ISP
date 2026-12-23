@@ -226,14 +226,10 @@ services:
 
   freeradius:
     image: freeradius/freeradius-server:3.2.11
-    # The mounted raddb tree contains runtime placeholders for the REST and
-    # physical NAS secrets. Both are injected from .env at container startup.
-    # The app and FreeRADIUS REST header must share RADIUS_REST_SECRET; the
-    # physical MikroTik must use NAS_RADIUS_SECRET. Rotate both together with
-    # scripts/dev/rotate-radius-secret.sh, then update the router before restart.
+    # RADIUS client secrets are rendered from encrypted ONLINE NAS records
+    # into a protected runtime-only include before this service starts.
     environment:
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
-      NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
     entrypoint:
         - /bin/sh
         - -c
@@ -243,10 +239,6 @@ services:
           printf '%s' "$$${RADIUS_REST_SECRET}" |
             grep -Eq '^[0-9a-fA-F]{48}$' ||
             { echo "Invalid RADIUS_REST_SECRET" >&2; exit 1; }
-
-          printf '%s' "$${NAS_RADIUS_SECRET}" |
-            grep -Eq '^[0-9a-fA-F]{64}$' ||
-            { echo "Invalid NAS_RADIUS_SECRET" >&2; exit 1; }
 
           RUNTIME_RADDB=$$(mktemp -d /tmp/mwc-raddb.XXXXXX)
           cp -a /etc/raddb/. "$${RUNTIME_RADDB}/"
