@@ -400,6 +400,12 @@ try {
           rolloverUsedMb: stopOnlyBefore.rolloverUsedMb,
         },
       });
+      for (const entitlement of entitlementSnapshots) {
+        await db.promotionalEntitlement.update({
+          where: { id: entitlement.id },
+          data: { dataMbUsed: entitlement.dataMbUsed },
+        });
+      }
     }
   }
   const accountingFixture = await db.radiusSession.create({
