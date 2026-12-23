@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { radiusSourceMatches } from "@/lib/aaa/radius";
+import { accountingReportedAt, radiusSourceMatches } from "@/lib/aaa/radius";
 
 describe("RADIUS observed NAS source IP binding", () => {
   test("accepts the exact registered IPv4 source", () => {
@@ -35,5 +35,18 @@ describe("RADIUS observed NAS source IP binding", () => {
     expect(config.match(/radiusSourceIp/g)?.length).toBe(2);
     expect(config).toContain('"nasIp":"%{NAS-IP-Address}"');
     expect(config).toContain('"acctDelayTimeSec":"%{Acct-Delay-Time}"');
+  });
+});
+
+describe("RADIUS accounting event timestamps", () => {
+  test("subtracts Acct-Delay-Time from packet receipt time", () => {
+    const received = new Date("2026-12-23T12:00:00.000Z");
+    expect(accountingReportedAt(received, 7).toISOString()).toBe("2026-12-23T11:59:53.000Z");
+  });
+
+  test("clamps negative delay to zero and caps excessive delay at 24 hours", () => {
+    const received = new Date("2026-12-23T12:00:00.000Z");
+    expect(accountingReportedAt(received, -1).toISOString()).toBe(received.toISOString());
+    expect(accountingReportedAt(received, 999999).toISOString()).toBe("2026-12-22T12:00:00.000Z");
   });
 });
