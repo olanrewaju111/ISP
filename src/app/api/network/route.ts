@@ -315,7 +315,6 @@ export async function POST(req: NextRequest) {
       // deployment-wide secret when onboarding another MikroTik.
       const configuredCoaSecret = body.coaSecret ? String(body.coaSecret) : undefined;
       requireOnlineNasRadiusSecret(vendor, status, configuredCoaSecret);
-      
       const interimIntervalSec = validateNasInterim(body.interimIntervalSec);
       if (vendor === "MIKROTIK" && !body.hotspotAddress) throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
       const [exists, duplicateIp] = await Promise.all([
@@ -331,21 +330,21 @@ export async function POST(req: NextRequest) {
       const device = await withNasRadiusSecretLock(async (tx) => {
         await requireUniqueNasRadiusSecret(configuredCoaSecret, tx);
         return tx.nASDevice.create({
-        data: {
-          code, name,
-          vendor,
-          model: body.model ? String(body.model) : null,
-          softwareVersion: body.softwareVersion ? String(body.softwareVersion) : null,
-          ipAddress, hotspotAddress: body.hotspotAddress ? validateHotspotAddress(nasText(body.hotspotAddress, "hotspotAddress", 253)) : null, site,
-          status,
-          interimIntervalSec,
-          apiBaseUri: body.apiBaseUri ? validateAdapterBaseUri(String(body.apiBaseUri), ipAddress) : null,
-          apiUsername: body.apiUsername ? String(body.apiUsername) : null,
-          apiSecret: body.apiSecret ? encryptNasSecret(String(body.apiSecret), `${code}:api`) : null,
-          coaPort,
-          coaSecret: configuredCoaSecret ? encryptNasSecret(configuredCoaSecret, `${code}:coa`) : null,
-          capabilitiesJson: JSON.stringify(body.capabilities ?? {}),
-        },
+          data: {
+            code, name,
+            vendor,
+            model: body.model ? String(body.model) : null,
+            softwareVersion: body.softwareVersion ? String(body.softwareVersion) : null,
+            ipAddress, hotspotAddress: body.hotspotAddress ? validateHotspotAddress(nasText(body.hotspotAddress, "hotspotAddress", 253)) : null, site,
+            status,
+            interimIntervalSec,
+            apiBaseUri: body.apiBaseUri ? validateAdapterBaseUri(String(body.apiBaseUri), ipAddress) : null,
+            apiUsername: body.apiUsername ? String(body.apiUsername) : null,
+            apiSecret: body.apiSecret ? encryptNasSecret(String(body.apiSecret), `${code}:api`) : null,
+            coaPort,
+            coaSecret: configuredCoaSecret ? encryptNasSecret(configuredCoaSecret, `${code}:coa`) : null,
+            capabilitiesJson: JSON.stringify(body.capabilities ?? {}),
+          },
         });
       });
       await audit({ actor: user, action: "NAS_DEVICE_CREATE", entityType: "NASDevice", entityId: device.id, after: { code: device.code, vendor: device.vendor, adapterConfigured: Boolean(device.apiBaseUri || device.coaSecret) } });
