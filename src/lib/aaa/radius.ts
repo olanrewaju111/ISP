@@ -703,14 +703,14 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   // Counter assembly incl. gigawords (FR-RAD-011), clamped to the plausibility
   // ceiling — raw 32-bit counters plus gigawords cannot legitimately exceed it
   // for a broadband session, so clamping cannot corrupt real traffic.
-  const inMb = Math.min(
-    MAX_SESSION_COUNTER_MB,
-    ((p.inputGigawords ?? 0) * GIGA + Math.max(0, p.inputOctets ?? 0)) / 1048576,
-  );
-  const outMb = Math.min(
-    MAX_SESSION_COUNTER_MB,
-    ((p.outputGigawords ?? 0) * GIGA + Math.max(0, p.outputOctets ?? 0)) / 1048576,
-  );
+  const inMb = p.inputOctets === undefined && p.inputGigawords === undefined
+    ? undefined
+    : Math.min(MAX_SESSION_COUNTER_MB,
+        ((p.inputGigawords ?? 0) * GIGA + Math.max(0, p.inputOctets ?? 0)) / 1048576);
+  const outMb = p.outputOctets === undefined && p.outputGigawords === undefined
+    ? undefined
+    : Math.min(MAX_SESSION_COUNTER_MB,
+        ((p.outputGigawords ?? 0) * GIGA + Math.max(0, p.outputOctets ?? 0)) / 1048576);
 
   // Session owner resolution. Subscriber credentials resolve through the
   // service networkIdentity; voucher-credential sessions (hotspot captive
@@ -805,8 +805,8 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   return processAccountingEvent({
     sessionKey,
     eventType: p.statusType,
-    inputOctetsMb: Number(inMb.toFixed(3)),
-    outputOctetsMb: Number(outMb.toFixed(3)),
+    inputOctetsMb: inMb === undefined ? undefined : Number(inMb.toFixed(3)),
+    outputOctetsMb: outMb === undefined ? undefined : Number(outMb.toFixed(3)),
     sessionTimeSec: p.sessionTimeSec,
     reportedAt: p.reportedAt,
     correlationId: corr,
