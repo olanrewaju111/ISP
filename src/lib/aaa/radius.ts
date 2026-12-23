@@ -699,8 +699,20 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   if (nas.status !== "ONLINE" && p.statusType !== "STOP" && p.statusType !== "ACCOUNTING_OFF") {
     return { processed: false, anomaly: "NAS_NOT_ONLINE" };
   }
-  // Accounting-On/Off are NAS lifecycle notifications, not session events.
+  // Accounting-On/Off are NAS lifecycle notifications, not subscriber
+  // usage events. A reboot can suppress individual Stop packets, leaving
+  // sessions falsely ACTIVE forever. Retire the NAS's current active sessions
+  // as STALE on either lifecycle boundary; a delayed final Stop can still be
+  // applied later by processAccountingEvent without losing its counters.
   if (p.statusType === "ACCOUNTING_ON" || p.statusType === "ACCOUNTING_OFF") {
+    await db.radiusSession.updateMany({
+      where: { nasDeviceId: nas.id, status: "ACTIVE" },
+      data: {
+        status: "STALE",
+        stoppedAt: eventReportedAt,
+        lastUpdateAt: eventReportedAt,
+      },
+    });
     return { processed: true, anomaly: p.statusType, sessionId: undefined };
   }
 
