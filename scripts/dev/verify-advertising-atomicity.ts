@@ -96,6 +96,7 @@ try {
       surface: "CUSTOMER_APP",
       name: `Concurrent CPC placement ${suffix}`,
       status: "ACTIVE",
+      targetUrl: "https://example.com/landing",
     },
   });
   const clickResults = await settledValues(
