@@ -54,12 +54,19 @@ try {
     if (!/^[A-Z0-9][A-Z0-9._-]{1,59}$/.test(nas.code)) throw new Error(`NAS ${nas.code} has an invalid client identifier`);
     if (isIP(nas.ipAddress) !== 4) throw new Error(`NAS ${nas.code} must use a bare IPv4 RADIUS source address`);
     const octets = nas.ipAddress.split(".").map(Number);
+    const [a, b, c, d] = octets;
     const isRfc1918 =
-      octets[0] === 10 ||
-      (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
-      (octets[0] === 192 && octets[1] === 168);
-    if (!isRfc1918) {
-      throw new Error(`NAS ${nas.code} must use an RFC1918 private IPv4 RADIUS source address`);
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168);
+    const networkOrBroadcast =
+      (a === 10 && ((b === 0 && c === 0 && d === 0) || (b === 255 && c === 255 && d === 255))) ||
+      (a === 172 && b === 16 && c === 0 && d === 0) ||
+      (a === 172 && b === 31 && c === 255 && d === 255) ||
+      (a === 192 && b === 168 && c === 0 && d === 0) ||
+      (a === 192 && b === 168 && c === 255 && d === 255);
+    if (!isRfc1918 || networkOrBroadcast) {
+      throw new Error(`NAS ${nas.code} must use a usable RFC1918 private IPv4 RADIUS source address`);
     }
     if (ips.has(nas.ipAddress)) throw new Error(`Duplicate ONLINE NAS source address ${nas.ipAddress}`);
     ips.add(nas.ipAddress);
