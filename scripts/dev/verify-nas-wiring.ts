@@ -287,6 +287,15 @@ try {
     handback.status === 200 && chapLogin.status === 200 && hb.authenticated === true
       && handback.res.headers.get("cache-control")?.includes("no-store"),
     { handbackStatus: handback.status, status: chapLogin.status, body: hb });
+  if (chapLogin.status !== 200) {
+    const rejects = await db.auditLog.findMany({
+      where: { action: "RADIUS_AUTH_REJECT" },
+      orderBy: { createdAt: "desc" },
+      take: 8,
+      select: { after: true, entityId: true, createdAt: true },
+    });
+    console.log("RADIUS_AUTH_REJECT_DIAGNOSTICS " + JSON.stringify(rejects));
+  }
   const replay = handbackData ? await submitChapHandback(handbackData) : { status: 0, body: {} };
   check("RouterOS CHAP challenge is one-use and cannot be replayed", replay.status === 400, replay.status);
   check("Access-Accept carries the §10.3/§21 attribute set (Session-Timeout, Mikrotik-Rate-Limit, WISPr, welcome)",
