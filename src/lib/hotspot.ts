@@ -22,12 +22,20 @@ import { audit, newCorrelationId } from "@/lib/audit";
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { redeemVoucher } from "@/lib/voucher";
-import { isPrivateIpv4 } from "@/lib/url-guard";
 import { maxNumericSuffix } from "@/lib/sequence";
 import { SOCIAL_APPS, parseAppScope } from "@/lib/social-bundles";
 import { remainingMb } from "@/lib/rollover";
 
 // --------------------------------------------------------------- pure helpers
+
+/** Only RFC1918 addresses are valid NAS/UAM targets for this private deployment. */
+function isRfc1918NasIpv4(ip: string): boolean {
+  if (isIP(ip) !== 4) return false;
+  const [first, second] = ip.split(".").map(Number);
+  return first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168);
+}
 
 /** Canonicalise a MAC from any NAS dialect (`aa-bb-cc…`, `aabbcc…`, dotted) → `AA:BB:CC:DD:EE:FF`, or null. */
 export function normalizeMac(raw: string | null | undefined): string | null {
