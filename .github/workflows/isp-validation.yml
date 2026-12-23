@@ -110,6 +110,7 @@ jobs:
           if [ "$RADIUS_READY" != "1" ]; then docker logs isp-validation-freeradius; exit 1; fi
 
           bun scripts/dev/verify-register-to-portal.ts
+          bun scripts/dev/verify-otp-delivery.ts
           bun scripts/dev/verify-nas-wiring.ts
       - name: Production application build
         run: bun run build
