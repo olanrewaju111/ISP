@@ -27,9 +27,9 @@ const CLIENT_IP = "10.5.50.41";
 const HTTP_PORT = 8080;
 const REST_PORT = 8081;
 const COA_PORT = 3799;
-const COA_SECRET = randomBytes(32).toString("hex");
-const API_SECRET = randomBytes(32).toString("hex");
 const NAS_RADIUS_SECRET = process.env.NAS_RADIUS_SECRET?.trim();
+const COA_SECRET = NAS_RADIUS_SECRET ?? "";
+const API_SECRET = randomBytes(32).toString("hex");
 if (!/^[0-9a-fA-F]{64}$/.test(process.env.HFX_NAS_CREDENTIAL_KEY ?? "")) {
   throw new Error("HFX_NAS_CREDENTIAL_KEY must be supplied by the lab/CI environment");
 }
