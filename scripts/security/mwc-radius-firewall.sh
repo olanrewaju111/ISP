@@ -57,7 +57,7 @@ for nas in "${NAS_ARRAY[@]}"; do
 done
 for port in 1812 1813; do
   iptables -w -A MWC-RADIUS-DOCKER -p udp \
-    -m conntrack --ctorigdstport "$port" -j DROP
+    -m conntrack --ctorigdst "$BIND_IPV4" --ctorigdstport "$port" -j DROP
 done
 iptables -w -C DOCKER-USER -j MWC-RADIUS-DOCKER 2>/dev/null ||
   iptables -w -I DOCKER-USER 1 -j MWC-RADIUS-DOCKER
