@@ -18,6 +18,7 @@ import {
   HOTSPOT_RECONNECT_COOKIE_OPTIONS,
 } from "@/lib/hotspot-credentials";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 
 function str(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
@@ -27,6 +28,9 @@ function str(v: unknown, max: number): string | null {
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
+    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     const ip = clientIp(req);
     // The public source IP is often a shared Starlink/NAT egress for an entire
     // hotspot cell. Keep a broad IP safety ceiling and enforce the tighter
