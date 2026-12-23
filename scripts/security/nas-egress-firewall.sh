@@ -23,7 +23,7 @@ APP_IPV6="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; prin
 [[ -z "$APP_IPV6" ]] || fail "app container has IPv6 addresses ($APP_IPV6); configure and verify equivalent ip6tables egress restrictions before applying"
 
 if [[ "$MODE" != "--remove" ]]; then
-  [[ -n "$ALLOWLIST" ]] || fail "set HFX_NAS_EGRESS_ALLOWLIST=IPv4:port[,IPv4:port...] to the exact NAS management endpoints"
+  [[ -n "$ALLOWLIST" ]] || fail "set HFX_NAS_EGRESS_ALLOWLIST=IPv4:port/tcp[,IPv4:port/udp...] to the exact NAS management endpoints"
 fi
 
 declare -a APP_SOURCES=()
@@ -41,7 +41,7 @@ try:
     p = int(port)
     if not 1 <= p <= 65535: raise ValueError()
 except Exception:
-    print(f"Invalid NAS allowlist entry {value!r}; expected IPv4:port", file=sys.stderr)
+    print(f"Invalid NAS allowlist entry {value!r}; expected IPv4:port/tcp or IPv4:port/udp", file=sys.stderr)
     sys.exit(1)
 PY
     TARGETS+=("$target")
@@ -63,11 +63,11 @@ fi
 iptables -w -S DOCKER-USER >/dev/null 2>&1 || fail "DOCKER-USER chain is unavailable; refusing to alter host firewall state"
 
 if [[ "$MODE" == "--remove" ]]; then
-  for source in "${APP_SOURCES[@]}"; do
-    while iptables -w -C DOCKER-USER -s "$source/32" -j "$CHAIN" 2>/dev/null; do
-      iptables -w -D DOCKER-USER -s "$source/32" -j "$CHAIN"
-    done
-  done
+  while IFS= read -r rule; do
+    [[ "$rule" == *"-j $CHAIN"* ]] || continue
+    read -r -a fields <<<"${rule#-A DOCKER-USER }"
+    iptables -w -D DOCKER-USER "${fields[@]}"
+  done < <(iptables -w -S DOCKER-USER)
   if iptables -w -S "$CHAIN" >/dev/null 2>&1; then
     iptables -w -F "$CHAIN"
     iptables -w -X "$CHAIN"
@@ -84,9 +84,11 @@ iptables -w -F "$CHAIN"
 # Permit only exact NAS management endpoints. RETURN hands the packet back to
 # Docker's normal forwarding path; it does not bypass the host's other rules.
 for target in "${TARGETS[@]}"; do
-  host="${target%:*}"
-  port="${target##*:}"
-  iptables -w -A "$CHAIN" -d "$host/32" -p tcp --dport "$port" -j RETURN
+  endpoint="${target%/*}"
+  protocol="${target##*/}"
+  host="${endpoint%:*}"
+  port="${endpoint##*:}"
+  iptables -w -A "$CHAIN" -d "$host/32" -p "$protocol" --dport "$port" -j RETURN
 done
 
 # Block app-container access to all other special/private IPv4 destinations.
