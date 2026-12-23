@@ -100,7 +100,7 @@ export function requireOnlineNasRadiusSecret(
 
 async function requireUniqueNasRadiusSecret(candidate: string | null | undefined, exceptNasId?: string): Promise<void> {
   if (!candidate) return;
-  const candidateBytes = Buffer.from(candidate, "utf8");
+  const candidateBytes = Buffer.from(candidate.toLowerCase(), "utf8");
   const rows = await db.nASDevice.findMany({
     where: exceptNasId ? { id: { not: exceptNasId } } : undefined,
     select: { code: true, coaSecret: true },
@@ -108,7 +108,7 @@ async function requireUniqueNasRadiusSecret(candidate: string | null | undefined
   for (const row of rows) {
     const existing = decryptNasSecret(row.coaSecret, `${row.code}:coa`);
     if (!existing) continue;
-    const existingBytes = Buffer.from(existing, "utf8");
+    const existingBytes = Buffer.from(existing.toLowerCase(), "utf8");
     if (candidateBytes.length === existingBytes.length && timingSafeEqual(candidateBytes, existingBytes)) {
       throw new ApiError("VALIDATION", "RADIUS/CoA shared secrets must be unique per NAS device");
     }
