@@ -560,6 +560,47 @@ try {
         subAfterUnconfirmedReset?.dataUsedMb === subBeforeUnconfirmedReset?.dataUsedMb,
       { result: unconfirmedReset, before: beforeUnconfirmedReset, after: afterUnconfirmedReset,
         usageBefore: subBeforeUnconfirmedReset?.dataUsedMb, usageAfter: subAfterUnconfirmedReset?.dataUsedMb });
+
+    // A lower octet counter with strictly advanced Acct-Session-Time is a
+    // confirmed new counter epoch. Move the baseline once, then charge only
+    // subsequent deltas; never re-charge the full reset counter each Interim.
+    const beforeConfirmedReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const confirmedReset = await processAccountingEvent({
+      sessionKey: accountingFixture.sessionKey,
+      eventType: "INTERIM",
+      inputOctetsMb: 1,
+      outputOctetsMb: 2,
+      sessionTimeSec: 104,
+      reportedAt: new Date(),
+    });
+    const afterConfirmedReset = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subAfterConfirmedReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("confirmed counter reset advances to the new epoch and charges its counters once",
+      confirmedReset.processed === true && confirmedReset.anomaly === "COUNTER_RESET" &&
+        afterConfirmedReset?.inputOctetsMb === 1 && afterConfirmedReset?.outputOctetsMb === 2 &&
+        Boolean(beforeConfirmedReset && subAfterConfirmedReset &&
+          Math.abs(subAfterConfirmedReset.dataUsedMb - beforeConfirmedReset.dataUsedMb - 3) < 0.001),
+      { result: confirmedReset, session: afterConfirmedReset,
+        usageBefore: beforeConfirmedReset?.dataUsedMb, usageAfter: subAfterConfirmedReset?.dataUsedMb });
+
+    const beforePostReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const postResetInterim = await processAccountingEvent({
+      sessionKey: accountingFixture.sessionKey,
+      eventType: "INTERIM",
+      inputOctetsMb: 2,
+      outputOctetsMb: 3,
+      sessionTimeSec: 105,
+      reportedAt: new Date(),
+    });
+    const afterPostReset = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subAfterPostReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("post-reset Interim charges only the delta since the new baseline",
+      postResetInterim.processed === true &&
+        afterPostReset?.inputOctetsMb === 2 && afterPostReset?.outputOctetsMb === 3 &&
+        Boolean(beforePostReset && subAfterPostReset &&
+          Math.abs(subAfterPostReset.dataUsedMb - beforePostReset.dataUsedMb - 2) < 0.001),
+      { result: postResetInterim, session: afterPostReset,
+        usageBefore: beforePostReset?.dataUsedMb, usageAfter: subAfterPostReset?.dataUsedMb });
   } finally {
     // Keep the fixture hermetic: restore subscriber counters and entitlements,
     // then remove its accounting history and synthetic session.
