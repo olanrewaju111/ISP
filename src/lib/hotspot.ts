@@ -111,25 +111,25 @@ export function buildNasRedirect(opts: {
   const uamip = (opts.uamip ?? "").trim();
   const uamport = (opts.uamport ?? "").trim();
   const registeredEndpoint = (opts.nasIpAddress ?? "").trim();
-  const uamMatch = /^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?$/.exec(registeredEndpoint);
+  const uamMatch = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(registeredEndpoint);
   const registeredUamIp = uamMatch?.[1] ?? "";
   const registeredUamPort = Number(uamMatch?.[2] ?? "3990");
   const uamPortNumber = Number(uamport);
   if (uamMatch && isRfc1918Ipv4(registeredUamIp) &&
       uamip === registeredUamIp &&
-      /^\\d{1,5}$/.test(uamport) && Number.isInteger(uamPortNumber) &&
+      /^\d{1,5}$/.test(uamport) && Number.isInteger(uamPortNumber) &&
       uamPortNumber >= 1 && uamPortNumber <= 65535 && uamPortNumber === registeredUamPort) {
     const q = new URLSearchParams({ username: opts.code, password: opts.code });
     return { adapter: "CHILLI", url: `http://${uamip}:${uamPortNumber}/logon?${q.toString()}` };
   }
 
   const endpoint = (opts.nasIpAddress ?? "").trim();
-  const endpointMatch = /^([a-zA-Z0-9.-]+)(?::(\\d{1,5}))?$/.exec(endpoint);
+  const endpointMatch = /^([a-zA-Z0-9.-]+)(?::(\d{1,5}))?$/.exec(endpoint);
   const loginHost = endpointMatch?.[1] ?? "";
   const explicitPort = Boolean(endpointMatch?.[2]);
   const loginPort = Number(endpointMatch?.[2] ?? "80");
   const octets = loginHost.split(".");
-  const validIpv4 = /^(?:\\d{1,3}\\.){3}\\d{1,3}$/.test(loginHost) &&
+  const validIpv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(loginHost) &&
     octets.length === 4 && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
   const [a, b] = octets.map(Number);
   const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
