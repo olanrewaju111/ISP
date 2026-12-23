@@ -34,5 +34,6 @@ describe("RADIUS observed NAS source IP binding", () => {
     expect(config).toContain('"radiusSourceIp":"%{Packet-Src-IP-Address}"');
     expect(config.match(/radiusSourceIp/g)?.length).toBe(2);
     expect(config).toContain('"nasIp":"%{NAS-IP-Address}"');
+    expect(config).toContain('"acctDelayTimeSec":"%{Acct-Delay-Time}"');
   });
 });
