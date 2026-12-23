@@ -25,14 +25,18 @@ Production `clients.conf` includes a runtime-generated `clients.generated.conf`.
 
 Only physical production NAS devices should be marked ONLINE in the production database; keep bench, loopback and lab NAS rows OFFLINE. The renderer requires RFC1918 private IPv4 source addresses and rejects loopback, link-local, multicast, unspecified, public and reserved addresses rather than silently excluding them. Every ONLINE NAS must have its own encrypted 64-hex RADIUS/CoA shared secret in Admin → Network. For MikroTik, that per-device value must match that router's `/radius` and incoming CoA configuration. Secrets must be unique across NAS devices; duplicate secrets, duplicate source addresses, missing credentials or bench/simulator rows tagged `capabilitiesJson.benchSim=true` fail the render and prevent FreeRADIUS from starting with a partial allowlist. Offline/maintenance NAS rows are not rendered.
 
-NAS changes are not hot-reloaded while FreeRADIUS is running. After adding, changing, enabling or disabling a NAS in Admin, regenerate and restart the RADIUS service:
+NAS changes are not hot-reloaded while FreeRADIUS is running. After adding, changing, enabling or disabling a NAS in Admin, use the guarded reconciliation script:
 
 ```sh
-docker compose -f infra/production/docker-compose.yml run --rm radius-client-render
-docker compose -f infra/production/docker-compose.yml restart freeradius
+# Default: infra/production/docker-compose.yml
+bash scripts/maintenance/reconcile-freeradius-clients.sh
+
+# If operating the root unified Compose stack instead:
+MWC_COMPOSE_FILE=docker-compose.yml \
+  bash scripts/maintenance/reconcile-freeradius-clients.sh
 ```
 
-The renderer validates every ONLINE NAS before atomically replacing the generated file, so a bad row does not replace the last known-good allowlist. Confirm the FreeRADIUS startup log reports successful configuration validation and the expected client count before sending live RADIUS traffic.
+The script requires an already-running FreeRADIUS service, snapshots the currently active generated allowlist, renders all ONLINE NAS records, validates the candidate with the running FreeRADIUS image before any restart, and only then restarts the daemon. If rendering, validation or restart fails, it restores the exact pre-run allowlist and attempts to restart FreeRADIUS with that previous configuration. It does not change RouterOS settings or touch host firewall rules. A successful command confirms the container returned to a running state; still inspect the FreeRADIUS startup log and perform a real RADIUS authentication from the changed NAS before treating the change as operationally accepted. For first-time startup, follow the controlled deployment procedure rather than this running-service reconciliation script.
 
 
 ## NAS source binding, private management and credential encryption
