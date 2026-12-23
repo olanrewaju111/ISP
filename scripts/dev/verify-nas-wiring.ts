@@ -554,6 +554,37 @@ try {
         afterLateSub.downloadUsedMb === beforeLateSub.downloadUsedMb)),
     { result: lateInterim, sessionBefore: stoppedSession, sessionAfter: afterLateSession,
       usageBefore: beforeLateSub?.dataUsedMb, usageAfter: afterLateSub?.dataUsedMb });
+
+  const duplicateStop = stoppedSession
+    ? await processAccountingEvent({
+        sessionKey: stoppedSession.sessionKey,
+        eventType: "STOP",
+        inputOctetsMb: stoppedSession.inputOctetsMb,
+        outputOctetsMb: stoppedSession.outputOctetsMb,
+        sessionTimeSec: stoppedSession.sessionTimeSec,
+        reportedAt: new Date(),
+      })
+    : null;
+  const changedLateStop = stoppedSession
+    ? await processAccountingEvent({
+        sessionKey: stoppedSession.sessionKey,
+        eventType: "STOP",
+        inputOctetsMb: stoppedSession.inputOctetsMb + 100,
+        outputOctetsMb: stoppedSession.outputOctetsMb + 100,
+        sessionTimeSec: stoppedSession.sessionTimeSec + 1,
+        reportedAt: new Date(Date.now() + 1),
+      })
+    : null;
+  const afterStopReplay = stoppedSession
+    ? await db.radiusSession.findUnique({ where: { id: stoppedSession.id } })
+    : null;
+  check("terminal Stop replay is idempotent and a higher late Stop cannot mutate usage",
+    duplicateStop?.anomaly === "DUPLICATE" &&
+      changedLateStop?.anomaly === "LATE_EVENT_AFTER_STOP" &&
+      afterStopReplay?.inputOctetsMb === stoppedSession?.inputOctetsMb &&
+      afterStopReplay?.outputOctetsMb === stoppedSession?.outputOctetsMb,
+    { duplicateStop, changedLateStop, before: stoppedSession, after: afterStopReplay });
+
   const st2 = await simStatus();
   check("no hotspot sessions left online on the NAS", (st2.sessions as unknown[]).length === 0, st2.sessions);
   const subAfter = await db.subscription.findFirst({ where: { reference: subRef ?? "___" } });
