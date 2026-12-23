@@ -11,6 +11,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { enforceRateLimitStrict, clientIp } from "@/lib/rate-limit";
 import { checkPublicHttpUrl } from "@/lib/url-guard";
 import { getServable, recordClick } from "@/lib/ad-serving";
+import { requireCustomer } from "@/lib/customer-auth";
 
 const PIXEL = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 const pixelResponse = () => new NextResponse(PIXEL, { headers: { "Content-Type": "image/gif", "Cache-Control": "no-store" } });
@@ -33,21 +34,41 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     return pixelResponse();
   }
 
-  const servable = await getServable(id, now, "CLICK");
-  if (servable) {
-    const { placement, campaign } = servable;
-    const revenue = campaign.pricingModel === "CPC" ? campaign.cpcKobo ?? 0 : 0;
-    if (placement.targetUrl) {
-      const target = placement.targetUrl.startsWith("http") ? placement.targetUrl : `https://${placement.targetUrl}`;
-      // Dispatch-time re-check of the stored target (open-redirect defence).
-      const ok = await checkPublicHttpUrl(target);
-      if (ok.allowed) {
-        await recordClick(placement.id, campaign.id, ip, now, revenue);
-        return NextResponse.redirect(target, 302);
+  try {
+    const servable = await getServable(id, now, "CLICK");
+    if (servable) {
+      const { placement, campaign } = servable;
+      let consentGranted = false;
+      if (placement.surface === "CUSTOMER_APP") {
+        try {
+          const customer = await requireCustomer(req);
+          consentGranted = customer.account.adConsent === true;
+        } catch {
+          return pixelResponse();
+        }
+        if (!consentGranted) return pixelResponse();
       }
-      return pixelResponse(); // stored target no longer public — never redirect
+      if (placement.targetUrl) {
+        const target = /^https?:\/\//i.test(placement.targetUrl) ? placement.targetUrl : `https://${placement.targetUrl}`;
+        // Dispatch-time re-check of the stored target (open-redirect defence).
+        const ok = await checkPublicHttpUrl(target);
+        if (ok.allowed) {
+          const recorded = await recordClick(placement.id, campaign.id, ip, now, undefined, consentGranted);
+          if (recorded) {
+            const response = NextResponse.redirect(target, 302);
+            response.headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+            response.headers.set("Referrer-Policy", "no-referrer");
+            return response;
+          }
+          return pixelResponse();
+        }
+        return pixelResponse(); // stored target no longer public — never redirect
+      }
     }
-    await recordClick(placement.id, campaign.id, ip, now, revenue);
+  } catch {
+    // Tracking is best-effort for the browser: never redirect when the
+    // atomic billing write could not be confirmed, and never leak DB errors.
+    return pixelResponse();
   }
   return pixelResponse();
 }

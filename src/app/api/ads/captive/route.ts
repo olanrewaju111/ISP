@@ -12,6 +12,7 @@
 // every URL the response can carry passes publicHttpUrlOrNull (plain http(s)
 // or a platform-hosted /uploads/ads/ path) so a poisoned creative cannot
 // become a browser-side fetch or an open redirect.
+import { createHmac } from "node:crypto";
 import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
 import { pickCaptivePlacements } from "@/lib/ad-serving";
@@ -22,10 +23,16 @@ import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 const SLIDER_LIMIT = 6;
 
 export async function GET(req: NextRequest) {
-  return handle(async () => {
+  const response = await handle(async () => {
     // Walk-in visitors sit behind shared NAT, so the bucket is generous —
     // this caps serve-endpoint hammering, not honest portal loads.
-    await enforceRateLimitStrict(`ads-captive:${clientIp(req)}`, 20, 60_000);
+    const pepper = process.env.HFX_PORTAL_OTP_PEPPER
+      || process.env.AUTH_SECRET
+      || process.env.NEXTAUTH_SECRET
+      || (process.env.NODE_ENV === "production" ? "" : "myworldconnect-local-ad-captive-pepper-2026");
+    if (pepper.length < 32) return ok({ ads: [], reason: "RATE_LIMIT_UNAVAILABLE" });
+    const ipKey = createHmac("sha256", pepper).update(`myworldconnect:ad-captive:v1:${clientIp(req)}`).digest("hex");
+    await enforceRateLimitStrict(`ads-captive:${ipKey}`, 20, 60_000);
     const picks = await pickCaptivePlacements(new Date(), SLIDER_LIMIT);
     if (!picks.length) return ok({ ads: [], reason: "NO_CAMPAIGN" });
     return ok({
@@ -41,4 +48,6 @@ export async function GET(req: NextRequest) {
       reason: "OK",
     });
   });
+  response.headers.set("Cache-Control", "no-store, max-age=0");
+  return response;
 }

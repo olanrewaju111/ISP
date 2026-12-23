@@ -6,10 +6,23 @@
 //   effective window (FR-ADV-002) · budget headroom for the next event.
 // Budget exhaustion and window expiry never 4xx/5xx the public endpoints —
 // they simply stop counting, so a dead campaign degrades to a silent pixel.
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { viewerHashOf, withinEffectiveWindow, budgetAllowsNextEvent, sanitizeCreativeText, hasCreativeText } from "@/lib/advertising";
 
 export type ServablePlacement = Awaited<ReturnType<typeof getServable>>;
+
+type BillablePlacement = Prisma.AdvertisementPlacementGetPayload<{
+  include: {
+    campaign: {
+      include: {
+        advertiser: { select: { status: true } };
+        placements: { select: { impressions: true; clicks: true } };
+      };
+    };
+  };
+}>;
+type BillableCampaign = BillablePlacement["campaign"];
 
 export async function getServable(placementId: string, now: Date, eventType: "IMPRESSION" | "CLICK") {
   const placement = await db.advertisementPlacement.findUnique({
@@ -31,20 +44,140 @@ export function viewerHash(ip: string, now: Date): string {
   return viewerHashOf(ip, now);
 }
 
-export async function recordImpression(placementId: string, campaignId: string, surface: string, ip: string, now: Date): Promise<void> {
-  const vh = viewerHash(ip, now);
-  await db.$transaction([
-    db.advertisementPlacement.update({ where: { id: placementId }, data: { impressions: { increment: 1 } } }),
-    db.adImpression.create({ data: { placementId, campaignId, surface, viewerHash: vh, createdAt: now } }),
-  ]);
+/**
+ * Serialize billable events on the campaign row. The earlier getServable()
+ * check is only an inexpensive preflight: it is inherently stale under load.
+ * Every writer takes the same PostgreSQL row lock, reloads current lifecycle,
+ * window and aggregate counters, checks the next event against the budget,
+ * then commits the counter and immutable event row in one transaction.
+ *
+ * READ COMMITTED is intentional: after waiting for the row lock, the following
+ * SELECT sees the previous writer's committed counters. Do not replace this
+ * with a read-then-update transaction without the campaign lock.
+ */
+async function withBillableCampaignLock<T>(
+  campaignId: string,
+  placementId: string,
+  now: Date,
+  eventType: "IMPRESSION" | "CLICK",
+  write: (tx: Prisma.TransactionClient, placement: BillablePlacement, campaign: BillableCampaign) => Promise<T>,
+): Promise<T | null> {
+  return db.$transaction(async (tx) => {
+    const databaseUrl = process.env.DATABASE_URL ?? "";
+    if (/^postgres(?:ql)?:/i.test(databaseUrl)) {
+      // Serialize billable events per campaign, but use shared locks for
+      // advertiser and placement state so unrelated campaigns/placements do
+      // not become a single throughput bottleneck. Lifecycle UPDATEs wait for
+      // these shared locks; concurrent event writers can hold them together.
+      const campaignLock = await tx.$queryRaw<Array<{ id: string; advertiserId: string }>>`SELECT "id", "advertiserId" FROM "AdvertisingCampaign" WHERE "id" = ${campaignId} FOR UPDATE`;
+      if (!campaignLock.length) return null;
+      const advertiserLock = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Advertiser" WHERE "id" = ${campaignLock[0].advertiserId} FOR SHARE`;
+      if (!advertiserLock.length) return null;
+      const placementLock = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdvertisementPlacement" WHERE "id" = ${placementId} AND "campaignId" = ${campaignId} FOR SHARE`;
+      if (!placementLock.length) return null;
+    } else {
+      // Development SQLite has no SELECT ... FOR UPDATE. A no-op write is
+      // deliberately the first statement so SQLite obtains its write lock
+      // before any transaction reads counters. This is a dev/test fallback;
+      // production uses the PostgreSQL row-lock path above.
+      const campaignLock = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "name" = "name" WHERE "id" = ${campaignId}`;
+      if (campaignLock === 0) return null;
+      const campaignRef = await tx.advertisingCampaign.findUnique({
+        where: { id: campaignId },
+        select: { advertiserId: true },
+      });
+      if (!campaignRef) return null;
+      const advertiserLock = await tx.$executeRaw`UPDATE "Advertiser" SET "name" = "name" WHERE "id" = ${campaignRef.advertiserId}`;
+      if (advertiserLock === 0) return null;
+      const placementLock = await tx.$executeRaw`UPDATE "AdvertisementPlacement" SET "name" = "name" WHERE "id" = ${placementId} AND "campaignId" = ${campaignId}`;
+      if (placementLock === 0) return null;
+    }
+
+    const placement = await tx.advertisementPlacement.findUnique({
+      where: { id: placementId },
+      include: {
+        campaign: {
+          include: {
+            advertiser: { select: { status: true } },
+            placements: { select: { impressions: true, clicks: true } },
+          },
+        },
+      },
+    });
+    if (!placement || placement.campaignId !== campaignId || placement.status !== "ACTIVE") return null;
+
+    const campaign = placement.campaign;
+    if (campaign.status !== "LIVE" || campaign.advertiser.status !== "ACTIVE") return null;
+    if (!withinEffectiveWindow(campaign.startsAt, campaign.endsAt, now)) return null;
+    const totals = campaign.placements.map((p) => ({
+      impressions: p.impressions,
+      clicks: p.clicks,
+    }));
+    if (!budgetAllowsNextEvent(campaign, totals, eventType)) return null;
+
+    return write(tx, placement, campaign);
+  });
 }
 
-export async function recordClick(placementId: string, campaignId: string, ip: string, now: Date, revenueKobo: number): Promise<void> {
+/** Returns true only when the event was atomically accepted and accounted. */
+export async function recordImpression(
+  placementId: string,
+  campaignId: string,
+  surface: string,
+  ip: string,
+  now: Date,
+  consentGranted = false,
+): Promise<boolean> {
   const vh = viewerHash(ip, now);
-  await db.$transaction([
-    db.advertisementPlacement.update({ where: { id: placementId }, data: { clicks: { increment: 1 } } }),
-    db.adClickEvent.create({ data: { placementId, campaignId, viewerHash: vh, revenueKobo, createdAt: now } }),
-  ]);
+  const accepted = await withBillableCampaignLock(campaignId, placementId, now, "IMPRESSION", async (tx, placement) => {
+    if (placement.surface !== surface) return false;
+    if ((placement.surface === "CUSTOMER_APP" || placement.surface === "SMS_FOOTER") && !consentGranted) return false;
+    await tx.advertisementPlacement.update({
+      where: { id: placementId },
+      data: { impressions: { increment: 1 } },
+    });
+    await tx.adImpression.create({
+      data: { placementId, campaignId, surface: placement.surface, viewerHash: vh, createdAt: now },
+    });
+    return true;
+  });
+  return accepted === true;
+}
+
+/**
+ * Returns true only when the click is accepted. Revenue is derived from the
+ * locked campaign row, never trusted from a stale caller-supplied amount.
+ * The optional legacy argument is intentionally ignored for compatibility
+ * with older callers until all deployed consumers are upgraded.
+ */
+export async function recordClick(
+  placementId: string,
+  campaignId: string,
+  ip: string,
+  now: Date,
+  _legacyRevenueKobo?: number,
+  consentGranted = false,
+): Promise<boolean> {
+  const vh = viewerHash(ip, now);
+  const accepted = await withBillableCampaignLock(campaignId, placementId, now, "CLICK", async (tx, placement, campaign) => {
+    // A click is billable only when the reviewed placement has a destination.
+    // This check is repeated under the placement lock, so a removed target
+    // cannot be raced by a stale preflight request.
+    if (!placement.targetUrl?.trim()) return false;
+    // SMS_FOOTER creatives are appended as plain text and have no click URL.
+    if (placement.surface === "SMS_FOOTER") return false;
+    if (placement.surface === "CUSTOMER_APP" && !consentGranted) return false;
+    const revenueKobo = campaign.pricingModel === "CPC" ? Math.max(0, campaign.cpcKobo ?? 0) : 0;
+    await tx.advertisementPlacement.update({
+      where: { id: placementId },
+      data: { clicks: { increment: 1 } },
+    });
+    await tx.adClickEvent.create({
+      data: { placementId, campaignId, viewerHash: vh, revenueKobo, createdAt: now },
+    });
+    return true;
+  });
+  return accepted === true;
 }
 
 // ---------------------------------------------------------------------------
@@ -71,7 +204,9 @@ export type SmsFooter = {
 
 const SMS_FOOTER_MAX = 90; // keeps the sponsored tail within ~1 extra SMS segment
 
-export async function pickSmsFooter(now: Date): Promise<SmsFooter | null> {
+export async function pickSmsFooter(now: Date, consentGranted = false): Promise<SmsFooter | null> {
+  // Sponsored SMS is never appended to a customer notification without explicit opt-in.
+  if (!consentGranted) return null;
   const placements = await db.advertisementPlacement.findMany({
     where: { surface: "SMS_FOOTER", status: "ACTIVE" },
     include: {

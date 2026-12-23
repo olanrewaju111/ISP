@@ -13,6 +13,20 @@ permissions:
 jobs:
   application:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: isp_advertising
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d isp_advertising"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -138,6 +152,19 @@ jobs:
           bun scripts/dev/verify-otp-delivery.ts
           bun scripts/dev/verify-nas-wiring.ts
           python3 scripts/dev/adhoc/verify-ad-crud.py
+      - name: Prepare isolated PostgreSQL advertising concurrency database
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_advertising?schema=public
+        run: |
+          bunx prisma generate --schema prisma/schema.postgres.prisma
+          bunx prisma db push --schema prisma/schema.postgres.prisma --accept-data-loss
+      - name: Prove atomic advertising budget enforcement under real concurrency
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_advertising?schema=public
+          NODE_ENV: test
+          RADIUS_REST_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
+        run: bun scripts/dev/verify-advertising-atomicity.ts
       - name: Production application build
         run: bun run build
 

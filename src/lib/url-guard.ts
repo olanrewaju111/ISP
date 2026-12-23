@@ -78,6 +78,12 @@ export async function checkPublicHttpUrl(raw: string): Promise<UrlGuardVerdict> 
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return { allowed: false, reason: "URL must use http or https" };
   }
+  // Userinfo in redirect destinations is misleading and can leak credentials
+  // into Location headers or browser history; advertiser destinations never
+  // need embedded usernames or passwords.
+  if (url.username || url.password) {
+    return { allowed: false, reason: "URL must not contain embedded credentials" };
+  }
   const host = url.hostname.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
   if (!host) return { allowed: false, reason: "URL host is empty" };
   // Literal IP fast-path
