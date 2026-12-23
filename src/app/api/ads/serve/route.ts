@@ -14,7 +14,7 @@ import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
 import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
-import { rateLimitAsync } from "@/lib/rate-limit";
+import { enforceRateLimitStrict } from "@/lib/rate-limit";
 import { parseTargeting, targetingMatches, withinEffectiveWindow, budgetAllowsNextEvent, hasCreativeText } from "@/lib/advertising";
 import { publicHttpUrlOrNull } from "@/lib/ad-serving";
 
@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
   return handle(async () => {
     const ctx = await requireCustomer(req);
     const now = new Date();
-    await rateLimitAsync(`ad-serve:${ctx.account.id}`, 30, 60_000);
+    await enforceRateLimitStrict(`ad-serve:${ctx.account.id}`, 30, 60_000);
 
     // 1) consent gate (BR-042: advertising must not compromise customer privacy)
     if (!ctx.account.adConsent) {
