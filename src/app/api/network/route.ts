@@ -88,6 +88,23 @@ export function requireOnlineNasRadiusSecret(
   }
 }
 
+async function requireUniqueNasRadiusSecret(candidate: string | null | undefined, exceptNasId?: string): Promise<void> {
+  if (!candidate) return;
+  const candidateBytes = Buffer.from(candidate, "utf8");
+  const rows = await db.nASDevice.findMany({
+    where: exceptNasId ? { id: { not: exceptNasId } } : undefined,
+    select: { code: true, coaSecret: true },
+  });
+  for (const row of rows) {
+    const existing = decryptNasSecret(row.coaSecret, `${row.code}:coa`);
+    if (!existing) continue;
+    const existingBytes = Buffer.from(existing, "utf8");
+    if (candidateBytes.length === existingBytes.length && timingSafeEqual(candidateBytes, existingBytes)) {
+      throw new ApiError("VALIDATION", "RADIUS/CoA shared secrets must be unique per NAS device");
+    }
+  }
+}
+
 export function validateAdapterBaseUri(raw: string, registeredNasIp: string): string {
   const value = validateAdapterBaseUriShape(raw);
   const url = new URL(value);
@@ -218,6 +235,7 @@ export async function POST(req: NextRequest) {
       // deployment-wide secret when onboarding another MikroTik.
       const configuredCoaSecret = body.coaSecret ? String(body.coaSecret) : undefined;
       requireOnlineNasRadiusSecret(vendor, status, configuredCoaSecret);
+      await requireUniqueNasRadiusSecret(configuredCoaSecret);
       const interimIntervalSec = validateNasInterim(body.interimIntervalSec);
       if (vendor === "MIKROTIK" && !body.hotspotAddress) throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
       const [exists, duplicateIp] = await Promise.all([
@@ -296,6 +314,9 @@ export async function POST(req: NextRequest) {
           ? String(body.coaSecret)
           : existingCoaSecret;
       requireOnlineNasRadiusSecret(effectiveVendor, effectiveStatus, candidateCoaSecret);
+      if (body.coaSecret !== undefined || (body.status !== undefined && effectiveStatus === "ONLINE")) {
+        await requireUniqueNasRadiusSecret(candidateCoaSecret, device.id);
+      }
       if (!body.coaSecret && !body.clearCoaSecret && !existingCoaSecret && candidateCoaSecret) {
         data.coaSecret = encryptNasSecret(candidateCoaSecret, `${device.code}:coa`);
       }
