@@ -161,6 +161,8 @@ try {
     "writer rechecks advertiser ACTIVE status inside the transaction",
   );
 
+  await db.advertiser.update({ where: { id: advertiser.id }, data: { status: "ACTIVE" } });
+
   const consentCampaign = await db.advertisingCampaign.create({
     data: {
       advertiserId: advertiser.id,
