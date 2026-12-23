@@ -10,7 +10,7 @@
 // Usage: bun scripts/dev/verify-nas-wiring.ts [NAS_CODE]   (default NAS-BENCH-01)
 import { PrismaClient } from "@prisma/client";
 import { randomBytes } from "node:crypto";
-import { encryptNasSecret } from "@/lib/nas-credentials";
+import { decryptNasSecret, encryptNasSecret } from "@/lib/nas-credentials";
 import { dispatchEnforcement } from "@/lib/gateway";
 import { processAccountingEvent } from "@/lib/network";
 import { buildSocialRuleset } from "@/lib/social-bundles";
@@ -219,6 +219,14 @@ if (!up) {
   process.exit(1);
 }
 console.log(`${stamp()} == NAS sim up (hotspot :8080, RouterOS REST :8081, CoA :3799)`);
+
+const decryptedApiSecret = decryptNasSecret(bench.apiSecret, `${NAS_CODE}:api`);
+const directApiProbe = await fetch(`http://127.0.0.1:${REST_PORT}/rest/system/resource`, {
+  headers: { Authorization: `Basic ${Buffer.from(`hfx-api:${decryptedApiSecret ?? ""}`).toString("base64")}` },
+  signal: AbortSignal.timeout(5000),
+});
+check("encrypted NAS API credential decrypts and authenticates against the bench RouterOS REST endpoint",
+  directApiProbe.status === 200, { status: directApiProbe.status });
 process.on("exit", cleanup);
 process.on("SIGTERM", () => { cleanup(); process.exit(143); });
 process.on("SIGINT", () => { cleanup(); process.exit(130); });
@@ -545,6 +553,19 @@ try {
     reconnectLogin.handbackStatus === 200 && reconnectLogin.status === 200 && reconnectLogin.body?.authenticated === true,
     { handbackStatus: reconnectLogin.handbackStatus, status: reconnectLogin.status, body: reconnectLogin.body });
 
+  if (failed) {
+    const recentRadiusAudit = await db.auditLog.findMany({
+      where: { action: { in: ["RADIUS_AUTH_REJECT", "RADIUS_AUTH_ACCEPT"] } },
+      orderBy: { createdAt: "desc" }, take: 12,
+      select: { action: true, afterJson: true, createdAt: true },
+    });
+    console.log("Recent RADIUS audit diagnostics (masked):", JSON.stringify(recentRadiusAudit));
+    try {
+      const state = await simStatus();
+      const safeEvents = (state.events ?? []).map((event: string) => event.replace(/HFXV-[A-F0-9-]+/gi, "HFXV-[REDACTED]"));
+      console.log("Recent NAS simulator events (masked):", JSON.stringify(safeEvents.slice(-20)));
+    } catch { /* simulator may already be unavailable */ }
+  }
   console.log(`\n${stamp()} == summary ==\nsold ${codes.join(", ")}\nsubscription ${subRef}\nsessions on ${NAS_CODE}: Start → Interim → CoA speed → CoA Stop`);
   console.log(`FAILED: ${failed}`);
   process.exitCode = failed ? 1 : 0;
