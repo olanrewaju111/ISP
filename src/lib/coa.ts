@@ -14,7 +14,7 @@ import { isIP } from "node:net";
 // equivalent keyed construction using the shared CoA secret) before trusting an
 // ACK/NAK, and silently ignores datagrams that fail validation (waiting for the
 // genuine reply until the timeout window closes).
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 
 export const COA_ACK = 44;
 export const COA_NAK = 45;
@@ -42,7 +42,7 @@ export function coaAckAuthenticatorValid(msg: Buffer, requestAuth: Buffer, secre
     .update(secret, "ascii")
     .digest();
   const given = msg.subarray(4, 20); // Response Authenticator field
-  return expected.length === given.length && expected.equals(given);
+  return expected.length === given.length && timingSafeEqual(expected, given);
 }
 
 /**
