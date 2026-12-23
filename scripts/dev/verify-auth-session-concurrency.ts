@@ -9,6 +9,7 @@ import { db } from "../../src/lib/db";
 import { createSession, hashPassword } from "../../src/lib/auth";
 import { hashCustomerPassword, loginCustomer } from "../../src/lib/customer-auth";
 import { hashSessionToken } from "../../src/lib/session-token";
+import { assertAnotherActiveSuperAdmin } from "../../src/lib/staff-admin-policy";
 import { CUSTOMER_SESSION_CAP, STAFF_SESSION_CAP } from "../../src/lib/session-policy";
 
 if (process.env.NODE_ENV === "production") {
@@ -25,6 +26,7 @@ let staffId: string | null = null;
 let portalUserId: string | null = null;
 let accountId: string | null = null;
 let customerId: string | null = null;
+const lastAdminFixtureIds: string[] = [];
 
 function assert(condition: boolean, message: string): void {
   if (!condition) throw new Error(message);
@@ -46,6 +48,39 @@ try {
     create: { code: "SUPER_ADMIN", name: "CI Session Test Admin", description: "Ephemeral CI fixture" },
     update: {},
   });
+  // Two concurrent administrators must not be able to remove one another
+  // and leave the platform with zero active SUPER_ADMIN accounts.
+  const lastAdminFixtures = await Promise.all([0, 1].map((index) =>
+    db.user.create({
+      data: {
+        email: `ci-last-admin-${index}-${suffix}@example.invalid`,
+        name: `CI Last Admin ${index}`,
+        passwordHash: hashPassword("CI-only-last-admin-password-NotForProduction-2026"),
+        roleCode: "SUPER_ADMIN",
+        status: "ACTIVE",
+      },
+    }),
+  ));
+  lastAdminFixtureIds.push(...lastAdminFixtures.map((item) => item.id));
+  const lastAdminRaces = await Promise.allSettled(lastAdminFixtures.map((target) =>
+    db.$transaction(async (tx) => {
+      const current = await tx.user.findUnique({
+        where: { id: target.id },
+        select: { id: true, roleCode: true, status: true },
+      });
+      if (!current) throw new Error("Last-admin fixture disappeared");
+      await assertAnotherActiveSuperAdmin(tx, current.id);
+      await tx.user.update({ where: { id: current.id }, data: { status: "SUSPENDED" } });
+    }, { isolationLevel: "Serializable" }),
+  ));
+  const remainingActiveSuperAdmins = await db.user.count({
+    where: { id: { in: lastAdminFixtureIds }, roleCode: "SUPER_ADMIN", status: "ACTIVE" },
+  });
+  assert(
+    remainingActiveSuperAdmins >= 1 && lastAdminRaces.some((result) => result.status === "rejected"),
+    `concurrent last-admin suspension preserves an active SUPER_ADMIN (remaining=${remainingActiveSuperAdmins}, outcomes=${lastAdminRaces.map((result) => result.status).join(",")})`,
+  );
+
   const initialStaffPasswordHash = hashPassword("CI-only-staff-password-NotForProduction-2026");
   const staff = await db.user.create({
     data: {
@@ -169,6 +204,10 @@ try {
     if (staffId) {
       await db.userSession.deleteMany({ where: { userId: staffId } });
       await db.user.delete({ where: { id: staffId } });
+    }
+    if (lastAdminFixtureIds.length) {
+      await db.userSession.deleteMany({ where: { userId: { in: lastAdminFixtureIds } } });
+      await db.user.deleteMany({ where: { id: { in: lastAdminFixtureIds } } });
     }
   } catch (cleanupError) {
     console.error("FAIL  Authentication session fixture cleanup", cleanupError);
