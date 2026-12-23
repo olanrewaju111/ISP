@@ -64,11 +64,16 @@ export async function cleanupOrphanedAdCreatives(
     });
     if (newlyReferenced) continue;
 
-    await unlink(absolutePath).catch((error: NodeJS.ErrnoException) => {
+    let didRemove = false;
+    await unlink(absolutePath).then(() => {
+      didRemove = true;
+    }).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
-    removed += 1;
-    bytesRemoved += file.size;
+    if (didRemove) {
+      removed += 1;
+      bytesRemoved += file.size;
+    }
   }
 
   return {
