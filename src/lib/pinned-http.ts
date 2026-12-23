@@ -175,5 +175,9 @@ export async function fetchPinnedNasHttp(raw: string, registeredNasIp: string, i
   if (url.protocol !== "https:" && !loopbackTest) {
     throw new Error("NAS management must use HTTPS; HTTP is allowed only for the explicit loopback simulator");
   }
+  // The simulator uses a standard local HTTP server. Native fetch is permitted
+  // only for this exact 127.0.0.1 test target; all real NAS traffic uses the
+  // explicit pinned socket transport below.
+  if (loopbackTest) return fetch(raw, { ...init, redirect: "manual" });
   return fetchPinnedPublicHttp(raw, { ...init, redirect: "manual" }, registeredNasIp);
 }
