@@ -143,6 +143,16 @@ describe("buildNasRedirect", () => {
     expect(r.url).not.toContain("password=");
     expect(r.url).not.toContain(code);
   });
+  test("loopback hotspot endpoints are rejected in production", () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      expect(buildNasRedirect({ code, nasIpAddress: "127.0.0.1:8080" }).adapter).toBe("NONE");
+    } finally {
+      if (previous === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previous;
+    }
+  });
   test("a host:port row is still a MIKROTIK adapter — port stripping or adapter downgrade would strand the visitor", () => {
     const r = buildNasRedirect({ code, nasIpAddress: "192.168.88.1:64873" });
     expect(r.adapter).toBe("MIKROTIK");
