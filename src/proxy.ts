@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
  * Next.js 16 Proxy runs before route rendering. Forwarding the per-request CSP
  * header lets Next.js attach the nonce to its framework-generated scripts.
  */
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const nonce = Buffer.from(randomUUID()).toString("base64");
   const isDevelopment = process.env.NODE_ENV !== "production";
   let formActionOrigins: string[] = [];
