@@ -10,6 +10,22 @@ export { recordEnforcement } from "@/lib/enforcement";
  * and tolerate out-of-order records. Updates subscription usage + RADIUS session.
  * Returns { processed, anomaly }.
  */
+/**
+ * Convert a cumulative NAS counter into a monotonic session delta. A lower
+ * counter on a newer packet is a counter epoch reset (typically NAS reboot or
+ * counter restart): charge the new epoch's reported bytes and move the
+ * baseline, rather than silently waiting for the old high-water mark again.
+ * Missing attributes preserve the existing baseline and never imply reset.
+ */
+export function accountingCounterTransition(previousMb: number, reportedMb?: number): {
+  valueMb: number; deltaMb: number; reset: boolean;
+} {
+  if (reportedMb === undefined) return { valueMb: previousMb, deltaMb: 0, reset: false };
+  const next = Math.max(0, reportedMb);
+  if (next < previousMb) return { valueMb: next, deltaMb: next, reset: true };
+  return { valueMb: next, deltaMb: next - previousMb, reset: false };
+}
+
 export async function processAccountingEvent(opts: {
   sessionKey: string;
   eventType: "START" | "INTERIM" | "STOP";
@@ -77,13 +93,12 @@ export async function processAccountingEvent(opts: {
           });
           return { kind: "stale" as const, subscriptionId: session.subscriptionId };
         }
-        if (
-          (opts.inputOctetsMb !== undefined && opts.inputOctetsMb < session.inputOctetsMb) ||
-          (opts.outputOctetsMb !== undefined && opts.outputOctetsMb < session.outputOctetsMb)
-        ) anomaly = "COUNTER_RESET";
+        const inputCounter = accountingCounterTransition(session.inputOctetsMb, opts.inputOctetsMb);
+        const outputCounter = accountingCounterTransition(session.outputOctetsMb, opts.outputOctetsMb);
+        if (inputCounter.reset || outputCounter.reset) anomaly = "COUNTER_RESET";
 
-        const nextInputMb = Math.max(session.inputOctetsMb, opts.inputOctetsMb ?? session.inputOctetsMb);
-        const nextOutputMb = Math.max(session.outputOctetsMb, opts.outputOctetsMb ?? session.outputOctetsMb);
+        const nextInputMb = inputCounter.valueMb;
+        const nextOutputMb = outputCounter.valueMb;
         const nextSessionTimeSec = Math.max(session.sessionTimeSec, opts.sessionTimeSec ?? session.sessionTimeSec);
 
         await tx.radiusAccounting.create({
@@ -126,9 +141,9 @@ export async function processAccountingEvent(opts: {
         // event and session counters. A crash/rollback can therefore commit
         // neither side, rather than advancing counters while losing the charge.
         let usageChanged = false;
-        if (session.subscriptionId && (nextInputMb > session.inputOctetsMb || nextOutputMb > session.outputOctetsMb)) {
-          const deltaIn = Math.max(0, nextInputMb - session.inputOctetsMb);
-          const deltaOut = Math.max(0, nextOutputMb - session.outputOctetsMb);
+        if (session.subscriptionId && (inputCounter.deltaMb > 0 || outputCounter.deltaMb > 0)) {
+          const deltaIn = inputCounter.deltaMb;
+          const deltaOut = outputCounter.deltaMb;
           const totalDelta = deltaIn + deltaOut;
           const now = new Date();
           let committed = false;
