@@ -345,7 +345,7 @@ try {
       username: code,
       nasDeviceId: bench.id,
       framedIp: liveSession.framedIp,
-      callingStationId: liveSession.callingStationId,
+      callingStationId: "02:00:00:00:00:01",
       status: "ACTIVE",
       startedAt: new Date(Date.now() - 100000),
       lastUpdateAt: new Date(),
@@ -372,6 +372,30 @@ try {
         Math.abs(uploadSubAfter.uploadUsedMb - uploadSubBefore.uploadUsedMb - 1) < 0.001 &&
         Math.abs(uploadSubAfter.dataUsedMb - uploadSubBefore.dataUsedMb - 1) < 0.001),
       { result: uploadOnlyResult, before: uploadSubBefore?.uploadUsedMb, after: uploadSubAfter?.uploadUsedMb });
+
+    const beforeMacMismatch = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subBeforeMacMismatch = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const macMismatch = await ingestAccounting({
+      statusType: "INTERIM",
+      sessionKey: accountingFixture.sessionKey,
+      userName: code,
+      nasIdentifier: NAS_CODE,
+      radiusSourceIp: "127.0.0.1",
+      inputOctets: Math.round(11 * 1048576),
+      outputOctets: Math.round(21 * 1048576),
+      sessionTimeSec: 102,
+      callingStationId: "02:00:00:00:00:02",
+    });
+    const afterMacMismatch = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subAfterMacMismatch = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("changed Calling-Station-Id cannot retarget an existing session",
+      macMismatch.anomaly === "CALLING_STATION_MISMATCH" &&
+        afterMacMismatch?.callingStationId === beforeMacMismatch?.callingStationId &&
+        afterMacMismatch?.inputOctetsMb === beforeMacMismatch?.inputOctetsMb &&
+        afterMacMismatch?.outputOctetsMb === beforeMacMismatch?.outputOctetsMb &&
+        subAfterMacMismatch?.dataUsedMb === subBeforeMacMismatch?.dataUsedMb,
+      { result: macMismatch, before: beforeMacMismatch, after: afterMacMismatch,
+        usageBefore: subBeforeMacMismatch?.dataUsedMb, usageAfter: subAfterMacMismatch?.dataUsedMb });
 
     // RADIUS may omit one octet attribute. It must remain undefined, not zero.
     const beforeMissingOctets = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
