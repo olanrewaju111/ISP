@@ -804,10 +804,17 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
     return { processed: false, anomaly: "SESSION_OWNER_MISMATCH", sessionId: session.id };
   }
 
-  if (session && ((acctSessionId && !session.acctSessionId) || (p.callingStationId && session.callingStationId !== p.callingStationId.slice(0, 64)))) {
+  if (session?.callingStationId && p.callingStationId &&
+      macKey(session.callingStationId) !== macKey(p.callingStationId.slice(0, 64))) {
+    // Calling-Station-Id is a session binding, not a mutable display field.
+    // A changed MAC must not retarget an existing session's CoA/Disconnect
+    // identity. Preserve the original value and quarantine the packet.
+    return { processed: false, anomaly: "CALLING_STATION_MISMATCH", sessionId: session.id };
+  }
+  if (session && ((acctSessionId && !session.acctSessionId) || (p.callingStationId && !session.callingStationId))) {
     session = await db.radiusSession.update({ where: { id: session.id }, data: {
       ...(acctSessionId && !session.acctSessionId ? { acctSessionId } : {}),
-      ...(p.callingStationId ? { callingStationId: p.callingStationId.slice(0, 64) } : {}),
+      ...(p.callingStationId && !session.callingStationId ? { callingStationId: p.callingStationId.slice(0, 64) } : {}),
     } });
   }
 
