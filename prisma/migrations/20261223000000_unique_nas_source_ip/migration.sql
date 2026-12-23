@@ -5,6 +5,16 @@ BEGIN
   IF EXISTS (
     SELECT 1
     FROM "NASDevice"
+    WHERE family(inet("ipAddress")) <> 4
+       OR masklen(inet("ipAddress")) <> 32
+       OR host(inet("ipAddress")) <> "ipAddress"
+  ) THEN
+    RAISE EXCEPTION 'Cannot enforce IPv4 NAS source binding: NASDevice.ipAddress contains IPv6, CIDR, host:port or non-canonical values. Correct the rows before migration.';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM "NASDevice"
     GROUP BY "ipAddress"
     HAVING COUNT(*) > 1
   ) THEN
