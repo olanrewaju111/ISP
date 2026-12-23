@@ -32,6 +32,7 @@ describe("captive portal origin policy", () => {
     expect(isTrustedHotspotOrigin(request("https://hotspot.int.myworldconnect.com:8443"))).toBe(false);
     expect(isTrustedHotspotOrigin(request("http://hotspot.int.myworldconnect.com"))).toBe(false);
     expect(isTrustedHotspotOrigin(request("https://evil.example"))).toBe(false);
+    expect(isTrustedHotspotOrigin(request("https://evil.example", undefined, "https://evil.example/api/test"))).toBe(false);
   });
 
   test("accepts the configured public origin and exact same origin", () => {
