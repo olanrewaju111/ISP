@@ -7,8 +7,8 @@
 // Usage:
 //   bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 --register \
 //       [--ip 127.0.0.1:8080] [--hotspot-address 127.0.0.1:8080] [--site LAB] [--coa-port 3799]
-//       [--coa-secret hfx-bench-coa-secret-2026]
-//       [--api-base http://127.0.0.1:8081] [--api-user hfx-api] [--api-secret hfx-api-secret-2026]
+//       [--coa-secret <operator-generated-coa-secret>]
+//       [--api-base http://127.0.0.1:8081] [--api-user hfx-api] [--api-secret <operator-generated-api-secret>]
 //   bun scripts/dev/nas-wiring.ts --code NAS-LKK-01            # print only
 import { PrismaClient } from "@prisma/client";
 import { isIP } from "node:net";
@@ -49,7 +49,7 @@ if (flag("register")) {
         capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: Boolean(arg("api-base")), strictQuota: false, benchSim: true }),
         interimIntervalSec: 300,
         coaPort: Number(arg("coa-port") ?? 3799),
-        coaSecret: arg("coa-secret") ?? "hfx-bench-coa-secret-2026",
+        coaSecret: arg("coa-secret") ?? null,
         apiBaseUri: arg("api-base") ?? null,
         apiUsername: arg("api-user") ?? null,
         apiSecret: arg("api-secret") ?? null,
@@ -78,12 +78,16 @@ if (!nas) {
   process.exit(1);
 }
 
-// Values that the §21 block needs. Lab defaults match the committed infra tree
-// (infra/freeradius/etc/clients.conf) and boot-portal-lab.sh; production
-// operators override via env (PORTAL_BASE_URL, NAS_RADIUS_SECRET, RADIUS_HOST).
+// Secrets are never defaulted to committed lab values. The operator must supply
+// a generated NAS↔FreeRADIUS secret through the environment for every wiring run.
 const portal = (process.env.PORTAL_BASE_URL ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const radiusHost = process.env.RADIUS_HOST ?? "127.0.0.1";
-const nasRadiusSecret = process.env.NAS_RADIUS_SECRET ?? "hfx-lab-nas-secret-2026";
+const nasRadiusSecret = process.env.NAS_RADIUS_SECRET?.trim();
+if (!nasRadiusSecret || nasRadiusSecret.length < 32) {
+  console.error("NAS_RADIUS_SECRET is required (minimum 32 characters). Supply an operator-generated secret; no lab default is provided.");
+  await db.$disconnect();
+  process.exit(1);
+}
 const isBench = Boolean((JSON.parse(nas.capabilitiesJson || "{}") as Record<string, unknown>).benchSim);
 const production = !isBench && !nas.ipAddress.startsWith("127.");
 
@@ -148,6 +152,6 @@ client ${/nas-/.test(nas.code.toLowerCase()) ? nas.code.toLowerCase() : `nas-${n
 
 ${production
       ? "5) GO-LIVE: rotate every lab secret above (NAS↔FreeRADIUS, CoA, API user), pin the real NAS address, serve the portal over HTTPS, and keep Flutterwave hosts in the walled garden only for the checkout hop."
-      : "5) Bench row — lab secrets are the committed lab values; rotate before pointing real hardware at the platform."}
+      : "5) Bench row — secrets are supplied by the operator; rotate before pointing real hardware at the platform."}
 `);
 await db.$disconnect();
