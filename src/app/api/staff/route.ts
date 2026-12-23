@@ -7,6 +7,7 @@ import { isSuperAdmin } from "@/lib/rbac";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { hashPassword } from "@/lib/auth";
+import { assertAnotherActiveSuperAdmin } from "@/lib/staff-admin-policy";
 
 const ROLE_CODES = ["SUPER_ADMIN", "ISP_ADMIN", "FINANCE_MANAGER", "NETWORK_ADMIN", "MARKETING_MANAGER", "SUPPORT_MANAGER", "SUPPORT_AGENT", "AGENT_MANAGER", "AGENT", "AUDITOR"];
 
@@ -178,12 +179,7 @@ export async function PATCH(req: NextRequest) {
       const demoteFromSuper = data.roleCode !== undefined && currentTarget.roleCode === "SUPER_ADMIN" && data.roleCode !== "SUPER_ADMIN";
       const suspendSuper = data.status === "SUSPENDED" && currentTarget.roleCode === "SUPER_ADMIN";
       if (demoteFromSuper || suspendSuper) {
-        const otherActiveSuperAdmins = await tx.user.count({
-          where: { roleCode: "SUPER_ADMIN", status: "ACTIVE", id: { not: currentTarget.id } },
-        });
-        if (otherActiveSuperAdmins === 0) {
-          throw new ApiError("VALIDATION", "At least one ACTIVE SUPER_ADMIN must remain — promote another admin first");
-        }
+        await assertAnotherActiveSuperAdmin(tx, currentTarget.id);
       }
       await tx.user.update({ where: { id: currentTarget.id }, data });
       if (revokeSessions) {
