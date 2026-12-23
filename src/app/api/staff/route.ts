@@ -80,21 +80,9 @@ export async function PATCH(req: NextRequest) {
     if (target.id === user.userId && body.status === "SUSPENDED") {
       throw new ApiError("VALIDATION", "You cannot suspend your own account");
     }
-    // Last-admin guard (sweep round 3): the platform must always retain at least
-    // one ACTIVE SUPER_ADMIN. Demoting the last super admin (role change away
-    // from SUPER_ADMIN) or suspending the OTHER last super admin used to lock
-    // every super-admin action behind an unsatisfiable login; the UI's client-
-    // only hardcoded email guard was both fragile and spoofable.
-    const demoteFromSuper = body.roleCode && target.roleCode === "SUPER_ADMIN" && String(body.roleCode) !== "SUPER_ADMIN";
-    const suspendSuper = body.status === "SUSPENDED" && target.roleCode === "SUPER_ADMIN";
-    if (demoteFromSuper || suspendSuper) {
-      const otherActiveSuperAdmins = await db.user.count({
-        where: { roleCode: "SUPER_ADMIN", status: "ACTIVE", id: { not: target.id } },
-      });
-      if (otherActiveSuperAdmins === 0) {
-        throw new ApiError("VALIDATION", "At least one ACTIVE SUPER_ADMIN must remain — promote another admin first");
-      }
-    }
+    // The target lookup above is only an early 404 check. Re-read inside the
+    // mutation transaction so concurrent administrator changes cannot rely on
+    // a stale role/status snapshot.
     const data: Record<string, unknown> = {};
     let action = "STAFF_UPDATE";
     let revokeSessions = false;
@@ -159,14 +147,31 @@ export async function PATCH(req: NextRequest) {
     // compare-and-swap: a racing login either fails on the new hash or commits
     // first and is included in this revocation sweep.
     await db.$transaction(async (tx) => {
-      await tx.user.update({ where: { id: target.id }, data });
+      const currentTarget = await tx.user.findUnique({ where: { id: target.id }, select: { id: true, roleCode: true, status: true } });
+      if (!currentTarget) throw new ApiError("NOT_FOUND", "Staff user not found", 404);
+      if (currentTarget.id === user.userId && data.status === "SUSPENDED") {
+        throw new ApiError("VALIDATION", "You cannot suspend your own account");
+      }
+      // Serializable isolation protects the global invariant against two
+      // administrators concurrently demoting/suspending different last admins.
+      const demoteFromSuper = data.roleCode !== undefined && currentTarget.roleCode === "SUPER_ADMIN" && data.roleCode !== "SUPER_ADMIN";
+      const suspendSuper = data.status === "SUSPENDED" && currentTarget.roleCode === "SUPER_ADMIN";
+      if (demoteFromSuper || suspendSuper) {
+        const otherActiveSuperAdmins = await tx.user.count({
+          where: { roleCode: "SUPER_ADMIN", status: "ACTIVE", id: { not: currentTarget.id } },
+        });
+        if (otherActiveSuperAdmins === 0) {
+          throw new ApiError("VALIDATION", "At least one ACTIVE SUPER_ADMIN must remain — promote another admin first");
+        }
+      }
+      await tx.user.update({ where: { id: currentTarget.id }, data });
       if (revokeSessions) {
         await tx.userSession.updateMany({
-          where: { userId: target.id, revokedAt: null },
+          where: { userId: currentTarget.id, revokedAt: null },
           data: { revokedAt: new Date() },
         });
       }
-    });
+    }, { isolationLevel: "Serializable" });
     await audit({ actor: user, action, entityType: "User", entityId: target.id, before: { roleCode: target.roleCode, status: target.status }, after: { ...data, passwordHash: data.passwordHash ? "«rotated»" : undefined } });
     return ok({ id: target.id, action });
   });
