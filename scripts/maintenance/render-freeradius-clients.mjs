@@ -45,10 +45,16 @@ try {
     let capabilities;
     try {
       capabilities = JSON.parse(nas.capabilitiesJson || "{}");
+      // Reject legacy double-encoded JSON rather than letting a string-valued
+      // benchSim marker bypass the production exclusion.
+      if (typeof capabilities === "string") capabilities = JSON.parse(capabilities);
     } catch {
       throw new Error(`NAS ${nas.code} has malformed capabilitiesJson; refusing to render an ambiguous client record`);
     }
-    if (capabilities && typeof capabilities === "object" && !Array.isArray(capabilities) && capabilities.benchSim === true) {
+    if (!capabilities || typeof capabilities !== "object" || Array.isArray(capabilities)) {
+      throw new Error(`NAS ${nas.code} capabilities must be a JSON object`);
+    }
+    if (capabilities.benchSim === true) {
       throw new Error(`Bench/simulator NAS ${nas.code} must be OFFLINE before production FreeRADIUS client rendering`);
     }
     if (!/^[A-Z0-9][A-Z0-9._-]{1,59}$/.test(nas.code)) throw new Error(`NAS ${nas.code} has an invalid client identifier`);
