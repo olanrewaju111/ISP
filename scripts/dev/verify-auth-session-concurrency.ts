@@ -242,6 +242,7 @@ try {
 } finally {
   try {
     if (portalUserId) {
+      await db.systemSetting.deleteMany({ where: { key: `portal_verify:reset:${customerEmail}` } });
       await db.customerSession.deleteMany({ where: { portalUserId } });
       await db.customerPortalUser.delete({ where: { id: portalUserId } });
     }
