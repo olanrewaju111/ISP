@@ -2244,9 +2244,11 @@ pins the new pure guards); `npx tsc --noEmit` stays clean.
   `unread` is a whole-set COUNT** (it was computed from the capped 50-row
   page and lied past the cap); **wallet missing = 404 NO_WALLET** (was a
   500); fractional-naira funding amounts rejected (cent-drift).
-- **Ads:** `creativeImageUrl` is stripped server-side at serve time unless it
-  is a plain http(s) URL (write-time SSRF guard already existed; pre-guard
-  rows were the gap). **Portal page:** `window.open` noopener; demo
+- **Ads:** customer and captive browsers fetch only same-origin
+  `/uploads/ads/` creative images; legacy external image URLs are suppressed
+  to prevent third-party tracking and browser-side requests to private hosts.
+  Click destinations are revalidated against DNS/public-host policy at redirect
+  time. **Portal page:** `window.open` noopener; demo
   credentials gated by NODE_ENV; wallet preview reads the payments
   `truncated` flag honestly.
 

@@ -72,6 +72,7 @@ jobs:
           HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
           HFX_NAS_CREDENTIAL_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
           HFX_EXPOSE_OTP_IN_RESPONSE: "1"
+          HOTSPOT_ENFORCEMENT_CRON_SECRET: ci-only-cleanup-secret-not-for-production-2026-12-23
           NEXT_TELEMETRY_DISABLED: "1"
         run: |
           APP_PID=""
@@ -152,6 +153,7 @@ jobs:
           bun scripts/dev/verify-otp-delivery.ts
           bun scripts/dev/verify-nas-wiring.ts
           python3 scripts/dev/adhoc/verify-ad-crud.py
+          python3 scripts/dev/adhoc/verify-ad-upload-audit.py
       - name: Prepare isolated PostgreSQL advertising concurrency database
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_advertising?schema=public
@@ -184,6 +186,7 @@ jobs:
           bash -n scripts/security/remove-radius-firewall.sh
           bash -n scripts/dev/rotate-radius-secret.sh
           bash -n scripts/maintenance/reconcile-freeradius-clients.sh
+          sh -n scripts/maintenance/ad-creative-cleanup.sh
           python3 -m py_compile scripts/dev/validate-production-stack.py
           python3 -m py_compile scripts/dev/adhoc/verify-ad-crud.py
           node --check scripts/maintenance/render-freeradius-clients.mjs

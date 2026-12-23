@@ -35,6 +35,12 @@ type Billing = {
     campaigns: { campaignId: string; campaign: string; status: string; pricingModel: string; rateNaira: number;
       window: { impressions: number; clicks: number; spendNaira: number };
       lifetime: { impressions: number; clicks: number; spendNaira: number; budgetNaira: number | null; budgetRemainingNaira: number | null };
+      reconciliation: {
+        status: "RECONCILED" | "MISMATCH";
+        counterSpendNaira: number; eventSpendNaira: number;
+        counterImpressions: number; eventImpressions: number;
+        counterClicks: number; eventClicks: number;
+      };
     }[];
     lifetimeSpendNaira: number; windowSpendNaira: number;
   }[];
@@ -254,19 +260,27 @@ export function AdvertisingView({ me }: ViewProps) {
           </div>
           {billing && billing.statements.length > 0 ? (
             <Table>
-              <TableHeader><TableRow><TableHead className="h-8 text-xs">Advertiser</TableHead><TableHead className="h-8 text-xs">Campaigns</TableHead><TableHead className="h-8 text-xs">Spend ({billing.windowDays}d)</TableHead><TableHead className="h-8 text-xs">Accrued (lifetime)</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead className="h-8 text-xs">Advertiser</TableHead><TableHead className="h-8 text-xs">Campaigns</TableHead><TableHead className="h-8 text-xs">Ledger check</TableHead><TableHead className="h-8 text-xs">Spend ({billing.windowDays}d)</TableHead><TableHead className="h-8 text-xs">Accrued (lifetime)</TableHead></TableRow></TableHeader>
               <TableBody>
-                {billing.statements.map((s) => (
-                  <TableRow key={s.advertiserId}>
-                    <TableCell className="py-1.5 text-xs"><span className="font-medium">{s.advertiser}</span> <StatusBadge status={s.status} /></TableCell>
-                    <TableCell className="py-1.5 text-xs">{s.campaigns.length}</TableCell>
-                    <TableCell className="py-1.5 text-xs">{naira(s.windowSpendNaira, false)}</TableCell>
-                    <TableCell className="py-1.5 text-xs">{naira(s.lifetimeSpendNaira, false)}</TableCell>
-                  </TableRow>
-                ))}
+                {billing.statements.map((s) => {
+                  const mismatches = s.campaigns.filter((campaign) => campaign.reconciliation.status !== "RECONCILED").length;
+                  return (
+                    <TableRow key={s.advertiserId}>
+                      <TableCell className="py-1.5 text-xs"><span className="font-medium">{s.advertiser}</span> <StatusBadge status={s.status} /></TableCell>
+                      <TableCell className="py-1.5 text-xs">{s.campaigns.length}</TableCell>
+                      <TableCell className="py-1.5 text-xs">
+                        {mismatches ? <StatusBadge status="MISMATCH" /> : <StatusBadge status="RECONCILED" />}
+                        {mismatches ? <span className="ml-1 text-amber-700">{mismatches} campaign(s)</span> : null}
+                      </TableCell>
+                      <TableCell className="py-1.5 text-xs">{naira(s.windowSpendNaira, false)}</TableCell>
+                      <TableCell className="py-1.5 text-xs">{naira(s.lifetimeSpendNaira, false)}</TableCell>
+                    </TableRow>
+                  );
+                })}
                 <TableRow>
                   <TableCell className="py-1.5 text-xs font-medium">Total</TableCell>
                   <TableCell className="py-1.5 text-xs">{billing.statements.reduce((n, s) => n + s.campaigns.length, 0)}</TableCell>
+                  <TableCell className="py-1.5 text-xs">—</TableCell>
                   <TableCell className="py-1.5 text-xs font-medium">{naira(billing.totals.windowSpendNaira, false)}</TableCell>
                   <TableCell className="py-1.5 text-xs font-medium">{naira(billing.totals.lifetimeSpendNaira, false)}</TableCell>
                 </TableRow>
@@ -276,7 +290,10 @@ export function AdvertisingView({ me }: ViewProps) {
             <p className="text-xs text-muted-foreground">No billable campaigns yet.</p>
           )}
         </div>
-        <p className="text-[11px] text-muted-foreground">Figures derive from placement counters and anonymised daily-rotating viewer-hash events only — no customer identifiers.</p>
+        {billing?.statements.some((statement) => statement.campaigns.some((campaign) => campaign.reconciliation.status === "MISMATCH")) ? (
+          <p className="text-xs font-medium text-amber-700">Billing reconciliation mismatch detected. Review the event ledger and placement counters before issuing or settling affected statements.</p>
+        ) : null}
+        <p className="text-[11px] text-muted-foreground">Accrued spend derives from immutable anonymised event rows; placement counters are checked against the ledger. No customer identifiers are included.</p>
       </div>
 
       <div className="flex items-center gap-2">
@@ -572,7 +589,7 @@ export function AdvertisingView({ me }: ViewProps) {
 function AdSlotPreview({ surface, name, creativeTitle, creativeBody, creativeImageUrl, targetUrl }: { surface: string; name: string; creativeTitle: string; creativeBody: string; creativeImageUrl: string; targetUrl: string }) {
   const hasText = Boolean(creativeTitle.trim() || creativeBody.trim());
   const imgPath = creativeImageUrl.trim();
-  const imgOk = !imgPath || /^\/uploads\/ads\/[A-Za-z0-9._-]+$/.test(imgPath) || /^https?:\/\//i.test(imgPath);
+  const imgOk = !imgPath || /^\/uploads\/ads\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp)$/i.test(imgPath);
   const title = creativeTitle.trim() || name;
   const body = creativeBody.trim();
   if (!hasText) {
@@ -581,7 +598,7 @@ function AdSlotPreview({ surface, name, creativeTitle, creativeBody, creativeIma
     );
   }
   const imgWarn = imgPath && !imgOk ? (
-    <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">This image path would be stripped at serve time — use a platform upload (/uploads/ads/…) or a plain https URL.</p>
+    <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Legacy external or unsupported image paths are blocked at serve time — re-upload the banner using the platform upload control.</p>
   ) : null;
   if (surface === "CAPTIVE_PORTAL") {
     return (
@@ -701,6 +718,8 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
   const open = mode !== null;
   const campaignRateInvalid = (mode === "campaign" || mode === "edit-campaign")
     && (!rate.trim() || !Number.isFinite(Number(rate)) || Number(rate) <= 0);
+  const pricingLocked = mode === "edit-campaign"
+    && Boolean(ec?.placements.some((placement) => placement.impressions > 0 || placement.clicks > 0));
   const toggle = (list: string[], setList: (v: string[]) => void, v: string) =>
     setList(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
@@ -820,7 +839,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
               <div><Label>Campaign name</Label><Input value={name} onChange={(e) => setName(e.target.value)} /></div>
               <div className="grid grid-cols-3 gap-2">
                 <div><Label>Pricing</Label>
-                  <Select value={pricingModel} onValueChange={setPricingModel}>
+                  <Select value={pricingModel} onValueChange={setPricingModel} disabled={pricingLocked}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="CPM">CPM / 1000 impr</SelectItem>
@@ -828,9 +847,12 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
                     </SelectContent>
                   </Select>
                 </div>
-                <div><Label>{pricingModel === "CPC" ? "Rate ₦/click" : "Rate ₦/1000"}</Label><Input type="number" step="0.01" value={rate} onChange={(e) => setRate(e.target.value)} placeholder={pricingModel === "CPC" ? "3.00" : "25.00"} /></div>
+                <div><Label>{pricingModel === "CPC" ? "Rate ₦/click" : "Rate ₦/1000"}</Label><Input type="number" step="0.01" value={rate} onChange={(e) => setRate(e.target.value)} placeholder={pricingModel === "CPC" ? "3.00" : "25.00"} disabled={pricingLocked} /></div>
                 <div><Label>Budget ₦ (cap)</Label><Input type="number" value={budget} onChange={(e) => setBudget(e.target.value)} /></div>
               </div>
+              {pricingLocked ? (
+                <p className="text-xs text-amber-700">Pricing model and rate are locked after the first impression or click to preserve historical billing. Create a new campaign to use different pricing.</p>
+              ) : null}
               <div className="grid grid-cols-2 gap-2">
                 <div><Label>Starts (effective window)</Label><Input type="date" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} /></div>
                 <div><Label>Ends</Label><Input type="date" value={endsAt} onChange={(e) => setEndsAt(e.target.value)} /></div>
