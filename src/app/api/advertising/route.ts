@@ -11,6 +11,8 @@
 // web address. Approval decisions are stamped (approvedBy/approvedAt) so the review
 // trail is data-backed, not just an audit-log line.
 import { NextRequest } from "next/server";
+import { access } from "node:fs/promises";
+import path from "node:path";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit, auditInTx } from "@/lib/audit";
@@ -54,8 +56,15 @@ async function guardCreativeImageUrl(raw: string): Promise<string> {
   // every portal visitor to third-party tracking and bypass upload validation.
   // Legacy external URLs remain readable for existing rows, but all new writes
   // (create and edit) must use the authenticated upload endpoint.
-  if (/^\/uploads\/ads\/[A-Za-z0-9._-]+$/.test(trimmed)) return trimmed;
-  throw new ApiError("VALIDATION", "creativeImageUrl must be a platform upload path — upload the banner using the creative upload control");
+  if (!/^\/uploads\/ads\/[A-Za-z0-9._-]+$/.test(trimmed)) {
+    throw new ApiError("VALIDATION", "creativeImageUrl must be a platform upload path — upload the banner using the creative upload control");
+  }
+  try {
+    await access(path.join(process.cwd(), "public", trimmed.slice(1)));
+  } catch {
+    throw new ApiError("VALIDATION", "the uploaded banner is no longer available — upload it again before saving");
+  }
+  return trimmed;
 }
 
 export async function GET(req: NextRequest) {
@@ -293,7 +302,8 @@ export async function POST(req: NextRequest) {
 
     if (action === "CREATE_PLACEMENT") {
       const user = await requirePermission(req, "advertising.write");
-      if (!body.campaignId || !body.name) throw new ApiError("VALIDATION", "campaignId and name are required");
+      const placementName = String(body.name ?? "").trim();
+      if (!body.campaignId || !placementName) throw new ApiError("VALIDATION", "campaignId and a non-empty placement name are required");
       const campaign = await db.advertisingCampaign.findUnique({ where: { id: String(body.campaignId) } });
       if (!campaign) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
       if (["ENDED", "REJECTED"].includes(campaign.status)) {
@@ -324,7 +334,7 @@ export async function POST(req: NextRequest) {
       const placement = await db.advertisementPlacement.create({
         data: {
           campaignId: campaign.id,
-          name: String(body.name),
+          name: placementName,
           surface, status: "PENDING_APPROVAL", targetUrl,
           creativeTitle, creativeBody, creativeImageUrl,
           weight,
