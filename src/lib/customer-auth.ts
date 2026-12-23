@@ -319,6 +319,24 @@ export async function loginCustomer(email: string, password: string, deviceLabel
     if (passwordGuard.count !== 1) {
       throw new ApiError("UNAUTHENTICATED", "Invalid credentials", 401);
     }
+    // Hold shared locks on both the account and customer rows until the login
+    // transaction commits. A concurrent suspension waits, then revokes this
+    // newly-created session; a suspension that commits first makes this query
+    // return no row and prevents session creation.
+    let accountActive = false;
+    if (process.env.DATABASE_URL?.startsWith("postgres")) {
+      const rows = await tx.$queryRaw<Array<{ accountId: string }>>`SELECT ca."id" AS "accountId" FROM "CustomerAccount" ca JOIN "Customer" c ON c."id" = ca."customerId" WHERE ca."id" = ${portalUser.customerAccountId} AND ca."status" = 'ACTIVE' AND c."status" = 'ACTIVE' FOR SHARE OF ca, c`;
+      accountActive = rows.length === 1;
+    } else {
+      const account = await tx.customerAccount.findUnique({
+        where: { id: portalUser.customerAccountId },
+        select: { status: true, customer: { select: { status: true } } },
+      });
+      accountActive = account?.status === "ACTIVE" && account.customer.status === "ACTIVE";
+    }
+    if (!accountActive) {
+      throw new ApiError("ACCOUNT_SUSPENDED", "This account is not active. Contact support.", 403);
+    }
     const created = await tx.customerSession.create({
       data: { token: hashSessionToken(token), portalUserId: portalUser.id, expiresAt, deviceLabel: deviceLabel?.slice(0, 120), ipAddress: ip?.slice(0, 60) },
     });
