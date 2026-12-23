@@ -10,6 +10,7 @@ import {
   recoveryChallengeUsable,
   recoveryDeviceMatches,
   recoveryNasEligible,
+  recoveryResendCooldownOpen,
 } from "../../../src/lib/hotspot-recovery";
 
 describe("hotspot recovery cryptography and policy", () => {
@@ -59,6 +60,14 @@ describe("hotspot recovery cryptography and policy", () => {
     expect(recoveryChallengeUsable({ ...base, consumedAt: now }, now)).toBe(false);
     expect(recoveryChallengeUsable({ ...base, attempts: 5 }, now)).toBe(false);
     expect(recoveryChallengeUsable({ ...base, attempts: -1 }, now)).toBe(false);
+  });
+
+  test("enforces a database-backed resend cooldown even after a challenge is consumed or exhausted", () => {
+    const now = new Date("2026-12-23T12:00:00.000Z");
+    expect(recoveryResendCooldownOpen({ createdAt: new Date(now.getTime() - 59_999) }, now)).toBe(false);
+    expect(recoveryResendCooldownOpen({ createdAt: new Date(now.getTime() - 60_000) }, now)).toBe(true);
+    expect(recoveryResendCooldownOpen({ createdAt: new Date(now.getTime() + 1_000) }, now)).toBe(false);
+    expect(recoveryResendCooldownOpen({ createdAt: new Date(Number.NaN) }, now)).toBe(false);
   });
 
   test("binds recovery to the same canonical MAC only", () => {
