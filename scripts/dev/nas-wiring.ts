@@ -163,18 +163,12 @@ ${nas.coaSecret
    Keep login-by=http-chap. The portal computes the challenge response and POSTs to the registered NAS /login endpoint; do not use the old GET username/password URL.
    Add the portal hostname to the walled garden and ensure unauthenticated DNS/HTTPS access.
 
-3) FreeRADIUS side — pin THIS NAS in infra/freeradius/etc/clients.conf (§2):
-
-client ${/nas-/.test(nas.code.toLowerCase()) ? nas.code.toLowerCase() : `nas-${nas.code.toLowerCase()}`} {
-        ipaddr = ${nas.ipAddress.replace(/:\d{2,5}$/, "")}
-        secret = ${nasRadiusSecret}
-        shortname = ${nas.code}
-        nas_type = other
-        require_message_authenticator = yes
-}
-
-   (Lab rows on 127.0.0.1 are already covered by the committed lab-loopback
-   client — the stanza is what a real, differently-addressed NAS needs.)
+3) FreeRADIUS side — production clients are NOT pasted into clients.conf.
+   The allowlist is generated from ONLINE NASDevice rows and encrypted credentials.
+   After saving/updating this NAS in Admin, run:
+     docker compose up -d --force-recreate radius-client-render
+     docker compose restart freeradius
+   Never copy shared secrets into source-controlled configuration.
 
 4) Platform row (what the portal + enforcement dispatch read):
    code=${nas.code}  radiusIp=${nas.ipAddress}  hotspotAddress=${nas.hotspotAddress ?? "NOT SET"}  vendor=${nas.vendor}  status=${nas.status}
