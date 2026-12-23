@@ -77,9 +77,6 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json();
     const target = await db.user.findUnique({ where: { id: String(body.userId ?? "") } });
     if (!target) throw new ApiError("NOT_FOUND", "Staff user not found", 404);
-    if (target.id === user.userId && body.status === "SUSPENDED") {
-      throw new ApiError("VALIDATION", "You cannot suspend your own account");
-    }
     // The target lookup above is only an early 404 check. Re-read inside the
     // mutation transaction so concurrent administrator changes cannot rely on
     // a stale role/status snapshot.
@@ -147,10 +144,25 @@ export async function PATCH(req: NextRequest) {
     // compare-and-swap: a racing login either fails on the new hash or commits
     // first and is included in this revocation sweep.
     await db.$transaction(async (tx) => {
-      const currentTarget = await tx.user.findUnique({ where: { id: target.id }, select: { id: true, roleCode: true, status: true } });
+      const currentTarget = await tx.user.findUnique({ where: { id: target.id }, select: { id: true, roleCode: true, status: true, agentId: true } });
       if (!currentTarget) throw new ApiError("NOT_FOUND", "Staff user not found", 404);
       if (currentTarget.id === user.userId && data.status === "SUSPENDED") {
         throw new ApiError("VALIDATION", "You cannot suspend your own account");
+      }
+      const effectiveRoleCode = typeof data.roleCode === "string" ? data.roleCode : currentTarget.roleCode;
+      const effectiveAgentId = Object.prototype.hasOwnProperty.call(data, "agentId")
+        ? (typeof data.agentId === "string" ? data.agentId : null)
+        : currentTarget.agentId;
+      if (effectiveRoleCode === "AGENT") {
+        if (!effectiveAgentId) {
+          throw new ApiError("VALIDATION", "An AGENT user must be linked to an ACTIVE agency");
+        }
+        const linkedAgent = await tx.agent.findUnique({ where: { id: effectiveAgentId }, select: { status: true } });
+        if (!linkedAgent || linkedAgent.status !== "ACTIVE") {
+          throw new ApiError("AGENT_INACTIVE", "An AGENT user must be linked to an ACTIVE agency", 409);
+        }
+      } else if (effectiveAgentId) {
+        throw new ApiError("VALIDATION", "Only AGENT users may be linked to an agency");
       }
       // Serializable isolation protects the global invariant against two
       // administrators concurrently demoting/suspending different last admins.
