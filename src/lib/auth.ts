@@ -58,6 +58,17 @@ export async function createSession(userId: string, userAgent: string | undefine
         status: 401,
       });
     }
+    if (expectedRoleCode === "AGENT") {
+      const agent = expectedAgentId
+        ? await tx.agent.findUnique({ where: { id: expectedAgentId }, select: { status: true } })
+        : null;
+      if (!agent || agent.status !== "ACTIVE") {
+        throw Object.assign(new Error("Agency is not active; please contact support"), {
+          code: "AGENT_INACTIVE",
+          status: 403,
+        });
+      }
+    }
     const created = await tx.userSession.create({
       data: { token: hashSessionToken(token), userId, expiresAt, userAgent: userAgent?.slice(0, 200), ipAddress: "demo" },
     });
@@ -73,7 +84,7 @@ export async function createSession(userId: string, userAgent: string | undefine
       evicted = res.count;
     }
     return { evicted };
-  });
+  }, { isolationLevel: "Serializable" });
   return { token, expiresAt, evicted: result.evicted };
 }
 
