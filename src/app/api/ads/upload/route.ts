@@ -32,8 +32,6 @@ function sniffedImageKind(buf: Buffer): "png" | "jpg" | "webp" | null {
   return null;
 }
 
-const EXT: Record<string, string> = { png: "png", jpg: "jpg", webp: "webp" };
-
 export async function POST(req: NextRequest) {
   return handle(async () => {
     const user = await requirePermission(req, "advertising.write");
