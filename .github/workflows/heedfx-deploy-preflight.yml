@@ -31,7 +31,7 @@ jobs:
           echo
           echo "=== WireGuard state (no private keys) ==="
           ip -brief address show wg0 || true
-          sudo wg show wg0 || true
+          wg show wg0 || true
           echo
           echo "=== Relevant systemd units ==="
           for unit in wg-quick@wg0.service mwc-private-proxy.service docker.service; do
@@ -41,32 +41,32 @@ jobs:
           echo
           echo "=== Docker container state ==="
           for name in mwc-private-proxy myworldconnect-npm technitium-dns heedfx-app-1 heedfx-postgres-1 heedfx-redis-1 heedfx-freeradius-1; do
-            if sudo docker inspect "$name" >/dev/null 2>&1; then
-              sudo docker inspect --format '{{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}n/a{{end}} restart={{.HostConfig.RestartPolicy.Name}}' "$name"
+            if docker inspect "$name" >/dev/null 2>&1; then
+              docker inspect --format '{{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}n/a{{end}} restart={{.HostConfig.RestartPolicy.Name}}' "$name"
             else
               printf '%s=absent\n' "$name"
             fi
           done
           echo
           echo "=== Listening sockets ==="
-          sudo ss -lntup | grep -E ':(53|80|81|443|5380|8080|8443|1812|1813|3799)\b' || true
+          ss -lntup | grep -E ':(53|80|81|443|5380|8080|8443|1812|1813|3799)\b' || true
           echo
           echo "=== App and proxy HTTP checks ==="
-          for url in http://127.0.0.1:3000/api/health https://hotspot.int.heedfx.com:8443/api/health; do
-            printf '%s -> ' "$url"
-            curl --connect-timeout 3 --max-time 8 -k -sS -o /dev/null -w '%{http_code}\n' "$url" || echo "UNREACHABLE"
-          done
+          printf 'app -> '
+          curl --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health || echo "UNREACHABLE"
+          printf 'private proxy (LAN bind) -> '
+          curl --resolve hotspot.int.heedfx.com:8443:10.22.32.10 --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' https://hotspot.int.heedfx.com:8443/api/health || echo "UNREACHABLE"
           echo
           echo "=== Private wildcard certificate metadata ==="
           cert=/etc/letsencrypt/live/heedfx-internal-wildcard/fullchain.pem
-          if [ -r "$cert" ]; then
-            sudo openssl x509 -in "$cert" -noout -subject -issuer -dates
+          if docker inspect mwc-private-proxy >/dev/null 2>&1 && [ "$(docker inspect -f '{{.State.Running}}' mwc-private-proxy)" = true ]; then
+            docker exec mwc-private-proxy openssl x509 -in "$cert" -noout -subject -issuer -dates
           else
-            echo "CERTIFICATE_MISSING"
+            echo "CERT_METADATA_UNAVAILABLE_VIA_RUNNING_PROXY"
           fi
           echo
           echo "=== Proxy config validation ==="
-          if sudo docker inspect mwc-private-proxy >/dev/null 2>&1; then
+          if docker inspect mwc-private-proxy >/dev/null 2>&1; then
             sudo docker run --rm --network host \
               -v /opt/mwc-private-proxy/default.conf:/etc/nginx/conf.d/default.conf:ro \
               -v /etc/letsencrypt:/etc/letsencrypt:ro \
