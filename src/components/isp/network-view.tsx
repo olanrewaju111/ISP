@@ -420,7 +420,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
                 {deviceEditId ? (
                   <div className="col-span-2 grid gap-2 text-xs">
                     <label className="flex items-center gap-2"><input type="checkbox" checked={clearApiSecret} onChange={(e) => setClearApiSecret(e.target.checked)} /> Clear stored RouterOS API secret</label>
-                    <label className="flex items-center gap-2"><input type="checkbox" checked={clearCoaSecret} onChange={(e) => setClearCoaSecret(e.target.checked)} /> Clear stored RADIUS/CoA shared secret</label>
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={clearCoaSecret} disabled={deviceForm.status === "ONLINE"} onChange={(e) => setClearCoaSecret(e.target.checked)} /> Clear stored RADIUS/CoA shared secret</label>
                     <p className="text-[10px] text-muted-foreground">Leave secret fields blank to retain existing credentials. Clearing a shared secret is blocked while a NAS is ONLINE; an OFFLINE NAS cannot authenticate until a new credential is saved.</p>
                   </div>
                 ) : null}
