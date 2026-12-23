@@ -50,6 +50,9 @@ export async function processAccountingEvent(opts: {
       (!Number.isSafeInteger(opts.sessionTimeSec) || opts.sessionTimeSec < 0 || opts.sessionTimeSec > 2147483647)) {
     return { processed: false, anomaly: "SESSION_TIME_INVALID" };
   }
+  if (opts.reportedAt && !Number.isFinite(opts.reportedAt.getTime())) {
+    return { processed: false, anomaly: "REPORTED_AT_INVALID" };
+  }
   const corr = opts.correlationId ?? newCorrelationId("rad");
   const reportedAt = opts.reportedAt ?? new Date();
   let claim: { subscriptionId: string | null; anomaly?: string; usageChanged?: boolean } | null = null;
