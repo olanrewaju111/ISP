@@ -76,8 +76,13 @@ jobs:
             echo "dig=missing"
           fi
           echo
-          echo "=== Technitium configuration metadata (values withheld) ==="
+          echo "=== Outbound IPv4 for HostAfrica API allowlist ==="
+          curl -4 --connect-timeout 5 --max-time 8 -sS https://api.ipify.org || true
+          echo
+          echo
+          echo "=== Technitium configuration metadata (credential values withheld) ==="
           docker inspect --format 'mounts={{range .Mounts}}{{.Source}} -> {{.Destination}}; {{end}}' technitium-dns
+          docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' technitium-dns | grep '^DNS_SERVER_DOMAIN=' || true
           docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' technitium-dns | cut -d= -f1 | sort -u
           echo
           echo "=== Private wildcard certificate metadata ==="
