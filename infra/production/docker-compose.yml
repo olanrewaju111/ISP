@@ -163,14 +163,10 @@ services:
 
   freeradius:
     image: freeradius/freeradius-server:3.2.11
-    # The mounted raddb tree uses runtime placeholders for the REST and
-    # physical NAS secrets. The entrypoint injects both from .env and keeps
-    # connect_uri on the app service over the Compose bridge. The app and
-    # FreeRADIUS REST header must share RADIUS_REST_SECRET; the physical
-    # MikroTik must use NAS_RADIUS_SECRET.
+    # NAS clients and their secrets are rendered from encrypted ONLINE NAS
+    # records before startup; only the REST shared secret is injected here.
     environment:
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
-      NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
     entrypoint:
         - /bin/sh
         - -c
