@@ -40,6 +40,23 @@ Both supported Compose stacks mount the named Docker volume `aduploads` at `/app
 - The upload API checks that an uploaded path exists before it can be attached to a placement. Keep the volume mounted on every app instance that serves the portal. A local named volume is single-host storage; multi-host replicas require shared object storage or a shared filesystem before scaling horizontally.
 - Uploads that are completed but never attached to a placement can become orphaned. Review volume usage and include an orphan cleanup process in routine operations; do not delete files based only on age without checking placement references.
 
+## Operator-facing response messages
+
+The console shows these outcomes after the API confirms the operation:
+
+| Operation | Success message |
+|---|---|
+| Create advertiser | Advertiser created as PROSPECT; activate it before creating campaigns. |
+| Create campaign | Campaign created as PENDING_APPROVAL; a second reviewer must approve it. |
+| Create placement | Placement created as PENDING_APPROVAL; a second reviewer must approve it before serving. |
+| Upload banner | Banner uploaded to the platform; the returned image path is attached to the creative. |
+| Edit advertiser | Advertiser updated. |
+| Edit campaign | Campaign updated; if the edit invalidated approval, it is returned to PENDING_APPROVAL for review. |
+| Edit placement | Placement updated; creative changes return it to PENDING_APPROVAL for a second review. |
+| Delete | The entity is deleted only after server-side dependency checks pass. |
+
+Validation failures return the API's actionable `error.message` directly to the toast (for example, pause a LIVE campaign before editing, delete placements before deleting a campaign, upload the banner again if its file is missing, or retain a placement that has impression/click history). Authentication and permission failures remain friendly, and unexpected server failures do not expose stack traces or database internals.
+
 ## API actions
 
 All CRUD and status actions use `POST /api/advertising`:
