@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
     const body = parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>
       : {};
-    const code = str(body.code, 32) ?? "";
+    const code = (str(body.code, 32) ?? "").toUpperCase();
     const voucherKey = createHash("sha256").update(code).digest("hex");
     const mac = str(body.mac, 40) ?? "";
     const nas = str(body.nas, 60);
