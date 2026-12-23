@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { requireOnlineNasRadiusSecret, validateAdapterBaseUri } from "@/app/api/network/route";
+import { requireOnlineNasRadiusSecret, validateAdapterBaseUri, validateNasIpAddress } from "@/app/api/network/route";
 
 const originalNodeEnv = process.env.NODE_ENV;
 const originalLoopback = process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS;
@@ -89,5 +89,24 @@ describe("per-NAS RADIUS shared secrets", () => {
     delete process.env.NAS_RADIUS_SECRET;
     expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", "short")).toThrow(/64 hexadecimal characters/);
     expect(() => requireOnlineNasRadiusSecret("OPNSENSE", "ONLINE", "vendor-secret")).toThrow(/64 hexadecimal characters/);
+  });
+});
+
+
+describe("NAS RADIUS source address validation", () => {
+  test("accepts only canonical RFC1918 IPv4 host addresses", () => {
+    for (const ip of ["10.22.32.1", "172.16.8.1", "172.31.255.254", "192.168.88.1"]) {
+      expect(validateNasIpAddress(ip)).toBe(ip);
+    }
+  });
+
+  test("rejects public, loopback, link-local, CGNAT and non-host address forms", () => {
+    for (const ip of [
+      "8.8.8.8", "127.0.0.1", "169.254.1.1", "100.64.0.1",
+      "172.15.0.1", "172.32.0.1", "192.0.2.1", "192.0.0.1",
+      "10.22.32.1/32", "10.22.32.1:1812", "router.int.myworldconnect.com", "::1",
+    ]) {
+      expect(() => validateNasIpAddress(ip)).toThrow();
+    }
   });
 });
