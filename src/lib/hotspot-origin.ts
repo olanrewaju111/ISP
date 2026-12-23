@@ -20,7 +20,7 @@ export function isTrustedHotspotOrigin(req: NextRequest): boolean {
   if (configured) {
     try {
       const publicUrl = new URL(configured);
-      if (!publicUrl.username && !publicUrl.password && publicUrl.origin === origin.origin) return true;
+      if (!publicUrl.username && !publicUrl.password && (process.env.NODE_ENV !== "production" || publicUrl.protocol === "https:") && publicUrl.origin === origin.origin) return true;
     } catch {
       // Invalid public-origin configuration is not trusted.
     }
@@ -32,7 +32,7 @@ export function isTrustedHotspotOrigin(req: NextRequest): boolean {
     "gateway.int.myworldconnect.com",
   ]);
   if (deployedHosts.has(origin.hostname.toLowerCase()) && origin.port === "" &&
-      (origin.protocol === "https:" || origin.protocol === "http:")) return true;
+      (origin.protocol === "https:" || process.env.NODE_ENV !== "production" && origin.protocol === "http:")) return true;
 
   if (process.env.NODE_ENV !== "production" &&
       ["localhost", "127.0.0.1"].includes(origin.hostname) &&
