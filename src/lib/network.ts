@@ -280,8 +280,9 @@ export async function processAccountingEvent(opts: {
   if (!claim) return { processed: false, anomaly: "CONCURRENT_ACCOUNTING_UPDATE" };
 
   // FUP is a post-commit side effect. Usage itself is already durable and
-  // atomic with the RADIUS event; enforcement retry/outbox remains a separate
-  // reliability requirement if this evaluation fails.
+  // atomic with the RADIUS event. The authenticated Compose fup-reconcile worker
+  // repeats the full active-subscription sweep every 60 seconds, recovering a
+  // failed immediate evaluation without relying on another subscriber packet.
   if (claim.usageChanged && claim.subscriptionId) {
     const { evaluateFup } = await import("@/lib/fup");
     await evaluateFup(claim.subscriptionId, corr);
