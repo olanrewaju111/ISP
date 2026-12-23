@@ -703,12 +703,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   if (p.statusType === "ACCOUNTING_ON" || p.statusType === "ACCOUNTING_OFF") {
     return { processed: true, anomaly: p.statusType, sessionId: undefined };
   }
-  // Session-Time is monotonic within one NAS session. Start initializes the
-  // baseline to zero when the NAS omits the optional attribute; Interim/Stop
-  // require it so delayed snapshots and counter resets can be distinguished.
-  if (process.env.NODE_ENV === "production" && (p.statusType === "INTERIM" || p.statusType === "STOP") && p.sessionTimeSec === undefined) {
-    return { processed: false, anomaly: "SESSION_TIME_REQUIRED" };
-  }
+
   const sessionKey = p.sessionKey.slice(0, 128);
   const acctSessionId = p.acctSessionId?.slice(0, 128) || null;
   const userName = p.userName.slice(0, 128);
