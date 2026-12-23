@@ -773,8 +773,14 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
           nasDeviceId: nas.id,
           framedIp: p.framedIp?.slice(0, 45) ?? null,
           callingStationId: p.callingStationId?.slice(0, 64) ?? null,
-          status: p.statusType === "STOP" ? "STOPPED" : "ACTIVE",
-          startedAt: eventReportedAt,
+          // A Stop can arrive without a retained Start (lost Start, NAS
+          // reboot, or FreeRADIUS restart). Create an open synthetic session
+          // and let the normal atomic accounting transaction apply final
+          // counters and close it; dropping this Stop loses billable usage.
+          status: "ACTIVE",
+          startedAt: p.statusType === "STOP" && p.sessionTimeSec !== undefined
+            ? new Date(eventReportedAt.getTime() - p.sessionTimeSec * 1000)
+            : eventReportedAt,
         },
       });
     } catch (err) {
@@ -789,10 +795,9 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
     if (session && acctSessionId && !session.acctSessionId) {
       session = await db.radiusSession.update({ where: { id: session.id }, data: { acctSessionId } });
     }
-    if (p.statusType === "STOP") {
-      // Stop arrived with no prior session — missing Start (TAD §10.5 delayed events)
-      return { processed: false, anomaly: "STOP_WITHOUT_START", sessionId: session!.id };
-    }
+    // Missing Start is not a reason to discard final counters. The session
+    // created above is intentionally ACTIVE until processAccountingEvent
+    // atomically persists this Stop and marks it STOPPED.
   }
   // A session key is globally unique, but it is not an authorization token.
   // Never let a different registered NAS mutate an existing session by replaying
