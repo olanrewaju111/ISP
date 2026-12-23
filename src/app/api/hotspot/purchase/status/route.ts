@@ -12,12 +12,12 @@
 import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
 import { portalPurchaseStatus } from "@/lib/hotspot-purchase";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
     const ip = clientIp(req);
-    await enforceRateLimit(`hotspot-poll:${ip}`, 60, 60_000);
+    await enforceRateLimitStrict(`hotspot-poll:${ip}`, 60, 60_000);
     const sp = req.nextUrl.searchParams;
     const result = await portalPurchaseStatus({
       reference: sp.get("ref") ?? "",
