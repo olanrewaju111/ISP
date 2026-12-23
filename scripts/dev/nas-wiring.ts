@@ -12,7 +12,7 @@
 //   bun scripts/dev/nas-wiring.ts --code NAS-LKK-01            # print only
 import { PrismaClient } from "@prisma/client";
 import { isIP } from "node:net";
-import { encryptNasSecret } from "@/lib/nas-credentials";
+import { decryptNasSecret, encryptNasSecret } from "@/lib/nas-credentials";
 
 const db = new PrismaClient();
 
@@ -22,6 +22,11 @@ function arg(name: string, fallback?: string): string | undefined {
 }
 function flag(name: string): boolean {
   return process.argv.includes(`--${name}`);
+}
+
+const nasRadiusSecret = process.env.NAS_RADIUS_SECRET?.trim();
+if (!nasRadiusSecret || !/^[0-9a-fA-F]{64}$/.test(nasRadiusSecret)) {
+  throw new Error("NAS_RADIUS_SECRET must be a 64-character hex secret supplied by the operator; no lab default is provided");
 }
 
 const code = arg("code");
@@ -53,7 +58,7 @@ if (flag("register")) {
         capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: Boolean(arg("api-base")), strictQuota: false, benchSim: true }),
         interimIntervalSec: 300,
         coaPort: Number(arg("coa-port") ?? 3799),
-        coaSecret: arg("coa-secret") ? encryptNasSecret(arg("coa-secret")!, `${code}:coa`) : null,
+        coaSecret: encryptNasSecret(arg("coa-secret") ?? nasRadiusSecret, `${code}:coa`),
         apiBaseUri: arg("api-base") ?? null,
         apiUsername: arg("api-user") ?? null,
         apiSecret: arg("api-secret") ? encryptNasSecret(arg("api-secret")!, `${code}:api`) : null,
@@ -66,7 +71,7 @@ if (flag("register")) {
     const patch: Record<string, unknown> = {};
     for (const [k, v] of Object.entries({
       ipAddress: arg("ip"), hotspotAddress: arg("hotspot-address"), coaPort: arg("coa-port") ? Number(arg("coa-port")) : undefined,
-      coaSecret: arg("coa-secret") ? encryptNasSecret(arg("coa-secret")!, `${code}:coa`) : undefined, apiBaseUri: arg("api-base"),
+      coaSecret: arg("coa-secret") ? encryptNasSecret(arg("coa-secret")!, `${code}:coa`) : (!existing.coaSecret && existing.vendor === "MIKROTIK" ? encryptNasSecret(nasRadiusSecret, `${code}:coa`) : undefined), apiBaseUri: arg("api-base"),
       apiUsername: arg("api-user"), apiSecret: arg("api-secret") ? encryptNasSecret(arg("api-secret")!, `${code}:api`) : undefined,
     })) {
       if (v !== undefined && !(existing as Record<string, unknown>)[k]) patch[k] = v;
@@ -83,16 +88,13 @@ if (!nas) {
 }
 if (isIP(nas.ipAddress) !== 4) throw new Error(`NAS ${code} ipAddress must be a bare IPv4 RADIUS source address`);
 
-// Secrets are never defaulted to committed lab values. The operator must supply
-// a generated NAS↔FreeRADIUS secret through the environment for every wiring run.
+// RouterOS uses the same /radius entry secret to authenticate incoming CoA.
+const storedCoaSecret = decryptNasSecret(nas.coaSecret, `${nas.code}:coa`);
+if (nas.vendor === "MIKROTIK" && storedCoaSecret !== nasRadiusSecret) {
+  throw new Error(`MikroTik NAS ${nas.code}: encrypted coaSecret must equal NAS_RADIUS_SECRET; run with --register to backfill or rotate both together`);
+}
 const portal = (process.env.PORTAL_BASE_URL ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const radiusHost = process.env.RADIUS_HOST ?? "127.0.0.1";
-const nasRadiusSecret = process.env.NAS_RADIUS_SECRET?.trim();
-if (!nasRadiusSecret || nasRadiusSecret.length < 32) {
-  console.error("NAS_RADIUS_SECRET is required (minimum 32 characters). Supply an operator-generated secret; no lab default is provided.");
-  await db.$disconnect();
-  process.exit(1);
-}
 const isBench = Boolean((JSON.parse(nas.capabilitiesJson || "{}") as Record<string, unknown>).benchSim);
 const production = !isBench && !nas.ipAddress.startsWith("127.");
 
