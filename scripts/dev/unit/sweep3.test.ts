@@ -83,6 +83,11 @@ describe("chilli hand-back trust gate", () => {
     expect(chilliHandbackTrusted("6.6.6.6", ["6.6.6.6"], "3990")).toBe(false);
     expect(chilliHandbackTrusted("8.8.8.8", [], "3990")).toBe(false);
   });
+  test("a custom UAM port is accepted only when explicitly registered with that NAS IP", () => {
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1:8080"], "8080")).toBe(true);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "8080")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.2", ["10.10.0.1:8080"], "8080")).toBe(false);
+  });
   test("registered loopback, link-local and CGNAT addresses are never accepted", () => {
     for (const ip of ["127.0.0.1", "169.254.1.1", "100.64.0.1"]) {
       expect(chilliHandbackTrusted(ip, [ip], "3990")).toBe(false);
