@@ -45,8 +45,8 @@ class AppState extends ChangeNotifier {
       'email': email,
       'password': password,
       'deviceLabel': defaultTargetPlatform == TargetPlatform.iOS
-          ? 'Heedfx customer app (iOS)'
-          : 'Heedfx customer app (Android)',
+          ? 'myWorldConnect customer app (iOS)'
+          : 'myWorldConnect customer app (Android)',
     }) as Map<String, dynamic>;
     await _adopt(data['token'] as String);
   }
