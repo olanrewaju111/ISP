@@ -112,7 +112,7 @@ type StoredVerifyCode = {
   storageValue: string;
 };
 
-async function readVerifyCode(email: string, purpose: VerifyPurpose): Promise<StoredVerifyCode | null> {
+async function readVerifyCode(email: string, purpose: VerifyPurpose, allowLegacyFallback = true): Promise<StoredVerifyCode | null> {
   const row = await db.systemSetting.findUnique({ where: { key: verifyKey(email, purpose) } });
   if (row) {
     const parsed = parseStoredCodeValue(row.value);
@@ -121,7 +121,9 @@ async function readVerifyCode(email: string, purpose: VerifyPurpose): Promise<St
     }
     return null;
   }
-  // Legacy fallback: rows written before purpose-scoping lived at `portal_verify:<email>`.
+  // Legacy fallback is allowed only for contact verification. Old shared slots
+  // did not record purpose, so they must never be accepted as password-reset proof.
+  if (!allowLegacyFallback) return null;
   const legacy = await db.systemSetting.findUnique({ where: { key: `portal_verify:${email.toLowerCase()}` } });
   if (!legacy) return null;
   const parsed = parseStoredCodeValue(legacy.value);
@@ -408,7 +410,7 @@ export async function resetPassword(email: string, code: string, newPassword: st
   const key = email.trim().toLowerCase();
   // A reset request must prove possession of a RESET-purpose code. A pending
   // registration code must never be accepted as a password-reset credential.
-  const stored = await readVerifyCode(key, "reset");
+  const stored = await readVerifyCode(key, "reset", false);
   if (!stored || !codeMatches(code, stored)) {
     if (stored) await recordVerifyFailure(key, "reset", stored.storageKey);
     throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
