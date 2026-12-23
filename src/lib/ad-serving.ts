@@ -143,6 +143,10 @@ export async function recordClick(
 ): Promise<boolean> {
   const vh = viewerHash(ip, now);
   const accepted = await withBillableCampaignLock(campaignId, placementId, now, "CLICK", async (tx, placement, campaign) => {
+    // A click is billable only when the reviewed placement has a destination.
+    // This check is repeated under the placement lock, so a removed target
+    // cannot be raced by a stale preflight request.
+    if (!placement.targetUrl?.trim()) return false;
     const revenueKobo = campaign.pricingModel === "CPC" ? Math.max(0, campaign.cpcKobo ?? 0) : 0;
     await tx.advertisementPlacement.update({
       where: { id: placementId },
