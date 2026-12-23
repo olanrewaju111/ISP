@@ -73,7 +73,8 @@ describe("online NAS shared-secret requirement", () => {
   test("ONLINE non-MikroTik NAS also requires a RADIUS shared secret", () => {
     expect(() => requireOnlineNasRadiusSecret("OPNSENSE", "ONLINE", null)).toThrow(/ONLINE OPNSENSE NAS requires/);
     expect(() => requireOnlineNasRadiusSecret("CISCO", "ONLINE", undefined)).toThrow(/ONLINE CISCO NAS requires/);
-    expect(() => requireOnlineNasRadiusSecret("OPNSENSE", "ONLINE", "vendor-secret")).not.toThrow();
+    expect(() => requireOnlineNasRadiusSecret("OPNSENSE", "ONLINE", "vendor-secret")).toThrow(/64 hexadecimal characters/);
+    expect(() => requireOnlineNasRadiusSecret("OPNSENSE", "ONLINE", "cd".repeat(32))).not.toThrow();
   });
 });
 
