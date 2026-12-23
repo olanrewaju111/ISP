@@ -107,6 +107,23 @@ services:
       - "127.0.0.1:${HFX_APP_PORT:-3000}:3000"
     restart: unless-stopped
 
+  # Operator-invoked first-admin bootstrap; never runs in the normal stack.
+  bootstrap-admin:
+    profiles: ["bootstrap"]
+    build:
+      context: ../..
+      dockerfile: infra/production/Dockerfile
+      target: bootstrap
+    environment:
+      DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+      NODE_ENV: production
+    depends_on:
+      postgres:
+        condition: service_healthy
+    stdin_open: true
+    tty: true
+    restart: "no"
+
   # Durable retry loop for refund-triggered hotspot session disconnects.
   # It only invokes the private app endpoint over the Compose network.
   hotspot-enforcement:
