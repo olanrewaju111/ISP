@@ -91,11 +91,15 @@ export async function POST(req: NextRequest) {
       throw new ApiError("VALIDATION", "Hotspot device or CHAP context is invalid", 400);
     }
     await trace("CHAP_CONTEXT", "PASS", { macMasked: mac.split(":").slice(0, 3).join(":") + "••", nasCode });
-    await enforceRateLimit(`hotspot-reconnect-handback:credential:${username}`, 20, 60_000);
-
     const credential = await db.hotspotReconnectCredential.findUnique({ where: { username } });
+    if (!credential) {
+      await trace("CREDENTIAL", "FAIL", { credentialFound: false });
+      throw new ApiError("UNAUTHENTICATED", "Reconnect session is invalid or expired. Recover access again.", 401);
+    }
+    // Avoid creating Redis limiter keys for attacker-chosen HFXD usernames.
+    await enforceRateLimit(`hotspot-reconnect-handback:credential:${credential.username}`, 20, 60_000);
     const now = new Date();
-    if (!credential || credential.revokedAt || credential.expiresAt <= now ||
+    if (credential.revokedAt || credential.expiresAt <= now ||
         !reconnectSecretMatches(secret, credential.secretDigest) ||
         credential.deviceMac !== mac) {
       await trace("CREDENTIAL", "FAIL", { credentialFound: Boolean(credential), revoked: Boolean(credential?.revokedAt), expired: Boolean(credential && credential.expiresAt <= now), secretMatches: credential ? reconnectSecretMatches(secret, credential.secretDigest) : false, deviceMatches: Boolean(credential && credential.deviceMac === mac) });
