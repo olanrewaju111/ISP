@@ -376,6 +376,37 @@ try {
       outputAfter: afterMissingOctets?.outputOctetsMb,
       uploadBefore: subBeforeMissingOctets?.uploadUsedMb, uploadAfter: subAfterMissingOctets?.uploadUsedMb });
 
+  // A delayed pre-reset packet must not be mistaken for a new counter epoch
+  // and charged again. Acct-Delay-Time and Acct-Session-Time both indicate stale.
+  const beforeTimeRegression = await db.radiusSession.findUnique({ where: { id: session!.id } });
+  const subBeforeTimeRegression = session?.subscriptionId
+    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
+    : null;
+  const timeRegressionResult = await ingestAccounting({
+    statusType: "INTERIM",
+    sessionKey: session!.sessionKey,
+    userName: code,
+    nasIdentifier: NAS_CODE,
+    radiusSourceIp: "127.0.0.1",
+    inputOctets: Math.round(((beforeTimeRegression?.inputOctetsMb ?? 0) + 50) * 1048576),
+    outputOctets: Math.round(((beforeTimeRegression?.outputOctetsMb ?? 0) + 50) * 1048576),
+    sessionTimeSec: Math.max(0, (beforeTimeRegression?.sessionTimeSec ?? 1) - 1),
+    acctDelayTimeSec: 600,
+  });
+  const afterTimeRegression = await db.radiusSession.findUnique({ where: { id: session!.id } });
+  const subAfterTimeRegression = session?.subscriptionId
+    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
+    : null;
+  check("delayed/regressed Interim is recorded but cannot reset counters or double-charge usage",
+    timeRegressionResult.anomaly === "SESSION_TIME_REGRESSION" &&
+      afterTimeRegression?.inputOctetsMb === beforeTimeRegression?.inputOctetsMb &&
+      afterTimeRegression?.outputOctetsMb === beforeTimeRegression?.outputOctetsMb &&
+      (!subBeforeTimeRegression || (subAfterTimeRegression?.dataUsedMb === subBeforeTimeRegression.dataUsedMb &&
+        subAfterTimeRegression.uploadUsedMb === subBeforeTimeRegression.uploadUsedMb &&
+        subAfterTimeRegression.downloadUsedMb === subBeforeTimeRegression.downloadUsedMb)),
+    { result: timeRegressionResult, before: beforeTimeRegression, after: afterTimeRegression,
+      usageBefore: subBeforeTimeRegression?.dataUsedMb, usageAfter: subAfterTimeRegression?.dataUsedMb });
+
   const portalStatus = await api(`/api/hotspot/status?mac=${CLIENT_MAC}&ip=${encodeURIComponent(CLIENT_IP)}&nas=${encodeURIComponent(NAS_CODE)}`);
   check("device status online for the walk-in visitor card", portalStatus.body.data?.online === true, portalStatus.body);
   check("public captive portal status exposes only minimal online state",
