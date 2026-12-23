@@ -14,19 +14,22 @@ export function isTrustedHotspotOrigin(req: NextRequest): boolean {
   let origin: URL;
   try { origin = new URL(rawOrigin); } catch { return false; }
   if (origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash) return false;
-  if (origin.origin === req.nextUrl.origin) return true;
 
   const configured = process.env.HFX_PUBLIC_BASE_URL?.trim();
+  let configuredOrigin: string | null = null;
   if (configured) {
     try {
       const publicUrl = new URL(configured);
       if (!publicUrl.username && !publicUrl.password &&
-          (publicUrl.protocol === "https:" || process.env.NODE_ENV !== "production" && publicUrl.protocol === "http:") &&
-          publicUrl.origin === origin.origin) return true;
+          (publicUrl.protocol === "https:" || process.env.NODE_ENV !== "production" && publicUrl.protocol === "http:")) {
+        configuredOrigin = publicUrl.origin;
+      }
     } catch {
       // Invalid public-origin configuration is not trusted.
     }
   }
+  if (configuredOrigin === origin.origin) return true;
+  if (process.env.NODE_ENV !== "production" && origin.origin === req.nextUrl.origin) return true;
 
   const deployedHosts = new Set([
     "hotspot.int.myworldconnect.com",
