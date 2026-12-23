@@ -41,6 +41,10 @@ The renderer validates every ONLINE NAS before atomically replacing the generate
 
 For an existing accounting session, NAS identity, subscriber/service ownership and the first observed Calling-Station-Id are immutable bindings. A later packet that changes the MAC is quarantined as `CALLING_STATION_MISMATCH`; it cannot rewrite the session's device identity or redirect a targeted CoA/Disconnect. Correct the NAS session lifecycle and start a fresh session rather than editing the historical binding.
 
+### Accounting counter plausibility
+
+RADIUS octet and gigaword attributes are validated as unsigned 32-bit values. Combined cumulative upload plus download above 100 TiB per session is rejected as `COUNTER_IMPLAUSIBLE`; malformed/out-of-range attributes are rejected as `COUNTER_INVALID`. These events are not clamped, charged, or allowed to advance the session baseline, preventing a forged counter from exhausting a subscriber's allowance or triggering FUP/CoA. Investigate FreeRADIUS REST failures and the RADIUS audit trail before changing the ceiling. Confirm NAS gigaword behaviour on staging before release.
+
 ### Accounting event ordering and counter resets
 
 FreeRADIUS forwards `Acct-Delay-Time` and `Acct-Session-Time`. The platform estimates the NAS event time from the delay attribute and rejects packets whose session time regresses within the same session key. Session time is optional on the wire: ordinary monotonic counters can still be processed when it is absent. A lower octet counter is accepted as a new counter epoch only when session time is present and has strictly advanced; otherwise the packet is recorded as `COUNTER_RESET_UNCONFIRMED` and is not charged. Stale packets are retained as unprocessed anomalies for investigation. `Accounting-Stop` is terminal: an identical retransmission is idempotent, while a later changed Stop or late Start/Interim is rejected without mutating session counters or usage. Investigate `SESSION_TIME_REGRESSION` and `COUNTER_RESET_UNCONFIRMED` anomalies; establish a fresh RADIUS session after a confirmed NAS counter reset.
