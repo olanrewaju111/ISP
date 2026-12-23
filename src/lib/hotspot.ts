@@ -63,37 +63,32 @@ export type NasRedirect =
   | { adapter: "CHILLI"; url: string }
   | { adapter: "NONE"; url: null };
 
+function isRfc1918Ipv4(ip: string): boolean {
+  if (isIP(ip) !== 4) return false;
+  const [first, second] = ip.split(".").map(Number);
+  return first === 10 || (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168);
+}
+
 /**
  * Trust gate for CoovaChilli hand-back params. Both uamip and uamport are
  * browser-supplied and therefore untrusted. The only accepted destination is
- * the exact registered private IPv4 hotspot endpoint on the selected NAS
- * record. A registered address without a port defaults to CoovaChilli's 3990
- * listener; an explicit registered port must match exactly. This prevents
- * voucher credentials in the required /logon query from reaching arbitrary
- * LAN hosts or other services on the NAS itself.
+ * an exact registered RFC1918 IPv4 endpoint on the selected NAS record. Port
+ * 3990 is the default; a custom UAM port is accepted only when registered on
+ * that same endpoint. This prevents voucher credentials in the required
+ * /logon query from reaching arbitrary LAN hosts or other NAS services.
  */
 export function chilliHandbackTrusted(uamip: string | null | undefined, knownNasIps: string[] = [], uamport?: string | null): boolean {
-  // uamip/uamport arrive from the visitor's browser and are not proof that the
-  // request traversed a particular controller. RFC1918 membership alone is
-  // insufficient: an attacker on the LAN could nominate another internal host
-  // and cause the voucher username/password to be sent to it in the /logon URL.
-  // Trust only an exact IPv4 literal already registered as a NAS hotspot
-  // address (or its explicitly registered RADIUS address for legacy deployments).
   const ip = (uamip ?? "").trim();
-  const requestedPort = Number(uamport);
-  if (isIP(ip) !== 4 || !/^\d{1,5}$/.test(String(uamport ?? "")) ||
-      !Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > 65535) return false;
-  const [first, second] = ip.split(".").map(Number);
-  const rfc1918 = first === 10 || (first === 172 && second >= 16 && second <= 31) ||
-    (first === 192 && second === 168);
-  if (!rfc1918) return false;
+  const portText = String(uamport ?? "");
+  const port = Number(portText);
+  if (!isRfc1918Ipv4(ip) || !/^\d{1,5}$/.test(portText) ||
+      !Number.isInteger(port) || port < 1 || port > 65535) return false;
   return knownNasIps.some((registered) => {
-    const configured = registered.trim();
-    const match = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(configured);
-    if (!match) return false;
-    const registeredIp = match[1];
+    const match = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(registered.trim());
+    if (!match || !isRfc1918Ipv4(match[1])) return false;
     const registeredPort = Number(match[2] ?? "3990");
-    return registeredIp === ip && registeredPort === requestedPort && isIP(registeredIp) === 4;
+    return match[1] === ip && registeredPort === port;
   });
 }
 
@@ -120,7 +115,7 @@ export function buildNasRedirect(opts: {
   const registeredUamIp = endpointMatch?.[1] ?? "";
   const registeredUamPort = Number(endpointMatch?.[2] ?? "3990");
   const uamPortNumber = Number(uamport);
-  if (endpointMatch && isIP(registeredUamIp) === 4 && isPrivateIpv4(registeredUamIp) &&
+  if (endpointMatch && isRfc1918Ipv4(registeredUamIp) &&
       uamip === registeredUamIp &&
       /^\d{1,5}$/.test(uamport) && Number.isInteger(uamPortNumber) &&
       uamPortNumber >= 1 && uamPortNumber <= 65535 && uamPortNumber === registeredUamPort) {
