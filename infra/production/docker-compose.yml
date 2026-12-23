@@ -125,6 +125,24 @@ services:
         done
     restart: unless-stopped
 
+  # Periodic FUP catch-up: recovers threshold enforcement if a post-commit
+  # RADIUS accounting call could not complete its immediate FUP evaluation.
+  fup-reconcile:
+    image: curlimages/curl:8.12.1
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      HOTSPOT_ENFORCEMENT_CRON_SECRET: ${HOTSPOT_ENFORCEMENT_CRON_SECRET:?set HOTSPOT_ENFORCEMENT_CRON_SECRET in .env}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          curl --silent --show-error --fail --max-time 120 --write-out '\nHTTP_STATUS=%{http_code}\n' -X POST -H "Authorization: Bearer ${HOTSPOT_ENFORCEMENT_CRON_SECRET}" "http://app:3000/api/cron/fup-reconcile" || { rc=$?; echo "FUP_POLL_FAILED curl_exit=$rc"; }
+          sleep 60
+        done
+    restart: unless-stopped
+
   freeradius:
     image: freeradius/freeradius-server:3.2.11
     # The mounted raddb tree uses runtime placeholders for the REST and
