@@ -8,7 +8,7 @@ import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 
 const MAX_FUND_NAIRA = 1_000_000; // Int(4-byte) kobo column guard + provider sanity
 
@@ -18,8 +18,8 @@ export async function POST(req: NextRequest) {
     // Adversarial sweep: fund initiation previously had NO rate limit — a stolen
     // token could mint unbounded INITIATED/PENDING payments and hammer the live
     // provider API. Two buckets: per-IP (spoofable) + per-account (authoritative).
-    await enforceRateLimit(`fund-ip:${clientIp(req)}`, 10);
-    await enforceRateLimit(`fund-acct:${ctx.account.id}`, 5);
+    await enforceRateLimitStrict(`fund-ip:${clientIp(req)}`, 10);
+    await enforceRateLimitStrict(`fund-acct:${ctx.account.id}`, 5);
     const body = await req.json();
     const amountKobo = money2dp(body.amountNaira);
     if (amountKobo === null) {
