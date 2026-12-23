@@ -394,6 +394,41 @@ try {
   }
   check("NAS sent Accounting-Stop on the CoA disconnect → RadiusSession STOPPED with session time",
     stopped?.status === "STOPPED" && (stopped?.sessionTimeSec ?? 0) > 0, stopped);
+
+  // A delayed Interim after a terminal Stop must not resurrect the session or
+  // charge counters again, even if it reports larger cumulative octet values.
+  const stoppedSession = await db.radiusSession.findFirst({
+    where: { username: code, nasDeviceId: bench.id, status: "STOPPED" },
+    orderBy: { startedAt: "desc" },
+  });
+  const beforeLateSub = stoppedSession?.subscriptionId
+    ? await db.subscription.findUnique({ where: { id: stoppedSession.subscriptionId } })
+    : null;
+  const lateInterim = stoppedSession
+    ? await processAccountingEvent({
+        sessionKey: stoppedSession.sessionKey,
+        eventType: "INTERIM",
+        inputOctetsMb: stoppedSession.inputOctetsMb + 100,
+        outputOctetsMb: stoppedSession.outputOctetsMb + 100,
+        reportedAt: new Date(),
+      })
+    : null;
+  const afterLateSession = stoppedSession
+    ? await db.radiusSession.findUnique({ where: { id: stoppedSession.id } })
+    : null;
+  const afterLateSub = stoppedSession?.subscriptionId
+    ? await db.subscription.findUnique({ where: { id: stoppedSession.subscriptionId } })
+    : null;
+  check("late Interim after Stop is rejected without session resurrection or extra usage",
+    lateInterim?.anomaly === "LATE_EVENT_AFTER_STOP" &&
+      afterLateSession?.status === "STOPPED" &&
+      afterLateSession.inputOctetsMb === stoppedSession?.inputOctetsMb &&
+      afterLateSession.outputOctetsMb === stoppedSession?.outputOctetsMb &&
+      (!beforeLateSub || (afterLateSub?.dataUsedMb === beforeLateSub.dataUsedMb &&
+        afterLateSub.uploadUsedMb === beforeLateSub.uploadUsedMb &&
+        afterLateSub.downloadUsedMb === beforeLateSub.downloadUsedMb)),
+    { result: lateInterim, sessionBefore: stoppedSession, sessionAfter: afterLateSession,
+      usageBefore: beforeLateSub?.dataUsedMb, usageAfter: afterLateSub?.dataUsedMb });
   const st2 = await simStatus();
   check("no hotspot sessions left online on the NAS", (st2.sessions as unknown[]).length === 0, st2.sessions);
   const subAfter = await db.subscription.findFirst({ where: { reference: subRef ?? "___" } });
