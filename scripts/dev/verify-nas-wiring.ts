@@ -417,6 +417,20 @@ try {
     },
   });
   try {
+    // Accounting-Off is a NAS lifecycle boundary. It must retire active
+    // sessions so a reboot cannot leave ghost ACTIVE rows indefinitely.
+    const lifecycleResult = await ingestAccounting({
+      statusType: "ACCOUNTING_OFF",
+      sessionKey: "",
+      userName: "",
+      nasIdentifier: NAS_CODE,
+      radiusSourceIp: "127.0.0.1",
+    });
+    const lifecycleSession = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    check("Accounting-Off marks active sessions on the NAS as STALE",
+      lifecycleResult.processed === true && lifecycleSession?.status === "STALE",
+      { result: lifecycleResult, sessionStatus: lifecycleSession?.status });
+
     // Upload-only Interim: no download delta, but subscriber upload + total
     // usage must be charged in the same transaction as the session snapshot.
     const uploadSubBefore = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
