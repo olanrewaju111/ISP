@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { radiusSourceMatches } from "@/lib/aaa/radius";
 
 describe("RADIUS observed NAS source IP binding", () => {
@@ -25,5 +26,12 @@ describe("RADIUS observed NAS source IP binding", () => {
 
   test("does not confuse IPv4-mapped IPv6 with the registered IPv4 literal", () => {
     expect(radiusSourceMatches("10.22.32.1", "::ffff:10.22.32.1", true)).toBe(false);
+  });
+
+  test("FreeRADIUS REST payloads forward the daemon-observed packet source for both AAA paths", () => {
+    const config = readFileSync("infra/freeradius/etc/mods-enabled/rest", "utf8");
+    expect(config).toContain('"radiusSourceIp":"%{Packet-Src-IP-Address}"');
+    expect(config.match(/radiusSourceIp/g)?.length).toBe(2);
+    expect(config).toContain('"nasIp":"%{NAS-IP-Address}"');
   });
 });
