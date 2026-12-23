@@ -144,7 +144,7 @@ export async function processAccountingEvent(opts: {
               anomaly: "OUT_OF_ORDER",
             },
           });
-          return { kind: "stale" as const, subscriptionId: session.subscriptionId };
+          return { kind: "stale" as const, anomaly: "OUT_OF_ORDER", subscriptionId: session.subscriptionId };
         }
         const inputCounter = accountingCounterTransition(session.inputOctetsMb, opts.inputOctetsMb);
         const outputCounter = accountingCounterTransition(session.outputOctetsMb, opts.outputOctetsMb);
