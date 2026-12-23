@@ -1,5 +1,5 @@
 import { createDecipheriv } from "node:crypto";
-import { chmod, lstat, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, lstat, rename, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { PrismaClient } from "@prisma/client";
 
@@ -76,11 +76,26 @@ try {
     "# Regenerate with the radius-client-render Compose service after NAS changes.\n\n" +
     blocks.join("\n\n") + "\n";
   const tmp = outputPath + ".tmp-" + process.pid;
+  let hasPrevious = false;
   try {
     const existing = await lstat(outputPath);
     if (existing.isSymbolicLink() || !existing.isFile()) throw new Error("RADIUS generated client output must be a regular file");
+    hasPrevious = true;
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
+  }
+  if (hasPrevious) {
+    const backupPath = outputPath + ".bak";
+    try {
+      const backup = await lstat(backupPath);
+      if (backup.isSymbolicLink() || !backup.isFile()) throw new Error("RADIUS generated client backup must be a regular file");
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    const backupTmp = backupPath + ".tmp-" + process.pid;
+    await copyFile(outputPath, backupTmp);
+    await chmod(backupTmp, 0o600);
+    await rename(backupTmp, backupPath);
   }
   try {
     await writeFile(tmp, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
