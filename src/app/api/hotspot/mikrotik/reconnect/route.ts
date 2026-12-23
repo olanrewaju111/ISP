@@ -10,6 +10,7 @@ import {
   reconnectSecretMatches,
 } from "@/lib/hotspot-credentials";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 import { safeBrowsingTarget } from "@/lib/portal-url";
 import { audit, newCorrelationId } from "@/lib/audit";
 
@@ -35,35 +36,8 @@ export async function POST(req: NextRequest) {
     await trace("REQUEST", "STARTED", { origin: req.headers.get("origin") ?? null, secFetchSite: req.headers.get("sec-fetch-site") ?? null });
     const caller = clientIp(req);
     await enforceRateLimitStrict(`hotspot-reconnect-handback:ip:${caller}`, 20, 60_000);
-    const origin = req.headers.get("origin")?.trim() ?? "";
-    if (origin) {
-      const allowedOrigins = new Set([
-        req.nextUrl.origin,
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "https://localhost:3000",
-        process.env.HFX_PUBLIC_BASE_URL?.replace(/\/$/, "") ?? "",
-      ].filter(Boolean));
-      let parsed: URL | null = null;
-      try { parsed = new URL(origin); } catch { parsed = null; }
-      const deployedHostOrigin = parsed && [
-        "hotspot.int.myworldconnect.com",
-        "portal.int.myworldconnect.com",
-        "gateway.int.myworldconnect.com",
-      ].includes(parsed.hostname) && ["http:", "https:"].includes(parsed.protocol)
-        ? parsed.origin
-        : "";
-      const loopbackOrigin = parsed && ["localhost", "127.0.0.1"].includes(parsed.hostname)
-        && ["", "3000"].includes(parsed.port)
-        ? parsed.origin
-        : "";
-      if (!allowedOrigins.has(origin) && !deployedHostOrigin && !loopbackOrigin) {
-        await trace("ORIGIN", "FAIL", { originHost: parsed?.hostname ?? null });
-        throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
-      }
-    }
-    if (req.headers.get("sec-fetch-site") === "cross-site") {
-      await trace("SEC_FETCH_SITE", "FAIL", { secFetchSite: "cross-site" });
+    if (!isTrustedHotspotOrigin(req)) {
+      await trace("ORIGIN", "FAIL", { originPresent: Boolean(req.headers.get("origin")), secFetchSite: req.headers.get("sec-fetch-site") ?? null });
       throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
     }
 
