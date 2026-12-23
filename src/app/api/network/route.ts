@@ -73,7 +73,7 @@ export function validateAdapterBaseUriShape(raw: string): string {
  * arbitrary private targets: a compromised NAS row cannot turn the app into
  * a general RFC1918/metadata proxy.
  */
-function validateMikrotikCoaSecret(vendor: string, candidate: string | null | undefined): void {
+export function validateMikrotikCoaSecret(vendor: string, candidate: string | null | undefined): void {
   if (vendor !== "MIKROTIK" || !candidate) return;
   const configured = process.env.NAS_RADIUS_SECRET?.trim() ?? "";
   const left = Buffer.from(candidate, "utf8");
