@@ -579,20 +579,22 @@ try {
       status: "ONLINE",
     },
   });
-  const lifecycleSession = await db.radiusSession.create({
-    data: {
-      sessionKey: "TEST-LIFECYCLE-" + randomBytes(16).toString("hex"),
-      acctSessionId: "acct-lifecycle-" + randomBytes(8).toString("hex"),
-      subscriptionId: subscriptionBefore.id,
-      serviceId: liveSession.serviceId,
-      username: code,
-      nasDeviceId: lifecycleNas.id,
-      status: "ACTIVE",
-      startedAt: new Date(Date.now() - 60_000),
-      lastUpdateAt: new Date(),
-    },
-  });
+  let lifecycleSessionId: string | null = null;
   try {
+    const lifecycleSession = await db.radiusSession.create({
+      data: {
+        sessionKey: "TEST-LIFECYCLE-" + randomBytes(16).toString("hex"),
+        acctSessionId: "acct-lifecycle-" + randomBytes(8).toString("hex"),
+        subscriptionId: subscriptionBefore.id,
+        serviceId: liveSession.serviceId,
+        username: code,
+        nasDeviceId: lifecycleNas.id,
+        status: "ACTIVE",
+        startedAt: new Date(Date.now() - 60_000),
+        lastUpdateAt: new Date(),
+      },
+    });
+    lifecycleSessionId = lifecycleSession.id;
     const lifecycleResult = await ingestAccounting({
       statusType: "ACCOUNTING_OFF",
       sessionKey: "",
@@ -605,7 +607,7 @@ try {
       lifecycleResult.processed === true && lifecycleAfter?.status === "STALE",
       { result: lifecycleResult, sessionStatus: lifecycleAfter?.status });
   } finally {
-    await db.radiusSession.delete({ where: { id: lifecycleSession.id } });
+    if (lifecycleSessionId) await db.radiusSession.deleteMany({ where: { id: lifecycleSessionId } });
     await db.nASDevice.delete({ where: { id: lifecycleNas.id } });
   }
 
