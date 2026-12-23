@@ -90,6 +90,8 @@ describe("storedCodeValue / parseStoredCodeValue — the h1: at-rest format", ()
     expect(parseStoredCodeValue("h1:notahexdigest:9999999999999:0")).toBeNull();
     expect(parseStoredCodeValue("h1:8d969eef:notanumber:0")).toBeNull();
     expect(parseStoredCodeValue("a:b:c:d")).toBeNull();
+    expect(parseStoredCodeValue("h2:" + "a".repeat(64) + ":123456789:0:extra")).toBeNull();
+    expect(parseStoredCodeValue("123456:123456789:0:extra")).toBeNull();
   });
 
   test("TTL constant feeds both storage and message copy", () => {
