@@ -87,7 +87,11 @@ export function chilliHandbackTrusted(uamip: string | null | undefined, knownNas
   const rfc1918 = first === 10 || (first === 172 && second >= 16 && second <= 31) ||
     (first === 192 && second === 168);
   if (!rfc1918) return false;
-  return knownNasIps.some((registered) => registered.trim() === ip && isIP(registered.trim()) === 4);
+  return knownNasIps.some((registered) => {
+    const configured = registered.trim();
+    const registeredIp = configured.replace(/:\\d{1,5}$/, "");
+    return registeredIp === ip && isIP(registeredIp) === 4;
+  });
 }
 
 /**
