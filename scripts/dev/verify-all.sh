@@ -9,6 +9,14 @@
 # verify-flw-live-path.ts) are superseded by the per-feature suites below and
 # remain runnable standalone — they are not part of the canonical rail.
 set -u
+if [[ "${NODE_ENV:-}" == "production" ]]; then
+  echo "ERROR: refusing to run destructive developer verification in NODE_ENV=production." >&2
+  exit 2
+fi
+if [[ "${HFX_ALLOW_DESTRUCTIVE_DEV_SWEEP:-0}" != "1" ]]; then
+  echo "ERROR: this sweep starts a lab RADIUS stack and mutates test records. Re-run only after verifying the target DB is a disposable dev/staging database with HFX_ALLOW_DESTRUCTIVE_DEV_SWEEP=1." >&2
+  exit 2
+fi
 cd /home/z/my-project
 ROOT=/home/z/my-project
 
