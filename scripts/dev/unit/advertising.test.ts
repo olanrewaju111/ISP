@@ -7,7 +7,7 @@ import {
   isLegalTransition, isApprovalGradeTransition,
   validateTargeting, parseTargeting, targetingMatches,
   withinEffectiveWindow, parseCampaignDate,
-  derivedSpendKobo, budgetAllowsNextEvent,
+  derivedSpendKobo, budgetAllowsNextEvent, hasServingHistory,
   daySalt, viewerHashOf,
   sanitizeCreativeText,
   CAMPAIGN_EDITABLE_STATUSES, campaignEditReset,
@@ -148,6 +148,12 @@ describe("spend + budget math (billing)", () => {
     // budget 10000 kobo = 4 full thousands at 2500/1000 → impressions 0..3999 serve
     expect(budgetAllowsNextEvent(cpmCamp, [{ impressions: 3999, clicks: 0 }], "IMPRESSION")).toBe(true);
     expect(budgetAllowsNextEvent(cpmCamp, [{ impressions: 4000, clicks: 0 }], "IMPRESSION")).toBe(false);
+  });
+  test("serving history freezes pricing changes to preserve historical accrual", () => {
+    expect(hasServingHistory([{ impressions: 0, clicks: 0 }])).toBe(false);
+    expect(hasServingHistory([{ impressions: 1, clicks: 0 }])).toBe(true);
+    expect(hasServingHistory([{ impressions: 0, clicks: 1 }])).toBe(true);
+    expect(hasServingHistory([{ impressions: 0, clicks: 0 }, { impressions: 0, clicks: 2 }])).toBe(true);
   });
   test("CPC budget gate: clicks allowed while spend + rate <= budget", () => {
     expect(budgetAllowsNextEvent(cpcCamp, [{ impressions: 0, clicks: 2 }], "CLICK")).toBe(true);
