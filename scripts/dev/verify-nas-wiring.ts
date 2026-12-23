@@ -657,6 +657,7 @@ try {
     },
   });
   let lifecycleSessionId: string | null = null;
+  let freshLifecycleSessionId: string | null = null;
   try {
     const lifecycleSession = await db.radiusSession.create({
       data: {
@@ -667,11 +668,25 @@ try {
         username: code,
         nasDeviceId: lifecycleNas.id,
         status: "ACTIVE",
-        startedAt: new Date(Date.now() - 60_000),
-        lastUpdateAt: new Date(),
+        startedAt: new Date(Date.now() - 10 * 60_000),
+        lastUpdateAt: new Date(Date.now() - 5 * 60_000),
       },
     });
     lifecycleSessionId = lifecycleSession.id;
+    const freshLifecycleSession = await db.radiusSession.create({
+      data: {
+        sessionKey: "TEST-LIFECYCLE-FRESH-" + randomBytes(16).toString("hex"),
+        acctSessionId: "acct-lifecycle-fresh-" + randomBytes(8).toString("hex"),
+        subscriptionId: subscriptionBefore.id,
+        serviceId: liveSession.serviceId,
+        username: code,
+        nasDeviceId: lifecycleNas.id,
+        status: "ACTIVE",
+        startedAt: new Date(),
+        lastUpdateAt: new Date(),
+      },
+    });
+    freshLifecycleSessionId = freshLifecycleSession.id;
 
     // A different, correctly registered NAS must not invent accounting for a
     // hotspot service provisioned on the bench NAS.
@@ -702,13 +717,16 @@ try {
       userName: "",
       nasIdentifier: lifecycleNas.code,
       radiusSourceIp: lifecycleNas.ipAddress,
+      acctDelayTimeSec: 120,
     });
     const lifecycleAfter = await db.radiusSession.findUnique({ where: { id: lifecycleSession.id } });
-    check("Accounting-Off marks only the reporting NAS sessions as STALE",
-      lifecycleResult.processed === true && lifecycleAfter?.status === "STALE",
-      { result: lifecycleResult, sessionStatus: lifecycleAfter?.status });
+    const freshLifecycleAfter = await db.radiusSession.findUnique({ where: { id: freshLifecycleSession.id } });
+    check("delayed Accounting-Off stales only older sessions and preserves newer sessions",
+      lifecycleResult.processed === true && lifecycleAfter?.status === "STALE" && freshLifecycleAfter?.status === "ACTIVE",
+      { result: lifecycleResult, olderSessionStatus: lifecycleAfter?.status, newerSessionStatus: freshLifecycleAfter?.status });
   } finally {
     if (lifecycleSessionId) await db.radiusSession.deleteMany({ where: { id: lifecycleSessionId } });
+    if (freshLifecycleSessionId) await db.radiusSession.deleteMany({ where: { id: freshLifecycleSessionId } });
     await db.nASDevice.delete({ where: { id: lifecycleNas.id } });
   }
 
