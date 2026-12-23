@@ -802,6 +802,20 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   // NAS must not be able to invent sessions/usage for a service provisioned
   // on another NAS. Mirror the NAS and device bindings enforced at Access-
   // Accept before creating a new RadiusSession.
+  if (session && !session.callingStationId && p.callingStationId) {
+    // Legacy session rows may predate Calling-Station-Id persistence. Before
+    // filling that empty binding, verify the observed device against the
+    // service's authoritative hotspot/PPPoE device identity.
+    if (service.type === "HOTSPOT" &&
+        !voucherRadiusDeviceMatches(service.networkIdentity ?? "", p.callingStationId)) {
+      return { processed: false, anomaly: "CALLING_STATION_MISMATCH", sessionId: session.id };
+    }
+    if (service.type === "PPPOE" && service.boundDeviceIdentity &&
+        pppoeDeviceVerdict(service.boundDeviceIdentity, p.callingStationId) !== "MATCH") {
+      return { processed: false, anomaly: "CALLING_STATION_MISMATCH", sessionId: session.id };
+    }
+  }
+
   if (!session) {
     // Apply the current service-to-NAS/device binding when a packet would
     // create a new session (including Stop-without-Start). For an existing
