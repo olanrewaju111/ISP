@@ -59,10 +59,18 @@ export async function createSession(userId: string, userAgent: string | undefine
       });
     }
     if (expectedRoleCode === "AGENT") {
-      const agent = expectedAgentId
-        ? await tx.agent.findUnique({ where: { id: expectedAgentId }, select: { status: true } })
-        : null;
-      if (!agent || agent.status !== "ACTIVE") {
+      // Hold a shared row lock until this session transaction commits. An
+      // agency status update takes an exclusive row lock and then revokes all
+      // linked sessions; it therefore cannot miss a session being minted now.
+      let activeAgency = false;
+      if (expectedAgentId && process.env.DATABASE_URL?.startsWith("postgres")) {
+        const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Agent" WHERE "id" = ${expectedAgentId} AND "status" = 'ACTIVE' FOR SHARE`;
+        activeAgency = rows.length === 1;
+      } else if (expectedAgentId) {
+        const agent = await tx.agent.findUnique({ where: { id: expectedAgentId }, select: { status: true } });
+        activeAgency = agent?.status === "ACTIVE";
+      }
+      if (!activeAgency) {
         throw Object.assign(new Error("Agency is not active; please contact support"), {
           code: "AGENT_INACTIVE",
           status: 403,
@@ -84,7 +92,7 @@ export async function createSession(userId: string, userAgent: string | undefine
       evicted = res.count;
     }
     return { evicted };
-  }, { isolationLevel: "Serializable" });
+  });
   return { token, expiresAt, evicted: result.evicted };
 }
 
