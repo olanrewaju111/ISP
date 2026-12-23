@@ -3,7 +3,10 @@
 send it to the sim's CoA listener, print the raw attr walk the sim would do."""
 import hashlib, hmac, os, socket, struct, sys
 
-SECRET = sys.argv[3].encode() if len(sys.argv) > 3 else b"hfx-bench-coa-secret-2026"
+if len(sys.argv) <= 3:
+    raise SystemExit("usage: coa-probe.py <nas-ip> <coa-port> <operator-supplied-coa-secret>")
+
+SECRET = sys.argv[3].encode()
 
 
 def attr(t: int, v: bytes) -> bytes:
