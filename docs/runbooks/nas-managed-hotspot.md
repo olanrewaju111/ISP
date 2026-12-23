@@ -41,6 +41,10 @@ The renderer validates every ONLINE NAS before atomically replacing the generate
 
 For an existing accounting session, NAS identity, subscriber/service ownership and the first observed Calling-Station-Id are immutable bindings. A later packet that changes the MAC is quarantined as `CALLING_STATION_MISMATCH`; it cannot rewrite the session's device identity or redirect a targeted CoA/Disconnect. Correct the NAS session lifecycle and start a fresh session rather than editing the historical binding.
 
+### Voucher attempt throttling
+
+The public voucher-connect route keeps a broad shared-egress IP safety ceiling and a per-device flood ceiling. Tight voucher failure buckets are incremented only after a failed redemption, scoped by a hashed voucher code and device/IP. They are not checked before a valid redemption, so an attacker cannot exhaust a shared-IP voucher bucket and lock out the legitimate holder. Do not reintroduce a pre-connect per-voucher hard lockout.
+
 ### Accounting counter plausibility
 
 RADIUS octet and gigaword attributes are validated as unsigned 32-bit values. Combined cumulative upload plus download above 100 TiB per session is rejected as `COUNTER_IMPLAUSIBLE`; malformed/out-of-range attributes are rejected as `COUNTER_INVALID`. These events are not clamped, charged, or allowed to advance the session baseline, preventing a forged counter from exhausting a subscriber's allowance or triggering FUP/CoA. Investigate FreeRADIUS REST failures and the RADIUS audit trail before changing the ceiling. Confirm NAS gigaword behaviour on staging before release.
