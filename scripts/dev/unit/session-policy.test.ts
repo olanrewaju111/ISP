@@ -90,3 +90,12 @@ describe("isSessionExpired", () => {
     expect(isSessionExpired(new Date(Number.NaN), NOW)).toBe(true);
   });
 });
+
+describe("large session sets", () => {
+  test("evicts every excess active session rather than leaving rows outside a fixed query window", () => {
+    const legacy = Array.from({ length: 70 }, (_, i) => row(`legacy-${i}`, i + 1));
+    const plan = pickSessionEvictions([...legacy, row("new", 0)], STAFF_SESSION_CAP, NOW, "new");
+    expect(plan.evictedIds).toHaveLength(66);
+    expect(plan.keptCount).toBe(STAFF_SESSION_CAP);
+  });
+});
