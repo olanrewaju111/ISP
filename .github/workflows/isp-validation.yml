@@ -66,6 +66,8 @@ jobs:
             if [ "$rc" -ne 0 ]; then
               echo "Integration failed; filtered FreeRADIUS diagnostics (credentials redacted):"
               docker logs isp-validation-freeradius 2>&1 | grep -Ei 'unknown client|ignoring request|no reply|failed to connect|connection refused|rlm_rest.*(fail|error)|rest.*(fail|error)|invalid.*authenticator|message-authenticator' | sed -E 's/(X-RADIUS-SECRET: )[A-Fa-f0-9]+/\\1[REDACTED]/Ig' | tail -n 120 || true
+              echo "Next.js server log tail (includes startup/runtime failures):"
+              tail -n 160 /tmp/isp-hotspot-recovery-next.log || true
               echo "Filtered Next.js diagnostics:"
               grep -Ei 'radius|error|exception|unauthorized' /tmp/isp-hotspot-recovery-next.log | tail -n 80 || true
             fi
