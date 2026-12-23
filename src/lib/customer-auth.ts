@@ -116,7 +116,7 @@ async function readVerifyCode(email: string, purpose: VerifyPurpose): Promise<{ 
   if (!legacy) return null;
   const parsed = parseStoredCodeValue(legacy.value);
   if (!parsed || parsed.expired) return null;
-  return { digest: parsed.digest, attempts: parsed.attempts };
+  return { digest: parsed.digest, attempts: parsed.attempts, scheme: parsed.scheme };
 }
 
 /** Timing-safe comparison of the presented code against the stored digest. */
