@@ -6,8 +6,8 @@
 //     resets on process restart — acceptable for the dev/lab profile);
 //   • REDIS_URL set: fixed-window counters live in Redis (INCR + PEXPIRE),
 //     so limits hold across instances/workers (production profile, TRD §16).
-//     A failing Redis degrades to the memory store after logging once, and
-//     reconnects are retried with backoff — availability beats strictness.
+//     Non-sensitive calls may degrade to memory after logging once; strict
+//     OTP, voucher and reconnect routes fail closed during Redis outages.
 // Fixed-window semantics and verdicts are identical in both stores.
 import { NextRequest } from "next/server";
 import { RedisClient } from "@/lib/resp";
