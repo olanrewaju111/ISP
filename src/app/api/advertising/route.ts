@@ -337,8 +337,8 @@ export async function POST(req: NextRequest) {
       if (body.status && String(body.status) !== "PENDING_APPROVAL") {
         throw new ApiError("VALIDATION", "new placements start as PENDING_APPROVAL — approve via SET_PLACEMENT_STATUS");
       }
-      const weight = body.weight === undefined ? 1 : Math.floor(Number(body.weight));
-      if (!Number.isFinite(weight) || weight < 1 || weight > 100) throw new ApiError("VALIDATION", "weight must be an integer 1..100");
+      const weight = body.weight === undefined ? 1 : Number(body.weight);
+      if (!Number.isInteger(weight) || weight < 1 || weight > 100) throw new ApiError("VALIDATION", "weight must be an integer 1..100");
       // Open-redirect guard: /api/ads/[id]/click 302s the public captive-portal
       // traffic to this URL — it must be a well-formed PUBLIC http(s) web
       // address, not a scheme trick (javascript:, data:) or an internal/metadata
@@ -423,8 +423,8 @@ export async function POST(req: NextRequest) {
         data.name = name;
       }
       if (body.weight !== undefined) {
-        const weight = Math.floor(Number(body.weight));
-        if (!Number.isFinite(weight) || weight < 1 || weight > 100) throw new ApiError("VALIDATION", "weight must be an integer 1..100");
+        const weight = Number(body.weight);
+        if (!Number.isInteger(weight) || weight < 1 || weight > 100) throw new ApiError("VALIDATION", "weight must be an integer 1..100");
         data.weight = weight;
       }
       if (body.note !== undefined) data.note = body.note === null ? null : sanitizeCreativeText(String(body.note), 500);
