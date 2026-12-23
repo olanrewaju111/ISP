@@ -104,23 +104,23 @@ const isBench = Boolean((JSON.parse(nas.capabilitiesJson || "{}") as Record<stri
 const portal = (process.env.PORTAL_BASE_URL?.trim() || (isBench ? "http://127.0.0.1:3000" : "")).replace(/\/$/, "");
 if (!portal) throw new Error("Set PORTAL_BASE_URL to the client-reachable portal origin for a physical NAS");
 const portalUrl = new URL(portal);
-if (!isBench && portalUrl.protocol !== "https:") {
-  throw new Error("A physical NAS requires an HTTPS PORTAL_BASE_URL; HTTP is bench-only");
+if (portalUrl.username || portalUrl.password || portalUrl.pathname !== "/" || portalUrl.search || portalUrl.hash) {
+  throw new Error("PORTAL_BASE_URL must be an origin only (no credentials, path, query or fragment)");
+}
+if (!isBench) {
+  const host = portalUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const loopback = host === "localhost" || host.endsWith(".localhost") ||
+    (isIP(host) === 4 && host.startsWith("127.")) || (isIP(host) === 6 && host === "::1");
+  if (portalUrl.protocol !== "https:" || loopback) {
+    throw new Error("A physical NAS requires a client-reachable, non-loopback HTTPS PORTAL_BASE_URL; HTTP/loopback is bench-only");
+  }
 }
 const radiusHost = process.env.RADIUS_HOST?.trim() || (isBench ? "127.0.0.1" : "");
 if (!radiusHost || isIP(radiusHost) !== 4 || (!isBench && radiusHost.startsWith("127."))) {
   throw new Error("Set RADIUS_HOST to the FreeRADIUS server's reachable IPv4 address for a physical NAS; loopback is bench-only");
 }
 const production = !isBench;
-if (production) {
-  const portalUrl = new URL(portal);
-  if (portalUrl.protocol !== "https:" || portalUrl.hostname === "127.0.0.1") {
-    throw new Error("Physical NAS wiring requires PORTAL_BASE_URL to be a public/trusted HTTPS origin");
-  }
-  if (!process.env.RADIUS_HOST || isIP(radiusHost) !== 4 || radiusHost.startsWith("127.")) {
-    throw new Error("Physical NAS wiring requires RADIUS_HOST to be the reachable bare IPv4 address of the RADIUS/CoA server");
-  }
-}
+
 
 const portalHost = new URL(portal).host;
 const portalName = new URL(portal).hostname;
