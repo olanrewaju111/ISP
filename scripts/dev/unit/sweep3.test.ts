@@ -78,6 +78,9 @@ describe("chilli hand-back trust gate", () => {
     expect(chilliHandbackTrusted("10.10.0.1", [], "3990")).toBe(false);
     expect(chilliHandbackTrusted("192.168.24.1", [], "3990")).toBe(false);
     expect(chilliHandbackTrusted("172.16.5.5", [], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("100.64.0.1", ["100.64.0.1"], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("169.254.1.1", ["169.254.1.1"], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("192.0.2.1", ["192.0.2.1"], "3990")).toBe(false);
   });
   test("public IPv4 is rejected even if accidentally listed as a NAS", () => {
     expect(chilliHandbackTrusted("6.6.6.6", ["6.6.6.6"], "3990")).toBe(false);
