@@ -9,7 +9,7 @@ import {
   decryptReconnectSecret,
   reconnectSecretMatches,
 } from "@/lib/hotspot-credentials";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { safeBrowsingTarget } from "@/lib/portal-url";
 import { audit, newCorrelationId } from "@/lib/audit";
 
@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
     };
     await trace("REQUEST", "STARTED", { origin: req.headers.get("origin") ?? null, secFetchSite: req.headers.get("sec-fetch-site") ?? null });
     const caller = clientIp(req);
-    await enforceRateLimit(`hotspot-reconnect-handback:ip:${caller}`, 20, 60_000);
+    await enforceRateLimitStrict(`hotspot-reconnect-handback:ip:${caller}`, 20, 60_000);
     const origin = req.headers.get("origin")?.trim() ?? "";
     if (origin) {
       const allowedOrigins = new Set([
@@ -97,7 +97,7 @@ export async function POST(req: NextRequest) {
       throw new ApiError("UNAUTHENTICATED", "Reconnect session is invalid or expired. Recover access again.", 401);
     }
     // Avoid creating Redis limiter keys for attacker-chosen HFXD usernames.
-    await enforceRateLimit(`hotspot-reconnect-handback:credential:${credential.username}`, 20, 60_000);
+    await enforceRateLimitStrict(`hotspot-reconnect-handback:credential:${credential.username}`, 20, 60_000);
     const now = new Date();
     if (credential.revokedAt || credential.expiresAt <= now ||
         !reconnectSecretMatches(secret, credential.secretDigest) ||
