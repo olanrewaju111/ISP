@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { handle, ok, ApiError } from "@/lib/api";
 import { completeHotspotRecovery } from "@/lib/hotspot-recovery";
@@ -23,7 +24,7 @@ export async function POST(req: NextRequest) {
     if (!email || !subscriptionReference || !code || !mac || !nas) {
       throw new ApiError("VALIDATION", "Email, subscription reference, code and hotspot device context are required", 400);
     }
-    await enforceRateLimitStrict(`hotspot-recovery-verify:email:${email}`, 5, 60_000);
+    await enforceRateLimitStrict(`hotspot-recovery-verify:email:${createHash("sha256").update(email).digest("hex")}`, 5, 60_000);
     const issued = await completeHotspotRecovery({ email, subscriptionReference, code, mac, nas, ip });
     const res = ok({ recovered: true, username: issued.username, disconnectedSessions: issued.disconnectedSessions, disconnectPending: issued.disconnectPending }, 200, {
       "Cache-Control": "no-store, private",
