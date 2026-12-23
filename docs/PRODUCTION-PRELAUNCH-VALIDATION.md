@@ -47,6 +47,7 @@ Verify presence and correct injection of the following values without displaying
 - `RADIUS_REST_SECRET` (48 hexadecimal characters; platform ↔ FreeRADIUS REST)
 - Per-NAS RADIUS/CoA shared secret (64 hexadecimal characters, unique per NAS, stored encrypted in Admin → Network)
 - `HFX_HOTSPOT_RECOVERY_PEPPER`
+- `HFX_PORTAL_OTP_PEPPER` (dedicated HMAC key for customer registration/password-reset OTPs)
 - `HFX_HOTSPOT_CREDENTIAL_KEY` (base64-encoded 32-byte key)
 - `HOTSPOT_ENFORCEMENT_CRON_SECRET`
 - Provider credentials for the intended payment rail, initially sandbox/test mode
