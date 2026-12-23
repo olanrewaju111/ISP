@@ -25,6 +25,17 @@ export function recoveryChallengeUsable(
     challenge.attempts < HOTSPOT_RECOVERY_MAX_ATTEMPTS;
 }
 
+export function recoveryResendCooldownOpen(
+  challenge: { createdAt: Date },
+  now = new Date(),
+  cooldownMs = 60_000,
+): boolean {
+  const createdAt = challenge.createdAt?.getTime();
+  return Number.isFinite(createdAt) && Number.isFinite(now.getTime()) &&
+    Number.isSafeInteger(cooldownMs) && cooldownMs >= 0 &&
+    now.getTime() - createdAt >= cooldownMs;
+}
+
 export function recoveryDeviceMatches(storedMac: string, presentedMac: string): boolean {
   const stored = normalizeMac(storedMac);
   const presented = normalizeMac(presentedMac);
@@ -356,6 +367,11 @@ export async function requestHotspotRecovery(input: {
   try {
     challengeRow = await db.$transaction(async (tx) => {
       const current = await tx.hotspotRecoveryChallenge.findUnique({ where: { subscriptionId: sub.id } });
+      if (current && !recoveryResendCooldownOpen(current, now)) {
+        // Database-backed cooldown remains effective even if Redis rate-limit
+        // storage is unavailable or requests reach different app instances.
+        return null;
+      }
       if (current && current.consumedAt === null && current.expiresAt > now &&
           current.attempts < HOTSPOT_RECOVERY_MAX_ATTEMPTS) {
         // Do not let unauthenticated callers replace an active code and
