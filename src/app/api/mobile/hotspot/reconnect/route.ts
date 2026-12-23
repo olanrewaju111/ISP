@@ -5,7 +5,7 @@ import { db } from "@/lib/db";
 import { buildNasRedirect } from "@/lib/hotspot";
 import { ensureHotspotPortalCredential } from "@/lib/hotspot-portal";
 import { HOTSPOT_RECONNECT_COOKIE_OPTIONS } from "@/lib/hotspot-credentials";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 
 /**
  * Issue the selected customer device's reconnect cookie only when they
@@ -39,8 +39,8 @@ export async function POST(req: NextRequest) {
     }
 
     const ip = clientIp(req);
-    await enforceRateLimit("customer-hotspot-reconnect:account:" + ctx.account.id, 10, 60_000);
-    await enforceRateLimit("customer-hotspot-reconnect:ip:" + ip, 30, 60_000);
+    await enforceRateLimitStrict("customer-hotspot-reconnect:account:" + ctx.account.id, 10, 60_000);
+    await enforceRateLimitStrict("customer-hotspot-reconnect:ip:" + ip, 30, 60_000);
 
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
     const serviceId = typeof body.serviceId === "string" ? body.serviceId.trim().slice(0, 100) : "";
