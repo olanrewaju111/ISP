@@ -113,7 +113,7 @@ Keep `MWC_RADIUS_NAS_IPV4S` identical to the IPv4 source addresses of every ONLI
 
 ### Encrypt existing NAS credentials
 
-`apiSecret` and `coaSecret` are stored as AES-256-GCM ciphertext, bound to NAS code and credential purpose. Set a dedicated stable key; do not reuse `RADIUS_REST_SECRET` or `NAS_RADIUS_SECRET`. Legacy lab shared-secret literals were present in earlier repository history. Removing them from the current tree does not erase Git history: treat every former lab default as compromised and never reuse it. Generate fresh values for `NAS_RADIUS_SECRET`, `RADIUS_REST_SECRET`, and any RouterOS API credential that may have reused a sample value; rotate the RouterOS `/radius` entry and FreeRADIUS client secret together.
+`apiSecret` and `coaSecret` are stored as AES-256-GCM ciphertext, bound to NAS code and credential purpose. Set a dedicated stable key; do not reuse `RADIUS_REST_SECRET`, any per-NAS RADIUS/CoA secret, or the lab-only `NAS_RADIUS_SECRET`. Legacy lab shared-secret literals were present in earlier repository history. Removing them from the current tree does not erase Git history: treat every former lab default as compromised and never reuse it. Generate fresh values for each production NAS, `RADIUS_REST_SECRET`, and any RouterOS API credential that may have reused a sample value; rotate each RouterOS `/radius` entry and FreeRADIUS client secret together.
 
 ```sh
 # Generate once and store in the deployment secret manager / protected .env.
