@@ -42,8 +42,9 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       // Dispatch-time re-check of the stored target (open-redirect defence).
       const ok = await checkPublicHttpUrl(target);
       if (ok.allowed) {
-        await recordClick(placement.id, campaign.id, ip, now, revenue);
-        return NextResponse.redirect(target, 302);
+        const recorded = await recordClick(placement.id, campaign.id, ip, now, revenue);
+        if (recorded) return NextResponse.redirect(target, 302);
+        return pixelResponse();
       }
       return pixelResponse(); // stored target no longer public — never redirect
     }
