@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { validateAdapterBaseUri } from "@/app/api/network/route";
+import { validateAdapterBaseUri, validateMikrotikCoaSecret } from "@/app/api/network/route";
 
 const originalNodeEnv = process.env.NODE_ENV;
 const originalLoopback = process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS;
+const originalRadiusSecret = process.env.NAS_RADIUS_SECRET;
 
 afterEach(() => {
   if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
   else process.env.NODE_ENV = originalNodeEnv;
   if (originalLoopback === undefined) delete process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS;
   else process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS = originalLoopback;
+  if (originalRadiusSecret === undefined) delete process.env.NAS_RADIUS_SECRET;
+  else process.env.NAS_RADIUS_SECRET = originalRadiusSecret;
 });
 
 describe("NAS management URL allowlist", () => {
@@ -49,5 +52,23 @@ describe("NAS management URL allowlist", () => {
     process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS = "1";
     expect(validateAdapterBaseUri("http://127.0.0.1:8081", "127.0.0.1")).toBe("http://127.0.0.1:8081");
     expect(() => validateAdapterBaseUri("http://127.0.0.2:8081", "127.0.0.2")).toThrow(/HTTPS/);
+  });
+});
+
+describe("MikroTik CoA shared-secret parity", () => {
+  test("accepts only the exact protected NAS RADIUS secret", () => {
+    process.env.NAS_RADIUS_SECRET = "ab".repeat(32);
+    expect(() => validateMikrotikCoaSecret("MIKROTIK", "ab".repeat(32))).not.toThrow();
+    expect(() => validateMikrotikCoaSecret("MIKROTIK", "cd".repeat(32))).toThrow(/same shared secret/);
+  });
+
+  test("fails closed when the protected RADIUS secret is not configured", () => {
+    delete process.env.NAS_RADIUS_SECRET;
+    expect(() => validateMikrotikCoaSecret("MIKROTIK", "ab".repeat(32))).toThrow(/same shared secret/);
+  });
+
+  test("does not impose MikroTik's single-secret rule on other vendors", () => {
+    delete process.env.NAS_RADIUS_SECRET;
+    expect(() => validateMikrotikCoaSecret("OPNSENSE", "vendor-specific-secret")).not.toThrow();
   });
 });
