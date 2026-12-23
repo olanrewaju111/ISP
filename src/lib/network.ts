@@ -77,6 +77,34 @@ export async function processAccountingEvent(opts: {
           };
         }
 
+        const counterRegressed =
+          (opts.inputOctetsMb !== undefined && opts.inputOctetsMb < session.inputOctetsMb) ||
+          (opts.outputOctetsMb !== undefined && opts.outputOctetsMb < session.outputOctetsMb);
+        if (counterRegressed && (opts.sessionTimeSec === undefined || opts.sessionTimeSec <= session.sessionTimeSec)) {
+          // A lower counter is a new epoch only when NAS session time has
+          // advanced. Otherwise it may be a delayed snapshot; charging it as a
+          // reset would double-count old bytes. Fail closed and require a fresh
+          // session/advanced session-time sample before accepting the new epoch.
+          await tx.radiusAccounting.create({
+            data: {
+              sessionId: session.id,
+              eventType: opts.eventType,
+              acctUniqueId: opts.sessionKey,
+              inputOctetsMb: opts.inputOctetsMb ?? session.inputOctetsMb,
+              outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
+              sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec,
+              reportedAt,
+              processed: false,
+              anomaly: "COUNTER_RESET_UNCONFIRMED",
+            },
+          });
+          return {
+            kind: "stale" as const,
+            anomaly: "COUNTER_RESET_UNCONFIRMED",
+            subscriptionId: session.subscriptionId,
+          };
+        }
+
         const lastSameType = await tx.radiusAccounting.findFirst({
           where: { sessionId: session.id, eventType: opts.eventType },
           orderBy: { reportedAt: "desc" },
