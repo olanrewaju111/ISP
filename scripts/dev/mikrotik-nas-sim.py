@@ -38,7 +38,7 @@ Usage:
       --client-mac AA:BB:CC:DD:EE:F0 --client-ip 10.5.50.41 \
       --identity-mac CC:2D:E0:11:22:33 \
       [--interim-sec 3] [--portal http://127.0.0.1:3000] \
-      [--freeradius 127.0.0.1] --nas-secret <runtime-secret> --coa-secret <runtime-secret> --api-secret <runtime-secret>
+      [--freeradius 127.0.0.1] (shared secrets are read only from protected environment variables)
 
   GET /status (JSON) mirrors the whole bench state for the acceptance driver:
   online hotspot sessions, parsed accept attributes, CoA events, REST state,
@@ -50,7 +50,6 @@ import hashlib
 import os
 import hmac
 import json
-import os
 import re
 import socket
 import struct
