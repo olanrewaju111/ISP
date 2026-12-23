@@ -15,7 +15,6 @@ export async function POST(req: NextRequest) {
     const subscriptionReference = typeof body.subscriptionReference === "string"
       ? body.subscriptionReference.trim().toUpperCase().slice(0, 48) : "";
     if (!email || !subscriptionReference) throw new ApiError("VALIDATION", "Email and subscription reference are required", 400);
-    await enforceRateLimitStrict(`hotspot-recovery-request:email:${email}`, 3, 60 * 60_000);
     const result = await requestHotspotRecovery({ email, subscriptionReference, ip });
     return ok(result, 202, { "Cache-Control": "no-store, private", "Pragma": "no-cache" });
   });
