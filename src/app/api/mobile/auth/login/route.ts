@@ -5,6 +5,7 @@ import { NextRequest } from "next/server";
 import { handle, ok, ApiError } from "@/lib/api";
 import { loginCustomer, CUSTOMER_COOKIE } from "@/lib/customer-auth";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { shouldUseSecureCookie } from "@/lib/auth-cookie";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
@@ -28,7 +29,7 @@ export async function POST(req: NextRequest) {
     const res = ok({ token: session.token, expiresAt: session.expiresAt, evictedSessions: session.evicted }, 200);
     res.cookies.set(CUSTOMER_COOKIE, session.token, {
       httpOnly: true, sameSite: "lax", expires: session.expiresAt, path: "/",
-      secure: process.env.AUTH_COOKIE_SECURE === "true",
+      secure: shouldUseSecureCookie(),
     });
     return res;
   });
