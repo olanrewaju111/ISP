@@ -769,6 +769,16 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
       return { processed: false, anomaly: "STOP_WITHOUT_START", sessionId: session!.id };
     }
   }
+  // A session key is globally unique, but it is not an authorization token.
+  // Never let a different registered NAS mutate an existing session by replaying
+  // or guessing its Acct-Unique-Session-Id.
+  if (session && session.nasDeviceId !== nas.id) {
+    return { processed: false, anomaly: "SESSION_NAS_MISMATCH", sessionId: session.id };
+  }
+  if (session && session.serviceId !== serviceId) {
+    return { processed: false, anomaly: "SESSION_OWNER_MISMATCH", sessionId: session.id };
+  }
+
   if (session && ((acctSessionId && !session.acctSessionId) || (p.callingStationId && session.callingStationId !== p.callingStationId.slice(0, 64)))) {
     session = await db.radiusSession.update({ where: { id: session.id }, data: {
       ...(acctSessionId && !session.acctSessionId ? { acctSessionId } : {}),
