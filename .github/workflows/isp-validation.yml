@@ -85,6 +85,24 @@ jobs:
           done
           if [ "$READY" != "1" ]; then cat /tmp/isp-hotspot-recovery-next.log; exit 1; fi
 
+          # Verify the live Next.js 16 Proxy emits a fresh nonce, forbids
+          # unsafe-inline scripts, and Next.js applies that nonce to HTML scripts.
+          curl -fsS -D /tmp/portal-csp-headers-1.txt -o /tmp/portal-csp-page-1.html http://127.0.0.1:3000/portal
+          CSP1="$(awk 'tolower($1) == "content-security-policy:" { $1=""; sub(/^ /, ""); print; exit }' /tmp/portal-csp-headers-1.txt)"
+          NONCE1="$(printf '%s' "$CSP1" | sed -n "s/.*'nonce-\\([^']*\\)'.*/\\1/p")"
+          test -n "$NONCE1"
+          SCRIPT_SRC1="${CSP1#*script-src }"
+          SCRIPT_SRC1="${SCRIPT_SRC1%%;*}"
+          case "$SCRIPT_SRC1" in *unsafe-inline*) echo "CSP script-src still allows unsafe-inline"; exit 1 ;; esac
+          grep -Fq "nonce=\"$NONCE1\"" /tmp/portal-csp-page-1.html
+
+          curl -fsS -D /tmp/portal-csp-headers-2.txt -o /tmp/portal-csp-page-2.html http://127.0.0.1:3000/portal
+          CSP2="$(awk 'tolower($1) == "content-security-policy:" { $1=""; sub(/^ /, ""); print; exit }' /tmp/portal-csp-headers-2.txt)"
+          NONCE2="$(printf '%s' "$CSP2" | sed -n "s/.*'nonce-\\([^']*\\)'.*/\\1/p")"
+          test -n "$NONCE2"
+          test "$NONCE1" != "$NONCE2"
+          grep -Fq "nonce=\"$NONCE2\"" /tmp/portal-csp-page-2.html
+
           # Start FreeRADIUS only after the app is listening: rlm_rest opens
           # its connection pool during module initialization.
           mkdir -p "$RUNNER_TEMP/isp-raddb"
