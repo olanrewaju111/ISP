@@ -27,7 +27,7 @@ function validateNasCode(value: unknown): string {
 }
 function validateNasIpAddress(value: unknown): string {
   const v = nasText(value, "ipAddress", 45);
-  if (isIP(v) === 0) throw new ApiError("VALIDATION", "ipAddress must be a single valid IPv4 or IPv6 address (no CIDR or port)");
+  if (isIP(v) !== 4) throw new ApiError("VALIDATION", "ipAddress must be a single IPv4 address (no CIDR, port, hostname or IPv6; NAS RADIUS source binding currently uses IPv4)");
   return v;
 }
 function validateNasVendor(value: unknown): string {
