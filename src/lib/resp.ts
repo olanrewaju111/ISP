@@ -112,6 +112,11 @@ export class RedisClient {
   /** Establish (or reuse) the connection; sends AUTH/SELECT once. */
   private connect(): Promise<void> {
     if (this.sock && !this.sock.destroyed) return Promise.resolve();
+    if (this.sock?.destroyed) {
+      // A request may arrive between socket destruction and its asynchronous
+      // close event. Clear the stale resolved connect promise synchronously.
+      this.abortConnection(new Error("Redis connection is closed"));
+    }
     if (this.connecting) return this.connecting;
     this.connecting = new Promise<void>((resolve, reject) => {
       const sock = createConnection({ host: this.url.host, port: this.url.port }, () => {
