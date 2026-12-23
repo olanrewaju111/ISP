@@ -38,6 +38,7 @@ export async function POST(req: NextRequest) {
     password: String(body.password ?? body["Cleartext-Password"] ?? body["Password"] ?? "").slice(0, 128),
     authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
     nasIdentifier: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60),
+    radiusSourceIp: body.radiusSourceIp ? String(body.radiusSourceIp).slice(0, 45) : undefined,
     calledStationId: body.calledStationId ? String(body.calledStationId).slice(0, 64) : undefined,
     callingStationId: body.callingStationId ? String(body.callingStationId).slice(0, 64) : undefined,
   });
