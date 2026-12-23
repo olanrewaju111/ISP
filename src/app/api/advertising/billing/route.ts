@@ -33,9 +33,26 @@ export async function GET(req: NextRequest) {
 
     const statements = await Promise.all(advertisers.map(async (adv) => {
       const campaigns = await Promise.all(adv.campaigns.map(async (c) => {
-        const lifetimeSpendKobo = derivedSpendKobo(c, c.placements);
-        const lifetimeImpressions = c.placements.reduce((s, p) => s + p.impressions, 0);
-        const lifetimeClicks = c.placements.reduce((s, p) => s + p.clicks, 0);
+        // The immutable event ledger is the billing source of truth. Fast
+        // placement counters are reconciled separately so drift is visible and
+        // never silently changes an advertiser's statement.
+        const [lifetimeImpressions, lifetimeClickAgg] = await Promise.all([
+          db.adImpression.count({ where: { campaignId: c.id } }),
+          db.adClickEvent.aggregate({ where: { campaignId: c.id }, _sum: { revenueKobo: true }, _count: true }),
+        ]);
+        const lifetimeClicks = lifetimeClickAgg._count;
+        const counterSpendKobo = derivedSpendKobo(c, c.placements);
+        const eventSpendKobo = c.pricingModel === "CPC"
+          ? (lifetimeClickAgg._sum.revenueKobo ?? 0)
+          : Math.floor((lifetimeImpressions * Math.max(0, c.cpmKobo ?? 0)) / 1000);
+        const counterImpressions = c.placements.reduce((sum, p) => sum + p.impressions, 0);
+        const counterClicks = c.placements.reduce((sum, p) => sum + p.clicks, 0);
+        const reconciliationStatus = counterImpressions === lifetimeImpressions
+          && counterClicks === lifetimeClicks
+          && counterSpendKobo === eventSpendKobo
+          ? "RECONCILED"
+          : "MISMATCH";
+        const lifetimeSpendKobo = eventSpendKobo;
 
         // Window figures re-derive from the event tables (pseudonymous rows only).
         const wImp = await db.adImpression.count({ where: { campaignId: c.id, createdAt: { gte: since } } });
@@ -53,6 +70,13 @@ export async function GET(req: NextRequest) {
           campaignId: c.id, campaign: c.name, status: c.status, pricingModel: c.pricingModel,
           rateNaira: (c.pricingModel === "CPC" ? (c.cpcKobo ?? 0) : (c.cpmKobo ?? 0)) / 100,
           window: { impressions: wImp, clicks: windowClicks, spendNaira: windowSpendKobo / 100 },
+          reconciliation: {
+            status: reconciliationStatus,
+            counterSpendNaira: counterSpendKobo / 100,
+            eventSpendNaira: eventSpendKobo / 100,
+            counterImpressions, eventImpressions: lifetimeImpressions,
+            counterClicks, eventClicks: lifetimeClicks,
+          },
           lifetime: {
             impressions: lifetimeImpressions, clicks: lifetimeClicks, spendNaira: lifetimeSpendKobo / 100,
             budgetNaira: c.budgetKobo !== null && c.budgetKobo !== undefined ? c.budgetKobo / 100 : null,
@@ -75,7 +99,8 @@ export async function GET(req: NextRequest) {
         windowDays: days, windowImpressions: c.window.impressions, windowClicks: c.window.clicks,
         windowSpendNaira: c.window.spendNaira,
         lifetimeImpressions: c.lifetime.impressions, lifetimeClicks: c.lifetime.clicks,
-        lifetimeSpendNaira: c.lifetime.spendNaira,
+        lifetimeSpendNaira: c.lifetime.spendNaira, reconciliationStatus: c.reconciliation.status,
+        counterSpendNaira: c.reconciliation.counterSpendNaira,
         budgetNaira: c.lifetime.budgetNaira ?? "", budgetRemainingNaira: c.lifetime.budgetRemainingNaira ?? "",
       })));
       await audit({ actor: user, action: "REPORT_EXPORT", entityType: "AdvertisingBilling", entityId: "statements", after: { format: "csv", days } });
@@ -95,7 +120,7 @@ export async function GET(req: NextRequest) {
       statements,
       totals,
       settlementNote: "BRD §16: cash settlement with advertisers is a later-phase feature — statements report accrued spend only",
-      privacyNote: "figures derive from placement counters and anonymised daily-rotating viewer-hash events only — no customer identifiers (BR-042)",
+      privacyNote: "billing totals derive from immutable anonymised event rows; placement counters are reported as a reconciliation check — no customer identifiers (BR-042)",
     });
   });
 }
