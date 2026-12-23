@@ -80,6 +80,8 @@ describe("hotspot reconnect credentials", () => {
     expect(HOTSPOT_RECONNECT_COOKIE_OPTIONS.httpOnly).toBe(true);
     expect(HOTSPOT_RECONNECT_COOKIE_OPTIONS.sameSite).toBe("lax");
     expect(HOTSPOT_RECONNECT_COOKIE_OPTIONS.path).toBe("/");
+    // Host-only: never send this bearer credential to unrelated internal subdomains.
+    expect(HOTSPOT_RECONNECT_COOKIE_OPTIONS).not.toHaveProperty("domain");
   });
 
   test("rejects unsafe or unbounded credential lifetimes", () => {
