@@ -33,17 +33,32 @@ export function recoveryDeviceMatches(storedMac: string, presentedMac: string): 
 
 export function recoveryNasEligible(nas: { vendor: string; status: string; hotspotAddress: string | null } | null | undefined): boolean {
   if (!nas || nas.vendor !== "MIKROTIK" || nas.status !== "ONLINE" || !nas.hotspotAddress) return false;
-  const address = nas.hotspotAddress.trim();
-  const match = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(address);
+  const match = /^([a-zA-Z0-9.-]+)(?::(\d{1,5}))?$/.exec(nas.hotspotAddress.trim());
   if (!match) return false;
-  const octets = match[1].split(".").map(Number);
-  if (octets.some((part) => part < 0 || part > 255)) return false;
-  const [a, b] = octets;
-  const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-  const privateAddress = rfc1918 && isPrivateIpv4(match[1]);
-  const labLoopback = a === 127 && Boolean(match[2]) && isPrivateIpv4(match[1]);
+  const host = match[1];
   const port = match[2] ? Number(match[2]) : 80;
-  return (privateAddress || labLoopback) && port >= 1 && port <= 65535;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+
+  const octets = host.split(".").map(Number);
+  const validIpv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) &&
+    octets.length === 4 && octets.every((part) => Number.isInteger(part) && part >= 0 && part <= 255);
+  if (validIpv4) {
+    const [a, b] = octets;
+    const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+    const privateAddress = rfc1918 && isPrivateIpv4(host);
+    const labLoopback = a === 127 && Boolean(match[2]) && isPrivateIpv4(host);
+    return privateAddress || labLoopback;
+  }
+
+  // Admin validation also permits internal myWorldConnect hostnames. Recovery
+  // must accept the same canonical endpoint form, including an optional port,
+  // while rejecting public names, empty labels and malformed DNS labels.
+  const labels = host.toLowerCase().split(".");
+  return host.length <= 253 &&
+    labels.length >= 3 &&
+    labels.every((label) => label.length >= 1 && label.length <= 63 &&
+      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) &&
+    host.toLowerCase().endsWith(".int.myworldconnect.com");
 }
 
 const pepper = () => {
