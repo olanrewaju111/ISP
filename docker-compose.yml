@@ -203,6 +203,27 @@ services:
         done
     restart: unless-stopped
 
+  # Build a fresh production RADIUS client allowlist from encrypted, ONLINE
+  # NAS records before FreeRADIUS starts. Secrets are written only to the
+  # mode-0600 bind-mounted runtime file, never to the repository or logs.
+  radius-client-render:
+    build:
+      context: .
+      dockerfile: infra/production/Dockerfile
+      target: radius-config
+    environment:
+      DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+      HFX_NAS_CREDENTIAL_KEY: ${HFX_NAS_CREDENTIAL_KEY:?set HFX_NAS_CREDENTIAL_KEY in .env}
+      NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
+    volumes:
+      - ./infra/freeradius/etc:/runtime/raddb
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
   freeradius:
     image: freeradius/freeradius-server:3.2.11
     # The mounted raddb tree contains runtime placeholders for the REST and
@@ -229,39 +250,23 @@ services:
 
           RUNTIME_RADDB=$$(mktemp -d /tmp/mwc-raddb.XXXXXX)
           cp -a /etc/raddb/. "$${RUNTIME_RADDB}/"
-          awk '
-            $1 == "client" && ($2 == "lab-loopback" || $2 == "lab-gateway") {
-              skip = 1
-              next
-            }
-            skip {
-              if ($1 == "}") skip = 0
-              next
-            }
-            { print }
-          ' "$${RUNTIME_RADDB}/clients.conf" > "$${RUNTIME_RADDB}/clients.conf.production"
-          mv "$${RUNTIME_RADDB}/clients.conf.production" "$${RUNTIME_RADDB}/clients.conf"
-
-          if awk '$1 == "client" && ($2 == "lab-loopback" || $2 == "lab-gateway") { found=1 } END { exit !found }' "$${RUNTIME_RADDB}/clients.conf"; then
-            echo "Lab RADIUS clients must not be enabled in production" >&2
+          if [ ! -s "${RUNTIME_RADDB}/clients.generated.conf" ]; then
+            echo "Generated production RADIUS client allowlist is missing or empty" >&2
             exit 1
           fi
 
-          NAS_COUNT=$$(awk '$1 == "client" && $2 == "nas-lkk-01" { n++ } END { print n+0 }' "$${RUNTIME_RADDB}/clients.conf")
-          if [ "$${NAS_COUNT}" -ne 1 ]; then
-            echo "Expected exactly one production NAS client; found $${NAS_COUNT}" >&2
+          NAS_COUNT=$(awk '$1 == "client" { n++ } END { print n+0 }' "${RUNTIME_RADDB}/clients.generated.conf")
+          if [ "${NAS_COUNT}" -lt 1 ]; then
+            echo "No ONLINE NAS clients were rendered; refusing to start FreeRADIUS" >&2
             exit 1
           fi
 
-          sed -i "s|__RADIUS_REST_SECRET__|$${RADIUS_REST_SECRET}|g" \
-            "$${RUNTIME_RADDB}/sites-enabled/heedfx"
-
-          sed -i "s|__NAS_RADIUS_SECRET__|$${NAS_RADIUS_SECRET}|g" \
-            "$${RUNTIME_RADDB}/clients.conf"
+          sed -i "s|__RADIUS_REST_SECRET__|${RADIUS_REST_SECRET}|g" \
+            "${RUNTIME_RADDB}/sites-enabled/heedfx"
 
           if grep -Eq '__RADIUS_REST_SECRET__|__NAS_RADIUS_SECRET__' \
-            "$${RUNTIME_RADDB}/sites-enabled/heedfx" \
-            "$${RUNTIME_RADDB}/clients.conf"; then
+            "${RUNTIME_RADDB}/sites-enabled/heedfx" \
+            "${RUNTIME_RADDB}/clients.generated.conf"; then
             echo "Unresolved FreeRADIUS secret placeholder" >&2
             exit 1
           fi
@@ -277,6 +282,8 @@ services:
     depends_on:
       app:
         condition: service_healthy
+      radius-client-render:
+        condition: service_completed_successfully
     ports:
       # Bind AAA only to the server's private LAN address, never wildcard interfaces.
       # Host firewall additionally allowlists exact NAS source IPs.
