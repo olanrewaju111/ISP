@@ -57,7 +57,20 @@ jobs:
           NEXT_TELEMETRY_DISABLED: "1"
         run: |
           APP_PID=""
-          trap 'if [ -n "$APP_PID" ]; then kill "$APP_PID" 2>/dev/null || true; fi; pkill -f "[n]ext dev -p 3000" 2>/dev/null || true; docker rm -f isp-validation-freeradius >/dev/null 2>&1 || true' EXIT
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "Integration failed; filtered FreeRADIUS diagnostics (credentials redacted):"
+              docker logs isp-validation-freeradius 2>&1 | grep -Ei 'unknown client|ignoring request|no reply|failed to connect|connection refused|rlm_rest.*(fail|error)|rest.*(fail|error)|invalid.*authenticator|message-authenticator' | sed -E 's/(X-RADIUS-SECRET: )[A-Fa-f0-9]+/\\1[REDACTED]/Ig' | tail -n 120 || true
+              echo "Filtered Next.js diagnostics:"
+              grep -Ei 'radius|error|exception|unauthorized' /tmp/isp-hotspot-recovery-next.log | tail -n 80 || true
+            fi
+            if [ -n "$APP_PID" ]; then kill "$APP_PID" 2>/dev/null || true; fi
+            pkill -f "[n]ext dev -p 3000" 2>/dev/null || true
+            docker rm -f isp-validation-freeradius >/dev/null 2>&1 || true
+            return "$rc"
+          }
+          trap cleanup EXIT
           bunx next dev -p 3000 > /tmp/isp-hotspot-recovery-next.log 2>&1 &
           APP_PID=$!
           READY=0
