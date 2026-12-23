@@ -35,12 +35,12 @@ refused by Compose — pick one file per host:
    bun scripts/dev/build-postgres-schema.ts --check  # CI-style staleness gate
    ```
 2. **Set secrets** in the project-root `.env`: `POSTGRES_PASSWORD`,
-   `RADIUS_REST_SECRET` (48 hex chars), `NAS_RADIUS_SECRET` (64 hex chars), and
-   `HFX_NAS_CREDENTIAL_KEY` (64 hex chars). The app and renderer require the
-   NAS credential key; the renderer also validates the NAS shared secret.
-   `bash scripts/dev/rotate-radius-secret.sh` rotates only the REST secret.
-   Set `NAS_RADIUS_SECRET` independently and make it match the encrypted
-   Admin → Network NAS `coaSecret` and the MikroTik `/radius` client secret. `REDIS_URL` is wired
+   `RADIUS_REST_SECRET` (48 hex chars), and `HFX_NAS_CREDENTIAL_KEY` (64 hex chars),
+   plus the hotspot recovery/credential keys and enforcement cron secret. The
+   app and renderer require the NAS credential key. Each ONLINE NAS must have
+   its own unique 64-hex RADIUS/CoA secret entered in Admin → Network; configure
+   that same value in the router's `/radius` entry and incoming CoA listener.
+   The production stack does not read the lab-only `NAS_RADIUS_SECRET`. `REDIS_URL` is wired
    to `redis://redis:6379` automatically. Optional provider keys
    (Flutterwave/Termii/Resend, `AD_VIEWER_SALT`) pass through the
   `app` service; unset simply means the provider is not configured. Set
@@ -61,10 +61,10 @@ refused by Compose — pick one file per host:
    administrator and NAS are provisioned.
 4. **Create the initial administrator** using the bootstrap procedure below.
 5. **Create the physical NAS** under Admin → Network. Set its exact IPv4
-   RADIUS source address, vendor `MIKROTIK`, status `ONLINE`, and ensure its
-   CoA secret is encrypted in the NAS row. For MikroTik, the API defaults this
-   encrypted value from `NAS_RADIUS_SECRET`; the router's `/radius` shared
-   secret must be identical.
+   RADIUS source address, vendor `MIKROTIK`, status `ONLINE`, and enter a
+   unique 64-hex RADIUS/CoA shared secret. The API encrypts it in the NAS row;
+   configure the identical value in that router's `/radius` entry and incoming
+   CoA listener. Do not reuse another NAS's secret.
 6. **Render and start FreeRADIUS**:
    ```bash
    docker compose up -d --force-recreate radius-client-render
@@ -72,7 +72,7 @@ refused by Compose — pick one file per host:
    ```
    The renderer reads only `ONLINE` `NASDevice` rows, decrypts each shared
    secret using `HFX_NAS_CREDENTIAL_KEY`, rejects duplicate/non-routable
-   source addresses and secret mismatches, and writes a mode-0600
+   source addresses and duplicate shared secrets, and writes a mode-0600
    `clients.generated.conf` ignored by Git. FreeRADIUS includes that file,
    validates its runtime configuration, and refuses to start if no client was
    rendered.
