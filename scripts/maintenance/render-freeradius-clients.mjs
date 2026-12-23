@@ -1,0 +1,80 @@
+import { createDecipheriv } from "node:crypto";
+import { chmod, lstat, rename, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
+import { PrismaClient } from "@prisma/client";
+
+const PREFIX = "enc:v1:";
+const AAD_PREFIX = "myWorldConnect:nas-credential:v1:";
+const db = new PrismaClient();
+
+function decryptCoaSecret(value, code, key) {
+  if (!value || !value.startsWith(PREFIX)) {
+    throw new Error(`NAS ${code} has no encrypted RADIUS shared secret; configure it in Admin → Network`);
+  }
+  const parts = value.slice(PREFIX.length).split(":");
+  if (parts.length !== 3) throw new Error(`NAS ${code} has malformed credential ciphertext`);
+  const [iv, tag, ciphertext] = parts.map((part) => Buffer.from(part, "base64url"));
+  if (iv.length !== 12 || tag.length !== 16 || ciphertext.length === 0) {
+    throw new Error(`NAS ${code} has malformed credential ciphertext`);
+  }
+  const decipher = createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAAD(Buffer.from(AAD_PREFIX + code + ":coa", "utf8"));
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+}
+
+const outputArg = process.argv.indexOf("--output");
+const outputPath = outputArg >= 0 ? process.argv[outputArg + 1] : "/runtime/raddb/clients.generated.conf";
+if (!outputPath || outputPath.startsWith("--")) throw new Error("--output requires a path");
+const keyHex = (process.env.HFX_NAS_CREDENTIAL_KEY ?? "").trim();
+if (!/^[0-9a-fA-F]{64}$/.test(keyHex)) throw new Error("HFX_NAS_CREDENTIAL_KEY must be a 64-character hex key");
+const key = Buffer.from(keyHex, "hex");
+const mikrotikSecret = (process.env.NAS_RADIUS_SECRET ?? "").trim();
+if (!/^[0-9a-fA-F]{64}$/.test(mikrotikSecret)) throw new Error("NAS_RADIUS_SECRET must be a 64-character hex secret");
+
+try {
+  const nasRows = await db.nASDevice.findMany({
+    where: { status: "ONLINE" },
+    select: { code: true, vendor: true, ipAddress: true, coaSecret: true },
+    orderBy: { code: "asc" },
+  });
+  if (nasRows.length === 0) throw new Error("No ONLINE NAS records exist; refusing to start production FreeRADIUS without an explicit client allowlist");
+
+  const ips = new Set();
+  const clientNames = new Set();
+  const blocks = [];
+  for (const nas of nasRows) {
+    if (!/^[A-Z0-9][A-Z0-9._-]{1,59}$/.test(nas.code)) throw new Error(`NAS ${nas.code} has an invalid client identifier`);
+    if (isIP(nas.ipAddress) !== 4) throw new Error(`NAS ${nas.code} must use a bare IPv4 RADIUS source address`);
+    if (ips.has(nas.ipAddress)) throw new Error(`Duplicate ONLINE NAS source address ${nas.ipAddress}`);
+    ips.add(nas.ipAddress);
+    const clientName = "mwc_" + nas.code.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    if (clientNames.has(clientName)) throw new Error(`NAS client name collision for ${nas.code}`);
+    clientNames.add(clientName);
+
+    const secret = decryptCoaSecret(nas.coaSecret, nas.code, key);
+    if (!/^[0-9a-fA-F]{64}$/.test(secret)) throw new Error(`NAS ${nas.code} RADIUS secret must be 64 hexadecimal characters`);
+    if (nas.vendor === "MIKROTIK" && secret !== mikrotikSecret) {
+      throw new Error(`NAS ${nas.code} encrypted CoA/RADIUS secret does not match NAS_RADIUS_SECRET; rotate both sides together`);
+    }
+    const nasType = nas.vendor === "MIKROTIK" ? "mikrotik" : "other";
+    blocks.push(`client ${clientName} {\n        ipaddr = ${nas.ipAddress}\n        secret = ${secret}\n        shortname = ${nas.code}\n        nas_type = ${nasType}\n        require_message_authenticator = yes\n}`);
+  }
+
+  const content = "# Generated from ONLINE NASDevice rows. DO NOT EDIT OR COMMIT.\n" +
+    "# Regenerate with the radius-client-render Compose service after NAS changes.\n\n" +
+    blocks.join("\n\n") + "\n";
+  const tmp = outputPath + ".tmp-" + process.pid;
+  try {
+    const existing = await lstat(outputPath);
+    if (existing.isSymbolicLink() || !existing.isFile()) throw new Error("RADIUS generated client output must be a regular file");
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  await writeFile(tmp, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
+  await chmod(tmp, 0o600);
+  await rename(tmp, outputPath);
+  process.stdout.write(`Rendered ${blocks.length} ONLINE NAS RADIUS clients to protected runtime configuration. No secrets were logged.\n`);
+} finally {
+  await db.$disconnect();
+}
