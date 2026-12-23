@@ -46,6 +46,8 @@ DEPENDENCY_TARGETS=()
 for service in postgres redis; do
   dep_id="$(docker compose -f "$COMPOSE_FILE" ps -q "$service" | head -n1)"
   [[ -n "$dep_id" ]] || fail "required Compose dependency '$service' is not running; refusing to apply a policy that could break the app"
+  dep_health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing-healthcheck{{end}}' "$dep_id")"
+  [[ "$dep_health" == "healthy" ]] || fail "required Compose dependency '$service' is not healthy ($dep_health)"
   dep_inspect="$(docker inspect "$dep_id")"
   dep_ip="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; ips=[n.get("IPAddress","") for n in d["NetworkSettings"]["Networks"].values() if n.get("IPAddress")]; print(" ".join(ips))' <<<"$dep_inspect")"
   dep_ipv6="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; ips=[n.get("GlobalIPv6Address","") for n in d["NetworkSettings"]["Networks"].values() if n.get("GlobalIPv6Address")]; print(" ".join(ips))' <<<"$dep_inspect")"
