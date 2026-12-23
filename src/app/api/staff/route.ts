@@ -50,7 +50,11 @@ export async function POST(req: NextRequest) {
       const agent = await db.agent.findUnique({ where: { code: String(body.agentCode) } });
       if (!agent) throw new ApiError("AGENT_NOT_FOUND", "Agent code not found", 404);
       if (roleCode !== "AGENT") throw new ApiError("VALIDATION", "agentCode applies only to role AGENT");
+      if (agent.status !== "ACTIVE") throw new ApiError("AGENT_INACTIVE", "An AGENT user must be linked to an ACTIVE agency", 409);
       agentId = agent.id;
+    }
+    if (roleCode === "AGENT" && !agentId) {
+      throw new ApiError("VALIDATION", "An AGENT user must be linked to an ACTIVE agency");
     }
     const created = await db.user.create({
       data: {
@@ -94,9 +98,12 @@ export async function PATCH(req: NextRequest) {
     const data: Record<string, unknown> = {};
     let action = "STAFF_UPDATE";
     let revokeSessions = false;
+    let resultingRoleCode = target.roleCode;
+    let resultingAgentId = target.agentId;
     if (body.roleCode) {
       if (!ROLE_CODES.includes(String(body.roleCode))) throw new ApiError("VALIDATION", `Unknown role '${body.roleCode}'`);
       data.roleCode = String(body.roleCode);
+      resultingRoleCode = String(body.roleCode);
       action = "STAFF_ROLE_SET";
       // Role changes invalidate the old permission space in the same transaction.
       revokeSessions = true;
@@ -105,9 +112,22 @@ export async function PATCH(req: NextRequest) {
       if (body.agentCode) {
         const agent = await db.agent.findUnique({ where: { code: String(body.agentCode) } });
         if (!agent) throw new ApiError("AGENT_NOT_FOUND", "Agent code not found", 404);
+        if (agent.status !== "ACTIVE" && resultingRoleCode === "AGENT") {
+          throw new ApiError("AGENT_INACTIVE", "An AGENT user must be linked to an ACTIVE agency", 409);
+        }
         data.agentId = agent.id;
-      } else data.agentId = null;
+        resultingAgentId = agent.id;
+      } else {
+        data.agentId = null;
+        resultingAgentId = null;
+      }
+      if (resultingRoleCode !== "AGENT" && body.agentCode) {
+        throw new ApiError("VALIDATION", "agentCode applies only to role AGENT");
+      }
       revokeSessions = true;
+    }
+    if (resultingRoleCode === "AGENT" && !resultingAgentId) {
+      throw new ApiError("VALIDATION", "An AGENT user must be linked to an ACTIVE agency");
     }
     if (body.status) {
       if (!["ACTIVE", "SUSPENDED"].includes(String(body.status))) throw new ApiError("VALIDATION", "status must be ACTIVE or SUSPENDED");
