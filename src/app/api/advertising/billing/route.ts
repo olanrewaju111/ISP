@@ -111,7 +111,7 @@ export async function GET(req: NextRequest) {
       windowDays: days,
       statements,
       totals,
-      settlementNote: "BRD §16: cash settlement with advertisers is a later-phase feature — statements report accrued spend only",
+      settlementNote: "BRD §16: cash settlement is a later-phase feature. Statements report accrued spend from immutable events; investigate every MISMATCH reconciliation before issuing or settling a statement.",
       privacyNote: "billing totals derive from immutable anonymised event rows; placement counters are reported as a reconciliation check — no customer identifiers (BR-042)",
     });
   });
