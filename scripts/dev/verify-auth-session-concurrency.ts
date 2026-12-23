@@ -6,7 +6,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { db } from "../../src/lib/db";
-import { createSession } from "../../src/lib/auth";
+import { createSession, hashPassword } from "../../src/lib/auth";
 import { hashCustomerPassword, loginCustomer } from "../../src/lib/customer-auth";
 import { hashSessionToken } from "../../src/lib/session-token";
 import { CUSTOMER_SESSION_CAP, STAFF_SESSION_CAP } from "../../src/lib/session-policy";
@@ -46,11 +46,12 @@ try {
     create: { code: "SUPER_ADMIN", name: "CI Session Test Admin", description: "Ephemeral CI fixture" },
     update: {},
   });
+  const initialStaffPasswordHash = hashPassword("CI-only-staff-password-NotForProduction-2026");
   const staff = await db.user.create({
     data: {
       email: staffEmail,
       name: "CI Session Test Staff",
-      passwordHash: "not-used-by-createSession",
+      passwordHash: initialStaffPasswordHash,
       roleCode: "SUPER_ADMIN",
       status: "ACTIVE",
     },
@@ -58,7 +59,7 @@ try {
   staffId = staff.id;
 
   const staffLogins = await runConcurrent("staff logins", 24, (index) =>
-    createSession(staff.id, `postgres-ci-staff-${index}`),
+    createSession(staff.id, "postgres-ci-staff-" + index, initialStaffPasswordHash),
   );
   const activeStaff = await db.userSession.count({
     where: { userId: staff.id, revokedAt: null, expiresAt: { gt: new Date() } },
@@ -72,6 +73,28 @@ try {
     staffRows.length === 24 && staffRows.filter((row) => row.revokedAt !== null).length === 24 - STAFF_SESSION_CAP,
     "staff login race revokes every excess session and leaves no hidden active overflow",
   );
+
+  // A password reset must revoke all sessions in the same transaction as the
+  // password change. A later login holding the old verified hash must fail.
+  const resetStaffPasswordHash = hashPassword("CI-only-reset-staff-password-NotForProduction-2026");
+  await db.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: staff.id }, data: { passwordHash: resetStaffPasswordHash } });
+    await tx.userSession.updateMany({
+      where: { userId: staff.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+  });
+  const activeAfterStaffReset = await db.userSession.count({
+    where: { userId: staff.id, revokedAt: null, expiresAt: { gt: new Date() } },
+  });
+  assert(activeAfterStaffReset === 0, "staff password reset transaction revokes all previously active sessions");
+  let staleStaffLoginRejected = false;
+  try {
+    await createSession(staff.id, "postgres-ci-stale-password", initialStaffPasswordHash);
+  } catch {
+    staleStaffLoginRejected = true;
+  }
+  assert(staleStaffLoginRejected, "staff login cannot mint a session with a password hash invalidated by reset");
 
   const customer = await db.customer.create({
     data: {
