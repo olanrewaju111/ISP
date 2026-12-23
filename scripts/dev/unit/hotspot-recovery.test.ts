@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { afterAll, describe, expect, test } from "bun:test";
 import {
   decryptReconnectSecret,
@@ -9,7 +10,9 @@ import {
 import {
   recoveryChallengeUsable,
   recoveryDeviceMatches,
+  recoveryFailureConsumesAttempt,
   recoveryNasEligible,
+  recoveryResendCooldownOpen,
 } from "../../../src/lib/hotspot-recovery";
 
 describe("hotspot recovery cryptography and policy", () => {
@@ -61,6 +64,24 @@ describe("hotspot recovery cryptography and policy", () => {
     expect(recoveryChallengeUsable({ ...base, attempts: -1 }, now)).toBe(false);
   });
 
+  test("enforces a database-backed resend cooldown even after a challenge is consumed or exhausted", () => {
+    const now = new Date("2026-12-23T12:00:00.000Z");
+    expect(recoveryResendCooldownOpen({ createdAt: new Date(now.getTime() - 59_999) }, now)).toBe(false);
+    expect(recoveryResendCooldownOpen({ createdAt: new Date(now.getTime() - 60_000) }, now)).toBe(true);
+    expect(recoveryResendCooldownOpen({ createdAt: new Date(now.getTime() + 1_000) }, now)).toBe(false);
+    expect(recoveryResendCooldownOpen({ createdAt: new Date(Number.NaN) }, now)).toBe(false);
+  });
+
+  test("remote wrong-code probes do not consume the recipient's OTP attempt budget", () => {
+    const pepper = "test-pepper-value-that-is-long-enough-32-bytes";
+    process.env.HFX_HOTSPOT_RECOVERY_PEPPER = pepper;
+    const requesterIp = "203.0.113.10";
+    const requesterHash = createHmac("sha256", pepper).update(`hotspot-ip:v1:${requesterIp}`).digest("hex");
+    expect(recoveryFailureConsumesAttempt(requesterHash, requesterIp)).toBe(true);
+    expect(recoveryFailureConsumesAttempt(requesterHash, "203.0.113.11")).toBe(false);
+    expect(recoveryFailureConsumesAttempt(null, "203.0.113.11")).toBe(true);
+  });
+
   test("binds recovery to the same canonical MAC only", () => {
     expect(recoveryDeviceMatches("AA:BB:CC:DD:EE:FF", "aa-bb-cc-dd-ee-ff")).toBe(true);
     expect(recoveryDeviceMatches("AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE:00")).toBe(false);
@@ -70,6 +91,16 @@ describe("hotspot recovery cryptography and policy", () => {
   test("requires an online MikroTik with a private hotspot address", () => {
     expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.10.10.1" })).toBe(true);
     expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.10.10.1:8080" })).toBe(true);
+    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "nas-epe-01.int.myworldconnect.com:8088" })).toBe(true);
+    expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "10.0.0.0" })).toBe(false);
+    const previousNodeEnv = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = "production";
+      expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: "127.0.0.1:8080" })).toBe(false);
+    } finally {
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousNodeEnv;
+    }
     expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "OFFLINE", hotspotAddress: "10.10.10.1" })).toBe(false);
     expect(recoveryNasEligible({ vendor: "OTHER", status: "ONLINE", hotspotAddress: "10.10.10.1" })).toBe(false);
     expect(recoveryNasEligible({ vendor: "MIKROTIK", status: "ONLINE", hotspotAddress: null })).toBe(false);

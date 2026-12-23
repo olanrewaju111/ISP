@@ -2,6 +2,7 @@ import { db } from "@/lib/db";
 import { normalizeMac } from "@/lib/hotspot";
 import {
   HOTSPOT_RECONNECT_COOKIE,
+  HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES,
   decryptReconnectSecret,
   encryptReconnectSecret,
   issueReconnectCredential,
@@ -43,7 +44,7 @@ export async function ensureHotspotPortalCredential(input: {
     !sub ||
     // Wallet/payment subscriptions intentionally have no voucherId; the active
     // entitlement and device/NAS bindings below are the authorization boundary.
-    !["VOUCHER", "WALLET", "PAYMENT", "ADMIN_GRANT", "COMPLIMENTARY", "PROMOTION"].includes(sub.source) ||
+    !HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES.includes(sub.source as typeof HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES[number]) ||
     sub.status !== "ACTIVE" ||
     (sub.expiryTime && sub.expiryTime <= now) ||
     sub.account.status !== "ACTIVE" ||
@@ -115,7 +116,7 @@ export async function ensureHotspotPortalCredential(input: {
     if (
       !freshSub ||
       freshSub.status !== "ACTIVE" ||
-      !["VOUCHER", "WALLET", "PAYMENT", "ADMIN_GRANT", "COMPLIMENTARY", "PROMOTION"].includes(freshSub.source) ||
+      !HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES.includes(freshSub.source as typeof HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES[number]) ||
       (freshSub.expiryTime && freshSub.expiryTime <= at) ||
       freshSub.serviceId !== sub.serviceId ||
       !freshService ||

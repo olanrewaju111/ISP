@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 // RADIUS REST service core — FR-RAD-001..014, TAD §10.
 // Consumed by /api/aaa/radius/authorize and /api/aaa/radius/accounting, which are in
 // turn called by the FreeRADIUS rlm_rest module (see infra/freeradius/).
@@ -17,7 +18,7 @@ import { ensureSocialRuleset } from "@/lib/social-enforcement";
 import { SOCIAL_CATEGORY, buildSocialRuleset, parseAppScope, type SocialAppKey } from "@/lib/social-bundles";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { timingSafeEqual } from "node:crypto";
-import { processAccountingEvent } from "@/lib/network";
+import { MAX_ACCOUNTING_COUNTER_MB, processAccountingEvent } from "@/lib/network";
 import { activeRolloverMb, remainingMb } from "@/lib/rollover";
 import { decryptReconnectSecret, reconnectSecretMatches } from "@/lib/hotspot-credentials";
 import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
@@ -94,6 +95,8 @@ export type RadiusAuthorizeRequest = {
   password?: string;
   authMethod?: "PAP" | "CHAP";
   nasIdentifier: string;
+  /** Source IP observed by FreeRADIUS from the UDP packet, not NAS-IP-Address. */
+  radiusSourceIp?: string;
   calledStationId?: string;
   callingStationId?: string; // subscriber CPE MAC — hotspot flows AND the BR-043 PPPoE device binding
 };
@@ -219,6 +222,18 @@ export function splitFreshSessions<T extends PppoeSessionLike>(rows: T[], now: D
 
 export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<RadiusAuthorizeDecision> {
   if (!req.userName) return { accept: false, reason: "EMPTY_USER_NAME" };
+  // Production never authenticates from an unknown/unregistered NAS. The
+  // development-only unknown-nas compatibility path keeps isolated simulator
+  // tests working without weakening deployed AAA.
+  const requestingNas = req.nasIdentifier
+    ? await db.nASDevice.findUnique({ where: { code: req.nasIdentifier }, select: { id: true, status: true, ipAddress: true } })
+    : null;
+  if ((!requestingNas || requestingNas.status !== "ONLINE") && process.env.NODE_ENV !== "test") {
+    return { accept: false, reason: requestingNas ? "NAS_NOT_ONLINE" : "UNKNOWN_NAS" };
+  }
+  if (requestingNas && !radiusSourceMatches(requestingNas.ipAddress, req.radiusSourceIp, process.env.NODE_ENV !== "test")) {
+    return { accept: false, reason: "NAS_SOURCE_IP_MISMATCH" };
+  }
 
   // --- Revocable hotspot reconnect credential path -------------------------
   // HFXD identities are random, device/NAS/subscription-bound credentials
@@ -235,8 +250,8 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
       return { accept: false, reason: "HOTSPOT_CREDENTIAL_DEVICE_MISMATCH" };
     }
     if (!credential.nasDeviceId) return { accept: false, reason: "HOTSPOT_CREDENTIAL_NAS_UNBOUND" };
-    const nas = await db.nASDevice.findUnique({ where: { id: credential.nasDeviceId }, select: { code: true, status: true } });
-    if (!nas || nas.status !== "ONLINE" || !timingSafeStrEq(req.nasIdentifier, nas.code)) {
+    const nas = await db.nASDevice.findUnique({ where: { id: credential.nasDeviceId }, select: { code: true, status: true, ipAddress: true } });
+    if (!nas || nas.status !== "ONLINE" || !timingSafeStrEq(req.nasIdentifier, nas.code) || !radiusSourceMatches(nas.ipAddress, req.radiusSourceIp, process.env.NODE_ENV !== "test")) {
       return { accept: false, reason: "HOTSPOT_CREDENTIAL_NAS_MISMATCH" };
     }
     const sub = await db.subscription.findUnique({
@@ -285,11 +300,18 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
   // --- Voucher credential path (FR-RAD-002: subscribers AND vouchers) ---
   const voucher = await db.voucher.findUnique({
     where: { code: req.userName },
-    include: { subscription: { include: { service: { select: { networkIdentity: true, nasDeviceId: true, nasDevice: { select: { code: true, status: true } } } } } } },
+    include: { subscription: { include: {
+    service: { select: { networkIdentity: true, nasDeviceId: true, type: true, status: true, nasDevice: { select: { code: true, status: true } } } },
+    account: { select: { status: true, customer: { select: { status: true } } } },
+  } } },
   });
   if (voucher) {
-    if (voucher.expiresAt && voucher.expiresAt < new Date()) return { accept: false, reason: "VOUCHER_EXPIRED" };
-    if (!voucher.subscription || voucher.subscription.status !== "ACTIVE") {
+    const now = new Date();
+    if (voucher.status !== "REDEEMED") return { accept: false, reason: "VOUCHER_NOT_REDEEMED" };
+    if (voucher.expiresAt && voucher.expiresAt <= now) return { accept: false, reason: "VOUCHER_EXPIRED" };
+    if (!voucher.subscription || voucher.subscription.status !== "ACTIVE" ||
+        voucher.subscription.account.status !== "ACTIVE" ||
+        voucher.subscription.account.customer.status !== "ACTIVE") {
       return { accept: false, reason: "VOUCHER_NOT_REDEEMED" };
     }
     // The presented password MUST equal the code — the previous guard let an EMPTY
@@ -311,6 +333,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     const voucherService = voucher.subscription.service;
     const boundNas = voucherService?.nasDevice;
     if (!voucherService?.nasDeviceId || !boundNas || boundNas.status !== "ONLINE" ||
+        voucherService.type !== "HOTSPOT" || voucherService.status !== "ACTIVE" ||
         !req.nasIdentifier || !timingSafeStrEq(req.nasIdentifier, boundNas.code)) {
       return { accept: false, reason: "VOUCHER_NAS_MISMATCH" };
     }
@@ -608,11 +631,23 @@ async function buildAuthorizationAttributes(subscriptionId: string, allowSocialS
 // ---------------------------------------------------------------------------
 
 const GIGA = 4294967296; // 2^32 — counter rollover per FR-RAD-011
-// Plausibility ceiling (adversarial sweep): a secret-holder previously inflated
-// one INTERIM with inputGigawords=2e9 (~8×10¹² MB) — which immediately tripped
-// FUP and fired a REAL CoA disconnect at the subscriber's NAS. A single session's
-// cumulative counter is capped at 5 TB; anything beyond is clamped to the ceiling.
-const MAX_SESSION_COUNTER_MB = 5 * 1024 * 1024;
+// Accept up to 100 TB per RADIUS session. Values beyond this are rejected,
+// never clamped: charging even a clamp value can falsely exhaust a subscriber's
+// allowance and trigger a real FUP/CoA disconnect.
+
+
+export function assembleRadiusCounterMb(
+  octets?: number,
+  gigawords?: number,
+): { value?: number; anomaly?: "COUNTER_INVALID" | "COUNTER_IMPLAUSIBLE" } {
+  if (octets === undefined && gigawords === undefined) return {};
+  const validU32 = (value: number | undefined) =>
+    value === undefined || (Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff);
+  if (!validU32(octets) || !validU32(gigawords)) return { anomaly: "COUNTER_INVALID" };
+  const mb = ((gigawords ?? 0) * GIGA + (octets ?? 0)) / 1048576;
+  if (!Number.isFinite(mb) || mb > MAX_ACCOUNTING_COUNTER_MB) return { anomaly: "COUNTER_IMPLAUSIBLE" };
+  return { value: Number(mb.toFixed(3)) };
+}
 
 export type RadiusAccountingPayload = {
   statusType: "START" | "INTERIM" | "STOP" | "ACCOUNTING_ON" | "ACCOUNTING_OFF";
@@ -621,65 +656,113 @@ export type RadiusAccountingPayload = {
   userName: string;
   nasIdentifier: string;
   nasIp?: string;
+  /** Packet-Src-IP-Address set by FreeRADIUS; never trust NAS-IP-Address for this check. */
+  radiusSourceIp?: string;
   framedIp?: string;
   inputOctets?: number; // raw 32-bit counter
   inputGigawords?: number;
   outputOctets?: number;
   outputGigawords?: number;
   sessionTimeSec?: number;
+  acctDelayTimeSec?: number; // RFC 2866 Acct-Delay-Time; used to estimate NAS event time
   calledStationId?: string;
   callingStationId?: string;
   reportedAt?: Date;
 };
 
+/** Compare the packet source with the exact configured RADIUS source address. */
+export function radiusSourceMatches(configured: string, observed: string | undefined, required = true): boolean {
+  if (!observed) return !required;
+  // NASDevice.ipAddress is validated and stored as a bare IP literal (no port,
+  // CIDR, hostname or URL). Compare the FreeRADIUS packet-source literal exactly;
+  // do not accept NAS-IP-Address or any caller-provided forwarded header here.
+  // Both values are canonical bare IPv4 literals. Do not normalize whitespace,
+  // brackets, ports or alternate representations into an authorization match.
+  return isIP(configured) === 4 && isIP(observed) === 4 && configured === observed;
+}
+
 /** Resolve only a pre-registered NAS. Accounting must never provision trust. */
-async function resolveNas(identifier: string) {
+async function resolveNas(identifier: string, sourceIp?: string) {
   if (!identifier) return null;
   const nas = await db.nASDevice.findUnique({ where: { code: identifier } });
   if (!nas) return null;
+  if (!radiusSourceMatches(nas.ipAddress, sourceIp, process.env.NODE_ENV !== "test")) return null;
 
-  // Delayed STOP packets from a known NAS remain valid accounting, but
-  // accounting traffic must never reactivate an administratively disabled NAS.
-  await db.nASDevice.update({
-    where: { id: nas.id },
-    data: { lastSeenAt: new Date() },
-  });
+  // Update liveness only after the observed UDP source has been verified.
+  await db.nASDevice.update({ where: { id: nas.id }, data: { lastSeenAt: new Date() } });
   return nas;
 }
+/** Estimate NAS event time from RFC 2866 Acct-Delay-Time, capped to one day. */
+export function accountingReportedAt(receivedAt: Date, acctDelayTimeSec?: number): Date {
+  const delay = Number.isSafeInteger(acctDelayTimeSec) && (acctDelayTimeSec ?? 0) >= 0 && (acctDelayTimeSec ?? 0) <= 4294967295
+    ? Math.min(86400, acctDelayTimeSec ?? 0)
+    : 0;
+  return new Date(receivedAt.getTime() - delay * 1000);
+}
+
 export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ processed: boolean; anomaly?: string; sessionId?: string }> {
+  if (p.sessionTimeSec !== undefined &&
+      (!Number.isSafeInteger(p.sessionTimeSec) || p.sessionTimeSec < 0 || p.sessionTimeSec > 2147483647)) {
+    return { processed: false, anomaly: "SESSION_TIME_INVALID" };
+  }
+  if (p.acctDelayTimeSec !== undefined &&
+      (!Number.isSafeInteger(p.acctDelayTimeSec) || p.acctDelayTimeSec < 0 || p.acctDelayTimeSec > 4294967295)) {
+    return { processed: false, anomaly: "ACCT_DELAY_INVALID" };
+  }
+  if (p.reportedAt && !Number.isFinite(p.reportedAt.getTime())) {
+    return { processed: false, anomaly: "REPORTED_AT_INVALID" };
+  }
   const corr = newCorrelationId("rad");
+  const eventReportedAt = p.reportedAt ?? accountingReportedAt(new Date(), p.acctDelayTimeSec);
   // Defensive length caps — rlm_rest payloads are attacker-shapeable once the
   // secret leaks; unbounded strings poison rows and logs (adversarial sweep).
+  if (!p.statusType || !p.nasIdentifier) return { processed: false, anomaly: "VALIDATION" };
+  const nas = await resolveNas(p.nasIdentifier.slice(0, 60), p.radiusSourceIp);
+  if (!nas) return { processed: false, anomaly: "UNKNOWN_NAS" };
+  // Once administratively disabled, a NAS may send its final STOP/Accounting-Off
+  // but cannot create or refresh sessions by continuing to send Start/Interim.
+  if (nas.status !== "ONLINE" && p.statusType !== "STOP" && p.statusType !== "ACCOUNTING_OFF") {
+    return { processed: false, anomaly: "NAS_NOT_ONLINE" };
+  }
+  // Accounting-On/Off are NAS lifecycle notifications, not subscriber
+  // usage events. A reboot can suppress individual Stop packets, leaving
+  // sessions falsely ACTIVE forever. Retire the NAS's current active sessions
+  // as STALE on either lifecycle boundary; a delayed final Stop can still be
+  // applied later by processAccountingEvent without losing its counters.
+  if (p.statusType === "ACCOUNTING_ON" || p.statusType === "ACCOUNTING_OFF") {
+    await db.radiusSession.updateMany({
+      // A delayed/replayed NAS lifecycle packet must not retire sessions
+      // created or refreshed after the packet's actual event time. Acct-
+      // Delay-Time is already applied to eventReportedAt above. Strictly
+      // older sessions are candidates for stale retirement; equal/newer
+      // timestamps are preserved to avoid a boundary race with fresh Start.
+      where: { nasDeviceId: nas.id, status: "ACTIVE", lastUpdateAt: { lt: eventReportedAt } },
+      data: {
+        status: "STALE",
+        stoppedAt: eventReportedAt,
+        lastUpdateAt: eventReportedAt,
+      },
+    });
+    return { processed: true, anomaly: p.statusType, sessionId: undefined };
+  }
+
   const sessionKey = p.sessionKey.slice(0, 128);
   const acctSessionId = p.acctSessionId?.slice(0, 128) || null;
   const userName = p.userName.slice(0, 128);
-  if (!sessionKey || !userName || !p.statusType) return { processed: false, anomaly: "VALIDATION" };
-  if (p.statusType !== "ACCOUNTING_ON" && p.statusType !== "ACCOUNTING_OFF" && (!sessionKey || !userName)) {
-    return { processed: false, anomaly: "VALIDATION" };
+  if (!sessionKey || !userName) return { processed: false, anomaly: "VALIDATION" };
+
+  // Counter assembly incl. 32-bit octets + gigawords (FR-RAD-011). Reject
+  // malformed or implausible totals before creating/updating any session.
+  const inputCounter = assembleRadiusCounterMb(p.inputOctets, p.inputGigawords);
+  const outputCounter = assembleRadiusCounterMb(p.outputOctets, p.outputGigawords);
+  if (inputCounter.anomaly || outputCounter.anomaly) {
+    return { processed: false, anomaly: inputCounter.anomaly ?? outputCounter.anomaly };
   }
-
-  const nas = await resolveNas(p.nasIdentifier.slice(0, 60));
-  if (!nas) return { processed: false, anomaly: "UNKNOWN_NAS" };
-
-  if (p.statusType === "ACCOUNTING_ON" || p.statusType === "ACCOUNTING_OFF") {
-    return {
-      processed: true,
-      anomaly: p.statusType,
-      sessionId: undefined,
-    };
+  const inMb = inputCounter.value;
+  const outMb = outputCounter.value;
+  if ((inMb ?? 0) + (outMb ?? 0) > MAX_ACCOUNTING_COUNTER_MB) {
+    return { processed: false, anomaly: "COUNTER_IMPLAUSIBLE" };
   }
-
-  // Counter assembly incl. gigawords (FR-RAD-011), clamped to the plausibility
-  // ceiling — raw 32-bit counters plus gigawords cannot legitimately exceed it
-  // for a broadband session, so clamping cannot corrupt real traffic.
-  const inMb = Math.min(
-    MAX_SESSION_COUNTER_MB,
-    ((p.inputGigawords ?? 0) * GIGA + Math.max(0, p.inputOctets ?? 0)) / 1048576,
-  );
-  const outMb = Math.min(
-    MAX_SESSION_COUNTER_MB,
-    ((p.outputGigawords ?? 0) * GIGA + Math.max(0, p.outputOctets ?? 0)) / 1048576,
-  );
 
   // Session owner resolution. Subscriber credentials resolve through the
   // service networkIdentity; voucher-credential sessions (hotspot captive
@@ -714,8 +797,53 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   }
   if (!serviceId) return { processed: false, anomaly: "UNKNOWN_USER" };
 
-  let session = await db.radiusSession.findUnique({ where: { sessionKey } });
+  const session = await db.radiusSession.findUnique({ where: { sessionKey } });
+  const service = await db.service.findUnique({
+    where: { id: serviceId },
+    select: { type: true, nasDeviceId: true, networkIdentity: true, boundDeviceIdentity: true },
+  });
+  if (!service) return { processed: false, anomaly: "UNKNOWN_USER" };
+  // Accounting is not an authorization token. A compromised but registered
+  // NAS must not be able to invent sessions/usage for a service provisioned
+  // on another NAS. Mirror the NAS and device bindings enforced at Access-
+  // Accept before creating a new RadiusSession.
+  if (session && !session.callingStationId && p.callingStationId) {
+    // Legacy session rows may predate Calling-Station-Id persistence. Before
+    // filling that empty binding, verify the observed device against the
+    // service's authoritative hotspot/PPPoE device identity.
+    if (service.type === "HOTSPOT" &&
+        !voucherRadiusDeviceMatches(service.networkIdentity ?? "", p.callingStationId)) {
+      return { processed: false, anomaly: "CALLING_STATION_MISMATCH", sessionId: session.id };
+    }
+    if (service.type === "PPPOE" && service.boundDeviceIdentity &&
+        pppoeDeviceVerdict(service.boundDeviceIdentity, p.callingStationId) !== "MATCH") {
+      return { processed: false, anomaly: "CALLING_STATION_MISMATCH", sessionId: session.id };
+    }
+  }
+
   if (!session) {
+    // Apply the current service-to-NAS/device binding when a packet would
+    // create a new session (including Stop-without-Start). For an existing
+    // session, the immutable RadiusSession NAS/owner/Calling-Station bindings
+    // below are authoritative even if an admin has since re-provisioned the
+    // service onto a different NAS.
+    const observedStation = p.callingStationId;
+    if (service.nasDeviceId && service.nasDeviceId !== nas.id) {
+      return { processed: false, anomaly: "SESSION_NAS_MISMATCH" };
+    }
+    if (service.type === "HOTSPOT" &&
+        (!service.nasDeviceId || service.nasDeviceId !== nas.id ||
+          !observedStation || !voucherRadiusDeviceMatches(service.networkIdentity ?? "", observedStation))) {
+      return { processed: false, anomaly: "CALLING_STATION_MISMATCH" };
+    }
+    if (service.type === "PPPOE" && service.boundDeviceIdentity &&
+        pppoeDeviceVerdict(service.boundDeviceIdentity, observedStation) !== "MATCH") {
+      return { processed: false, anomaly: "CALLING_STATION_MISMATCH" };
+    }
+  }
+
+  let sessionToUpdate = session;
+  if (!sessionToUpdate) {
     let subscriptionId: string | null = voucherSubId ?? reconnectSubId;
     if (!subscriptionId) {
       const subs = await db.subscription.findMany({ where: { serviceId } });
@@ -723,7 +851,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
       subscriptionId = pick.sub?.id ?? null;
     }
     try {
-      session = await db.radiusSession.create({
+      sessionToUpdate = await db.radiusSession.create({
         data: {
           sessionKey,
           acctSessionId,
@@ -733,41 +861,63 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
           nasDeviceId: nas.id,
           framedIp: p.framedIp?.slice(0, 45) ?? null,
           callingStationId: p.callingStationId?.slice(0, 64) ?? null,
-          status: p.statusType === "STOP" ? "STOPPED" : "ACTIVE",
-          startedAt: p.reportedAt ?? new Date(),
+          // A Stop can arrive without a retained Start (lost Start, NAS
+          // reboot, or FreeRADIUS restart). Create an open synthetic session
+          // and let the normal atomic accounting transaction apply final
+          // counters and close it; dropping this Stop loses billable usage.
+          status: "ACTIVE",
+          startedAt: p.statusType === "STOP" && p.sessionTimeSec !== undefined
+            ? new Date(eventReportedAt.getTime() - p.sessionTimeSec * 1000)
+            : eventReportedAt,
         },
       });
     } catch (err) {
       // Retransmitted concurrent START won the unique sessionKey — reuse its row
       // instead of surfacing a 500 to rlm_rest (L5 sweep finding).
       if ((err as { code?: string }).code === "P2002") {
-        session = await db.radiusSession.findUnique({ where: { sessionKey } });
+        sessionToUpdate = await db.radiusSession.findUnique({ where: { sessionKey } });
       } else {
         throw err;
       }
     }
-    if (session && acctSessionId && !session.acctSessionId) {
-      session = await db.radiusSession.update({ where: { id: session.id }, data: { acctSessionId } });
+    if (sessionToUpdate && acctSessionId && !sessionToUpdate.acctSessionId) {
+      sessionToUpdate = await db.radiusSession.update({ where: { id: sessionToUpdate.id }, data: { acctSessionId } });
     }
-    if (p.statusType === "STOP") {
-      // Stop arrived with no prior session — missing Start (TAD §10.5 delayed events)
-      return { processed: false, anomaly: "STOP_WITHOUT_START", sessionId: session!.id };
-    }
+    // Missing Start is not a reason to discard final counters. The session
+    // created above is intentionally ACTIVE until processAccountingEvent
+    // atomically persists this Stop and marks it STOPPED.
   }
-  if (session && ((acctSessionId && !session.acctSessionId) || (p.callingStationId && session.callingStationId !== p.callingStationId.slice(0, 64)))) {
-    session = await db.radiusSession.update({ where: { id: session.id }, data: {
-      ...(acctSessionId && !session.acctSessionId ? { acctSessionId } : {}),
-      ...(p.callingStationId ? { callingStationId: p.callingStationId.slice(0, 64) } : {}),
-    } });
+  // A session key is globally unique, but it is not an authorization token.
+  // Never let a different registered NAS mutate an existing session by replaying
+  // or guessing its Acct-Unique-Session-Id.
+  if (sessionToUpdate && sessionToUpdate.nasDeviceId !== nas.id) {
+    return { processed: false, anomaly: "SESSION_NAS_MISMATCH", sessionId: sessionToUpdate.id };
+  }
+  if (sessionToUpdate && sessionToUpdate.serviceId !== serviceId) {
+    return { processed: false, anomaly: "SESSION_OWNER_MISMATCH", sessionId: sessionToUpdate.id };
+  }
+
+  if (sessionToUpdate?.callingStationId && p.callingStationId &&
+      macKey(sessionToUpdate.callingStationId) !== macKey(p.callingStationId.slice(0, 64))) {
+    // Calling-Station-Id is a session binding, not a mutable display field.
+    // A changed MAC must not retarget an existing session's CoA/Disconnect
+    // identity. Preserve the original value and quarantine the packet.
+    return { processed: false, anomaly: "CALLING_STATION_MISMATCH", sessionId: sessionToUpdate.id };
+  }
+  if (session && sessionToUpdate && p.callingStationId && !sessionToUpdate.callingStationId) {
+    sessionToUpdate = await db.radiusSession.update({
+      where: { id: sessionToUpdate.id },
+      data: { callingStationId: p.callingStationId.slice(0, 64) },
+    });
   }
 
   return processAccountingEvent({
     sessionKey,
     eventType: p.statusType,
-    inputOctetsMb: Number(inMb.toFixed(3)),
-    outputOctetsMb: Number(outMb.toFixed(3)),
+    inputOctetsMb: inMb === undefined ? undefined : Number(inMb.toFixed(3)),
+    outputOctetsMb: outMb === undefined ? undefined : Number(outMb.toFixed(3)),
     sessionTimeSec: p.sessionTimeSec,
-    reportedAt: p.reportedAt,
+    reportedAt: eventReportedAt,
     correlationId: corr,
   });
 }

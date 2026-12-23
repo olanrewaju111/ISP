@@ -38,7 +38,7 @@ Usage:
       --client-mac AA:BB:CC:DD:EE:F0 --client-ip 10.5.50.41 \
       --identity-mac CC:2D:E0:11:22:33 \
       [--interim-sec 3] [--portal http://127.0.0.1:3000] \
-      [--freeradius 127.0.0.1] [--nas-secret hfx-lab-nas-secret-2026]
+      [--freeradius 127.0.0.1] (shared secrets are read only from protected environment variables)
 
   GET /status (JSON) mirrors the whole bench state for the acceptance driver:
   online hotspot sessions, parsed accept attributes, CoA events, REST state,
@@ -47,9 +47,9 @@ Usage:
 import argparse
 import base64
 import hashlib
+import os
 import hmac
 import json
-import os
 import re
 import socket
 import struct
@@ -160,7 +160,7 @@ class NasState:
         self.queue = {".id": "q-bench-1", "name": ident, "max-limit": f"{4096 * 1000}/{10240 * 1000}"}
         self.ppp_active = {".id": "act-bench-1", "name": ident, "address": args.client_ip, "uptime": "0s"}
         self.rest_auth = (
-            "Basic " + base64.b64encode(b"hfx-api:hfx-api-secret-2026").decode()
+            "Basic " + base64.b64encode(("hfx-api:" + args.api_secret).encode()).decode()
         )
 
     def log(self, msg: str):
@@ -742,7 +742,6 @@ def main():
     ap.add_argument("--http-port", type=int, default=8080)
     ap.add_argument("--rest-port", type=int, default=8081)
     ap.add_argument("--coa-port", type=int, default=3799)
-    ap.add_argument("--coa-secret", default="hfx-bench-coa-secret-2026")
     ap.add_argument("--client-mac", default="AA:BB:CC:DD:EE:F0")
     ap.add_argument("--client-ip", default="10.5.50.41")
     ap.add_argument("--identity-mac", default="CC:2D:E0:11:22:33")
@@ -750,8 +749,15 @@ def main():
                     help="lab acceleration: cap the accepted Acct-Interim-Interval to this many seconds (physical boxes use the accepted value verbatim)")
     ap.add_argument("--portal", default="http://127.0.0.1:3000")
     ap.add_argument("--freeradius", default="127.0.0.1")
-    ap.add_argument("--nas-secret", default="hfx-lab-nas-secret-2026")
     args = ap.parse_args()
+    # Never accept shared secrets in argv: process listings and crash reports can
+    # expose them. The acceptance harness supplies these through its environment.
+    args.nas_secret = os.environ.get("NAS_RADIUS_SECRET", "")
+    args.coa_secret = os.environ.get("NAS_COA_SECRET", "")
+    args.api_secret = os.environ.get("NAS_API_SECRET", "")
+    missing = [name for name in ("nas_secret", "coa_secret", "api_secret") if not getattr(args, name)]
+    if missing:
+        ap.error("missing protected environment variable(s): NAS_RADIUS_SECRET, NAS_COA_SECRET, NAS_API_SECRET")
     STATE = NasState(args)
 
     threading.Thread(target=coa_listener, daemon=True).start()
@@ -761,7 +767,7 @@ def main():
     threading.Thread(target=rest.serve_forever, daemon=True).start()
 
     STATE.log(f"hotspot web :{args.http_port} → portal {args.portal}/hotspot?nas={args.nas_code}…")
-    STATE.log(f"RouterOS REST :{args.rest_port}  RADIUS → {args.freeradius}:1812/1813  secret={args.nas_secret[:4]}…")
+    STATE.log(f"RouterOS REST :{args.rest_port}  RADIUS → {args.freeradius}:1812/1813  RADIUS shared secret=configured")
     print("READY", flush=True)
     try:
         while True:

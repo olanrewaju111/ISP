@@ -113,7 +113,7 @@ class FlutterwaveAdapter implements PaymentProviderAdapter {
         phonenumber: ctx.customer.phone || undefined,
       },
       customizations: {
-        title: "Heedfx ISP",
+        title: "myWorldConnect",
         description: ctx.purpose === "WALLET_FUNDING" ? "Wallet funding" : ctx.purpose,
       },
       meta: { reference: ctx.reference, purpose: ctx.purpose },

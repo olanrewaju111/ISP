@@ -22,11 +22,30 @@ import socket
 import struct
 import sys
 import time
+from pathlib import Path
 
 HOST = "127.0.0.1"
 AUTH_PORT = 1812
 ACCT_PORT = 1813
-SECRET = b"hfx-lab-nas-secret-2026"
+def load_nas_secret() -> bytes:
+    value = os.environ.get("NAS_RADIUS_SECRET", "").strip()
+    if not value:
+        env_file = Path(__file__).resolve().parents[2] / ".env"
+        try:
+            for line in env_file.read_text().splitlines():
+                if line.startswith("NAS_RADIUS_SECRET="):
+                    value = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    break
+        except OSError:
+            pass
+    if not value:
+        raise SystemExit("NAS_RADIUS_SECRET is required; no lab shared-secret default is embedded")
+    if len(value) < 32:
+        raise SystemExit("NAS_RADIUS_SECRET must contain at least 32 characters")
+    return value.encode()
+
+
+SECRET = load_nas_secret()
 
 # attribute types (RFC 2865/2866 numbers)
 USER_NAME, USER_PASSWORD, FRAMED_IP = 1, 2, 8

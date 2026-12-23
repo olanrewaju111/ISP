@@ -244,14 +244,14 @@ export async function initiatePortalPurchase(opts: {
   // Same board contract as /api/hotspot/plans: only plans codes are sold for
   // (BR-012 wholesale-priced ACTIVE plans) can be bought online.
   if (product.status !== "ACTIVE" || product.wholesalePrice === null || product.retailPrice <= 0) {
-    throw Object.assign(new Error("That plan is not sold online right now — buy a code from a Heedfx agent"), { code: "PLAN_NOT_SELLABLE", status: 422 });
+    throw Object.assign(new Error("That plan is not sold online right now — buy a code from a myWorldConnect agent"), { code: "PLAN_NOT_SELLABLE", status: 422 });
   }
   // Never take money for a plan with no central stock behind it: the visitor
   // would pay and then wait on an operator refund. Boolean gate only — stock
   // counts never leave the platform.
   const centralStock = await db.voucher.count({ where: { productId: product.id, status: "AVAILABLE", ownerAgentId: null } });
   if (centralStock === 0) {
-    throw Object.assign(new Error("This plan is temporarily out of stock online — buy a code from any Heedfx agent shop"), { code: "PLAN_OUT_OF_STOCK", status: 422 });
+    throw Object.assign(new Error("This plan is temporarily out of stock online — buy a code from any myWorldConnect agent shop"), { code: "PLAN_OUT_OF_STOCK", status: 422 });
   }
 
   const identity = deviceIdentity(opts.mac, opts.ip);
@@ -317,7 +317,7 @@ export async function initiatePortalPurchase(opts: {
     }
   }
   if (!reservedVoucherId) {
-    throw Object.assign(new Error("This plan is temporarily out of stock online — buy a code from any Heedfx agent shop"), { code: "PLAN_OUT_OF_STOCK", status: 422 });
+    throw Object.assign(new Error("This plan is temporarily out of stock online — buy a code from any myWorldConnect agent shop"), { code: "PLAN_OUT_OF_STOCK", status: 422 });
   }
 
   const adapter = portalAdapter();
@@ -685,8 +685,8 @@ export function buyerSafeFailureReason(raw: string | null | undefined): string {
   if (/^(?:Fully|Partially) refunded\b/i.test(v)) return "A refund has been recorded for this purchase. Voucher access is unavailable; contact the hotspot agent with your payment reference.";
   if (/^Provider status /.test(v)) return "The payment was cancelled or declined at the payment provider.";
   if (v === "Payment window elapsed") return v;
-  if (/Central stock exhausted/.test(v)) return "Your payment arrived just as stock ran out — the operator at this hotspot owes you a refund or a code. Please contact the Heedfx agent.";
-  return "The payment did not complete — no access was granted. If you were charged, contact the Heedfx agent at this hotspot with your payment reference.";
+  if (/Central stock exhausted/.test(v)) return "Your payment arrived just as stock ran out — the operator at this hotspot owes you a refund or a code. Please contact the myWorldConnect agent.";
+  return "The payment did not complete — no access was granted. If you were charged, contact the myWorldConnect agent at this hotspot with your payment reference.";
 }
 
 /**

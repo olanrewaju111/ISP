@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // POST /api/auth/login — FR-IAM-001/005
 // Adversarial hardening: per-account rate limiting (brute force), constant-time
 // hash verification with scrypt, transparent legacy-hash upgrade, Secure cookie.
@@ -5,10 +6,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { createSession, hashPassword, isLegacyHash, recordAuthEvent, verifyPassword, SESSION_COOKIE } from "@/lib/auth";
 import { handle, ApiError, ok } from "@/lib/api";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
+    const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     const body = await req.json().catch(() => null);
     const email = String(body?.email ?? "").trim().toLowerCase();
     const password = String(body?.password ?? "");
@@ -16,8 +19,8 @@ export async function POST(req: NextRequest) {
     // brute-force guard: 10 attempts per minute per IP+account. The XFF-derived IP is
     // spoofable when the app port is exposed directly, so a SECOND per-account bucket
     // (IP-independent) holds the line even under IP rotation (L5 sweep finding).
-    await enforceRateLimit(`login:staff:${clientIp(req)}:${email}`, 10);
-    await enforceRateLimit(`login:staff-acct:${email}`, 10);
+    await enforceRateLimitStrict(`login:staff:${clientIp(req)}:${createHash("sha256").update(email).digest("hex")}`, 10);
+    await enforceRateLimitStrict(`login:staff-acct:${createHash("sha256").update(email).digest("hex")}`, 10);
 
     const user = await db.user.findUnique({ where: { email } });
     if (!user || !verifyPassword(password, user.passwordHash)) {
@@ -36,7 +39,7 @@ export async function POST(req: NextRequest) {
       const agency = user.agentId ? await db.agent.findUnique({ where: { id: user.agentId } }) : null;
       if (!agency || agency.status !== "ACTIVE") {
         await recordAuthEvent("LOGIN_BLOCKED", email, false, `Agency ${agency?.status ?? "MISSING"}`);
-        throw new ApiError("AGENT_INACTIVE", `Agency account is ${(agency?.status ?? "unlinked").toLowerCase()} — contact Heedfx support`, 403);
+        throw new ApiError("AGENT_INACTIVE", `Agency account is ${(agency?.status ?? "unlinked").toLowerCase()} — contact myWorldConnect support`, 403);
       }
     }
 

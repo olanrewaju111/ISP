@@ -28,9 +28,11 @@ export async function POST(req: NextRequest) {
   }
   let body: Record<string, unknown>;
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    const parsed: unknown = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+    body = parsed as Record<string, unknown>;
   } catch {
-    return NextResponse.json({ error: "BAD_JSON", message: "Body must be JSON" }, { status: 400 });
+    return NextResponse.json({ error: "BAD_JSON", message: "Body must be a JSON object" }, { status: 400 });
   }
 
   const decision = await authorizeRadius({
@@ -38,6 +40,7 @@ export async function POST(req: NextRequest) {
     password: String(body.password ?? body["Cleartext-Password"] ?? body["Password"] ?? "").slice(0, 128),
     authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
     nasIdentifier: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60),
+    radiusSourceIp: body.radiusSourceIp ? String(body.radiusSourceIp).slice(0, 45) : undefined,
     calledStationId: body.calledStationId ? String(body.calledStationId).slice(0, 64) : undefined,
     callingStationId: body.callingStationId ? String(body.callingStationId).slice(0, 64) : undefined,
   });
@@ -52,7 +55,7 @@ export async function POST(req: NextRequest) {
       action: "RADIUS_AUTH_REJECT",
       entityType: "Radius",
       entityId: decision.serviceId ?? decision.subscriptionId ?? "-",
-      after: { reason: decision.reason ?? "REJECT", nas: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60) },
+      after: { reason: decision.reason ?? "REJECT", nas: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60), radiusSourceIp: String(body.radiusSourceIp ?? "").slice(0, 45) },
       source: "radius_rest",
       correlationId: newCorrelationId("rad"),
     });

@@ -56,8 +56,8 @@ describe("monthlyUsageBuckets — delta semantics at month granularity", () => {
       ["A", "2026-10-31T23:30:00Z", 250, 0],  // Lagos Nov 1 00:30 — delta 150 → Nov
       ["A", "2026-11-05T10:00:00Z", 300, 0],  // delta 50 → Nov
     ]), { months: 2, now: NOW });
-    expect(month(months, "2026-10").downMb).toBe(100);
-    expect(month(months, "2026-11").downMb).toBe(200);
+    expect(month(months, "2026-10").upMb).toBe(100);
+    expect(month(months, "2026-11").upMb).toBe(200);
   });
 
   test("carry-over baseline: pre-window events never dump the cumulative", () => {
@@ -65,8 +65,8 @@ describe("monthlyUsageBuckets — delta semantics at month granularity", () => {
       ["A", "2026-01-10T10:00:00Z", 1000, 0],  // far outside the 2-month window
       ["A", "2026-11-10T10:00:00Z", 1200, 0],  // delta vs baseline = 200, NOT 1200
     ]), { months: 2, now: NOW });
-    expect(months.reduce((acc, m) => acc + m.downMb, 0)).toBe(200);
-    expect(month(months, "2026-11").downMb).toBe(200);
+    expect(months.reduce((acc, m) => acc + m.upMb, 0)).toBe(200);
+    expect(month(months, "2026-11").upMb).toBe(200);
   });
 
   test("counter reset clamps at zero", () => {
@@ -75,7 +75,7 @@ describe("monthlyUsageBuckets — delta semantics at month granularity", () => {
       ["A", "2026-11-03T08:05:00Z", 300, 0],   // reset — clamped
       ["A", "2026-11-03T08:10:00Z", 400, 0],   // resumes from 300 → delta 100
     ]), { months: 1, now: NOW });
-    expect(month(months, "2026-11").downMb).toBe(600);
+    expect(month(months, "2026-11").upMb).toBe(600);
   });
 
   test("future-dated rows are dropped — a fast NAS clock fabricates nothing", () => {
@@ -91,8 +91,8 @@ describe("monthlyUsageBuckets — delta semantics at month granularity", () => {
       ["A", "2026-11-01T09:00:00Z", 100, 5],
       ["A", "2026-11-02T09:00:00Z", 300, 15],
     ]), { months: 1, now: NOW });
-    expect(month(months, "2026-11").downMb).toBe(300);
-    expect(month(months, "2026-11").upMb).toBe(15);
+    expect(month(months, "2026-11").downMb).toBe(15);
+    expect(month(months, "2026-11").upMb).toBe(300);
   });
 
   test("months array is exactly N entries, oldest→newest, zero-filled", () => {
@@ -110,7 +110,7 @@ describe("monthlyUsageBuckets — delta semantics at month granularity", () => {
     const { months } = monthlyUsageBuckets(rows([
       ["A", "2026-11-20T09:00:00Z", 16.1625, 0],
     ]), { months: 1, now: NOW });
-    expect(month(months, "2026-11").downMb).toBe(16.2);
+    expect(month(months, "2026-11").upMb).toBe(16.2);
   });
 
   test("anti-drift: monthly totals equal the sum of clamped deltas, same walk as daily", () => {

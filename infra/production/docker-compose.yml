@@ -4,8 +4,8 @@
 # Optional observability (prometheus/grafana/minio/nginx) intentionally omitted —
 # add them per the Readiness Plan when the deployment warrants them.
 #
-# Prerequisites: set POSTGRES_PASSWORD, RADIUS_REST_SECRET and NAS_RADIUS_SECRET in .env.
-# Generate the two RADIUS values with scripts/dev/rotate-radius-secret.sh.
+# Prerequisites: set POSTGRES_PASSWORD and RADIUS_REST_SECRET in .env.
+# Each ONLINE NAS stores its own encrypted RADIUS/CoA shared secret in Admin → Network.
 #   bun scripts/dev/build-postgres-schema.ts   # refresh prisma/schema.postgres.prisma
 #   DATABASE_URL="postgresql://heedfx:…@postgres:5432/heedfx" bunx prisma migrate deploy \
 #     --schema prisma/schema.postgres.prisma   # first boot (or from the app container)
@@ -59,6 +59,7 @@ services:
       # header below (injected there at boot). Generate per deployment:
       #   openssl rand -hex 24 > .env   # RADIUS_REST_SECRET=...
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
+      HFX_NAS_CREDENTIAL_KEY: ${HFX_NAS_CREDENTIAL_KEY:?set HFX_NAS_CREDENTIAL_KEY in .env (64 hex chars)}
       HFX_HOTSPOT_RECOVERY_PEPPER: ${HFX_HOTSPOT_RECOVERY_PEPPER:?set HFX_HOTSPOT_RECOVERY_PEPPER in .env}
       HFX_HOTSPOT_CREDENTIAL_KEY: ${HFX_HOTSPOT_CREDENTIAL_KEY:?set HFX_HOTSPOT_CREDENTIAL_KEY in .env}
       HOTSPOT_ENFORCEMENT_CRON_SECRET: ${HOTSPOT_ENFORCEMENT_CRON_SECRET:?set HOTSPOT_ENFORCEMENT_CRON_SECRET in .env}
@@ -105,6 +106,23 @@ services:
       - "127.0.0.1:${HFX_APP_PORT:-3000}:3000"
     restart: unless-stopped
 
+  # Operator-invoked first-admin bootstrap; never runs in the normal stack.
+  bootstrap-admin:
+    profiles: ["bootstrap"]
+    build:
+      context: ../..
+      dockerfile: infra/production/Dockerfile
+      target: bootstrap
+    environment:
+      DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+      NODE_ENV: production
+    depends_on:
+      postgres:
+        condition: service_healthy
+    stdin_open: true
+    tty: true
+    restart: "no"
+
   # Durable retry loop for refund-triggered hotspot session disconnects.
   # It only invokes the private app endpoint over the Compose network.
   hotspot-enforcement:
@@ -123,41 +141,94 @@ services:
         done
     restart: unless-stopped
 
+  # Periodic FUP catch-up: recovers threshold enforcement if a post-commit
+  # RADIUS accounting call could not complete its immediate FUP evaluation.
+  fup-reconcile:
+    image: curlimages/curl:8.12.1
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      HOTSPOT_ENFORCEMENT_CRON_SECRET: ${HOTSPOT_ENFORCEMENT_CRON_SECRET:?set HOTSPOT_ENFORCEMENT_CRON_SECRET in .env}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          curl --silent --show-error --fail --max-time 300 --write-out '\nHTTP_STATUS=%{http_code}\n' -X POST -H "Authorization: Bearer $${HOTSPOT_ENFORCEMENT_CRON_SECRET}" "http://app:3000/api/cron/fup-reconcile" || { rc=$$?; echo "FUP_POLL_FAILED curl_exit=$$rc"; }
+          sleep 60
+        done
+    restart: unless-stopped
+
+  # Render the production NAS allowlist from encrypted ONLINE NASDevice rows.
+  # Secrets are written only to a mode-0600 runtime file in the shared raddb mount.
+  radius-client-render:
+    build:
+      context: ../..
+      dockerfile: infra/production/Dockerfile
+      target: radius-config
+    environment:
+      DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+      HFX_NAS_CREDENTIAL_KEY: ${HFX_NAS_CREDENTIAL_KEY:?set HFX_NAS_CREDENTIAL_KEY in .env}
+      RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
+    volumes:
+      - ../freeradius/etc:/runtime/raddb
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: "no"
+
   freeradius:
     image: freeradius/freeradius-server:3.2.11
-    # The mounted raddb tree uses runtime placeholders for the REST and
-    # physical NAS secrets. The entrypoint injects both from .env and keeps
-    # connect_uri on the app service over the Compose bridge. The app and
-    # FreeRADIUS REST header must share RADIUS_REST_SECRET; the physical
-    # MikroTik must use NAS_RADIUS_SECRET.
+    # NAS clients and their secrets are rendered from encrypted ONLINE NAS
+    # records before startup; only the REST shared secret is injected here.
     environment:
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
-      NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
     entrypoint:
-      - /bin/sh
-      - -c
-      # Literal block scalar: `[^\"]*` inside a plain YAML scalar would parse
-      # as an alias ("]*" adjacency); in a block scalar every char is literal.
-      # Secret swap matches THROUGH the closing quote and restores exactly
-      # one: a replacement that adds a quote after a quote-preserving match
-      # DOUBLES it (`value""`) and a real radiusd refuses to boot on the
-      # stray token — the mirror image of the original Unterminated-string
-      # bug (G2, previously validated only against the lab shim, which never
-      # parses unlang). The second sed repairs already-corrupted quote-less
-      # lines. The URI sed uses | delimiters because the replacement
-      # contains /. All seds are idempotent on re-runs.
-      - |
-        printf '%s' "$${RADIUS_REST_SECRET}" | grep -Eq '^[0-9a-fA-F]{48}$' || { echo "Invalid RADIUS_REST_SECRET (expected 48 hex chars)" >&2; exit 1; }
-        printf '%s' "$${NAS_RADIUS_SECRET}" | grep -Eq '^[0-9a-fA-F]{64}$' || { echo "Invalid NAS_RADIUS_SECRET (expected 64 hex chars)" >&2; exit 1; }
-        sed -i -e "s/X-RADIUS-SECRET: [^\"]*\"/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" -e "s/X-RADIUS-SECRET: [^\"]*$/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" /etc/raddb/sites-enabled/heedfx
-        sed -i "s/__NAS_RADIUS_SECRET__/$${NAS_RADIUS_SECRET}/g" /etc/raddb/clients.conf
-        sed -i "s|connect_uri = \"[^\"]*\"|connect_uri = \"http://app:3000\"|" /etc/raddb/mods-enabled/rest
-        exec freeradius -f
+        - /bin/sh
+        - -c
+        - |
+          set -eu
+
+          printf '%s' "$${RADIUS_REST_SECRET}" |
+            grep -Eq '^[0-9a-fA-F]{48}$' ||
+            { echo "Invalid RADIUS_REST_SECRET" >&2; exit 1; }
+
+          RUNTIME_RADDB=$$(mktemp -d /tmp/mwc-raddb.XXXXXX)
+          cp -a /etc/raddb/. "$${RUNTIME_RADDB}/"
+          if [ ! -s "$${RUNTIME_RADDB}/clients.generated.conf" ]; then
+            echo "Generated production RADIUS client allowlist is missing or empty" >&2
+            exit 1
+          fi
+
+          NAS_COUNT=$$(awk '$$1 == "client" { n++ } END { print n+0 }' "$${RUNTIME_RADDB}/clients.generated.conf")
+          if [ "$${NAS_COUNT}" -lt 1 ]; then
+            echo "No ONLINE NAS clients were rendered; refusing to start FreeRADIUS" >&2
+            exit 1
+          fi
+
+          sed -i "s|__RADIUS_REST_SECRET__|$${RADIUS_REST_SECRET}|g" \
+            "$${RUNTIME_RADDB}/sites-enabled/heedfx"
+
+          if grep -Eq '__RADIUS_REST_SECRET__|__NAS_RADIUS_SECRET__' \
+            "$${RUNTIME_RADDB}/sites-enabled/heedfx" \
+            "$${RUNTIME_RADDB}/clients.generated.conf"; then
+            echo "Unresolved FreeRADIUS secret placeholder" >&2
+            exit 1
+          fi
+
+          freeradius -C -d "$${RUNTIME_RADDB}" ||
+            { echo "FreeRADIUS configuration validation failed" >&2; exit 1; }
+
+          exec freeradius -d "$${RUNTIME_RADDB}" -f
+
+
     volumes:
       - ../freeradius/etc:/etc/raddb
     depends_on:
       app:
         condition: service_healthy
+      radius-client-render:
+        condition: service_completed_successfully
     ports:
       # Bind AAA only to the server's private LAN address, never wildcard interfaces.
       # Host firewall additionally allowlists exact NAS source IPs.

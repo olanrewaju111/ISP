@@ -75,9 +75,9 @@ class AccountTab extends StatelessWidget {
               'Send a reset code to your contact', () => _push(context, VerifyScreen(email: '', passwordResetMode: true))),
           sectionHeader(context, 'Legal'),
           _tile(context, Icons.description_outlined, 'Terms of service', null, () => _showLegal(context, 'Terms of service',
-              'Heedfx provides internet services on a prepaid basis. Plan prices, validity and fair usage terms are shown before each purchase. This demo deployment is for pilot use.')),
+              'myWorldConnect provides internet services on a prepaid basis. Plan prices, validity and fair usage terms are shown before each purchase. This demo deployment is for pilot use.')),
           _tile(context, Icons.privacy_tip_outlined, 'Privacy notice', null, () => _showLegal(context, 'Privacy notice',
-              'Heedfx stores your name, contact details, address and usage/accounting records to deliver and support your service. Usage data is retained for reconciliation.')),
+              'myWorldConnect stores your name, contact details, address and usage/accounting records to deliver and support your service. Usage data is retained for reconciliation.')),
           const SizedBox(height: 20),
           OutlinedButton(
             style: OutlinedButton.styleFrom(
@@ -106,7 +106,7 @@ class AccountTab extends StatelessWidget {
             child: const Text('Log out', style: TextStyle(color: Color(0xFFDC2626))),
           ),
           const SizedBox(height: 12),
-          Text('Heedfx customer app · Phase 4 build',
+          Text('myWorldConnect customer app',
               textAlign: TextAlign.center, style: TextStyle(color: Colors.grey.shade400, fontSize: 11)),
         ],
       ),

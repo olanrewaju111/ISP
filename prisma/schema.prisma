@@ -713,8 +713,8 @@ model NASDevice {
   vendor           String // MIKROTIK | OPNSENSE | CISCO | OTHER
   model            String?
   softwareVersion  String?
-  ipAddress        String
-  hotspotAddress   String? // client-facing RouterOS HotSpot login address, distinct from the RADIUS source IP
+  ipAddress        String   @unique
+  hotspotAddress   String? // registered client-facing HotSpot/UAM endpoint (optional port), distinct from RADIUS source IP
   site             String
   status           String   @default("ONLINE") // ONLINE | OFFLINE | MAINTENANCE
   capabilitiesJson String   @default("{}") // JSON: coa, disconnect, api, strictQuota (TAD §11.3 capability registry)

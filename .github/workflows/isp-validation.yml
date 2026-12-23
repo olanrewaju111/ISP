@@ -53,11 +53,25 @@ jobs:
           NAS_RADIUS_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           HFX_HOTSPOT_RECOVERY_PEPPER: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
+          HFX_NAS_CREDENTIAL_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
           HFX_EXPOSE_OTP_IN_RESPONSE: "1"
           NEXT_TELEMETRY_DISABLED: "1"
         run: |
           APP_PID=""
-          trap 'if [ -n "$APP_PID" ]; then kill "$APP_PID" 2>/dev/null || true; fi; pkill -f "[n]ext dev -p 3000" 2>/dev/null || true; docker rm -f isp-validation-freeradius >/dev/null 2>&1 || true' EXIT
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "Integration failed; filtered FreeRADIUS diagnostics (credentials redacted):"
+              docker logs isp-validation-freeradius 2>&1 | grep -Ei 'unknown client|ignoring request|no reply|failed to connect|connection refused|rlm_rest.*(fail|error)|rest.*(fail|error)|invalid.*authenticator|message-authenticator' | sed -E 's/(X-RADIUS-SECRET: )[A-Fa-f0-9]+/\\1[REDACTED]/Ig' | tail -n 120 || true
+              echo "Filtered Next.js diagnostics:"
+              grep -Ei 'radius|error|exception|unauthorized' /tmp/isp-hotspot-recovery-next.log | tail -n 80 || true
+            fi
+            if [ -n "$APP_PID" ]; then kill "$APP_PID" 2>/dev/null || true; fi
+            pkill -f "[n]ext dev -p 3000" 2>/dev/null || true
+            docker rm -f isp-validation-freeradius >/dev/null 2>&1 || true
+            return "$rc"
+          }
+          trap cleanup EXIT
           bunx next dev -p 3000 > /tmp/isp-hotspot-recovery-next.log 2>&1 &
           APP_PID=$!
           READY=0
@@ -72,6 +86,7 @@ jobs:
           # its connection pool during module initialization.
           mkdir -p "$RUNNER_TEMP/isp-raddb"
           cp -a infra/freeradius/etc/. "$RUNNER_TEMP/isp-raddb/"
+          cp infra/freeradius/etc/clients.lab.conf "$RUNNER_TEMP/isp-raddb/clients.conf"
           docker run -d --name isp-validation-freeradius --network host \
             --entrypoint /bin/sh \
             -v "$RUNNER_TEMP/isp-raddb:/etc/raddb" \
@@ -106,6 +121,14 @@ jobs:
           bash -n scripts/dev/rotate-radius-secret.sh
           bash -n infra/freeradius/radtest-lab.sh
           bash -n tests/compose-entrypoint-proof.sh
+          bash -n scripts/security/nas-egress-firewall.sh
+          bash -n scripts/security/mwc-radius-firewall.sh
+          bash -n scripts/security/install-radius-firewall.sh
+          bash -n scripts/security/remove-radius-firewall.sh
+          bash -n scripts/dev/rotate-radius-secret.sh
+          python3 -m py_compile scripts/dev/validate-production-stack.py
+          node --check scripts/maintenance/render-freeradius-clients.mjs
+          python3 -m py_compile scripts/dev/mikrotik-nas-sim.py scripts/dev/freeradius_lab_shim.py scripts/dev/radius_lab_client.py scripts/dev/coa-probe.py
       - name: Validate Compose files
         env:
           POSTGRES_PASSWORD: test-postgres-password
@@ -113,6 +136,7 @@ jobs:
           NAS_RADIUS_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           HFX_HOTSPOT_RECOVERY_PEPPER: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
+          HFX_NAS_CREDENTIAL_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
           HOTSPOT_ENFORCEMENT_CRON_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         run: |
           docker compose config --quiet
@@ -127,7 +151,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/raddb"
           cp -a infra/freeradius/etc/. "$RUNNER_TEMP/raddb/"
           sed -i "s/__RADIUS_REST_SECRET__/$REST_SECRET/g" "$RUNNER_TEMP/raddb/sites-enabled/heedfx"
-          sed -i "s/__NAS_RADIUS_SECRET__/$NAS_SECRET/g" "$RUNNER_TEMP/raddb/clients.conf"
+          cat > "$RUNNER_TEMP/raddb/clients.generated.conf" <<EOF
+          client ci-nas {
+            ipaddr = 10.22.32.1
+            secret = $NAS_SECRET
+            shortname = CI-NAS
+            nas_type = mikrotik
+            require_message_authenticator = yes
+          }
+          EOF
+          chmod 600 "$RUNNER_TEMP/raddb/clients.generated.conf"
           docker run --rm \
             -v "$RUNNER_TEMP/raddb:/etc/raddb" \
             freeradius/freeradius-server:3.2.11 freeradius -XC
+      - name: Build production NAS client renderer image
+        run: docker build --target radius-config -f infra/production/Dockerfile -t myworldconnect-radius-config-ci .

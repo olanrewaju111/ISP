@@ -27,6 +27,17 @@ COPY src/lib/password-hash.mjs ./src/lib/
 RUN npx prisma generate --schema prisma/schema.postgres.prisma
 CMD ["node", "scripts/production/bootstrap-super-admin.mjs"]
 
+# One-shot renderer for the production FreeRADIUS client allowlist. It
+# decrypts each ONLINE NAS's per-record credential and writes a mode-0600
+# runtime-only clients file into the shared raddb bind mount.
+FROM deps AS radius-config
+WORKDIR /app
+ENV DATABASE_URL="postgresql://build:build@localhost:5432/build"
+COPY prisma ./prisma
+COPY scripts/maintenance/render-freeradius-clients.mjs ./scripts/maintenance/
+RUN npx prisma generate --schema prisma/schema.postgres.prisma
+CMD ["node", "scripts/maintenance/render-freeradius-clients.mjs"]
+
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules

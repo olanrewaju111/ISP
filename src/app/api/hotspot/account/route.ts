@@ -4,14 +4,13 @@ import { db } from "@/lib/db";
 import { normalizeMac } from "@/lib/hotspot";
 import {
   HOTSPOT_RECONNECT_COOKIE,
-  HOTSPOT_RECONNECT_COOKIE_OPTIONS,
+  HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES,
   reconnectSecretMatches,
 } from "@/lib/hotspot-credentials";
 import { buildServiceSummary } from "@/lib/customer-view";
 import { buildServiceDailyUsage } from "@/lib/usage-daily";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isRadiusSessionFresh } from "@/lib/radius-session-freshness";
-import { ensureHotspotPortalCredential } from "@/lib/hotspot-portal";
 
 const SESSION_FRESHNESS_MS = 15 * 60_000;
 
@@ -45,7 +44,7 @@ export async function GET(req: NextRequest) {
     // A single Starlink/NAT address may represent many subscribers. Keep the
     // IP ceiling broad; per-credential limits below provide the user-level
     // control without throttling an entire hotspot cell.
-    await enforceRateLimit(`hotspot-account:ip:${caller}`, 6000, 60_000);
+    await enforceRateLimitStrict(`hotspot-account:ip:${caller}`, 6000, 60_000);
 
     // Query values are optional selectors for a NAS redirect. The HttpOnly
     // credential is the authority and carries the device/NAS binding, so a
@@ -56,7 +55,6 @@ export async function GET(req: NextRequest) {
     let split = cookie.indexOf(".");
     let username = split > 0 ? cookie.slice(0, split) : "";
     let secret = split > 0 ? cookie.slice(split + 1) : "";
-    let mintedCredential: Awaited<ReturnType<typeof ensureHotspotPortalCredential>> = null;
 
     const anonymous = (pendingAccounting = false) => ok({
       authenticated: false,
@@ -67,65 +65,18 @@ export async function GET(req: NextRequest) {
       "Pragma": "no-cache",
     });
 
-    if (!/^HFXD-[A-F0-9]{32}$/.test(username) || !secret) {
-      if (requestedMac && nasSelector) {
-        const nas = await db.nASDevice.findFirst({
-          where: { OR: [{ code: nasSelector }, { ipAddress: nasSelector }], status: "ONLINE" },
-          select: { id: true, code: true },
-        });
-        if (nas) {
-          const candidates = await db.service.findMany({
-            where: { type: "HOTSPOT", status: "ACTIVE", nasDeviceId: nas.id },
-            select: { id: true, networkIdentity: true, nasDeviceId: true },
-            take: 100,
-          });
-          const service = candidates.find((row) => normalizeMac(row.networkIdentity) === requestedMac);
-          if (service) {
-            const subscription = await db.subscription.findFirst({
-              where: {
-                serviceId: service.id,
-                status: "ACTIVE",
-                source: "VOUCHER",
-                voucherId: { not: null },
-                OR: [{ expiryTime: null }, { expiryTime: { gt: new Date() } }],
-              },
-              select: { id: true, reference: true },
-              orderBy: { activationTime: "desc" },
-            });
-            if (subscription) {
-              const accountingProof = await db.radiusSession.findFirst({
-                where: {
-                  serviceId: service.id,
-                  subscriptionId: subscription.id,
-                  nasDeviceId: nas.id,
-                  status: { in: ["ACTIVE", "STOPPED", "STALE"] },
-                },
-                select: { id: true },
-              });
-              if (accountingProof) {
-                mintedCredential = await ensureHotspotPortalCredential({
-                  subscriptionReference: subscription.reference,
-                  deviceMac: requestedMac,
-                  nasCode: nas.code,
-                });
-                if (mintedCredential) {
-                  split = mintedCredential.cookieValue.indexOf(".");
-                  username = split > 0 ? mintedCredential.cookieValue.slice(0, split) : "";
-                  secret = split > 0 ? mintedCredential.cookieValue.slice(split + 1) : "";
-                }
-              }
-            }
-          }
-        }
-      }
-      if (!/^HFXD-[A-F0-9]{32}$/.test(username) || !secret) return anonymous(true);
-    }
+    // A MAC/NAS selector is not an authentication factor. Never mint or
+    // rotate a reconnect credential from a historical RADIUS session alone;
+    // lost-cookie recovery must pass the verified-contact OTP flow.
+    if (!/^HFXD-[A-F0-9]{32}$/.test(username) || !secret) return anonymous();
 
-    await enforceRateLimit(`hotspot-account:credential:${username}`, 30, 60_000);
     const credential = await db.hotspotReconnectCredential.findUnique({ where: { username } });
+    if (!credential) return anonymous();
+    // Do not allocate per-credential limiter keys for attacker-chosen,
+    // nonexistent usernames. Only rate-limit after resolving a real record.
+    await enforceRateLimitStrict(`hotspot-account:credential:${credential.username}`, 30, 60_000);
     const now = new Date();
     if (
-      !credential ||
       credential.revokedAt ||
       credential.expiresAt <= now ||
       !reconnectSecretMatches(secret, credential.secretDigest) ||
@@ -137,8 +88,8 @@ export async function GET(req: NextRequest) {
     const mac = credential.deviceMac;
     const historyRequested = req.nextUrl.searchParams.get("history") === "1";
     if (historyRequested) {
-      await enforceRateLimit(`hotspot-account-history:ip:${caller}`, 600, 60_000);
-      await enforceRateLimit(`hotspot-account-history:credential:${username}`, 6, 60_000);
+      await enforceRateLimitStrict(`hotspot-account-history:ip:${caller}`, 600, 60_000);
+      await enforceRateLimitStrict(`hotspot-account-history:credential:${username}`, 6, 60_000);
     }
 
     const [service, credentialSubscription] = await Promise.all([
@@ -165,8 +116,7 @@ export async function GET(req: NextRequest) {
       !credentialSubscription ||
       credentialSubscription.serviceId !== service.id ||
       ["REFUNDED", "CANCELLED", "CANCELED", "TERMINATED"].includes(credentialSubscription.status) ||
-      credentialSubscription.source !== "VOUCHER" ||
-      !credentialSubscription.voucherId ||
+      !HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES.includes(credentialSubscription.source as typeof HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES[number]) ||
       credentialSubscription.account.status !== "ACTIVE" ||
       credentialSubscription.account.customer.status !== "ACTIVE"
     ) {
@@ -221,13 +171,6 @@ export async function GET(req: NextRequest) {
       "Cache-Control": "no-store, private",
       "Pragma": "no-cache",
     });
-    if (mintedCredential) {
-      result.cookies.set(mintedCredential.cookieName, mintedCredential.cookieValue, {
-        ...HOTSPOT_RECONNECT_COOKIE_OPTIONS,
-        expires: mintedCredential.expiresAt,
-        maxAge: Math.max(0, Math.floor((mintedCredential.expiresAt.getTime() - Date.now()) / 1000)),
-      });
-    }
     return result;
   });
   // Account data and liveness must never be cached, including failures.

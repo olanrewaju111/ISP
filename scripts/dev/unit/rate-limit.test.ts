@@ -3,8 +3,8 @@
 // The Redis client itself is env-gated (REDIS_URL) and integration-tested in
 // the production compose stack; here the protocol codec and verdict contract
 // are locked at unit level.
-import { describe, expect, test, beforeEach } from "bun:test";
-import { rateLimit, resetRateLimiter } from "@/lib/rate-limit";
+import { afterEach, describe, expect, test, beforeEach } from "bun:test";
+import { enforceRateLimitStrict, rateLimit, resetRateLimiter } from "@/lib/rate-limit";
 import { encodeCommand, parseRedisUrl, RespParser } from "@/lib/resp";
 
 describe("rateLimit (memory store)", () => {
@@ -34,6 +34,45 @@ describe("rateLimit (memory store)", () => {
     expect(rateLimit(key, 1, 30).ok).toBe(false);
     await new Promise((r) => setTimeout(r, 40));
     expect(rateLimit(key, 1, 30).ok).toBe(true);
+  });
+});
+
+describe("strict security-sensitive rate limiting", () => {
+  const originalNodeEnv = process.env.NODE_ENV;
+  const originalRedisUrl = process.env.REDIS_URL;
+  const originalHfxRedisUrl = process.env.HFX_REDIS_URL;
+
+  beforeEach(() => {
+    resetRateLimiter();
+    delete process.env.REDIS_URL;
+    delete process.env.HFX_REDIS_URL;
+  });
+
+  afterEach(() => {
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+    if (originalRedisUrl === undefined) delete process.env.REDIS_URL;
+    else process.env.REDIS_URL = originalRedisUrl;
+    if (originalHfxRedisUrl === undefined) delete process.env.HFX_REDIS_URL;
+    else process.env.HFX_REDIS_URL = originalHfxRedisUrl;
+    resetRateLimiter();
+  });
+
+  test("fails closed in production when shared Redis is not configured", async () => {
+    process.env.NODE_ENV = "production";
+    await expect(enforceRateLimitStrict("strict-prod-no-redis", 5)).rejects.toMatchObject({
+      code: "RATE_LIMIT_UNAVAILABLE",
+      status: 503,
+    });
+  });
+
+  test("uses bounded memory limits in local development without Redis", async () => {
+    process.env.NODE_ENV = "test";
+    await expect(enforceRateLimitStrict("strict-local-memory", 1)).resolves.toBeUndefined();
+    await expect(enforceRateLimitStrict("strict-local-memory", 1)).rejects.toMatchObject({
+      code: "RATE_LIMITED",
+      status: 429,
+    });
   });
 });
 

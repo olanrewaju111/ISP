@@ -214,7 +214,7 @@ export function buildCreatePayload(ctx: {
     reference: ctx.reference,
     returnUrl: ctx.returnUrl,
     product: {
-      name: ctx.purpose === "WALLET_FUNDING" ? "Heedfx wallet funding" : `Heedfx ${ctx.purpose}`,
+      name: ctx.purpose === "WALLET_FUNDING" ? "myWorldConnect wallet funding" : `myWorldConnect ${ctx.purpose}`,
       description: ctx.purpose === "WALLET_FUNDING" ? "Wallet funding" : ctx.purpose,
     },
   };

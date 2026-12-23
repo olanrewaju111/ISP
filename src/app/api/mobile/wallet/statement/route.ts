@@ -52,7 +52,7 @@ export async function GET(req: NextRequest) {
       csvEscape(r.note),
     ].join(","));
     const csv = [header, ...body].join("\n");
-    const filename = `heedfx-wallet-statement-${new Date().toISOString().slice(0, 10)}.csv`;
+    const filename = `myworldconnect-wallet-statement-${new Date().toISOString().slice(0, 10)}.csv`;
     return new NextResponse(csv, {
       status: 200,
       headers: {

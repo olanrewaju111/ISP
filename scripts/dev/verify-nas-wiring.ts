@@ -9,8 +9,16 @@
 //
 // Usage: bun scripts/dev/verify-nas-wiring.ts [NAS_CODE]   (default NAS-BENCH-01)
 import { PrismaClient } from "@prisma/client";
+import { randomBytes } from "node:crypto";
+import { decryptNasSecret, encryptNasSecret } from "@/lib/nas-credentials";
 import { dispatchEnforcement } from "@/lib/gateway";
+import { processAccountingEvent } from "@/lib/network";
+import { ingestAccounting } from "@/lib/aaa/radius";
 import { buildSocialRuleset } from "@/lib/social-bundles";
+
+if (process.env.NODE_ENV === "production") {
+  throw new Error("NAS wiring integration verification is destructive lab tooling and must never run in production");
+}
 
 // This integration harness is the only caller that may target its own local
 // simulator. Production code never receives this opt-in from the app config.
@@ -24,7 +32,15 @@ const CLIENT_IP = "10.5.50.41";
 const HTTP_PORT = 8080;
 const REST_PORT = 8081;
 const COA_PORT = 3799;
-const COA_SECRET = "hfx-bench-coa-secret-2026";
+const NAS_RADIUS_SECRET = process.env.NAS_RADIUS_SECRET?.trim();
+const COA_SECRET = NAS_RADIUS_SECRET ?? "";
+const API_SECRET = randomBytes(32).toString("hex");
+if (!/^[0-9a-fA-F]{64}$/.test(process.env.HFX_NAS_CREDENTIAL_KEY ?? "")) {
+  throw new Error("HFX_NAS_CREDENTIAL_KEY must be supplied by the lab/CI environment");
+}
+if (!NAS_RADIUS_SECRET || NAS_RADIUS_SECRET.length < 32) {
+  throw new Error("NAS_RADIUS_SECRET must be supplied by the lab/CI environment; no committed test default is allowed");
+}
 const XFF = "203.0.113.77"; // fresh bucket — portal rate limits are per-IP
 
 let failed = 0;
@@ -121,23 +137,23 @@ const bench = await db.nASDevice.upsert({
     vendor: "MIKROTIK",
     model: "hAP ax² (sim)",
     softwareVersion: "7.14 (sim)",
-    ipAddress: `127.0.0.1:${HTTP_PORT}`,
+    ipAddress: "127.0.0.1",
     hotspotAddress: `127.0.0.1:${HTTP_PORT}`,
     site: "LAB",
     status: "ONLINE",
     capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: true, strictQuota: false, benchSim: true }),
     interimIntervalSec: 300,
     coaPort: COA_PORT,
-    coaSecret: COA_SECRET,
+    coaSecret: encryptNasSecret(COA_SECRET, `${NAS_CODE}:coa`),
     apiBaseUri: `http://127.0.0.1:${REST_PORT}`,
     apiUsername: "hfx-api",
-    apiSecret: "hfx-api-secret-2026",
+    apiSecret: encryptNasSecret(API_SECRET, `${NAS_CODE}:api`),
     lastSeenAt: new Date(),
   },
   update: {
-    ipAddress: `127.0.0.1:${HTTP_PORT}`, hotspotAddress: `127.0.0.1:${HTTP_PORT}`,
-    coaPort: COA_PORT, coaSecret: COA_SECRET,
-    apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: "hfx-api-secret-2026",
+    ipAddress: "127.0.0.1", hotspotAddress: `127.0.0.1:${HTTP_PORT}`,
+    coaPort: COA_PORT, coaSecret: encryptNasSecret(COA_SECRET, `${NAS_CODE}:coa`),
+    apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: encryptNasSecret(API_SECRET, `${NAS_CODE}:api`),
     status: "ONLINE", lastSeenAt: new Date(),
   },
 });
@@ -151,11 +167,10 @@ const simErr = Bun.file("/tmp/nas-sim-stderr.log").writer();
 const sim = Bun.spawn(["python3", "-u", "scripts/dev/mikrotik-nas-sim.py",
   "--nas-code", NAS_CODE,
   "--http-port", String(HTTP_PORT), "--rest-port", String(REST_PORT), "--coa-port", String(COA_PORT),
-  "--coa-secret", COA_SECRET,
   "--client-mac", CLIENT_MAC, "--client-ip", CLIENT_IP,
   "--interim-sec", "3",
   "--portal", BASE,
-], { stdout: "pipe", stderr: "pipe" });
+], { stdout: "pipe", stderr: "pipe", env: { ...process.env, NAS_RADIUS_SECRET, NAS_COA_SECRET: COA_SECRET, NAS_API_SECRET: API_SECRET } });
 const cleanup = () => { try { sim.kill(); } catch { /* gone */ } };
 
 function pump(stream: ReadableStream<Uint8Array>, sink: { write: (b: Uint8Array) => number; flush?: () => void; end?: () => void }): void {
@@ -206,6 +221,14 @@ if (!up) {
   process.exit(1);
 }
 console.log(`${stamp()} == NAS sim up (hotspot :8080, RouterOS REST :8081, CoA :3799)`);
+
+const decryptedApiSecret = decryptNasSecret(bench.apiSecret, `${NAS_CODE}:api`);
+const directApiProbe = await fetch(`http://127.0.0.1:${REST_PORT}/rest/system/resource`, {
+  headers: { Authorization: `Basic ${Buffer.from(`hfx-api:${decryptedApiSecret ?? ""}`).toString("base64")}` },
+  signal: AbortSignal.timeout(5000),
+});
+check("encrypted NAS API credential decrypts and authenticates against the bench RouterOS REST endpoint",
+  directApiProbe.status === 200, { status: directApiProbe.status });
 process.on("exit", cleanup);
 process.on("SIGTERM", () => { cleanup(); process.exit(143); });
 process.on("SIGINT", () => { cleanup(); process.exit(130); });
@@ -268,6 +291,15 @@ try {
     handback.status === 200 && chapLogin.status === 200 && hb.authenticated === true
       && handback.res.headers.get("cache-control")?.includes("no-store"),
     { handbackStatus: handback.status, status: chapLogin.status, body: hb });
+  if (chapLogin.status !== 200) {
+    const rejects = await db.auditLog.findMany({
+      where: { action: "RADIUS_AUTH_REJECT" },
+      orderBy: { createdAt: "desc" },
+      take: 8,
+      select: { after: true, entityId: true, createdAt: true },
+    });
+    console.log("RADIUS_AUTH_REJECT_DIAGNOSTICS " + JSON.stringify(rejects));
+  }
   const replay = handbackData ? await submitChapHandback(handbackData) : { status: 0, body: {} };
   check("RouterOS CHAP challenge is one-use and cannot be replayed", replay.status === 400, replay.status);
   check("Access-Accept carries the §10.3/§21 attribute set (Session-Timeout, Mikrotik-Rate-Limit, WISPr, welcome)",
@@ -277,7 +309,7 @@ try {
   const sid = hb.session_id as string;
 
   // -------------------------------------------------------- 7. accounting start/interim land in the DB
-  let session: { status: string; nasDeviceId: string; inputOctetsMb: number } | null = null;
+  let session: { id: string; sessionKey: string; subscriptionId: string | null; status: string; nasDeviceId: string; inputOctetsMb: number; outputOctetsMb: number } | null = null;
   for (let i = 0; i < 20; i++) {
     session = await db.radiusSession.findFirst({ where: { username: code, nasDeviceId: bench.id }, orderBy: { startedAt: "desc" } });
     if (session && session.status === "ACTIVE" && session.inputOctetsMb > 0) break;
@@ -285,6 +317,418 @@ try {
   }
   check("RadiusSession ACTIVE on the bench NAS (acct Start) with Interim counters flowing (lab-accelerated 3 s)",
     Boolean(session && session.status === "ACTIVE" && session.inputOctetsMb > 0), session);
+
+  // Forged NAS-IP-Address is metadata only. The packet-source value is
+  // supplied by FreeRADIUS and must match the registered NAS row exactly.
+  const beforeSpoof = session ? await db.radiusSession.findUnique({ where: { id: session.id } }) : null;
+  const spoofAccounting = await api("/api/aaa/radius/accounting", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-RADIUS-SECRET": process.env.RADIUS_REST_SECRET ?? "" },
+    body: JSON.stringify({
+      statusType: "INTERIM", sessionKey: session?.sessionKey, userName: code,
+      nasIdentifier: NAS_CODE, nasIp: "127.0.0.1", radiusSourceIp: "203.0.113.77",
+      inputOctets: 4294967295, outputOctets: 4294967295,
+    }),
+  });
+  const afterSpoof = session ? await db.radiusSession.findUnique({ where: { id: session.id } }) : null;
+  check("forged NAS-IP-Address cannot override mismatched FreeRADIUS packet source",
+    spoofAccounting.status === 200 && spoofAccounting.body.anomaly === "UNKNOWN_NAS" &&
+      beforeSpoof?.inputOctetsMb === afterSpoof?.inputOctetsMb &&
+      beforeSpoof?.outputOctetsMb === afterSpoof?.outputOctetsMb,
+    { status: spoofAccounting.status, body: spoofAccounting.body, before: beforeSpoof, after: afterSpoof });
+
+  // Run usage edge cases against an isolated synthetic session. Do not mutate
+  // the real simulator session counters: its later Accounting-Stop must report
+  // the same cumulative values the NAS actually sent.
+  if (!session?.subscriptionId) throw new Error("bench RADIUS session did not resolve a subscription");
+  const liveSession = await db.radiusSession.findUnique({ where: { id: session.id } });
+  if (!liveSession) throw new Error("bench RADIUS session disappeared before accounting regression tests");
+  const subscriptionBefore = await db.subscription.findUnique({ where: { id: session.subscriptionId } });
+  if (!subscriptionBefore) throw new Error("bench subscription missing before accounting regression tests");
+  const entitlementSnapshots = await db.promotionalEntitlement.findMany({
+    where: { subscriptionId: subscriptionBefore.id },
+  });
+  await db.subscription.update({ where: { id: subscriptionBefore.id }, data: { fupPolicyId: null } });
+  // A terminal Stop can be the first event retained after a NAS/FreeRADIUS
+  // restart. Its final cumulative octets must still be charged exactly once.
+  const stopOnlyKey = "TEST-STOP-WITHOUT-START-" + randomBytes(16).toString("hex");
+  const stopOnlyBefore = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+  let stopOnlySessionId: string | null = null;
+  try {
+    const stopOnlyResult = await ingestAccounting({
+      statusType: "STOP",
+      sessionKey: stopOnlyKey,
+      acctSessionId: "acct-stop-only-" + randomBytes(8).toString("hex"),
+      userName: code,
+      nasIdentifier: NAS_CODE,
+      radiusSourceIp: "127.0.0.1",
+      inputOctets: 1_048_576,
+      outputOctets: 2_097_152,
+      sessionTimeSec: 17,
+      callingStationId: CLIENT_MAC,
+    });
+    const stopOnlySession = await db.radiusSession.findUnique({ where: { sessionKey: stopOnlyKey } });
+    stopOnlySessionId = stopOnlySession?.id ?? null;
+    const stopOnlyAfter = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("Accounting-Stop without retained Start records final counters and closes session",
+      stopOnlyResult.processed === true && stopOnlySession?.status === "STOPPED" &&
+        stopOnlySession.inputOctetsMb === 1 && stopOnlySession.outputOctetsMb === 2 &&
+        Boolean(stopOnlyBefore && stopOnlyAfter &&
+          Math.abs(stopOnlyAfter.dataUsedMb - stopOnlyBefore.dataUsedMb - 3) < 0.001),
+      { result: stopOnlyResult, session: stopOnlySession,
+        usageBefore: stopOnlyBefore?.dataUsedMb, usageAfter: stopOnlyAfter?.dataUsedMb });
+  } finally {
+    // Resolve by the deterministic synthetic key too: if the ingest call throws
+    // after creating the session, the local ID assignment above may not run.
+    const stopOnlySession = stopOnlySessionId
+      ? await db.radiusSession.findUnique({ where: { id: stopOnlySessionId } })
+      : await db.radiusSession.findUnique({ where: { sessionKey: stopOnlyKey } });
+    if (stopOnlySession) {
+      await db.radiusAccounting.deleteMany({ where: { sessionId: stopOnlySession.id } });
+      await db.radiusSession.delete({ where: { id: stopOnlySession.id } });
+    }
+    if (stopOnlyBefore) {
+      await db.subscription.update({
+        where: { id: subscriptionBefore.id },
+        data: {
+          dataUsedMb: stopOnlyBefore.dataUsedMb,
+          downloadUsedMb: stopOnlyBefore.downloadUsedMb,
+          uploadUsedMb: stopOnlyBefore.uploadUsedMb,
+          promoDataUsedMb: stopOnlyBefore.promoDataUsedMb,
+          promoDownloadUsedMb: stopOnlyBefore.promoDownloadUsedMb,
+          promoUploadUsedMb: stopOnlyBefore.promoUploadUsedMb,
+          rolloverUsedMb: stopOnlyBefore.rolloverUsedMb,
+          fupPolicyId: subscriptionBefore.fupPolicyId,
+          fupState: subscriptionBefore.fupState,
+        },
+      });
+      for (const entitlement of entitlementSnapshots) {
+        await db.promotionalEntitlement.update({
+          where: { id: entitlement.id },
+          data: { dataMbUsed: entitlement.dataMbUsed },
+        });
+      }
+    }
+  }
+  // The stop-only subtest restores the original policy; disable it again for
+  // the isolated delta tests, then restore it in the outer finally below.
+  await db.subscription.update({ where: { id: subscriptionBefore.id }, data: { fupPolicyId: null } });
+  let accountingFixture: Awaited<ReturnType<typeof db.radiusSession.create>>;
+  try {
+    accountingFixture = await db.radiusSession.create({
+    data: {
+      sessionKey: "TEST-ACCOUNTING-" + randomBytes(16).toString("hex"),
+      acctSessionId: "acct-test-" + randomBytes(8).toString("hex"),
+      subscriptionId: subscriptionBefore.id,
+      serviceId: liveSession.serviceId,
+      username: code,
+      nasDeviceId: bench.id,
+      framedIp: liveSession.framedIp,
+      callingStationId: "02:00:00:00:00:01",
+      status: "ACTIVE",
+      startedAt: new Date(Date.now() - 100000),
+      lastUpdateAt: new Date(),
+      sessionTimeSec: 100,
+      inputOctetsMb: 10,
+      outputOctetsMb: 20,
+    },
+    });
+  } catch (error) {
+    await db.subscription.update({
+      where: { id: subscriptionBefore.id },
+      data: { fupPolicyId: subscriptionBefore.fupPolicyId, fupState: subscriptionBefore.fupState },
+    });
+    throw error;
+  }
+  try {
+    // Upload-only Interim: no download delta, but subscriber upload + total
+    // usage must be charged in the same transaction as the session snapshot.
+    const uploadSubBefore = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const uploadOnlyResult = await processAccountingEvent({
+      sessionKey: accountingFixture.sessionKey,
+      eventType: "INTERIM",
+      inputOctetsMb: 11,
+      outputOctetsMb: 20,
+      sessionTimeSec: 101,
+      reportedAt: new Date(),
+    });
+    const uploadSubAfter = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("upload-only Interim atomically advances session and subscriber usage",
+      Boolean(uploadOnlyResult.processed && uploadSubBefore && uploadSubAfter &&
+        Math.abs(uploadSubAfter.uploadUsedMb - uploadSubBefore.uploadUsedMb - 1) < 0.001 &&
+        Math.abs(uploadSubAfter.dataUsedMb - uploadSubBefore.dataUsedMb - 1) < 0.001 &&
+        uploadSubAfter.downloadUsedMb === uploadSubBefore.downloadUsedMb),
+      { result: uploadOnlyResult, before: uploadSubBefore?.uploadUsedMb, after: uploadSubAfter?.uploadUsedMb,
+        downloadBefore: uploadSubBefore?.downloadUsedMb, downloadAfter: uploadSubAfter?.downloadUsedMb });
+
+    const beforeMacMismatch = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subBeforeMacMismatch = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const macMismatch = await ingestAccounting({
+      statusType: "INTERIM",
+      sessionKey: accountingFixture.sessionKey,
+      userName: code,
+      nasIdentifier: NAS_CODE,
+      radiusSourceIp: "127.0.0.1",
+      inputOctets: Math.round(11 * 1048576),
+      outputOctets: Math.round(21 * 1048576),
+      sessionTimeSec: 102,
+      callingStationId: "02:00:00:00:00:02",
+    });
+    const afterMacMismatch = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subAfterMacMismatch = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("changed Calling-Station-Id cannot retarget an existing session",
+      macMismatch.anomaly === "CALLING_STATION_MISMATCH" &&
+        afterMacMismatch?.callingStationId === beforeMacMismatch?.callingStationId &&
+        afterMacMismatch?.inputOctetsMb === beforeMacMismatch?.inputOctetsMb &&
+        afterMacMismatch?.outputOctetsMb === beforeMacMismatch?.outputOctetsMb &&
+        subAfterMacMismatch?.dataUsedMb === subBeforeMacMismatch?.dataUsedMb,
+      { result: macMismatch, before: beforeMacMismatch, after: afterMacMismatch,
+        usageBefore: subBeforeMacMismatch?.dataUsedMb, usageAfter: subAfterMacMismatch?.dataUsedMb });
+
+    // Acct-Output-Octets is bytes sent TO the client: subscriber download.
+    const downloadSubBefore = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const downloadOnlyResult = await processAccountingEvent({
+      sessionKey: accountingFixture.sessionKey,
+      eventType: "INTERIM",
+      inputOctetsMb: 11,
+      outputOctetsMb: 21,
+      sessionTimeSec: 102,
+      reportedAt: new Date(),
+    });
+    const downloadSubAfter = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("download-only Interim increments download usage, not upload usage",
+      Boolean(downloadOnlyResult.processed && downloadSubBefore && downloadSubAfter &&
+        Math.abs(downloadSubAfter.downloadUsedMb - downloadSubBefore.downloadUsedMb - 1) < 0.001 &&
+        downloadSubAfter.uploadUsedMb === downloadSubBefore.uploadUsedMb &&
+        Math.abs(downloadSubAfter.dataUsedMb - downloadSubBefore.dataUsedMb - 1) < 0.001),
+      { result: downloadOnlyResult, downloadBefore: downloadSubBefore?.downloadUsedMb,
+        downloadAfter: downloadSubAfter?.downloadUsedMb, uploadBefore: downloadSubBefore?.uploadUsedMb,
+        uploadAfter: downloadSubAfter?.uploadUsedMb });
+
+    // RADIUS may omit one octet attribute. It must remain undefined, not zero.
+    const beforeMissingOctets = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subBeforeMissingOctets = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const missingOutputResult = await ingestAccounting({
+      statusType: "INTERIM",
+      sessionKey: accountingFixture.sessionKey,
+      userName: code,
+      nasIdentifier: NAS_CODE,
+      radiusSourceIp: "127.0.0.1",
+      inputOctets: Math.round(11 * 1048576),
+      sessionTimeSec: 103,
+      reportedAt: new Date(),
+    });
+    const afterMissingOctets = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subAfterMissingOctets = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("missing output octets preserve the previous counter and upload usage",
+      missingOutputResult.processed === true &&
+        afterMissingOctets?.outputOctetsMb === beforeMissingOctets?.outputOctetsMb &&
+        subAfterMissingOctets?.uploadUsedMb === subBeforeMissingOctets?.uploadUsedMb,
+      { result: missingOutputResult, outputBefore: beforeMissingOctets?.outputOctetsMb,
+        outputAfter: afterMissingOctets?.outputOctetsMb,
+        uploadBefore: subBeforeMissingOctets?.uploadUsedMb, uploadAfter: subAfterMissingOctets?.uploadUsedMb });
+
+    // A delayed pre-reset packet must not be mistaken for a new counter epoch.
+    const beforeTimeRegression = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subBeforeTimeRegression = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const timeRegressionResult = await ingestAccounting({
+      statusType: "INTERIM",
+      sessionKey: accountingFixture.sessionKey,
+      userName: code,
+      nasIdentifier: NAS_CODE,
+      radiusSourceIp: "127.0.0.1",
+      inputOctets: Math.round(60 * 1048576),
+      outputOctets: Math.round(70 * 1048576),
+      sessionTimeSec: 100,
+      acctDelayTimeSec: 600,
+    });
+    const afterTimeRegression = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subAfterTimeRegression = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("delayed/regressed Interim is recorded but cannot reset counters or double-charge usage",
+      timeRegressionResult.anomaly === "SESSION_TIME_REGRESSION" &&
+        afterTimeRegression?.inputOctetsMb === beforeTimeRegression?.inputOctetsMb &&
+        afterTimeRegression?.outputOctetsMb === beforeTimeRegression?.outputOctetsMb &&
+        subAfterTimeRegression?.dataUsedMb === subBeforeTimeRegression?.dataUsedMb,
+      { result: timeRegressionResult, before: beforeTimeRegression, after: afterTimeRegression,
+        usageBefore: subBeforeTimeRegression?.dataUsedMb, usageAfter: subAfterTimeRegression?.dataUsedMb });
+
+    // Lower octets with unchanged Acct-Session-Time are ambiguous; fail closed.
+    const beforeUnconfirmedReset = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subBeforeUnconfirmedReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const unconfirmedReset = await ingestAccounting({
+      statusType: "INTERIM",
+      sessionKey: accountingFixture.sessionKey,
+      userName: code,
+      nasIdentifier: NAS_CODE,
+      radiusSourceIp: "127.0.0.1",
+      inputOctets: Math.round(9.5 * 1048576),
+      outputOctets: Math.round(19.5 * 1048576),
+      sessionTimeSec: 103,
+    });
+    const afterUnconfirmedReset = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subAfterUnconfirmedReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("counter decrease without session-time advance is rejected without double charging",
+      unconfirmedReset.anomaly === "COUNTER_RESET_UNCONFIRMED" &&
+        afterUnconfirmedReset?.inputOctetsMb === beforeUnconfirmedReset?.inputOctetsMb &&
+        afterUnconfirmedReset?.outputOctetsMb === beforeUnconfirmedReset?.outputOctetsMb &&
+        subAfterUnconfirmedReset?.dataUsedMb === subBeforeUnconfirmedReset?.dataUsedMb,
+      { result: unconfirmedReset, before: beforeUnconfirmedReset, after: afterUnconfirmedReset,
+        usageBefore: subBeforeUnconfirmedReset?.dataUsedMb, usageAfter: subAfterUnconfirmedReset?.dataUsedMb });
+
+    // A lower octet counter with strictly advanced Acct-Session-Time is a
+    // confirmed new counter epoch. Move the baseline once, then charge only
+    // subsequent deltas; never re-charge the full reset counter each Interim.
+    const beforeConfirmedReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const confirmedReset = await processAccountingEvent({
+      sessionKey: accountingFixture.sessionKey,
+      eventType: "INTERIM",
+      inputOctetsMb: 1,
+      outputOctetsMb: 2,
+      sessionTimeSec: 104,
+      reportedAt: new Date(),
+    });
+    const afterConfirmedReset = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subAfterConfirmedReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("confirmed counter reset advances to the new epoch and charges its counters once",
+      confirmedReset.processed === true && confirmedReset.anomaly === "COUNTER_RESET" &&
+        afterConfirmedReset?.inputOctetsMb === 1 && afterConfirmedReset?.outputOctetsMb === 2 &&
+        Boolean(beforeConfirmedReset && subAfterConfirmedReset &&
+          Math.abs(subAfterConfirmedReset.dataUsedMb - beforeConfirmedReset.dataUsedMb - 3) < 0.001),
+      { result: confirmedReset, session: afterConfirmedReset,
+        usageBefore: beforeConfirmedReset?.dataUsedMb, usageAfter: subAfterConfirmedReset?.dataUsedMb });
+
+    const beforePostReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const postResetInterim = await processAccountingEvent({
+      sessionKey: accountingFixture.sessionKey,
+      eventType: "INTERIM",
+      inputOctetsMb: 2,
+      outputOctetsMb: 3,
+      sessionTimeSec: 105,
+      reportedAt: new Date(),
+    });
+    const afterPostReset = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
+    const subAfterPostReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("post-reset Interim charges only the delta since the new baseline",
+      postResetInterim.processed === true &&
+        afterPostReset?.inputOctetsMb === 2 && afterPostReset?.outputOctetsMb === 3 &&
+        Boolean(beforePostReset && subAfterPostReset &&
+          Math.abs(subAfterPostReset.dataUsedMb - beforePostReset.dataUsedMb - 2) < 0.001),
+      { result: postResetInterim, session: afterPostReset,
+        usageBefore: beforePostReset?.dataUsedMb, usageAfter: subAfterPostReset?.dataUsedMb });
+  } finally {
+    // Keep the fixture hermetic: restore subscriber counters and entitlements,
+    // then remove its accounting history and synthetic session.
+    await db.$transaction(async (tx) => {
+      await tx.radiusAccounting.deleteMany({ where: { sessionId: accountingFixture.id } });
+      await tx.radiusSession.delete({ where: { id: accountingFixture.id } });
+      await tx.subscription.update({
+        where: { id: subscriptionBefore.id },
+        data: {
+          dataUsedMb: subscriptionBefore.dataUsedMb,
+          downloadUsedMb: subscriptionBefore.downloadUsedMb,
+          uploadUsedMb: subscriptionBefore.uploadUsedMb,
+          promoDataUsedMb: subscriptionBefore.promoDataUsedMb,
+          promoDownloadUsedMb: subscriptionBefore.promoDownloadUsedMb,
+          promoUploadUsedMb: subscriptionBefore.promoUploadUsedMb,
+          rolloverUsedMb: subscriptionBefore.rolloverUsedMb,
+          fupPolicyId: subscriptionBefore.fupPolicyId,
+          fupState: subscriptionBefore.fupState,
+        },
+      });
+      for (const entitlement of entitlementSnapshots) {
+        await tx.promotionalEntitlement.update({
+          where: { id: entitlement.id },
+          data: { dataMbUsed: entitlement.dataMbUsed },
+        });
+      }
+    });
+  }
+
+  // Isolate lifecycle accounting on a synthetic NAS so this regression
+  // cannot stale the real bench session used by the portal/CoA checks below.
+  const lifecycleNas = await db.nASDevice.create({
+    data: {
+      code: "NAS-LIFECYCLE-" + randomBytes(4).toString("hex").toUpperCase(),
+      name: "Lifecycle regression fixture",
+      vendor: "MIKROTIK",
+      ipAddress: "127.0.0.2",
+      site: "TEST",
+      status: "ONLINE",
+    },
+  });
+  let lifecycleSessionId: string | null = null;
+  let freshLifecycleSessionId: string | null = null;
+  try {
+    const lifecycleSession = await db.radiusSession.create({
+      data: {
+        sessionKey: "TEST-LIFECYCLE-" + randomBytes(16).toString("hex"),
+        acctSessionId: "acct-lifecycle-" + randomBytes(8).toString("hex"),
+        subscriptionId: subscriptionBefore.id,
+        serviceId: liveSession.serviceId,
+        username: code,
+        nasDeviceId: lifecycleNas.id,
+        status: "ACTIVE",
+        startedAt: new Date(Date.now() - 10 * 60_000),
+        lastUpdateAt: new Date(Date.now() - 5 * 60_000),
+      },
+    });
+    lifecycleSessionId = lifecycleSession.id;
+    const freshLifecycleSession = await db.radiusSession.create({
+      data: {
+        sessionKey: "TEST-LIFECYCLE-FRESH-" + randomBytes(16).toString("hex"),
+        acctSessionId: "acct-lifecycle-fresh-" + randomBytes(8).toString("hex"),
+        subscriptionId: subscriptionBefore.id,
+        serviceId: liveSession.serviceId,
+        username: code,
+        nasDeviceId: lifecycleNas.id,
+        status: "ACTIVE",
+        startedAt: new Date(),
+        lastUpdateAt: new Date(),
+      },
+    });
+    freshLifecycleSessionId = freshLifecycleSession.id;
+
+    // A different, correctly registered NAS must not invent accounting for a
+    // hotspot service provisioned on the bench NAS.
+    const foreignSessionKey = "TEST-FOREIGN-NAS-" + randomBytes(16).toString("hex");
+    const beforeForeignUsage = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const foreignNasAccounting = await ingestAccounting({
+      statusType: "START",
+      sessionKey: foreignSessionKey,
+      acctSessionId: "acct-foreign-" + randomBytes(8).toString("hex"),
+      userName: code,
+      nasIdentifier: lifecycleNas.code,
+      radiusSourceIp: lifecycleNas.ipAddress,
+      callingStationId: CLIENT_MAC,
+      inputOctets: 1_048_576,
+      sessionTimeSec: 1,
+    });
+    const foreignSession = await db.radiusSession.findUnique({ where: { sessionKey: foreignSessionKey } });
+    const afterForeignUsage = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("registered foreign NAS cannot create accounting for another NAS's hotspot service",
+      foreignNasAccounting.processed === false && foreignNasAccounting.anomaly === "SESSION_NAS_MISMATCH" &&
+        foreignSession === null && beforeForeignUsage?.dataUsedMb === afterForeignUsage?.dataUsedMb,
+      { result: foreignNasAccounting, sessionCreated: Boolean(foreignSession),
+        usageBefore: beforeForeignUsage?.dataUsedMb, usageAfter: afterForeignUsage?.dataUsedMb });
+
+    const lifecycleResult = await ingestAccounting({
+      statusType: "ACCOUNTING_OFF",
+      sessionKey: "",
+      userName: "",
+      nasIdentifier: lifecycleNas.code,
+      radiusSourceIp: lifecycleNas.ipAddress,
+      acctDelayTimeSec: 120,
+    });
+    const lifecycleAfter = await db.radiusSession.findUnique({ where: { id: lifecycleSession.id } });
+    const freshLifecycleAfter = await db.radiusSession.findUnique({ where: { id: freshLifecycleSession.id } });
+    check("delayed Accounting-Off stales only older sessions and preserves newer sessions",
+      lifecycleResult.processed === true && lifecycleAfter?.status === "STALE" && freshLifecycleAfter?.status === "ACTIVE",
+      { result: lifecycleResult, olderSessionStatus: lifecycleAfter?.status, newerSessionStatus: freshLifecycleAfter?.status });
+  } finally {
+    if (lifecycleSessionId) await db.radiusSession.deleteMany({ where: { id: lifecycleSessionId } });
+    if (freshLifecycleSessionId) await db.radiusSession.deleteMany({ where: { id: freshLifecycleSessionId } });
+    await db.nASDevice.delete({ where: { id: lifecycleNas.id } });
+  }
 
   const portalStatus = await api(`/api/hotspot/status?mac=${CLIENT_MAC}&ip=${encodeURIComponent(CLIENT_IP)}&nas=${encodeURIComponent(NAS_CODE)}`);
   check("device status online for the walk-in visitor card", portalStatus.body.data?.online === true, portalStatus.body);
@@ -334,6 +778,72 @@ try {
   }
   check("NAS sent Accounting-Stop on the CoA disconnect → RadiusSession STOPPED with session time",
     stopped?.status === "STOPPED" && (stopped?.sessionTimeSec ?? 0) > 0, stopped);
+
+  // A delayed Interim after a terminal Stop must not resurrect the session or
+  // charge counters again, even if it reports larger cumulative octet values.
+  const stoppedSession = await db.radiusSession.findFirst({
+    where: { username: code, nasDeviceId: bench.id, status: "STOPPED" },
+    orderBy: { startedAt: "desc" },
+  });
+  const beforeLateSub = stoppedSession?.subscriptionId
+    ? await db.subscription.findUnique({ where: { id: stoppedSession.subscriptionId } })
+    : null;
+  const lateInterim = stoppedSession
+    ? await processAccountingEvent({
+        sessionKey: stoppedSession.sessionKey,
+        eventType: "INTERIM",
+        inputOctetsMb: stoppedSession.inputOctetsMb + 100,
+        outputOctetsMb: stoppedSession.outputOctetsMb + 100,
+        reportedAt: new Date(),
+      })
+    : null;
+  const afterLateSession = stoppedSession
+    ? await db.radiusSession.findUnique({ where: { id: stoppedSession.id } })
+    : null;
+  const afterLateSub = stoppedSession?.subscriptionId
+    ? await db.subscription.findUnique({ where: { id: stoppedSession.subscriptionId } })
+    : null;
+  check("late Interim after Stop is rejected without session resurrection or extra usage",
+    lateInterim?.anomaly === "LATE_EVENT_AFTER_STOP" &&
+      afterLateSession?.status === "STOPPED" &&
+      afterLateSession.inputOctetsMb === stoppedSession?.inputOctetsMb &&
+      afterLateSession.outputOctetsMb === stoppedSession?.outputOctetsMb &&
+      (!beforeLateSub || (afterLateSub?.dataUsedMb === beforeLateSub.dataUsedMb &&
+        afterLateSub.uploadUsedMb === beforeLateSub.uploadUsedMb &&
+        afterLateSub.downloadUsedMb === beforeLateSub.downloadUsedMb)),
+    { result: lateInterim, sessionBefore: stoppedSession, sessionAfter: afterLateSession,
+      usageBefore: beforeLateSub?.dataUsedMb, usageAfter: afterLateSub?.dataUsedMb });
+
+  const duplicateStop = stoppedSession
+    ? await processAccountingEvent({
+        sessionKey: stoppedSession.sessionKey,
+        eventType: "STOP",
+        inputOctetsMb: stoppedSession.inputOctetsMb,
+        outputOctetsMb: stoppedSession.outputOctetsMb,
+        sessionTimeSec: stoppedSession.sessionTimeSec,
+        reportedAt: new Date(),
+      })
+    : null;
+  const changedLateStop = stoppedSession
+    ? await processAccountingEvent({
+        sessionKey: stoppedSession.sessionKey,
+        eventType: "STOP",
+        inputOctetsMb: stoppedSession.inputOctetsMb + 100,
+        outputOctetsMb: stoppedSession.outputOctetsMb + 100,
+        sessionTimeSec: stoppedSession.sessionTimeSec + 1,
+        reportedAt: new Date(Date.now() + 1),
+      })
+    : null;
+  const afterStopReplay = stoppedSession
+    ? await db.radiusSession.findUnique({ where: { id: stoppedSession.id } })
+    : null;
+  check("terminal Stop replay is idempotent and a higher late Stop cannot mutate usage",
+    duplicateStop?.anomaly === "DUPLICATE" &&
+      changedLateStop?.anomaly === "LATE_EVENT_AFTER_STOP" &&
+      afterStopReplay?.inputOctetsMb === stoppedSession?.inputOctetsMb &&
+      afterStopReplay?.outputOctetsMb === stoppedSession?.outputOctetsMb,
+    { duplicateStop, changedLateStop, before: stoppedSession, after: afterStopReplay });
+
   const st2 = await simStatus();
   check("no hotspot sessions left online on the NAS", (st2.sessions as unknown[]).length === 0, st2.sessions);
   const subAfter = await db.subscription.findFirst({ where: { reference: subRef ?? "___" } });
@@ -343,7 +853,7 @@ try {
   // -------------------------------------------------------- 11. RouterOS REST leg (MIKROTIK_API)
   await db.nASDevice.update({
     where: { id: bench.id },
-    data: { apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: "hfx-api-secret-2026" },
+    data: { apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: API_SECRET },
   });
 
   const hotspotProvision = await dispatchEnforcement({
@@ -490,6 +1000,19 @@ try {
     reconnectLogin.handbackStatus === 200 && reconnectLogin.status === 200 && reconnectLogin.body?.authenticated === true,
     { handbackStatus: reconnectLogin.handbackStatus, status: reconnectLogin.status, body: reconnectLogin.body });
 
+  if (failed) {
+    const recentRadiusAudit = await db.auditLog.findMany({
+      where: { action: { in: ["RADIUS_AUTH_REJECT", "RADIUS_AUTH_ACCEPT"] } },
+      orderBy: { createdAt: "desc" }, take: 12,
+      select: { action: true, afterJson: true, createdAt: true },
+    });
+    console.log("Recent RADIUS audit diagnostics (masked):", JSON.stringify(recentRadiusAudit));
+    try {
+      const state = await simStatus();
+      const safeEvents = (state.events ?? []).map((event: string) => event.replace(/HFXV-[A-F0-9-]+/gi, "HFXV-[REDACTED]"));
+      console.log("Recent NAS simulator events (masked):", JSON.stringify(safeEvents.slice(-20)));
+    } catch { /* simulator may already be unavailable */ }
+  }
   console.log(`\n${stamp()} == summary ==\nsold ${codes.join(", ")}\nsubscription ${subRef}\nsessions on ${NAS_CODE}: Start → Interim → CoA speed → CoA Stop`);
   console.log(`FAILED: ${failed}`);
   process.exitCode = failed ? 1 : 0;

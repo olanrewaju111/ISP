@@ -35,9 +35,9 @@ if [[ ! "${NAS_RADIUS_SECRET:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
   exit 1
 fi
 export NAS_RADIUS_SECRET
-cp "$ROOT/infra/freeradius/etc/clients.conf" "$ROOT/.freeradius-lab/raddb/clients.conf"
+cp "$ROOT/infra/freeradius/etc/clients.lab.conf" "$ROOT/.freeradius-lab/raddb/clients.conf"
 sed -i "s/__NAS_RADIUS_SECRET__/$NAS_RADIUS_SECRET/g" "$ROOT/.freeradius-lab/raddb/clients.conf"
-echo "synced clients.conf and injected runtime NAS secret"
+echo "synced lab-only clients.lab.conf and injected runtime NAS secret"
 
 # clients.conf was copied and secret-injected above; do not overwrite that runtime copy.
 

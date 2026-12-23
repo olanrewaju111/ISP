@@ -7,19 +7,13 @@ set -u
 cd /home/z/my-project
 ROOT=/home/z/my-project
 
-# .env self-heal — keep BOTH lab secrets aligned (Runbook §2 table + committed
-# infra tree): the FreeRADIUS runtime copy is synced FROM infra, so .env must
-# match the committed value or every authorize call 401s on the REST hop.
-if ! grep -q "^RADIUS_REST_SECRET=" .env 2>/dev/null; then
-  printf 'RADIUS_REST_SECRET=69cb0a6d79e9ec2dc097d6e99b9b31089528d62ede9246ef\n' >> .env
-  echo ".env repaired with the committed lab REST secret"
-fi
-SECRET=$(grep "^RADIUS_REST_SECRET=" .env | cut -d= -f2)
-COMMITTED=$(grep -o "X-RADIUS-SECRET: [a-f0-9]*" infra/freeradius/etc/sites-enabled/heedfx | head -1 | cut -d' ' -f2)
-if [ -n "$COMMITTED" ] && [ "$SECRET" != "$COMMITTED" ]; then
-  sed -i "s/^RADIUS_REST_SECRET=.*/RADIUS_REST_SECRET=$COMMITTED/" .env
-  echo ".env REST secret re-aligned with the committed infra value"
-  RESTART_APP=1
+# Never seed a known or committed shared secret. Lab startup requires operator-generated values.
+if [ ! -f .env ]; then echo "ERROR: create .env and set independent RADIUS_REST_SECRET (48 hex) and NAS_RADIUS_SECRET (64 hex)." >&2; exit 1; fi
+SECRET=$(sed -n 's/^RADIUS_REST_SECRET=//p' .env | tail -n 1 | tr -d "\"'[:space:]")
+NAS_SECRET=$(sed -n 's/^NAS_RADIUS_SECRET=//p' .env | tail -n 1 | tr -d "\"'[:space:]")
+if [[ ! "$SECRET" =~ ^[0-9a-fA-F]{48}$ || ! "$NAS_SECRET" =~ ^[0-9a-fA-F]{64}$ ]]; then
+  echo "ERROR: .env must contain operator-generated RADIUS_REST_SECRET (48 hex) and NAS_RADIUS_SECRET (64 hex)." >&2
+  exit 1
 fi
 
 if [ "${RESTART_APP:-0}" = "1" ] || ! curl -s -o /dev/null --max-time 3 http://127.0.0.1:3000/api/payments/config; then

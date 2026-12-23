@@ -4,6 +4,9 @@
 // contact code at the portal (the promise the hotspot success panel makes).
 // Usage: bun scripts/dev/verify-register-to-portal.ts
 import { PrismaClient } from "@prisma/client";
+if (process.env.NODE_ENV === "production") {
+  throw new Error("Register-to-portal integration verification creates test customers and must never run in production");
+}
 
 const db = new PrismaClient();
 const BASE = "http://127.0.0.1:3000";
@@ -260,7 +263,7 @@ const storedCredential = reconnectUsername
 check("reconnect secret is not stored in plaintext", !!storedCredential && storedCredential.secretDigest !== reconnectSecret && !storedCredential.secretCiphertext.includes(reconnectSecret));
 check("credential is bound to the redeemed device and NAS", storedCredential?.deviceMac === MAC_A && !!storedCredential.nasDeviceId);
 const forgedRevoke = await fetch(`${BASE}/api/hotspot/reconnect/revoke`, {
-  method: "POST", headers: { Cookie: `mwc_hotspot_reconnect=${reconnectUsername}.not-the-secret` },
+  method: "POST", headers: { "content-type": "application/json", Cookie: `mwc_hotspot_reconnect=${reconnectUsername}.not-the-secret` }, body: JSON.stringify({}),
 });
 const afterForgedRevoke = reconnectUsername ? await db.hotspotReconnectCredential.findUnique({ where: { username: reconnectUsername } }) : null;
 check("knowing the random RADIUS username alone cannot revoke a credential", forgedRevoke.status === 200 && forgedRevoke.ok && !afterForgedRevoke?.revokedAt);
@@ -289,7 +292,7 @@ const unknownNasBody = await unknownNasAccounting.json().catch(() => ({})) as { 
 check("accounting rejects unknown NAS without auto-registering it", unknownNasAccounting.status === 200 && unknownNasBody.anomaly === "UNKNOWN_NAS" && !unknownNasRow);
 const voucherRadiusAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   method: "POST", headers: radiusHeaders,
-  body: JSON.stringify({ userName: code, password: code, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+  body: JSON.stringify({ userName: code, password: code, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", radiusSourceIp: nasAddress?.ipAddress, callingStationId: MAC_A }),
 });
 check("RADIUS accepts voucher on its registered NAS", voucherRadiusAuth.status === 200);
 const wrongNasVoucherAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
@@ -299,14 +302,14 @@ const wrongNasVoucherAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
 check("RADIUS rejects voucher from a different NAS", wrongNasVoucherAuth.status === 401);
 const radiusAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   method: "POST", headers: radiusHeaders,
-  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", radiusSourceIp: nasAddress?.ipAddress, callingStationId: MAC_A }),
 });
 check("RADIUS accepts the valid recovered credential", radiusAuth.status === 200);
 const radiusBody = await radiusAuth.json();
 check("RADIUS returns the decrypted cleartext only for FreeRADIUS proof verification", typeof radiusBody["control:Cleartext-Password"] === "string" && radiusBody["control:Cleartext-Password"] === reconnectSecret);
 const chapAuthorize = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   method: "POST", headers: radiusHeaders,
-  body: JSON.stringify({ userName: reconnectUsername, password: "", authMethod: "CHAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+  body: JSON.stringify({ userName: reconnectUsername, password: "", authMethod: "CHAP", nasIdentifier: "NAS-LKK-01", radiusSourceIp: nasAddress?.ipAddress, callingStationId: MAC_A }),
 });
 check("RADIUS CHAP branch supplies the decrypted secret for local challenge verification", chapAuthorize.status === 200);
 const wrongNasAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
@@ -316,7 +319,7 @@ const wrongNasAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
 check("RADIUS rejects reconnect credential on a different NAS", wrongNasAuth.status === 401);
 const wrongDeviceAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   method: "POST", headers: radiusHeaders,
-  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: "AA:BB:CC:DD:EE:99" }),
+  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", radiusSourceIp: nasAddress?.ipAddress, callingStationId: "AA:BB:CC:DD:EE:99" }),
 });
 check("RADIUS rejects cross-device credential replay", wrongDeviceAuth.status === 401);
 
@@ -326,20 +329,25 @@ const sessionKey = `hs-recovery-${Date.now()}`;
 const acctCall = async (statusType: "START" | "INTERIM" | "STOP", inputOctets: number, outputOctets: number) => fetch(`${BASE}/api/aaa/radius/accounting`, {
   method: "POST", headers: radiusHeaders,
   body: JSON.stringify({
-    statusType, sessionKey, userName: reconnectUsername, nasIdentifier: "NAS-LKK-01",
+    statusType, sessionKey, userName: reconnectUsername, nasIdentifier: "NAS-LKK-01", radiusSourceIp: nasAddress?.ipAddress,
     nasIp: nasRow?.ipAddress, framedIp: stepIp(8), callingStationId: MAC_A,
     inputOctets, outputOctets, sessionTimeSec: statusType === "START" ? 0 : 60,
   }),
 });
 const usageBefore = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
 const acctStart = await acctCall("START", 0, 0);
+const anonymousAfterAccounting = await api("GET", hotspotAccountPath, undefined, stepIp(8));
+check("historical MAC/NAS accounting proof cannot mint a reconnect cookie without OTP recovery",
+  anonymousAfterAccounting.json.data?.authenticated === false &&
+    anonymousAfterAccounting.json.data?.subscription === undefined &&
+    !/mwc_hotspot_reconnect=/.test(anonymousAfterAccounting.headers.get("set-cookie") ?? ""));
 const authenticatedHotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(8), undefined, reconnectCookie);
 check("after RADIUS Accounting-Start the device sees its current plan and active balance",
   authenticatedHotspotView.json.data?.authenticated === true
     && authenticatedHotspotView.json.data?.subscription?.product === dayPass.name
     && authenticatedHotspotView.json.data?.subscription?.remainingMb !== undefined
     && authenticatedHotspotView.json.data?.subscription?.allowanceMb !== undefined,
-  JSON.stringify(authenticatedHotspotView.json.data?.subscription).slice(0, 240));
+  JSON.stringify(authenticatedHotspotView.json.data?.subscription ?? {}).slice(0, 240));
 const directHotspotView = await api("GET", "/api/hotspot/account", undefined, stepIp(8), undefined, reconnectCookie);
 check("a customer can open /hotspot directly without NAS query parameters",
   directHotspotView.json.data?.authenticated === true
@@ -370,6 +378,17 @@ check("the device-bound portal keeps authorized plan/history access after Accoun
 const stoppedStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}&ip=${encodeURIComponent(stepIp(8))}&nas=NAS-LKK-01`, undefined, stepIp(8));
 check("status goes offline after Accounting-Stop", stoppedStatus.status === 200 && stoppedStatus.json.data?.online === false);
 // Rotate once more to prove that recovery invalidates the previous credential.
+ // Consumed challenges retain the production 60-second resend cooldown; wait
+ // for that persisted cooldown rather than weakening the production policy.
+const previousChallenge = await db.hotspotRecoveryChallenge.findUnique({
+  where: { subscriptionId: activeSub!.id },
+  select: { createdAt: true },
+});
+const recoveryCooldownRemaining = Math.max(0, 60_000 - (Date.now() - (previousChallenge?.createdAt.getTime() ?? 0)));
+if (recoveryCooldownRemaining > 0) {
+  console.log(`Waiting ${Math.ceil(recoveryCooldownRemaining / 1000)}s for the recovery resend cooldown...`);
+  await new Promise((resolve) => setTimeout(resolve, recoveryCooldownRemaining));
+}
 const recoveryRequest2 = await api("POST", "/api/hotspot/recovery/request", {
   email: EMAIL, subscriptionReference: activeSub!.reference,
 }, stepIp(9));
@@ -389,12 +408,12 @@ const credential1AfterRotation = await db.hotspotReconnectCredential.findUnique(
 check("second recovery rotates and revokes the previous credential", verify2.status === 200 && !!credential2 && !!credential1AfterRotation?.revokedAt && credential1AfterRotation.revocationReason === "RECOVERY_ROTATION");
 const oldAfterRotation = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   method: "POST", headers: radiusHeaders,
-  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+  body: JSON.stringify({ userName: reconnectUsername, password: reconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", radiusSourceIp: nasAddress?.ipAddress, callingStationId: MAC_A }),
 });
 check("RADIUS rejects previous credential after rotation", oldAfterRotation.status === 401);
 const newAfterRotation = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   method: "POST", headers: radiusHeaders,
-  body: JSON.stringify({ userName: username2, password: secret2, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+  body: JSON.stringify({ userName: username2, password: secret2, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", radiusSourceIp: nasAddress?.ipAddress, callingStationId: MAC_A }),
 });
 check("RADIUS accepts only the newly rotated credential", newAfterRotation.status === 200);
 const activeReconnectCookie = cookie2;
@@ -403,13 +422,13 @@ const activeReconnectSecret = secret2;
 
 const beforeRevoke = await db.hotspotReconnectCredential.findUnique({ where: { username: activeReconnectUsername } });
 const revoke = await fetch(`${BASE}/api/hotspot/reconnect/revoke`, {
-  method: "POST", headers: { Cookie: `mwc_hotspot_reconnect=${activeReconnectCookie}` },
+  method: "POST", headers: { "content-type": "application/json", Cookie: `mwc_hotspot_reconnect=${activeReconnectCookie}` }, body: JSON.stringify({}),
 });
 const afterRevoke = await db.hotspotReconnectCredential.findUnique({ where: { username: activeReconnectUsername } });
 check("customer revoke marks the credential revoked", revoke.status === 200 && !!beforeRevoke && !!afterRevoke?.revokedAt);
 const revokedAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
   method: "POST", headers: radiusHeaders,
-  body: JSON.stringify({ userName: activeReconnectUsername, password: activeReconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+  body: JSON.stringify({ userName: activeReconnectUsername, password: activeReconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", radiusSourceIp: nasAddress?.ipAddress, callingStationId: MAC_A }),
 });
 check("RADIUS rejects revoked reconnect credentials", revokedAuth.status === 401);
 
@@ -433,9 +452,29 @@ if (portalAccountForBuy && portalProduct) {
   const [walletReconnectUsername, walletReconnectSecret] = walletCookie.split(".");
   const walletRadiusAuth = await fetch(`${BASE}/api/aaa/radius/authorize`, {
     method: "POST", headers: { "content-type": "application/json", "x-radius-secret": process.env.RADIUS_REST_SECRET ?? "" },
-    body: JSON.stringify({ userName: walletReconnectUsername, password: walletReconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", callingStationId: MAC_A }),
+    body: JSON.stringify({ userName: walletReconnectUsername, password: walletReconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", radiusSourceIp: nasAddress?.ipAddress, callingStationId: MAC_A }),
   });
   check("RADIUS accepts reconnect credentials for a wallet subscription without voucherId", walletRadiusAuth.status === 200);
+  const walletAccounting = await fetch(`${BASE}/api/aaa/radius/accounting`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-radius-secret": process.env.RADIUS_REST_SECRET ?? "" },
+    body: JSON.stringify({
+      statusType: "Start",
+      sessionKey: "wallet-session-" + ts,
+      acctSessionId: "wallet-acct-" + ts,
+      userName: walletReconnectUsername,
+      nasIdentifier: "NAS-LKK-01",
+      radiusSourceIp: nasAddress?.ipAddress,
+      callingStationId: MAC_A,
+      framedIp: stepIp(4),
+    }),
+  });
+  const walletPortalView = await api("GET", hotspotAccountPath, undefined, stepIp(4), undefined, walletCookie);
+  check("wallet-funded hotspot account view accepts its device-bound cookie after RADIUS accounting",
+    walletAccounting.status === 200 && walletPortalView.status === 200 &&
+      walletPortalView.json.data?.authenticated === true &&
+      walletPortalView.json.data?.subscription !== undefined,
+    JSON.stringify({ accountingStatus: walletAccounting.status, portal: walletPortalView.json.data }));
   const selectedReconnect = await api("POST", "/api/mobile/hotspot/reconnect", { serviceId: portalHotspotService?.id }, stepIp(4), token);
   const selectedCookie = /mwc_hotspot_reconnect=([^;]+)/.exec(selectedReconnect.headers.get("set-cookie") ?? "")?.[1] ?? "";
   check("per-service Reconnect action issues its own HttpOnly device-bound cookie", selectedReconnect.status === 200 && !!selectedCookie && /httponly/i.test(selectedReconnect.headers.get("set-cookie") ?? "") && !!selectedReconnect.json.data?.loginUrl);

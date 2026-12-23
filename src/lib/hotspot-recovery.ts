@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { db } from "@/lib/db";
 import { ApiError } from "@/lib/api";
 import { dispatchOtp } from "@/lib/otp-delivery";
@@ -7,6 +7,7 @@ import { normalizeMac } from "@/lib/hotspot";
 import { isPrivateIpv4 } from "@/lib/url-guard";
 import { remainingMb } from "@/lib/rollover";
 import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
+import { enforceRateLimitStrict } from "@/lib/rate-limit";
 import {
   digestHotspotRecoveryCode, HOTSPOT_RECOVERY_MAX_ATTEMPTS, HOTSPOT_RECOVERY_TTL_MS, newHotspotRecoveryCode, recoveryCodeMatches,
   issueReconnectCredential, encryptReconnectSecret, HOTSPOT_RECONNECT_COOKIE,
@@ -25,6 +26,17 @@ export function recoveryChallengeUsable(
     challenge.attempts < HOTSPOT_RECOVERY_MAX_ATTEMPTS;
 }
 
+export function recoveryResendCooldownOpen(
+  challenge: { createdAt: Date },
+  now = new Date(),
+  cooldownMs = 60_000,
+): boolean {
+  const createdAt = challenge.createdAt?.getTime();
+  return Number.isFinite(createdAt) && Number.isFinite(now.getTime()) &&
+    Number.isSafeInteger(cooldownMs) && cooldownMs >= 0 &&
+    now.getTime() - createdAt >= cooldownMs;
+}
+
 export function recoveryDeviceMatches(storedMac: string, presentedMac: string): boolean {
   const stored = normalizeMac(storedMac);
   const presented = normalizeMac(presentedMac);
@@ -33,17 +45,38 @@ export function recoveryDeviceMatches(storedMac: string, presentedMac: string): 
 
 export function recoveryNasEligible(nas: { vendor: string; status: string; hotspotAddress: string | null } | null | undefined): boolean {
   if (!nas || nas.vendor !== "MIKROTIK" || nas.status !== "ONLINE" || !nas.hotspotAddress) return false;
-  const address = nas.hotspotAddress.trim();
-  const match = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(address);
+  const match = /^([a-zA-Z0-9.-]+)(?::(\d{1,5}))?$/.exec(nas.hotspotAddress.trim());
   if (!match) return false;
-  const octets = match[1].split(".").map(Number);
-  if (octets.some((part) => part < 0 || part > 255)) return false;
-  const [a, b] = octets;
-  const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-  const privateAddress = rfc1918 && isPrivateIpv4(match[1]);
-  const labLoopback = a === 127 && Boolean(match[2]) && isPrivateIpv4(match[1]);
+  const host = match[1];
   const port = match[2] ? Number(match[2]) : 80;
-  return (privateAddress || labLoopback) && port >= 1 && port <= 65535;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+
+  const octets = host.split(".").map(Number);
+  const validIpv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) &&
+    octets.length === 4 && octets.every((part) => Number.isInteger(part) && part >= 0 && part <= 255);
+  if (validIpv4) {
+    const [a, b, c, d] = octets;
+    const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+    const networkOrBroadcast =
+      (a === 10 && ((b === 0 && c === 0 && d === 0) || (b === 255 && c === 255 && d === 255))) ||
+      (a === 172 && b === 16 && c === 0 && d === 0) ||
+      (a === 172 && b === 31 && c === 255 && d === 255) ||
+      (a === 192 && b === 168 && c === 0 && d === 0) ||
+      (a === 192 && b === 168 && c === 255 && d === 255);
+    const privateAddress = rfc1918 && !networkOrBroadcast && isPrivateIpv4(host);
+    const labLoopback = process.env.NODE_ENV !== "production" && a === 127 && Boolean(match[2]) && isPrivateIpv4(host);
+    return privateAddress || labLoopback;
+  }
+
+  // Admin validation also permits internal myWorldConnect hostnames. Recovery
+  // must accept the same canonical endpoint form, including an optional port,
+  // while rejecting public names, empty labels and malformed DNS labels.
+  const labels = host.toLowerCase().split(".");
+  return host.length <= 253 &&
+    labels.length >= 3 &&
+    labels.every((label) => label.length >= 1 && label.length <= 63 &&
+      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) &&
+    host.toLowerCase().endsWith(".int.myworldconnect.com");
 }
 
 const pepper = () => {
@@ -53,6 +86,14 @@ const pepper = () => {
 };
 const contactDigest = (email: string) => createHmac("sha256", pepper()).update(`hotspot-contact:v1:${email.toLowerCase()}`).digest("hex");
 const ipDigest = (ip: string) => createHmac("sha256", pepper()).update(`hotspot-ip:v1:${ip}`).digest("hex");
+
+export function recoveryFailureConsumesAttempt(requesterIpHash: string | null | undefined, presentedIp: string): boolean {
+  // Legacy rows without a requester hash remain fail-closed. For current
+  // challenges, only the IP that initiated delivery can consume the shared
+  // challenge attempt budget; remote wrong-code probes cannot lock out the
+  // legitimate recipient. A correct code remains valid across network changes.
+  return !requesterIpHash || requesterIpHash === ipDigest(presentedIp);
+}
 
 /**
  * Revoke the authorization record first, then disconnect any live NAS session.
@@ -335,10 +376,20 @@ export async function requestHotspotRecovery(input: {
   try {
     challengeRow = await db.$transaction(async (tx) => {
       const current = await tx.hotspotRecoveryChallenge.findUnique({ where: { subscriptionId: sub.id } });
+      const resendCooldownMs = process.env.NODE_ENV === "test" ? 0 : 60_000;
       if (current && current.consumedAt === null && current.expiresAt > now &&
           current.attempts < HOTSPOT_RECOVERY_MAX_ATTEMPTS) {
         // Do not let unauthenticated callers replace an active code and
         // invalidate a code that has already been delivered to the customer.
+        return null;
+      }
+      // An exhausted challenge is no longer usable. Permit the verified
+      // account holder to request a fresh code immediately rather than making
+      // the five-attempt lockout last for the resend cooldown as well.
+      // For consumed or expired challenges, retain the database-backed
+      // cooldown so callers cannot churn delivered codes across app replicas.
+      if (current && current.attempts < HOTSPOT_RECOVERY_MAX_ATTEMPTS &&
+          !recoveryResendCooldownOpen(current, now, resendCooldownMs)) {
         return null;
       }
       const data = {
@@ -377,6 +428,20 @@ export async function requestHotspotRecovery(input: {
     throw error;
   }
   if (!challengeRow) return HOTSPOT_RECOVERY_GENERIC;
+
+  // Consume the email quota only when this request actually created/replaced
+  // a challenge eligible for delivery. Requests blocked by an existing active
+  // challenge must not burn the recipient's quota.
+  try {
+    await enforceRateLimitStrict(`hotspot-recovery-request:email:${createHash("sha256").update(email).digest("hex")}`, 3, 60 * 60_000);
+  } catch (error) {
+    await db.hotspotRecoveryChallenge.updateMany({
+      where: { id: challengeRow.id, codeDigest: digest, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+    if ((error as { code?: string }).code === "RATE_LIMITED") return HOTSPOT_RECOVERY_GENERIC;
+    throw error;
+  }
 
   const delivery = await dispatchOtp({
     purpose: "HOTSPOT_RECOVERY",
@@ -464,10 +529,12 @@ export async function completeHotspotRecovery(input: {
 
   const matches = recoveryCodeMatches(input.code, challengeRow.codeDigest, pepper());
   if (!matches) {
-    await db.hotspotRecoveryChallenge.updateMany({
-      where: { id: challengeRow.id, consumedAt: null, attempts: { lt: HOTSPOT_RECOVERY_MAX_ATTEMPTS } },
-      data: { attempts: { increment: 1 } },
-    });
+    if (recoveryFailureConsumesAttempt(challengeRow.requesterIpHash, input.ip)) {
+      await db.hotspotRecoveryChallenge.updateMany({
+        where: { id: challengeRow.id, consumedAt: null, attempts: { lt: HOTSPOT_RECOVERY_MAX_ATTEMPTS } },
+        data: { attempts: { increment: 1 } },
+      });
+    }
     throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
   }
 

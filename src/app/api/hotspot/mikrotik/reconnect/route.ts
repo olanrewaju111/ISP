@@ -5,10 +5,12 @@ import { buildNasRedirect, normalizeMac } from "@/lib/hotspot";
 import { routerOsChapResponse } from "@/lib/hotspot-chap";
 import {
   HOTSPOT_RECONNECT_COOKIE,
+  HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES,
   decryptReconnectSecret,
   reconnectSecretMatches,
 } from "@/lib/hotspot-credentials";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 import { safeBrowsingTarget } from "@/lib/portal-url";
 import { audit, newCorrelationId } from "@/lib/audit";
 
@@ -32,39 +34,14 @@ export async function POST(req: NextRequest) {
       }).catch(() => undefined);
     };
     await trace("REQUEST", "STARTED", { origin: req.headers.get("origin") ?? null, secFetchSite: req.headers.get("sec-fetch-site") ?? null });
-    const caller = clientIp(req);
-    await enforceRateLimit(`hotspot-reconnect-handback:ip:${caller}`, 20, 60_000);
-    const origin = req.headers.get("origin")?.trim() ?? "";
-    if (origin) {
-      const allowedOrigins = new Set([
-        req.nextUrl.origin,
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "https://localhost:3000",
-        process.env.HFX_PUBLIC_BASE_URL?.replace(/\/$/, "") ?? "",
-      ].filter(Boolean));
-      let parsed: URL | null = null;
-      try { parsed = new URL(origin); } catch { parsed = null; }
-      const deployedHostOrigin = parsed && [
-        "hotspot.int.myworldconnect.com",
-        "portal.int.myworldconnect.com",
-        "gateway.int.myworldconnect.com",
-      ].includes(parsed.hostname) && ["http:", "https:"].includes(parsed.protocol)
-        ? parsed.origin
-        : "";
-      const loopbackOrigin = parsed && ["localhost", "127.0.0.1"].includes(parsed.hostname)
-        && ["", "3000"].includes(parsed.port)
-        ? parsed.origin
-        : "";
-      if (!allowedOrigins.has(origin) && !deployedHostOrigin && !loopbackOrigin) {
-        await trace("ORIGIN", "FAIL", { originHost: parsed?.hostname ?? null });
-        throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
-      }
-    }
-    if (req.headers.get("sec-fetch-site") === "cross-site") {
-      await trace("SEC_FETCH_SITE", "FAIL", { secFetchSite: "cross-site" });
+    if (!isTrustedHotspotOrigin(req)) {
+      await trace("ORIGIN", "FAIL", { originPresent: Boolean(req.headers.get("origin")), secFetchSite: req.headers.get("sec-fetch-site") ?? null });
       throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
     }
+    const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
+    const caller = clientIp(req);
+    await enforceRateLimitStrict(`hotspot-reconnect-handback:ip:${caller}`, 20, 60_000);
 
     const cookie = req.cookies.get(HOTSPOT_RECONNECT_COOKIE)?.value ?? "";
     const split = cookie.indexOf(".");
@@ -76,7 +53,10 @@ export async function POST(req: NextRequest) {
     }
     await trace("COOKIE", "PASS", { credentialUserName: `${username.slice(0, 9)}••••••••`, secretPresent: true });
 
-    const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+    const parsed = await req.json().catch(() => null);
+    const body = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : {};
     const mac = typeof body.mac === "string" ? normalizeMac(body.mac) : null;
     const nasCode = typeof body.nas === "string" ? body.nas.trim().slice(0, 60) : "";
     const chapIdHex = typeof body.chapIdHex === "string" ? body.chapIdHex.trim() : "";
@@ -87,11 +67,15 @@ export async function POST(req: NextRequest) {
       throw new ApiError("VALIDATION", "Hotspot device or CHAP context is invalid", 400);
     }
     await trace("CHAP_CONTEXT", "PASS", { macMasked: mac.split(":").slice(0, 3).join(":") + "••", nasCode });
-    await enforceRateLimit(`hotspot-reconnect-handback:credential:${username}`, 20, 60_000);
-
     const credential = await db.hotspotReconnectCredential.findUnique({ where: { username } });
+    if (!credential) {
+      await trace("CREDENTIAL", "FAIL", { credentialFound: false });
+      throw new ApiError("UNAUTHENTICATED", "Reconnect session is invalid or expired. Recover access again.", 401);
+    }
+    // Avoid creating Redis limiter keys for attacker-chosen HFXD usernames.
+    await enforceRateLimitStrict(`hotspot-reconnect-handback:credential:${credential.username}`, 20, 60_000);
     const now = new Date();
-    if (!credential || credential.revokedAt || credential.expiresAt <= now ||
+    if (credential.revokedAt || credential.expiresAt <= now ||
         !reconnectSecretMatches(secret, credential.secretDigest) ||
         credential.deviceMac !== mac) {
       await trace("CREDENTIAL", "FAIL", { credentialFound: Boolean(credential), revoked: Boolean(credential?.revokedAt), expired: Boolean(credential && credential.expiresAt <= now), secretMatches: credential ? reconnectSecretMatches(secret, credential.secretDigest) : false, deviceMatches: Boolean(credential && credential.deviceMac === mac) });
@@ -109,7 +93,7 @@ export async function POST(req: NextRequest) {
       where: { id: credential.subscriptionId },
       include: { service: true, account: { include: { customer: true } } },
     });
-    if (!sub || !["VOUCHER", "WALLET", "PAYMENT", "ADMIN_GRANT", "COMPLIMENTARY", "PROMOTION"].includes(sub.source) || sub.status !== "ACTIVE" ||
+    if (!sub || !HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES.includes(sub.source as typeof HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES[number]) || sub.status !== "ACTIVE" ||
         (sub.expiryTime && sub.expiryTime <= now) || sub.serviceId !== credential.serviceId ||
         sub.service.type !== "HOTSPOT" || sub.service.status !== "ACTIVE" ||
         normalizeMac(sub.service.networkIdentity) !== credential.deviceMac ||

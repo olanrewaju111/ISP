@@ -8,7 +8,7 @@
 // an active code and no internet), and the public plan-board projection.
 import { test, expect, describe } from "bun:test";
 import {
-  normalizeMac, deviceIdentity, safeDst, buildNasRedirect,
+  normalizeMac, deviceIdentity, safeDst, buildNasRedirect, chilliHandbackTrusted,
   classifyVoucher, connectMessage, planBoardRow, voucherDeviceMatches,
 } from "../../../src/lib/hotspot";
 
@@ -60,12 +60,51 @@ describe("safeDst", () => {
   });
 });
 
+describe("chilliHandbackTrusted — browser-supplied controller address", () => {
+  test("accepts only an exact registered IPv4 hotspot/controller address", () => {
+    expect(chilliHandbackTrusted("10.5.50.1", ["10.5.50.1"], "3990")).toBe(true);
+    expect(chilliHandbackTrusted("10.5.50.1", ["10.5.50.2", "10.5.50.1"], "3990")).toBe(true);
+  });
+  test("rejects arbitrary private, loopback, link-local, public and malformed destinations", () => {
+    for (const ip of ["10.5.50.99", "192.168.1.1", "172.16.0.1", "127.0.0.1", "169.254.1.1", "8.8.8.8", "not-an-ip", "::1"]) {
+      expect(chilliHandbackTrusted(ip, ["10.5.50.1"], "3990")).toBe(false);
+    }
+  });
+  test("rejects alternate ports even when the controller IP is registered", () => {
+    for (const port of ["22", "80", "443", "8728", "8729", "3991", "99999", "0"]) {
+      expect(chilliHandbackTrusted("10.5.50.1", ["10.5.50.1"], port)).toBe(false);
+    }
+  });
+  test("does not treat an empty allowlist as permission to target every private host", () => {
+    expect(chilliHandbackTrusted("10.5.50.1", [], "3990")).toBe(false);
+  });
+});
+
 describe("buildNasRedirect", () => {
   const code = "HFXV-1234-ABCD-5678";
-  test("CoovaChilli: uamip/uamport win — the controller that intercepted the client does the logon", () => {
-    const r = buildNasRedirect({ code, nasIpAddress: "10.10.4.1", uamip: "10.5.50.1", uamport: "3990", dst: "http://example.com/x" });
+  test("CoovaChilli: browser UAM endpoint must match the selected NAS registered IP/port", () => {
+    const r = buildNasRedirect({ code, nasIpAddress: "10.5.50.1", uamip: "10.5.50.1", uamport: "3990", dst: "http://example.com/x" });
     expect(r.adapter).toBe("CHILLI");
     expect(r.url).toBe(`http://10.5.50.1:3990/logon?username=${encodeURIComponent(code)}&password=${encodeURIComponent(code)}`);
+  });
+  test("CoovaChilli: arbitrary UAM ports never receive voucher credentials", () => {
+    for (const uamport of ["22", "80", "443", "8728", "8729", "3991", "0", "99999"]) {
+      const r = buildNasRedirect({ code, nasIpAddress: "10.10.4.1", uamip: "10.5.50.1", uamport });
+      expect(r.adapter).toBe("MIKROTIK");
+      expect(r.url).not.toContain("username=");
+      expect(r.url).not.toContain("password=");
+    }
+  });
+  test("CoovaChilli: custom port is accepted only when registered with the same NAS IP", () => {
+    const allowed = buildNasRedirect({ code, nasIpAddress: "10.5.50.1:8080", uamip: "10.5.50.1", uamport: "8080" });
+    expect(allowed.adapter).toBe("CHILLI");
+    expect(allowed.url).toContain("http://10.5.50.1:8080/logon?");
+    const wrongPort = buildNasRedirect({ code, nasIpAddress: "10.5.50.1:8080", uamip: "10.5.50.1", uamport: "3990" });
+    expect(wrongPort.adapter).toBe("MIKROTIK");
+    expect(wrongPort.url).not.toContain("username=");
+    const wrongIp = buildNasRedirect({ code, nasIpAddress: "10.10.4.1", uamip: "10.5.50.1", uamport: "3990" });
+    expect(wrongIp.adapter).toBe("MIKROTIK");
+    expect(wrongIp.url).not.toContain("username=");
   });
   test("MikroTik: trusted login endpoint contains no voucher credentials, dst preserved + popup", () => {
     const r = buildNasRedirect({ code, nasIpAddress: "10.10.4.1", dst: "http://example.com/a b?c=1&d=2" });
@@ -76,6 +115,20 @@ describe("buildNasRedirect", () => {
     expect(r.url).not.toContain(code);
     expect(r.url).toContain(`dst=${new URLSearchParams({ dst: "http://example.com/a b?c=1&d=2" }).toString().slice(4)}`);
     expect(r.url).toContain("popup=true");
+  });
+  test("internal myWorldConnect hostname is accepted with and without an explicit port", () => {
+    const defaultPort = buildNasRedirect({ code, nasIpAddress: "nas-epe-01.int.myworldconnect.com" });
+    expect(defaultPort.adapter).toBe("MIKROTIK");
+    expect(defaultPort.url?.startsWith("http://nas-epe-01.int.myworldconnect.com/login?")).toBe(true);
+
+    const customPort = buildNasRedirect({ code, nasIpAddress: "nas-epe-01.int.myworldconnect.com:8088" });
+    expect(customPort.adapter).toBe("MIKROTIK");
+    expect(customPort.url?.startsWith("http://nas-epe-01.int.myworldconnect.com:8088/login?")).toBe(true);
+  });
+  test("external hostnames and malformed internal labels are rejected", () => {
+    for (const host of ["nas.example.com", "nas..int.myworldconnect.com", "-nas.int.myworldconnect.com", "nas.int.myworldconnect.com:99999"]) {
+      expect(buildNasRedirect({ code, nasIpAddress: host }).adapter).toBe("NONE");
+    }
   });
   test("hostile dst is dropped from the MikroTik hand-back, login itself still proceeds", () => {
     const r = buildNasRedirect({ code, nasIpAddress: "10.10.4.1", dst: "javascript:alert(1)" });
@@ -89,6 +142,16 @@ describe("buildNasRedirect", () => {
     expect(r.url).not.toContain("username=");
     expect(r.url).not.toContain("password=");
     expect(r.url).not.toContain(code);
+  });
+  test("loopback hotspot endpoints are rejected in production", () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      expect(buildNasRedirect({ code, nasIpAddress: "127.0.0.1:8080" }).adapter).toBe("NONE");
+    } finally {
+      if (previous === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previous;
+    }
   });
   test("a host:port row is still a MIKROTIK adapter — port stripping or adapter downgrade would strand the visitor", () => {
     const r = buildNasRedirect({ code, nasIpAddress: "192.168.88.1:64873" });
@@ -198,6 +261,6 @@ describe("voucherDeviceMatches — BR-016 device binding", () => {
   test("DEVICE_MISMATCH explains the one-code-one-device rule", () => {
     const msg = connectMessage("DEVICE_MISMATCH");
     expect(msg).toContain("already active on the device that first used it");
-    expect(msg).toContain("buy a new code from any Heedfx agent");
+    expect(msg).toContain("buy a new code from any myWorldConnect agent");
   });
 });

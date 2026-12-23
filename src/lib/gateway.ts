@@ -9,7 +9,8 @@
 // the NAS enforced anything; lab verification must configure a real simulator.
 import { db } from "@/lib/db";
 import { buildSocialRuleset, socialRuleComment } from "@/lib/social-bundles";
-import { fetchPinnedPublicHttp } from "@/lib/pinned-http";
+import { fetchPinnedNasHttp } from "@/lib/pinned-http";
+import { decryptNasSecret } from "@/lib/nas-credentials";
 
 export type RouterOsDisconnectTarget =
   | { kind: "PPPOE_USERNAME"; value: string }
@@ -45,8 +46,8 @@ export type EnforcementDispatch = {
 // ---------------------------------------------------------------- RADIUS CoA (RFC 5176)
 import { createSocket, type RemoteInfo } from "node:dgram";
 import { isIP } from "node:net";
-import { createHmac, randomBytes } from "node:crypto";
-import { clampAttrValue, coaAckAuthenticatorValid, COA_ACK, COA_NAK, DISCONNECT_ACK, DISCONNECT_NAK } from "@/lib/coa";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { clampAttrValue, coaAckAuthenticatorValid, coaResponsePeerMatches, COA_ACK, COA_NAK, DISCONNECT_ACK, DISCONNECT_NAK } from "@/lib/coa";
 
 /**
  * Build a CoA-Request (43) or Disconnect-Request (40) packet with
@@ -120,6 +121,21 @@ function coaHostFromNasAddress(raw: string): string {
  * datagrams (spoofed ACKs) are ignored, never accepted as enforcement receipts
  * (adversarial sweep finding).
  */
+function secretsEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a, "utf8");
+  const right = Buffer.from(b, "utf8");
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function assertMikrotikCoaSecretShape(vendor: string, coaSecret: string): void {
+  // The encrypted NAS row is the source of truth for both FreeRADIUS client
+  // authentication and RouterOS incoming CoA. Per-NAS secrets are independent;
+  // a global NAS_RADIUS_SECRET would unnecessarily couple every MikroTik.
+  if (vendor === "MIKROTIK" && !/^[0-9a-fA-F]{64}$/.test(coaSecret)) {
+    throw new Error("MikroTik RADIUS/CoA shared secret must be 64 hexadecimal characters");
+  }
+}
+
 function sendCoa(nasIp: string, port: number, secret: string, packet: Buffer, expectAck: number, expectNak: number, timeoutMs = 5000): Promise<void> {
   return new Promise((resolve, reject) => {
     const sock = createSocket("udp4");
@@ -128,12 +144,13 @@ function sendCoa(nasIp: string, port: number, secret: string, packet: Buffer, ex
       try { sock.close(); } catch { /* already closed */ }
       reject(new Error(`CoA timeout after ${timeoutMs}ms — no validated ACK from ${nasIp}:${port}`));
     }, timeoutMs);
-    sock.on("message", (msg: Buffer, _rinfo: RemoteInfo) => {
+    sock.on("message", (msg: Buffer, rinfo: RemoteInfo) => {
       if (msg.length >= 1 && (msg[0] === expectAck || msg[0] === expectNak)) {
         // RFC 5176: validate the Response Authenticator before trusting ACK/NAK.
         // Spoofed or corrupt datagrams are silently ignored — keep listening for
         // the genuine reply until the timeout closes the window.
-        if (!coaAckAuthenticatorValid(msg, requestAuth, secret)) return;
+        if (!coaResponsePeerMatches(nasIp, rinfo.address)) return;
+        if (!coaAckAuthenticatorValid(msg, requestAuth, secret, packet[1])) return;
         clearTimeout(timer);
         try { sock.close(); } catch { /* already closed */ }
         if (msg[0] === expectAck) resolve(); // CoA-ACK / Disconnect-ACK
@@ -175,7 +192,7 @@ function routerOsRecordId(record: MikrotikRecord): string {
 }
 
 async function mikrotikFetch(
-  device: { apiBaseUri: string | null; apiUsername: string | null; apiSecret: string | null },
+  device: { code: string; apiBaseUri: string | null; apiUsername: string | null; apiSecret: string | null; ipAddress: string },
   path: string,
   init?: RequestInit,
 ): Promise<{ ok: boolean; status: number; body: unknown }> {
@@ -184,7 +201,9 @@ async function mikrotikFetch(
   }
 
   const method = (init?.method ?? "GET").toUpperCase();
-  const auth = Buffer.from(`${device.apiUsername}:${device.apiSecret}`).toString("base64");
+  const apiSecret = decryptNasSecret(device.apiSecret, `${device.code}:api`);
+  if (!apiSecret) throw new Error("MikroTik API secret is not configured");
+  const auth = Buffer.from(`${device.apiUsername}:${apiSecret}`).toString("base64");
   let base: URL;
   try {
     base = new URL(device.apiBaseUri);
@@ -195,7 +214,8 @@ async function mikrotikFetch(
     process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS === "1" &&
     base.protocol === "http:" && base.hostname === "127.0.0.1";
   if ((base.protocol !== "https:" && !testLoopbackHttp) || base.username || base.password ||
-      base.pathname !== "/" || base.search || base.hash) {
+      base.pathname !== "/" || base.search || base.hash || isIP(base.hostname) !== 4 ||
+      base.hostname !== device.ipAddress) {
     throw new Error("MikroTik API base URI must be an HTTPS origin without credentials, path, query or fragment (HTTP is permitted only for the explicit local simulator)");
   }
   if (!path.startsWith("/") || path.startsWith("//")) {
@@ -223,11 +243,10 @@ async function mikrotikFetch(
       };
       // The explicit loopback simulator is not a public NAS target. Use the
       // runtime fetch implementation for that isolated HTTP test endpoint;
-      // production and every non-loopback target continue through DNS-pinned
-      // transport with public-address validation.
-      const res = testLoopbackHttp
-        ? await fetch(url, requestInit)
-        : await fetchPinnedPublicHttp(url, requestInit);
+      // NAS transport pins the socket to the exact IP registered on the NAS
+      // row. Private RFC1918 addresses are allowed only for that exact literal;
+      // no DNS, redirects or alternate internal targets are accepted.
+      const res = await fetchPinnedNasHttp(url, device.ipAddress, requestInit);
 
       let body: unknown = null;
       const raw = await res.text();
@@ -590,12 +609,14 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     const device = await db.nASDevice.findUnique({ where: { id: opts.nasDeviceId } });
     if (!device) throw new Error(`NAS device ${opts.nasDeviceId} was not found`);
 
+    const coaSecret = decryptNasSecret(device.coaSecret, `${device.code}:coa`);
     const sessionScoped =
-      Boolean(device.coaSecret) &&
+      Boolean(coaSecret) &&
       Boolean(opts.radiusUserName || opts.acctSessionId || opts.sessionKey) &&
       !["PROVISION", "SOCIAL_SCOPE_APPLY", "SOCIAL_SCOPE_REMOVE"].includes(opts.operation);
 
     if (sessionScoped) {
+      assertMikrotikCoaSecretShape(device.vendor, coaSecret!);
       outcome.adapter = "RADIUS_COA";
 
       const username = opts.radiusUserName;
@@ -616,7 +637,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
         throw new Error(`Unsupported session-scoped RADIUS operation: ${opts.operation}`);
       }
 
-      const packet = buildCoaPacket(disconnect ? 40 : 43, device.coaSecret!, attrs);
+      const packet = buildCoaPacket(disconnect ? 40 : 43, coaSecret!, attrs);
       const coaHost = coaHostFromNasAddress(device.ipAddress);
       if (!Number.isInteger(device.coaPort) || device.coaPort < 1 || device.coaPort > 65535) {
         throw new Error("NAS CoA port must be an integer between 1 and 65535");
@@ -625,7 +646,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       await sendCoa(
         coaHost,
         device.coaPort,
-        device.coaSecret!,
+        coaSecret!,
         packet,
         disconnect ? DISCONNECT_ACK : COA_ACK,
         disconnect ? DISCONNECT_NAK : COA_NAK,
@@ -696,6 +717,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       device.coaSecret &&
       !["PROVISION", "SOCIAL_SCOPE_APPLY", "SOCIAL_SCOPE_REMOVE"].includes(opts.operation)
     ) {
+      assertMikrotikCoaSecretShape(device.vendor, coaSecret!);
       outcome.adapter = "RADIUS_COA";
 
       const username = opts.radiusUserName;
@@ -716,7 +738,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
         throw new Error(`Unsupported RADIUS enforcement operation: ${opts.operation}`);
       }
 
-      const packet = buildCoaPacket(disconnect ? 40 : 43, device.coaSecret, attrs);
+      const packet = buildCoaPacket(disconnect ? 40 : 43, coaSecret!, attrs);
       const coaHost = coaHostFromNasAddress(device.ipAddress);
       if (!Number.isInteger(device.coaPort) || device.coaPort < 1 || device.coaPort > 65535) {
         throw new Error("NAS CoA port must be an integer between 1 and 65535");
@@ -725,7 +747,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       await sendCoa(
         coaHost,
         device.coaPort,
-        device.coaSecret,
+        coaSecret!,
         packet,
         disconnect ? DISCONNECT_ACK : COA_ACK,
         disconnect ? DISCONNECT_NAK : COA_NAK,

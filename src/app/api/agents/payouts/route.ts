@@ -7,7 +7,7 @@
 //    at all (the GET demanded agents.read, which AGENT lacks). Agents now get a
 //    FORCED self-scoped read — the ?agentId= query parameter is ignored for
 //    them — while staff keep the full agents.read view. Internal staff names
-//    (recordedBy) are redacted to "Heedfx finance" on the agent path.
+//    (recordedBy) are redacted to "myWorldConnect finance" on the agent path.
 //  - The status summary was a GLOBAL groupBy even when ?agentId= filtered the
 //    list, so a filtered view still leaked all-agent totals. Summary and list
 //    now share one where-clause, and the 200-row window discloses truncation.
@@ -74,7 +74,7 @@ export async function GET(req: NextRequest) {
         id: p.id, reference: p.reference, agent: `${p.agent.code} ${p.agent.businessName}`,
         agentId: p.agentId, amountNaira: p.amount / 100, kind: p.kind, periodKey: p.periodKey,
         status: p.status, note: p.note,
-        recordedBy: isAgent ? "Heedfx finance" : p.recordedBy,
+        recordedBy: isAgent ? "myWorldConnect finance" : p.recordedBy,
         paidAt: p.paidAt, createdAt: p.createdAt,
       })),
     });

@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 // RADIUS Change-of-Authorization (RFC 5176) wire helpers — pure functions only
 // (no db / no side effects) so the unit suite can exercise them directly.
 //
@@ -13,7 +14,7 @@
 // equivalent keyed construction using the shared CoA secret) before trusting an
 // ACK/NAK, and silently ignores datagrams that fail validation (waiting for the
 // genuine reply until the timeout window closes).
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 
 export const COA_ACK = 44;
 export const COA_NAK = 45;
@@ -30,8 +31,10 @@ const RFC5176_RESPONSES = new Set([COA_ACK, COA_NAK, DISCONNECT_ACK, DISCONNECT_
  * `msg` is the full response datagram; `requestAuth` is the 16-byte Request
  * Authenticator sent in the CoA-Request; `secret` is the shared CoA secret.
  */
-export function coaAckAuthenticatorValid(msg: Buffer, requestAuth: Buffer, secret: string): boolean {
-  if (msg.length < 20 || requestAuth.length !== 16) return false;
+export function coaAckAuthenticatorValid(msg: Buffer, requestAuth: Buffer, secret: string, expectedIdentifier: number): boolean {
+  if (msg.length < 20 || requestAuth.length !== 16 ||
+      !Number.isInteger(expectedIdentifier) || expectedIdentifier < 0 || expectedIdentifier > 255 ||
+      msg[1] !== expectedIdentifier || msg.readUInt16BE(2) !== msg.length) return false;
   const code = msg[0];
   if (!RFC5176_RESPONSES.has(code)) return false;
   const expected = createHash("md5")
@@ -41,7 +44,19 @@ export function coaAckAuthenticatorValid(msg: Buffer, requestAuth: Buffer, secre
     .update(secret, "ascii")
     .digest();
   const given = msg.subarray(4, 20); // Response Authenticator field
-  return expected.length === given.length && expected.equals(given);
+  return expected.length === given.length && timingSafeEqual(expected, given);
+}
+
+/**
+ * A valid Response-Authenticator proves knowledge of the shared secret, but
+ * does not prove which NAS sent the UDP datagram when multiple NAS devices
+ * share a secret. Require the reply's observed source IP to be the exact
+ * registered destination NAS as a second, independent peer check.
+ */
+export function coaResponsePeerMatches(expectedNasIp: string, remoteAddress: string): boolean {
+  return isIP(expectedNasIp) === 4 &&
+    isIP(remoteAddress) === 4 &&
+    expectedNasIp === remoteAddress;
 }
 
 /** Max RADIUS attribute value length (length byte is 1-byte: 2 + value ≤ 255). */

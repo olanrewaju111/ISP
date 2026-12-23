@@ -9,7 +9,7 @@ import { isPrivateIpv4 } from "@/lib/url-guard";
  * to the socket. This closes the validate-then-resolve DNS rebinding window.
  * Redirects are deliberately not followed; callers must validate any new URL.
  */
-export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {}): Promise<Response> {
+export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {}, approvedNasIp?: string): Promise<Response> {
   let url: URL;
   try {
     url = new URL(raw);
@@ -22,7 +22,12 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
 
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const family = isIP(host);
-  if (family === 6) throw new Error("IPv6 NAS adapter targets are not supported by the pinned public-IPv4 transport");
+  if (family === 6) throw new Error("IPv6 adapter targets are not supported by the pinned IPv4 transport");
+  if (approvedNasIp !== undefined) {
+    if (isIP(approvedNasIp) !== 4 || family !== 4 || host !== approvedNasIp) {
+      throw new Error("NAS API target must be the exact registered IPv4 address; DNS names and alternate addresses are forbidden");
+    }
+  }
   // One deadline covers DNS resolution, connect, and response streaming.
   const timeoutSignal = AbortSignal.timeout(8000);
   const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
@@ -51,8 +56,11 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
   // RFC1918 ranges or link-local targets.
   const developmentLoopback = process.env.NODE_ENV !== "production" &&
     process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS === "1" && family === 4 && host === "127.0.0.1";
-  if (!developmentLoopback && ipv4Addresses.some((address) => isPrivateIpv4(address.address))) {
+  if (approvedNasIp === undefined && !developmentLoopback && ipv4Addresses.some((address) => isPrivateIpv4(address.address))) {
     throw new Error("Target host resolved to a non-public IPv4 address");
+  }
+  if (approvedNasIp !== undefined && ipv4Addresses.some((address) => address.address !== approvedNasIp)) {
+    throw new Error("Pinned NAS socket address does not match the registered NAS address");
   }
 
   // Ignore AAAA answers because the actual socket is explicitly pinned to a
@@ -148,4 +156,28 @@ export async function fetchPinnedPublicHttp(raw: string, init: RequestInit = {})
     if (body !== undefined && body !== null) client.write(body);
     client.end();
   });
+}
+
+
+/**
+ * RouterOS management transport. Unlike general URL fetches, private addresses
+ * are permitted only when the URL host is the exact IPv4 literal registered on
+ * that NAS row. No DNS lookup, redirects or host aliases are accepted. TLS
+ * certificate verification remains enabled; install a certificate trusted by
+ * the app host (with the NAS IP in its SAN) rather than disabling verification.
+ */
+export async function fetchPinnedNasHttp(raw: string, registeredNasIp: string, init: RequestInit = {}): Promise<Response> {
+  const url = new URL(raw);
+  const loopbackTest = process.env.NODE_ENV !== "production" &&
+    process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS === "1" &&
+    url.protocol === "http:" && url.hostname === "127.0.0.1" &&
+    registeredNasIp === "127.0.0.1";
+  if (url.protocol !== "https:" && !loopbackTest) {
+    throw new Error("NAS management must use HTTPS; HTTP is allowed only for the explicit loopback simulator");
+  }
+  // The simulator uses a standard local HTTP server. Native fetch is permitted
+  // only for this exact 127.0.0.1 test target; all real NAS traffic uses the
+  // explicit pinned socket transport below.
+  if (loopbackTest) return fetch(raw, { ...init, redirect: "manual" });
+  return fetchPinnedPublicHttp(raw, { ...init, redirect: "manual" }, registeredNasIp);
 }

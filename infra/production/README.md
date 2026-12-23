@@ -9,7 +9,7 @@ path.
 
 | File | Purpose |
 | --- | --- |
-| `docker-compose.yml` | Minimal core stack: `postgres:16` + `redis:7` + app (Next.js standalone) + FreeRADIUS (lab config tree mounted, secret + upstream injected at boot) |
+| `docker-compose.yml` | Production core stack: PostgreSQL + Redis + app (Next.js standalone) + one-shot DB-backed FreeRADIUS client renderer + FreeRADIUS + bootstrap/enforcement/FUP workers |
 | `Dockerfile` | Multi-stage build → `.next/standalone`; a `migrate` target (Prisma CLI + migrations) for the one-shot migration service; non-root runtime user |
 | `nginx-site.conf` | Host Nginx HTTPS reverse-proxy example; replace the example hostname and certificate paths before enabling. |
 | `../../docker-compose.yml` | **Unified full stack** — the same core 4 + one-shot `migrate` + optional Adminer (tools profile). Prefer this for bring-up. |
@@ -21,10 +21,10 @@ refused by Compose — pick one file per host:
 
 - **Unified (root `docker-compose.yml`)** — full platform: database →
   migration → app → AAA, chained by healthchecks. One command.
-- **Core (`infra/production/docker-compose.yml`)** — the audited minimal
-  four-service core when migrations are managed elsewhere (external
-  proxy/LB in front of the app, externally run migrations). Requires the
-  manual migrate step below.
+- **Core (`infra/production/docker-compose.yml`)** — the audited production
+  stack when migrations are managed elsewhere (external proxy/LB in front of
+  the app, externally run migrations). Includes the bootstrap, enforcement,
+  FUP and NAS-client-rendering one-shot services.
 
 ## Bring-up sequence (unified stack)
 
@@ -35,30 +35,48 @@ refused by Compose — pick one file per host:
    bun scripts/dev/build-postgres-schema.ts --check  # CI-style staleness gate
    ```
 2. **Set secrets** in the project-root `.env`: `POSTGRES_PASSWORD`,
-   `RADIUS_REST_SECRET` (48 hex chars) and `NAS_RADIUS_SECRET` (64 hex chars).
-   All are `:?`-gated. Generate the RADIUS pair with
-   `bash scripts/dev/rotate-radius-secret.sh`; update the MikroTik `/radius`
-   client secret to the generated `NAS_RADIUS_SECRET` before restarting. `REDIS_URL` is wired
+   `RADIUS_REST_SECRET` (48 hex chars), and `HFX_NAS_CREDENTIAL_KEY` (64 hex chars),
+   plus the hotspot recovery/credential keys and enforcement cron secret. The
+   app and renderer require the NAS credential key. Each ONLINE NAS must have
+   its own unique 64-hex RADIUS/CoA secret entered in Admin → Network; configure
+   that same value in the router's `/radius` entry and incoming CoA listener.
+   The production stack does not read the lab-only `NAS_RADIUS_SECRET`. `REDIS_URL` is wired
    to `redis://redis:6379` automatically. Optional provider keys
    (Flutterwave/Termii/Resend, `AD_VIEWER_SALT`) pass through the
   `app` service; unset simply means the provider is not configured. Set
   `HFX_PUBLIC_BASE_URL` to the canonical HTTPS origin before enabling
   Flutterwave or OPay; checkout return URLs are restricted to that origin.
    Set `HOTSPOT_ENFORCEMENT_CRON_SECRET` to a fresh secret generated with
-   `openssl rand -hex 32`. The app and the Compose
-   `hotspot-enforcement` worker require it. The worker invokes the private
-   disconnect-reconciliation endpoint every 30 seconds; do not reuse the
-   RADIUS/provider secrets.
-3. **Bring up everything** (schema migration is automatic):
+   `openssl rand -hex 32`. The app and both Compose workers require it:
+   `hotspot-enforcement` reconciles durable disconnect jobs every 30 seconds,
+   while `fup-reconcile` runs the FUP sweep every 60 seconds. The FUP worker
+   catches up threshold enforcement if the immediate post-accounting FUP call
+   failed after usage committed. Do not reuse RADIUS/provider secrets.
+3. **Bring up the application and database first** (schema migration is automatic):
    ```bash
-   docker compose up -d --build
+   docker compose up -d --build postgres redis migrate app
    ```
-   The one-shot `migrate` service runs `prisma migrate deploy` against
-   `prisma/migrations/` as soon as postgres is healthy; the app waits for it
-   to exit 0 (`service_completed_successfully`), so first boot needs no
-   manual migrate step and later `up`s are no-ops. FreeRADIUS waits on the
-   app healthcheck.
-4. **Smoke it**: `BASE=http://127.0.0.1:3000 bash scripts/dev/staging-smoke.sh`
+   The one-shot `migrate` service applies `prisma/migrations/`; the app waits
+   for it to exit successfully. The app remains available while the initial
+   administrator and NAS are provisioned.
+4. **Create the initial administrator** using the bootstrap procedure below.
+5. **Create the physical NAS** under Admin → Network. Set its exact IPv4
+   RADIUS source address, vendor `MIKROTIK`, status `ONLINE`, and enter a
+   unique 64-hex RADIUS/CoA shared secret. The API encrypts it in the NAS row;
+   configure the identical value in that router's `/radius` entry and incoming
+   CoA listener. Do not reuse another NAS's secret.
+6. **Render and start FreeRADIUS**:
+   ```bash
+   docker compose up -d --force-recreate radius-client-render
+   docker compose up -d freeradius hotspot-enforcement fup-reconcile
+   ```
+   The renderer reads only `ONLINE` `NASDevice` rows, decrypts each shared
+   secret using `HFX_NAS_CREDENTIAL_KEY`, rejects duplicate/non-routable
+   source addresses and duplicate shared secrets, and writes a mode-0600
+   `clients.generated.conf` ignored by Git. FreeRADIUS includes that file,
+   validates its runtime configuration, and refuses to start if no client was
+   rendered.
+7. **Smoke it**: `BASE=http://127.0.0.1:3000 bash scripts/dev/staging-smoke.sh`
    — 11 read-only/auth checks (reachability, staff+customer logins,
    catalogue, authz walls, OTP-echo gate, RADIUS wire pair). Set
    `EXPECT_OTP_ECHO=0` (default) on staging: the register response must NOT
@@ -66,11 +84,16 @@ refused by Compose — pick one file per host:
 
 ### Create the initial production administrator
 
-The normal stack does not run the demo seed. After the unified stack is up,
-create the first administrator with the isolated, one-shot bootstrap service:
+The normal stack does not run the demo seed. After step 3 has brought up the
+PostgreSQL-backed app (before starting FreeRADIUS), create the first
+administrator with the isolated, one-shot bootstrap service:
 
 ```bash
+# Unified stack:
 docker compose --profile bootstrap run --build --rm bootstrap-admin
+
+# Core stack:
+docker compose -f infra/production/docker-compose.yml --profile bootstrap run --build --rm bootstrap-admin
 ```
 
 Enter the administrator's name and email when prompted, then enter and confirm
@@ -99,10 +122,12 @@ The unified and core Compose stacks bind UDP 1812/1813 to
 address), rather than wildcard IPv4/IPv6 interfaces. Binding is an interface
 restriction, not a source allowlist; install the host firewall rules too.
 
-The checked-in FreeRADIUS client configuration identifies the physical
-`NAS-LKK-01` source as `10.22.32.1`. The firewall defaults to that exact
-private IPv4 address. If additional NAS devices are introduced, supply a
-comma-separated list of their exact private IPv4 addresses.
+The FreeRADIUS allowlist is generated from the `ONLINE` NAS rows in
+PostgreSQL; there is no checked-in production NAS IP or shared secret. Set
+`MWC_RADIUS_NAS_IPV4S` to the comma-separated exact private IPv4 source
+addresses of those ONLINE rows before installing the firewall. The default
+`10.22.32.1` is only a legacy example and must be verified against the
+actual NAS records and packet source seen by FreeRADIUS.
 
 Review the scripts, then apply on the Docker host:
 
@@ -153,44 +178,83 @@ variables from a trusted secret source and use non-demo accounts on staging.
 docker compose -f infra/production/docker-compose.yml up -d postgres redis
 DATABASE_URL="postgresql://heedfx:$POSTGRES_PASSWORD@localhost:5432/heedfx" \
   bunx prisma migrate deploy --schema prisma/schema.postgres.prisma
-docker compose -f infra/production/docker-compose.yml up -d --build
+docker compose -f infra/production/docker-compose.yml up -d --build app
 ```
+
+After the app is healthy, bootstrap the first administrator using the
+documented production bootstrap procedure, then create the first ONLINE NAS
+record in Admin → Network. Set its exact RADIUS source IPv4 and encrypted
+CoA/RADIUS credential. Then render the client allowlist and start AAA:
+
+```bash
+docker compose -f infra/production/docker-compose.yml up -d --build --force-recreate radius-client-render
+docker compose -f infra/production/docker-compose.yml up -d freeradius hotspot-enforcement fup-reconcile
+```
+
+After any NAS create/update/disable/delete, repeat the renderer command and
+restart FreeRADIUS so its in-memory client registry matches the database.
+The renderer is fail-closed: no ONLINE NAS row, plaintext/malformed secret,
+duplicate IP or reused per-NAS RADIUS/CoA secret blocks FreeRADIUS startup.
 
 (`migrate deploy` is the audited path — `prisma/migrations/` now carries the
 generated init migration, one table per model. `prisma db push` is the
 dev-style clone and must NOT be used against a deployment that later runs
 `deploy`, or drift accumulates.)
 
-## Boot-time injection in the FreeRADIUS container
+## DB-backed FreeRADIUS clients and runtime configuration
 
-The mounted raddb tree (`infra/freeradius/etc`) is shared by the lab and
-production compose stacks. It carries placeholders for the REST and physical
-NAS secrets and the bridge-mode REST upstream `http://app:3000`. In a
-bridge network that upstream dead-ends on the container itself, so the
-container entrypoint injects BOTH values at boot (idempotent, proven by
-`tests/compose-entrypoint-proof.sh`):
+The production `clients.conf` contains only an include for
+`clients.generated.conf`. The `radius-client-render` one-shot Compose service
+queries PostgreSQL for ONLINE NAS rows, decrypts each `coaSecret` using the
+stable `HFX_NAS_CREDENTIAL_KEY`, validates source IPs/vendor/client names and
+writes the generated allowlist with mode 0600 into
+`infra/freeradius/etc/clients.generated.conf`. This generated file is
+Git-ignored and must never be committed, copied into backups, or printed to
+logs. The FreeRADIUS container copies the mounted configuration into a
+private runtime directory, injects only the REST shared secret into the
+virtual server, validates the complete configuration with `freeradius -C`,
+then starts the daemon.
 
-- `X-RADIUS-SECRET` header lines ← `$RADIUS_REST_SECRET` — the swap matches
-  **through** the closing quote and restores exactly one. A replacement that
-  adds a quote after a quote-preserving match doubles it (`value""`) and a
-  real `radiusd` refuses to boot on the stray token — the mirror image of the
-  original Unterminated-string bug (G2). The rotation script also carries a
-  doubled-quote tripwire that aborts before sync.
-- `clients.conf` physical `NAS-LKK-01` secret ← `$NAS_RADIUS_SECRET`.
-- `connect_uri` ← `http://app:3000` (bridge service name). The lab compose
-  pins `127.0.0.1:3000` back on every lab boot, so switching stacks never
-  leaves a dead upstream in the shared tree.
+After adding, changing, disabling, or removing a NAS in Admin → Network,
+regenerate the allowlist and restart FreeRADIUS in a controlled window:
 
-**Secret rotation (Runbook §14 gate).** The REST shared secret must rotate on BOTH sides in the same change window —
-the app's `.env` copy and the FreeRADIUS `sites-enabled/heedfx` header. The
-physical NAS secret must also be changed in the MikroTik `/radius` entry and
-FreeRADIUS `clients.conf`. Restart the app and FreeRADIUS only after both sides
-match
-(the secret is read at process start; a one-sided edit produces the
-documented `401 BAD_SHARED_SECRET` signature). The lab procedure is
-scripted: `bash scripts/dev/rotate-radius-secret.sh` (generate → both sides →
-restart both → wire proof). Flutterwave live keys rotate in the Flutterwave
-dashboard; the platform picks them up from `.env` at restart.
+```bash
+docker compose up -d --force-recreate radius-client-render
+docker compose restart freeradius
+```
+
+Use the corresponding `-f infra/production/docker-compose.yml` prefix for the
+core stack. A failed render or invalid credential blocks the FreeRADIUS
+restart; do not bypass it with a hand-edited static client. The Admin database
+is the source of truth, but FreeRADIUS does not hot-reload the generated file.
+
+The renderer preserves the previous mode-0600 allowlist as
+`clients.generated.conf.bak` before replacing it. If the new FreeRADIUS
+configuration fails validation, restore the last-known-good file and restart:
+
+```bash
+install -m 600 infra/freeradius/etc/clients.generated.conf.bak infra/freeradius/etc/clients.generated.conf
+docker compose restart freeradius
+```
+
+For the core stack, use the same host paths and
+`docker compose -f infra/production/docker-compose.yml restart freeradius`.
+Do not remove the backup until the new NAS has passed RADIUS authentication,
+accounting, and CoA acceptance.
+
+**Secret rotation (Runbook §14 gate).** `RADIUS_REST_SECRET` must rotate
+on both sides in the same change window: the app environment and the
+FreeRADIUS `sites-enabled/heedfx` REST header. For each MikroTik, the
+encrypted NAS `coaSecret` is the per-device RADIUS/CoA secret and must match
+that router's `/radius` shared secret and incoming CoA configuration. Rotate
+one NAS at a time: update the router and Admin → Network record in the same
+maintenance window, regenerate the DB-backed clients file, then restart
+FreeRADIUS. Do not reuse another NAS's secret or any historical lab literal.
+A one-sided REST secret edit produces `401 BAD_SHARED_SECRET`; a one-sided
+NAS secret edit produces unknown-client drops or failed CoA. The lab procedure
+`scripts/dev/rotate-radius-secret.sh` is for the isolated lab stack only.
+Flutterwave live keys rotate in the provider dashboard; the platform picks
+them up from `.env` at restart.
 
 ## What Redis changes (and what it does not)
 
@@ -204,10 +268,10 @@ dashboard; the platform picks them up from `.env` at restart.
 ## Verification gates
 
 ```bash
-python3 scripts/dev/validate-production-stack.py                    # 38 static checks, both stacks
+python3 scripts/dev/validate-production-stack.py                    # static invariants for both stacks
 bash tests/compose-entrypoint-proof.sh                              # runtime secret/URI injection proofs
 DATABASE_URL="postgresql://u:p@h:5432/db" bunx prisma validate --schema prisma/schema.postgres.prisma
-bun test scripts/dev/unit/                                          # 88 unit checks
+bun test scripts/dev/unit/                                          # complete unit suite
 bash scripts/dev/verify-all.sh                                      # full integration re-baseline (lab profile)
 ```
 

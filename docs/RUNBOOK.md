@@ -63,14 +63,14 @@ Two different secrets, do not mix them up:
 
 | Secret | Where | Purpose |
 | --- | --- | --- |
-| `hfx-lab-nas-secret-2026` | `infra/freeradius/etc/clients.conf` | NAS ↔ FreeRADIUS RADIUS protocol secret |
-| `RADIUS_REST_SECRET` (`hfx-lab-radius-5be3060cc4ca826354453bcb28f00f88`) | platform `.env` + `sites-enabled/heedfx` | FreeRADIUS ↔ platform REST secret (`X-RADIUS-SECRET` header) |
+| Per-NAS RADIUS/CoA secret (64 hex; unique per NAS; never commit) | encrypted in each NASDevice row via Admin → Network; production renderer writes a mode-0600 runtime include | that NAS ↔ FreeRADIUS RADIUS protocol and MikroTik incoming CoA |
+| `NAS_RADIUS_SECRET` (lab only) | protected local `.env`; injected only into the isolated lab client/simulator | bench NAS ↔ lab FreeRADIUS |
+| `RADIUS_REST_SECRET` (generate independently; never commit) | platform `.env` + `sites-enabled/heedfx` | FreeRADIUS ↔ platform REST secret (`X-RADIUS-SECRET` header) |
 
 Platform endpoints: `POST /api/aaa/radius/authorize` (returns
 `control:Cleartext-Password` so the local `pap` module does the final check —
 the platform decision alone is never accepted) and
-`POST /api/aaa/radius/accounting` (always 200 once authenticated; anomalies
-are recorded per event row for reconciliation, FR-RAD-013).
+`POST /api/aaa/radius/accounting` (persisted anomalies are acknowledged with 200; transient serializable-retry exhaustion returns 503 so the NAS/FreeRADIUS can retry; anomalies are recorded per event row for reconciliation, FR-RAD-013).
 
 ### Bring-up options
 
@@ -163,7 +163,7 @@ contact verification (UI-UX §6.3 gate) now completes and rolls
 
 | Script | Purpose |
 | --- | --- |
-| `verify-all.sh` | One-shot: boots Next.js + FreeRADIUS lab (idempotent) and re-runs every suite below — use after a sandbox/environment restart |
+| `verify-all.sh` | Destructive lab sweep: boots Next.js + FreeRADIUS lab and mutates test records. Requires `HFX_ALLOW_DESTRUCTIVE_DEV_SWEEP=1`; refuses `NODE_ENV=production`. Run only against a disposable dev/staging database. |
 | `verify-payments.sh` | Full Flutterwave/simulated provider suite (10 checks) |
 | `verify-flw-live-path.ts` | Live `api.flutterwave.com` request-path proof (placeholder key) |
 | `radius_lab_client.py` | RFC 2865/2866 UDP client for lab auth/accounting |
@@ -171,7 +171,7 @@ contact verification (UI-UX §6.3 gate) now completes and rolls
 | `radius-demo-setup.ts` / `check-radius-secret.ts` / `check-nas.ts` | Lab provisioning + state probes |
 | `verify-recent-sessions.ts` / `verify-dedup-timing.ts` / `verify-radius-state.ts` | DB-side RADIUS verification |
 | `verify-mobile-journey.sh` / `verify-mobile-journey2.sh` | Customer app API journey (steps 1-14) |
-| `verify-implemented-rules.ts` | Business-rule suite (BR-011..038 mechanisms: renewal idempotency, voucher lifecycle, promotion guards, FUP engine incl. the FR-FUP-015 promo-FUP knob both ways) plus the data-rollover engine (ROL-*: cycle derivation, per-cycle banking, grace units daily=hours / weekly=days / monthly=days, exclusion gates for free/promotional/unlimited/bonus/complimentary/reward/bundle/allocation, pool-first consumption, grace forfeit sweep, ROL-CARRY carried-pool double-count regression lock) — 41 checks, self-cleaning fixtures |
+| `verify-implemented-rules.ts` | Business-rule suite (BR-011..038 mechanisms: renewal idempotency, voucher lifecycle, promotion guards, FUP engine incl. the FR-FUP-015 promo-FUP knob both ways) plus the data-rollover engine (ROL-*: cycle derivation, per-cycle banking, grace units daily=hours / weekly=days / monthly=days, exclusion gates for free/promotional/unlimited/bonus/complimentary/reward/bundle/allocation, pool-first consumption, grace forfeit sweep, ROL-CARRY carried-pool double-count regression lock) — 54 checks, self-cleaning fixtures |
 | `enable-rollover-defaults.ts` | One-off idempotent backfill: upserts the three `rollover_grace_*` settings (BILLING), enables rollover on existing paid fixed-allowance plans, adds the PRD-FLEX-30 demo plan |
 | `verify-adversarial.ts` | Security/robustness suite (47 AX checks): cross-role authorisation walls, input-validation walls, brute-force rate limits, scrypt hash upgrade + legacy compat, OTP echo gate, portal IDOR probe, voucher expiry, refund guards, **money-path hardening (settle precondition, Flutterwave webhook-only, refund atomic claim + Σ cap, wallet-credit idempotency, fund cap), register/reset per-account limits, session revocation on password reset, payload-abuse caps, AGENT catalogue projection, AAA NAS binding + generic reject oracle + counter clamp + secret brute-force gate**, plus the **AX-47 zero-drift tripwire**: the shared fixture wallet must exit at its entry balance, so ledger-less balance mutations from probe neutralisation can never silently recur (the 2026-11-18 AX-34/35 neutralisation bug drained 160_000 kobo/run and eventually drove the wallet negative — fixed by delta-based neutralisation). Needs the dev server running (`load/boot.sh`); fixtures self-clean |
 | `unit/` (`bun test scripts/dev/unit/`) | Dependency-free unit tests (54 tests): rollover pure maths (cycle derivation, exclusion gate matrix, pool-first consumption), masking helpers, RESP2 codec + rate-limit verdicts, RFC 5176 CoA-ACK Response Authenticator validation, SSRF URL-guard IP-range logic |
@@ -179,7 +179,7 @@ contact verification (UI-UX §6.3 gate) now completes and rolls
 | `mobile-attach-demo.ts` / `inspect-lab-state.ts` | Seed attach + lab state inspection |
 | `build-traceability-matrix.py` / `build-readiness-doc.js` (+ `patch-readiness-footers.py`) | Regenerate the BR traceability matrix (xlsx) and the production-readiness plan (docx) deliverables |
 | `load/run-all.sh` + `load/l1..l5` | Load & resilience scenarios (Readiness Plan Table 9): L1 auth restart storm (5 min, production pacing), L2 accounting ingestion (1.7 events/s incl. duplicate interims), L3 settlement concurrency (50 racing confirms + forged webhook flood), L4 FUP sweep at 500-subscription scale, L5 notification burst backpressure. Fixtures self-clean; wallet reconciles to zero net drift. Console logs land in `load/results/` |
-| `boot-portal-lab.sh` | Idempotent captive-portal lab boot: env self-heal (aligns `.env` REST secret with the committed infra value), Next.js + FreeRADIUS bring-up, service-secret reprovision probe. Run before any §21 step after a VM recycle |
+| `boot-portal-lab.sh` | Captive-portal lab boot: validates operator-generated `.env` secrets, then starts Next.js + FreeRADIUS. It never seeds or restores a committed secret. Run before any §21 step after a VM recycle |
 | `hotspot-demo-setup.ts` | Agent walk-in sale (2 × Day Pass codes via the REAL BR-012 path) + reads one AVAILABLE and one expired-redeemed code from the DB for the portal negative tests |
 | `verify-hotspot-live.sh` | One-shot §21 evidence run: plans board → connect (MikroTik hand-back) → RADIUS wire auth+accounting as the voucher code → reconnect → status → negative matrix → rate-limit → DB state dump |
 | `verify-hotspot-state.ts` | DB probe for one device MAC + code: walk-in customer, HOTSPOT service, subscription, voucher, RadiusSessions, HOTSPOT_* audit rows |
@@ -209,14 +209,8 @@ A sandbox VM restart kills all processes and regenerates `.env` from the
 environment template (only `DATABASE_URL` survives; observed twice on
 2026-11-17). Project files persist, so recovery is:
 
-1. `bash scripts/dev/verify-all.sh` — the script now **self-heals** in step
-   `[0]`: if `RADIUS_REST_SECRET` is missing it appends the documented lab
-   value (§2 table) **and restarts a running dev server** so the repaired
-   env is picked up, then boots Next.js + FreeRADIUS as needed and re-runs
-   every suite (RADIUS wire, payments, FLW live path, mobile journey).
-   Validated by simulating the truncation: repair → restart → full green in
-   one run.
-2. `bun scripts/dev/verify-implemented-rules.ts` — the 41-check
+1. `bash scripts/dev/verify-all.sh` — validates operator-generated RADIUS secrets in `.env` and fails if missing or malformed. It never seeds a known value. Then it boots Next.js + FreeRADIUS as needed and runs the regression suites. Changing a secret requires restarting the app and FreeRADIUS so both sides load the same value.
+2. `bun scripts/dev/verify-implemented-rules.ts` — the 54-check
    business-rule suite (traceability-closure evidence, incl. the rollover ROL-* rules).
 3. Load scenarios: `bash scripts/dev/load/boot.sh` first (heals env,
    restarts the server only when needed), then run the scenarios —
@@ -383,9 +377,10 @@ by the extended suites (41 rules / 47 AX / 54 unit / tsc clean).
 
 **AAA / RADIUS**
 - Accounting plane trusted: one INTERIM with `inputGigawords=2e9`
-  (~8.6×10¹² MB) tripped FUP and fired a REAL CoA disconnect. Cumulative
-  counters clamp at a 5 TB plausibility ceiling; `sessionTimeSec` caps at
-  Int32; strings capped; logs redacted. AX-45.
+  (~8.6×10¹² MB) previously tripped FUP and fired a REAL CoA disconnect.
+  Cumulative counters above the 100 TB per-session plausibility ceiling are
+  now rejected as `COUNTER_IMPLAUSIBLE` without mutating session or usage;
+  malformed unsigned 32-bit attributes are rejected as `COUNTER_INVALID`.
 - Secret brute force was unthrottled and XFF-rotatable: failed-attempt
   buckets (per-IP 10/min + global 60/min) accumulate BEFORE the
   comparison. AX-46.
@@ -621,23 +616,11 @@ The three deployment-time gates from the production-readiness plan were
 activated. What each gate required, what was executed in the sandbox, and
 what remains host-side.
 
-### G1 — Git history cleanse (DONE in-sandbox)
+### G1 — Credential exposure and rotation requirement
 
-Pre-scan: the only real credential ever committed was the original
-`RADIUS_REST_SECRET=hfx-lab-radius-secret-2026` (carried by `.env` blobs and
-by pre-rotation versions of 8 other tracked files — scripts, FreeRADIUS
-config, docs); the Flutterwave key fields in history were EMPTY placeholders
-and `.env.example` carried only the `<generate: …>` placeholder.
+Historical versions of this public repository and committed backup artifacts contained RADIUS credentials. The current branch removes known plaintext copies and stops lab scripts from injecting fixed values, but editing the current tree does not erase Git history, forks, caches or previously downloaded artifacts.
 
-- `git filter-repo --path .env --invert-paths` → `.env`: **0 commits** in
-  history (was 5+).
-- `git filter-repo --replace-text` → every occurrence of the burned value
-  replaced with `***REDACTED-BURNED-SECRET***` across all history.
-- Post-verify: burned value **0 hits in ALL history** (`git log --all -p |
-  rg`); working tree intact; no remotes existed (safe rewrite); a backup
-  bundle of the pre-scrub repo was taken at `/tmp/pre-scrub-backup.bundle`
-  (transient — treat the old value as burned regardless).
-
+Treat every RADIUS, CoA, RouterOS API or other credential ever committed to this repository as compromised. Rotate any value that may still be active. History rewriting and force-updating the public repository require a separate coordinated operation; do not mistake source redaction for credential revocation.
 ### G2 — Both-sides secret rotation (DONE in-sandbox, scripted for reuse)
 
 Recycled-VM gap first: this session started with `.env` regenerated from a
@@ -1050,7 +1033,7 @@ Subscriber-credential resolution is unchanged.
   wholesale prices/bounds/margins never leave the platform.
 - Rate limits on every public endpoint (`enforceRateLimit`, memory store in
   the lab, Redis counters in production); the connect IP bucket caps at
-  10/min and the per-code bucket at 5/min, so code fishing stalls even inside
+  6000/min shared-IP ceiling, with 10/min per device and 5/min per voucher, so code fishing stalls even inside
   the first window. Verified live: 10 attempts pass, #11 → **429**.
 - `dst` echo is scheme-guarded (`http`/`https` only, ≤512 chars) — no
   `javascript:`/`data:` injection into the NAS hand-back.
@@ -1077,12 +1060,9 @@ The RouterOS template passes the CHAP ID/challenge and client/NAS context to `/h
 
 **Important:** this deployment template has passed repository CI and FreeRADIUS config parsing, but the actual physical-router/browser hand-back still requires staging validation. Do not treat the runbook as evidence that a live router has already passed this test.
 
-**CoovaChilli**: `uamserver=https://portal.heedfx.ng/hotspot` — chilli appends
-`uamip`/`uamport`/`challenge`/`mac`/`ip`; the portal prefers those params over
-the NAS row and hands back `http://uamip:uamport/logon?username=<code>&password=<code>`.
+**CoovaChilli**: configure `uamserver` from the deployment's `PORTAL_BASE_URL` (for example, its `/hotspot` path). Chilli appends `uamip`/`uamport`/`challenge`/`mac`/`ip`; the portal accepts the UAM endpoint only when its private IPv4 address and port exactly match the selected NAS's registered `hotspotAddress`, then hands back `http://uamip:uamport/logon?username=<code>&password=<code>`.
 
-Docker stack: nothing new to deploy — the portal ships inside the `app`
-image; FreeRADIUS (§2/§15) already carries the voucher credential path.
+This implementation is not deployment-neutral: the current security branch adds the DB-backed FreeRADIUS client renderer, stricter NAS identity checks and host/container firewall controls. Follow `docs/runbooks/nas-managed-hotspot.md` for the release gates; do not assume that updating only the app image is sufficient.
 
 ### Verification (all live, this lifecycle)
 
@@ -1247,8 +1227,8 @@ any REST-level test.
 | Piece | File |
 | --- | --- |
 | Physical-NAS stand-in: hotspot web (landing 302 → portal with `nas`/`mac`/`ip`, `GET /login` performs the RADIUS round trip itself, Access-Accept attributes applied, Session-Timeout honoured), RFC 2866 accounting Start/Interim(lab-accelerated)/Stop, RFC 5176 CoA listener (validates Message-Authenticator, applies rate limits / disconnects, answers with a Response Authenticator, NAKs unknown sessions with Error-Cause 503), RouterOS REST shim (`/rest/ppp/secret`, `/rest/queue/simple`, `/rest/ppp/active`, `/rest/ip/hotspot/active`, `/rest/ip/firewall/filter`; RouterOS `.id`, `place-before`, and 204 DELETE semantics), `GET /status` bench mirror | `scripts/dev/mikrotik-nas-sim.py` |
-| Per-NAS wiring generator — reads the `NASDevice` row (+ `--register` to create it) and prints the value-interpolated §21 RouterOS paste block, the stock `login.html` redirect, the FreeRADIUS `clients.conf` stanza and the adapter/CoA state; production rows get the go-live checklist | `scripts/dev/nas-wiring.ts` |
-| Bench acceptance driver — 35 checks: RouterOS login.html CHAP challenge → voucher redemption → one-use CHAP hand-back (no credentials in URLs; replay rejected) → NAS POST /login → real UDP CHAP Access-Request/Access-Accept → accounting Start/Interim → validated CoA speed ACK and unknown-session NAK → CoA disconnect + Accounting-Stop → fail-closed HotSpot PROVISION and untyped REST disconnect negatives → HotSpot MAC and username REST disconnects (without deleting PPP sessions) → PPP speed/disconnect → social rules staged at forward-chain head, read-back-verified and idempotent apply/remove → device-binding refusal and legitimate reconnect | `scripts/dev/verify-nas-wiring.ts` |
+| Per-NAS wiring generator — reads the `NASDevice` row (+ `--register` to create it) and prints the value-interpolated §21 RouterOS paste block, the stock `login.html` redirect and adapter/CoA state; production RADIUS clients are rendered from encrypted ONLINE NASDevice rows, so the tool never prints a FreeRADIUS shared-secret stanza | `scripts/dev/nas-wiring.ts` |
+| Bench acceptance driver — 43 checks: RouterOS login.html CHAP challenge → voucher redemption → one-use CHAP hand-back (no credentials in URLs; replay rejected) → NAS POST /login → real UDP CHAP Access-Request/Access-Accept → accounting Start/Interim → validated CoA speed ACK and unknown-session NAK → CoA disconnect + Accounting-Stop → fail-closed HotSpot PROVISION and untyped REST disconnect negatives → HotSpot MAC and username REST disconnects (without deleting PPP sessions) → PPP speed/disconnect → social rules staged at forward-chain head, read-back-verified and idempotent apply/remove → device-binding refusal and legitimate reconnect | `scripts/dev/verify-nas-wiring.ts` |
 | Scratch CoA wire probe | `scripts/dev/coa-probe.py` |
 
 ### Platform fixes the physical wire forced (all invisible to REST-level tests)
@@ -1269,18 +1249,34 @@ plain `Lock` self-deadlocked the box and made every later CoA reply time out.
 ### Wiring procedure (what an operator actually runs)
 
 ```bash
+# Put independently generated values in the protected local .env (never in argv or source):
+# NAS_RADIUS_SECRET=<64 hex, LAB ONLY>  HFX_NAS_CREDENTIAL_KEY=<64 hex>
+# NAS_API_SECRET=<64 hex>     RADIUS_REST_SECRET=<48 hex>
+# For the physical NAS also set:
+# RADIUS_HOST=10.22.32.10
+# PORTAL_BASE_URL=https://<client-reachable-portal-host>
+set -a; source .env; set +a
 bash scripts/dev/boot-portal-lab.sh                                   # app + FreeRADIUS
-HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS=1 NODE_ENV=development bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 --register \
-    --ip 127.0.0.1:8080 --hotspot-address 127.0.0.1:8080 --coa-port 3799 --coa-secret <secret> \
-    --api-base http://127.0.0.1:8081 --api-user hfx-api --api-secret <secret>   # local simulator only
-bun scripts/dev/verify-nas-wiring.ts NAS-BENCH-01                     # 35-check CHAP + RADIUS + RouterOS acceptance
-# production: PORTAL_BASE_URL=https://portal.heedfx.ng bun scripts/dev/nas-wiring.ts --code NAS-LKK-01
+bun scripts/dev/verify-nas-wiring.ts NAS-BENCH-01                     # self-contained bench row + CHAP/RADIUS/CoA/REST acceptance
+
+# Print the physical RB5009 config from its existing NASDevice row:
+bun scripts/dev/nas-wiring.ts --code NAS-LKK-01
+
+# If registering a new physical NAS, pass only non-secret metadata as arguments.
+# Keep NAS_API_SECRET in the protected environment. This wiring command is lab-only;
+# production uses the encrypted per-NAS secret configured in Admin → Network.
+bun scripts/dev/nas-wiring.ts --code NAS-LKK-01 --register --ip 10.22.32.1 \
+    --hotspot-address 10.32.0.1 --site EPE --api-base https://10.22.32.1 \
+    --api-user hfx-api
 ```
 
 `buildNasRedirect` also honours `ip:port` on the row (bench/labs on
 nonstandard HTTP ports); production hotspot always serves :80 and keeps a bare
-address. The NAS↔FreeRADIUS secret stays the `clients.conf` value; the CoA
-secret and the RouterOS REST credentials live on the NAS row (write-only).
+address. The per-NAS RADIUS/CoA shared secret is encrypted in the NAS row. The production
+`radius-client-render` service decrypts ONLINE NAS rows into the ignored,
+mode-0600 `clients.generated.conf`; do not hand-edit or commit that file. For
+MikroTik, each encrypted per-NAS CoA/RADIUS secret must match that router's
+`/radius` entry. Production does not read `NAS_RADIUS_SECRET`.
 
 ### Verification (all live, this lifecycle)
 
@@ -1307,8 +1303,10 @@ Evidence: `download/nas-wiring-acceptance.log` (18/18 PASS, timestamps),
 1. Point the box at the platform: paste the generated block (portal host +
    Flutterwave walled garden, `/radius add` with the NAS↔FreeRADIUS secret,
    `/radius incoming add accept=yes`).
-2. Pin the NAS in `infra/freeradius/etc/clients.conf` (generator prints the
-   stanza) — real address, **rotated secret**; keep `lab-loopback` lab-only.
+2. Ensure the NAS row is ONLINE with the exact RADIUS packet-source IPv4 and
+   encrypted shared secret. Run `docker compose up -d --force-recreate
+   radius-client-render`, then restart FreeRADIUS; the renderer builds the
+   production allowlist from PostgreSQL. Keep `lab-loopback` lab-only.
 3. Fill the row's adapter credentials (REST user + CoA secret) — the
    enforcement dispatch prefers MIKROTIK_API and falls back to RADIUS_COA.
 4. Rotate every lab secret (NAS↔FreeRADIUS, CoA, REST API user), serve the
@@ -1344,72 +1342,11 @@ Lesson for the real box: if the hAP's REST ever drops a socket mid-dispatch,
 the platform now absorbs one blip; two in a row still surfaces as a FAILED
 enforcement row with the genuine error — exactly what an operator wants to see.
 
-### Physical bring-up pack — the stack side is now pre-wired for the real box (2026-11-19)
+### Physical bring-up pack — superseded
 
-Everything that can be done without the hardware has been done; the operator
-job on the box is now pure paste. Topology reminder first: the platform stack
-(app + FreeRADIUS) must run on a host the box can reach over UDP 1812/1813 and
-HTTP (lab/VPS host on the box's network) — the dev sandbox itself is not
-reachable from a desk LAN.
+The historical NAS-LKK-01 paste pack contained stale addressing, a hardcoded portal redirect and a committed RADIUS credential. It is removed from the current tree and must not be used.
 
-**Pre-wired sandbox-side this run:**
-
-- `infra/freeradius/etc/clients.conf` now carries a dedicated **physical-NAS
-  pin** `client nas-lkk-01` (ipaddr 10.10.4.1 = the NAS-LKK-01 row address) with
-  its own **rotated secret** `a8cbf119f63f3e64acddf9f70b0efcca07d16442ad8b546d`
-  — the box never shares the bench/lab secret. The /32 pin wins over the
-  10.10.0.0/16 `lab-gateway` blanket, so bench secrets never apply to the box.
-- `scripts/dev/start-freeradius-lab.sh` gained a **clients.conf sync guard**
-  (same pattern as the §9 heedfx REST-secret guard): the committed tree is the
-  source of truth and reaches the runtime raddb on every (re)start.
-- Restarted the daemon: `client nas-lkk-01` confirmed loaded; wire probes
-  after the restart: redeemed code → **Access-Accept** (full attribute set,
-  authenticator OK), unknown code → **Access-Reject**; bench acceptance
-  re-run → **18/18, FAILED: 0** (no regression from the pin).
-- Generator nit fixed while packaging: the clients.conf stanza printed by
-  `nas-wiring.ts` no longer double-prefixes codes that already start with
-  `nas-` (was `nas-nas-lkk-01`, now `nas-lkk-01`, matching the committed pin).
-
-**The pack, pre-generated for NAS-LKK-01** (also saved as
-`download/NAS-LKK-01_Bringup_Pack.txt`; `10.10.0.9` is the placeholder for the
-host running the stack on the box's LAN — replace it there and in the pin's
-`ipaddr` with the box's real address):
-
-```
-/ip hotspot profile set [find] html-directory=flash/hotspot \
-    login-by=http-chap,dst          # keep the stock login.html; it 302s to the portal
-/ip hotspot walled-garden add dst-host=10.10.0.9:3000 disabled=no
-/ip hotspot walled-garden add dst-host=checkout.flutterwave.com disabled=no
-/ip hotspot walled-garden add dst-host=api.flutterwave.com disabled=no
-/radius add service=hotspot address=10.10.0.9 secret=a8cbf119f63f3e64acddf9f70b0efcca07d16442ad8b546d timeout=3000ms
-/radius incoming add accept=yes                    # CoA/Disconnect, port 3799
-```
-
-Stock `flash/hotspot/login.html` (the §21 external-portal redirect):
-
-```
-<html><head><meta http-equiv="refresh"
-  content="0;url=http://10.10.0.9:3000/hotspot?nas=$(identity)&mac=$(client-mac)&ip=$(client-ip)&dst=$(link-orig)">
-</head><body>Redirecting…</body></html>
-```
-
-The FreeRADIUS half of the pack is **already committed** (the `nas-lkk-01`
-pin above — nothing to paste server-side unless the box's real address
-differs from 10.10.4.1).
-
-**Operator bring-up order** (4 steps, then cut traffic):
-
-1. Put the stack on a LAN/VPS host the box reaches; set its real address
-   everywhere `10.10.0.9` appears (paste block, login.html, walled garden).
-2. SSH into the RouterOS box, paste the block above, upload `login.html`.
-3. If the box's address ≠ 10.10.4.1, update the `nas-lkk-01` pin's `ipaddr`
-   (and restart FreeRADIUS — the sync guard carries it).
-4. Prove the wire: connect a phone to the SSID → portal opens → enter an
-   agent-bought code → "You are online" → `/radius monitor` shows the
-   Access-Accept, `ppp`-less hotspot session appears with the Mikrotik
-   rate-limit applied; from the platform, `bun scripts/dev/verify-nas-wiring.ts
-   NAS-LKK-01` exercises CoA + REST enforcement against the real box (set the
-   row's CoA secret / API user first — step 3 of the go-live checklist).
+For the current DB-managed NAS flow, follow `docs/runbooks/nas-managed-hotspot.md` and render the RouterOS login template from the Admin-managed NAS record. The live appliance configuration remains a separate operator action. Production FreeRADIUS now renders its client allowlist from all ONLINE NASDevice rows and their encrypted per-NAS credentials. Admin changes are not hot-reloaded: rerun `radius-client-render` and restart FreeRADIUS in a controlled window. The physical RB5009 acceptance gates still remain before cutting traffic over.
 
 ## 24. Voucher device binding (BR-016) — a used code works only on the device that used it (2026-11-23)
 
@@ -1746,9 +1683,17 @@ Design — derived from the accounting rail, never fabricated:
   the instant +60 min and reading the UTC date part — deterministic on any
   host regardless of its TZ setting; pinned by unit tests at the 23:30Z
   boundary.
-- **The down/up mapping follows the codebase, not the RADIUS folklore**:
-  `processAccountingEvent` credits `inputOctetsMb → downloadUsedMb`,
-  `outputOctetsMb → uploadUsedMb`; the chart uses the same mapping.
+- **The down/up mapping follows RFC 2866 and MikroTik's RADIUS manual**:
+  `Acct-Input-Octets → uploadUsedMb` (bytes received from the client) and
+  `Acct-Output-Octets → downloadUsedMb` (bytes sent to the client). Daily and
+  monthly charts use the same direction mapping as subscription/FUP accounting.
+- **Historical directional counters:** before this correction, stored
+  `downloadUsedMb` and `uploadUsedMb` (and their promotional split fields)
+  may have been accumulated with the directions reversed. `dataUsedMb` and
+  total quota consumption were not reversed. Before relying on historical
+  download/upload splits, reconcile existing rows from the retained RADIUS
+  accounting events; do not blindly swap counters where manual adjustments
+  may exist.
 - **Bounded by caps, honestly degraded.** 200 most recent sessions
   (walk-in services are the high-cardinality case) and 5000 accounting
   rows fetched OLDEST-FIRST so every baseline is real — a DESC fetch would
@@ -2214,14 +2159,14 @@ pins the new pure guards); `npx tsc --noEmit` stays clean.
   `safeBrowsingTarget()` (`src/lib/portal-url.ts`, dependency-free so the
   client bundle stays clean) mirrors the server's `safeDst` for both the
   receipt URL and the fallback.
-- **Chilli hand-back trust.** `?uamip=6.6.6.6&uamport=80` built
-  `http://<uamip>:<uamport>/logon?username=<code>&password=<code>` for ANY
-  host — voucher-code exfiltration via phishing link. `chilliHandbackTrusted()`
-  accepts only LAN-scope addresses (strict IPv4/IPv6 shape checks FIRST —
-  `isPrivateIpv4` fails closed for SSRF, which for THIS gate would mean
-  "unparseable = LAN = trusted", exactly backwards) or a registered NAS
-  ipAddress (DB-checked in connectVoucher). Public targets drop to the NAS-row
-  fallback.
+- **Chilli hand-back trust.** Browser-supplied `uamip` and `uamport` are not
+  controller identity. `chilliHandbackTrusted()` and `buildNasRedirect()` require the browser-supplied
+  private IPv4 address and UAM port to match the selected NAS's registered
+  `hotspotAddress`. A registered address without a port defaults to `3990`;
+  an explicit registered port must match exactly. Arbitrary RFC1918 hosts,
+  public targets, IPv6, malformed values and port mismatches are rejected so
+  voucher credentials cannot be sent to another LAN service.
+  `ipAddress` and `hotspotAddress` are supplied from the selected DB-registered NAS. If the UAM tuple is untrusted, it is discarded and the redirect uses only the registered NAS fallback (or no redirect if no safe address exists).
 - **Poll resilience.** Persistent poll errors were swallowed forever; the buy
   panel now surfaces flaky connections after 5 consecutive failures, offers
   "Check payment again" + "Start over", persists the ref+token in sessionStorage

@@ -13,7 +13,7 @@ rest {
 		uri = "${..connect_uri}/api/aaa/radius/authorize"
 		method = 'post'
 		body = 'json'
-		data = '{"userName":"%{User-Name}","password":"%{User-Password}","authMethod":"%{control:Tmp-String-0}","nasIdentifier":"%{NAS-Identifier}","calledStationId":"%{Called-Station-Id}","callingStationId":"%{Calling-Station-Id}"}'
+		data = '{"userName":"%{User-Name}","password":"%{User-Password}","authMethod":"%{control:Tmp-String-0}","nasIdentifier":"%{NAS-Identifier}","radiusSourceIp":"%{Packet-Src-IP-Address}","calledStationId":"%{Called-Station-Id}","callingStationId":"%{Calling-Station-Id}"}'
 	}
 	# acct_unique policy runs in preacct and creates one stable session key for
 	# START / INTERIM / STOP. Acct-Session-Id is retained as API fallback.
@@ -21,6 +21,6 @@ rest {
 		uri = "${..connect_uri}/api/aaa/radius/accounting"
 		method = 'post'
 		body = 'json'
-		data = '{"statusType":"%{Acct-Status-Type}","sessionKey":"%{%{Acct-Unique-Session-Id}:-%{Acct-Session-ID}}","acctSessionId":"%{Acct-Session-ID}","userName":"%{User-Name}","nasIdentifier":"%{NAS-Identifier}","nasIp":"%{NAS-IP-Address}","framedIp":"%{Framed-IP-Address}","inputOctets":"%{Acct-Input-Octets}","inputGigawords":"%{Acct-Input-Gigawords}","outputOctets":"%{Acct-Output-Octets}","outputGigawords":"%{Acct-Output-Gigawords}","sessionTimeSec":"%{Acct-Session-Time}","calledStationId":"%{Called-Station-Id}","callingStationId":"%{Calling-Station-Id}"}'
+		data = '{"statusType":"%{Acct-Status-Type}","sessionKey":"%{%{Acct-Unique-Session-Id}:-%{Acct-Session-ID}}","acctSessionId":"%{Acct-Session-ID}","userName":"%{User-Name}","nasIdentifier":"%{NAS-Identifier}","radiusSourceIp":"%{Packet-Src-IP-Address}","nasIp":"%{NAS-IP-Address}","framedIp":"%{Framed-IP-Address}","inputOctets":"%{Acct-Input-Octets}","inputGigawords":"%{Acct-Input-Gigawords}","outputOctets":"%{Acct-Output-Octets}","outputGigawords":"%{Acct-Output-Gigawords}","sessionTimeSec":"%{Acct-Session-Time}","acctDelayTimeSec":"%{Acct-Delay-Time}","calledStationId":"%{Called-Station-Id}","callingStationId":"%{Calling-Station-Id}"}'
 	}
 }

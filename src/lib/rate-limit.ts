@@ -6,8 +6,8 @@
 //     resets on process restart — acceptable for the dev/lab profile);
 //   • REDIS_URL set: fixed-window counters live in Redis (INCR + PEXPIRE),
 //     so limits hold across instances/workers (production profile, TRD §16).
-//     A failing Redis degrades to the memory store after logging once, and
-//     reconnects are retried with backoff — availability beats strictness.
+//     Non-sensitive calls may degrade to memory after logging once; strict
+//     OTP, voucher and reconnect routes fail closed during Redis outages.
 // Fixed-window semantics and verdicts are identical in both stores.
 import { NextRequest } from "next/server";
 import { RedisClient } from "@/lib/resp";
@@ -99,8 +99,8 @@ export async function rateLimitAsync(key: string, limit: number, windowMs = 60_0
       if (!redis) redis = new RedisClient(url);
       return await redisHit(key, limit, windowMs, now);
     } catch (err) {
-      // Degrade to memory so auth availability never depends on Redis; retry
-      // the Redis path after a cool-down instead of on every request.
+      // Non-sensitive callers may degrade to memory; security-sensitive callers
+      // use enforceRateLimitStrict and fail closed instead.
       redisBrokenUntil = now + 30_000;
       if (!redisWarned) {
         redisWarned = true;
@@ -133,6 +133,61 @@ export async function enforceRateLimit(key: string, limit: number, windowMs = 60
   const v = await rateLimitAsync(key, limit, windowMs);
   if (!v.ok) {
     throw Object.assign(new Error(`Too many attempts — retry in ${v.retryAfterSec}s`), {
+      code: "RATE_LIMITED",
+      status: 429,
+    });
+  }
+}
+
+/**
+ * Security-sensitive endpoints use this fail-closed variant. In production,
+ * Redis is the shared rate-limit authority; falling back to per-process memory
+ * during an outage would let requests spread across replicas to bypass limits.
+ * Local development without Redis retains the bounded memory implementation.
+ */
+export async function enforceRateLimitStrict(key: string, limit: number, windowMs = 60_000): Promise<void> {
+  const url = redisUrl();
+  if (!url) {
+    if (process.env.NODE_ENV === "production") {
+      throw Object.assign(new Error("Rate-limit service is unavailable"), {
+        code: "RATE_LIMIT_UNAVAILABLE",
+        status: 503,
+      });
+    }
+    const local = memoryHit(key, limit, windowMs, Date.now());
+    if (!local.ok) {
+      throw Object.assign(new Error(`Too many attempts — retry in ${local.retryAfterSec}s`), {
+        code: "RATE_LIMITED",
+        status: 429,
+      });
+    }
+    return;
+  }
+
+  const now = Date.now();
+  if (now < redisBrokenUntil) {
+    throw Object.assign(new Error("Rate-limit service is temporarily unavailable"), {
+      code: "RATE_LIMIT_UNAVAILABLE",
+      status: 503,
+    });
+  }
+  let verdict: RateVerdict;
+  try {
+    if (!redis) redis = new RedisClient(url);
+    verdict = await redisHit(key, limit, windowMs, now);
+  } catch {
+    redisBrokenUntil = now + 30_000;
+    if (!redisWarned) {
+      redisWarned = true;
+      console.warn("[rate-limit] Redis unavailable on a security-sensitive endpoint; failing closed for 30s");
+    }
+    throw Object.assign(new Error("Rate-limit service is temporarily unavailable"), {
+      code: "RATE_LIMIT_UNAVAILABLE",
+      status: 503,
+    });
+  }
+  if (!verdict.ok) {
+    throw Object.assign(new Error(`Too many attempts — retry in ${verdict.retryAfterSec}s`), {
       code: "RATE_LIMITED",
       status: 429,
     });

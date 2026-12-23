@@ -676,20 +676,41 @@ let portalToken40 = "";
     check("AX-44", "reject responses are generic (no subscriber/voucher status oracle)",
       suspendedProbe.status === 401 && suspendedProbe.json?.error === "REJECT" && !JSON.stringify(suspendedProbe.json).match(/SERVICE_|VOUCHER_|CUSTOMER_|UNKNOWN/),
       `HTTP ${suspendedProbe.status}, body error=${JSON.stringify(suspendedProbe.json?.error)}`);
-    // AX-45: usage inflation clamp — one INTERIM carrying 2e9 gigawords (~8.6e12 MB)
-    // must clamp to the 5 TB plausibility ceiling instead of tripping FUP CoA.
+    // AX-45: a secret-holder must not inflate usage by submitting impossible
+    // Acct-Input-Gigawords. Reject the entire snapshot before session/usage mutation.
     const start = await fetch(`${BASE}/api/aaa/radius/accounting`, {
       method: "POST", headers: { ...authHeaders, "X-Forwarded-For": "10.90.0.3" },
       body: JSON.stringify({ statusType: "START", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity, nasIdentifier: nasBound.code, inputOctets: 1000, outputOctets: 1000, sessionTimeSec: 5 }),
     }).then((x) => x.status);
-    await fetch(`${BASE}/api/aaa/radius/accounting`, {
+    const beforeInflation = await db.subscription.findUnique({ where: { id: sub.id }, select: { dataUsedMb: true } });
+    const inflated = await fetch(`${BASE}/api/aaa/radius/accounting`, {
       method: "POST", headers: { ...authHeaders, "X-Forwarded-For": "10.90.0.3" },
       body: JSON.stringify({ statusType: "INTERIM", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity, nasIdentifier: nasBound.code, inputGigawords: 2000000000, inputOctets: 0, outputGigawords: 0, outputOctets: 0, sessionTimeSec: 60 }),
-    }).then((x) => x.status);
+    }).then(async (x) => ({ status: x.status, json: await x.json().catch(() => null) }));
     const after = await db.subscription.findUnique({ where: { id: sub.id }, select: { dataUsedMb: true } });
-    check("AX-45", "gigaword inflation is clamped to the 5 TB counter ceiling",
-      start === 200 && (after?.dataUsedMb ?? 0) <= 5_242_880 + 1,
-      `START HTTP ${start}, dataUsedMb after flood = ${after?.dataUsedMb ?? "?"} MB (ceiling 5,242,880)`);
+    const sessionAfterInflation = await db.radiusSession.findUnique({
+      where: { sessionKey: `ax-sess-${TS}` }, select: { inputOctetsMb: true, outputOctetsMb: true },
+    });
+    const accountingRowsAfterInflation = await db.radiusAccounting.count({
+      where: { session: { sessionKey: `ax-sess-${TS}` } },
+    });
+    check("AX-45", "implausible gigaword inflation is rejected without charging or mutating the session",
+      start === 200 && inflated.status === 200 && inflated.json?.processed === false &&
+        inflated.json?.anomaly === "COUNTER_IMPLAUSIBLE" &&
+        after?.dataUsedMb === beforeInflation?.dataUsedMb &&
+        sessionAfterInflation?.inputOctetsMb === 0.001 &&
+        sessionAfterInflation?.outputOctetsMb === 0.001 && accountingRowsAfterInflation === 1,
+      `START HTTP ${start}, inflated HTTP ${inflated.status}, anomaly ${inflated.json?.anomaly}, usage ${beforeInflation?.dataUsedMb}/${after?.dataUsedMb}, session ${JSON.stringify(sessionAfterInflation)}, accounting rows ${accountingRowsAfterInflation}`);
+    const invalidCounter = await fetch(`${BASE}/api/aaa/radius/accounting`, {
+      method: "POST", headers: { ...authHeaders, "X-Forwarded-For": "10.90.0.3" },
+      body: JSON.stringify({ statusType: "INTERIM", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity,
+        nasIdentifier: nasBound.code, inputOctets: 4294967296, outputOctets: 1000, sessionTimeSec: 61 }),
+    }).then(async (x) => ({ status: x.status, json: await x.json().catch(() => null) }));
+    const afterInvalidCounter = await db.subscription.findUnique({ where: { id: sub.id }, select: { dataUsedMb: true } });
+    check("AX-63", "out-of-range unsigned RADIUS counters are rejected without mutating usage",
+      invalidCounter.status === 400 && invalidCounter.json?.anomaly === "COUNTER_INVALID" &&
+        afterInvalidCounter?.dataUsedMb === beforeInflation?.dataUsedMb,
+      `HTTP ${invalidCounter.status}, anomaly ${invalidCounter.json?.anomaly}, usage before/after ${beforeInflation?.dataUsedMb}/${afterInvalidCounter?.dataUsedMb}`);
   } finally {
     // neutralise the AAA fixture chain
     const sessions = await db.radiusSession.findMany({ where: { serviceId: service.id } });

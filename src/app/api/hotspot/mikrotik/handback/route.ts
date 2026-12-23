@@ -1,9 +1,12 @@
 import { NextRequest } from "next/server";
+import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 import { ApiError, handle, ok } from "@/lib/api";
-import { connectVoucher } from "@/lib/hotspot";
+import { connectVoucher, normalizeMac } from "@/lib/hotspot";
 import { routerOsChapResponse } from "@/lib/hotspot-chap";
 import { safeBrowsingTarget } from "@/lib/portal-url";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 
 /**
  * Public RouterOS hand-back endpoint. It revalidates the voucher/device/NAS
@@ -16,14 +19,20 @@ import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
  */
 export async function POST(req: NextRequest) {
   return handle(async () => {
+    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     const caller = clientIp(req);
-    await enforceRateLimit(`mikrotik-chap:${caller}`, 10, 60_000);
+    // Shared Starlink egress: broad IP ceiling plus isolated device/NAS buckets.
+    await enforceRateLimitStrict(`mikrotik-chap:ip:${caller}`, 6000, 60_000);
 
     let body: Record<string, unknown>;
     try {
-      body = (await req.json()) as Record<string, unknown>;
+      const parsed: unknown = await req.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+      body = parsed as Record<string, unknown>;
     } catch {
-      throw new ApiError("BAD_JSON", "Request body must be valid JSON", 400);
+      throw new ApiError("BAD_JSON", "Request body must be a JSON object", 400);
     }
 
     const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
@@ -37,18 +46,33 @@ export async function POST(req: NextRequest) {
     if (!/^HFXV-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/.test(code)) {
       throw new ApiError("INVALID_CODE", "Voucher code is invalid", 422);
     }
-    if (!mac || !ip || !nas) {
+    const canonicalMac = normalizeMac(mac);
+    if (!canonicalMac || isIP(ip) === 0 || !nas) {
       throw new ApiError("MISSING_NAS_CONTEXT", "MikroTik device context is incomplete", 422);
     }
     if (!/^[0-9a-fA-F]{2}$/.test(chapIdHex) || !/^[0-9a-fA-F]{32}$/.test(chapChallengeHex)) {
       throw new ApiError("INVALID_CHAP_CHALLENGE", "RouterOS CHAP challenge is invalid", 422);
     }
 
-    await enforceRateLimit(`mikrotik-chap:${caller}:${code.slice(0, 9)}`, 5, 60_000);
+    const voucherKey = createHash("sha256").update(code).digest("hex");
+    // Shared-egress and per-device ceilings are deliberately generous; the
+    // tighter voucher counters below record failures only, never pre-block a
+    // legitimate holder because another client exhausted a shared-IP bucket.
+    await enforceRateLimitStrict(`mikrotik-chap:device:${createHash("sha256").update(`${nas.toUpperCase()}:${canonicalMac}`).digest("hex")}`, 600, 60_000);
 
     // Revalidate voucher, device and registered NAS before trusting the POST
     // destination. The browser cannot nominate an arbitrary router endpoint.
-    const verified = await connectVoucher({ code, mac, ip, nas, dst });
+    let verified: Awaited<ReturnType<typeof connectVoucher>>;
+    try {
+      verified = await connectVoucher({ code, mac: canonicalMac, ip, nas, dst });
+    } catch (error) {
+      const status = Number((error as { status?: unknown } | null)?.status);
+      if (Number.isInteger(status) && status >= 400 && status < 500) {
+        await enforceRateLimitStrict(`mikrotik-chap:voucher-failure:${voucherKey}:device:${createHash("sha256").update(`${nas.toUpperCase()}:${canonicalMac}`).digest("hex")}`, 5, 60_000);
+        await enforceRateLimitStrict(`mikrotik-chap:voucher-failure:ip:${caller}`, 600, 60_000);
+      }
+      throw error;
+    }
     if (verified.redirect.adapter !== "MIKROTIK" || !verified.redirect.url) {
       throw new ApiError("MIKROTIK_NAS_NOT_REGISTERED", "Registered MikroTik hotspot was not found", 422);
     }

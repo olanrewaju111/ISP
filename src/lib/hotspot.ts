@@ -20,8 +20,8 @@
 import { db } from "@/lib/db";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { randomBytes } from "node:crypto";
+import { isIP } from "node:net";
 import { redeemVoucher } from "@/lib/voucher";
-import { isPrivateIpv4, isPrivateIpv6 } from "@/lib/url-guard";
 import { maxNumericSuffix } from "@/lib/sequence";
 import { SOCIAL_APPS, parseAppScope } from "@/lib/social-bundles";
 import { remainingMb } from "@/lib/rollover";
@@ -62,28 +62,42 @@ export type NasRedirect =
   | { adapter: "CHILLI"; url: string }
   | { adapter: "NONE"; url: null };
 
+/** Only RFC1918 addresses are valid NAS/UAM targets for this private deployment. */
+function isRfc1918Ipv4(ip: string): boolean {
+  if (isIP(ip) !== 4) return false;
+  const [first, second, third, fourth] = ip.split(".").map(Number);
+  const privateBlock = first === 10 || (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168);
+  if (!privateBlock) return false;
+  if (first === 10 && ((second === 0 && third === 0 && fourth === 0) ||
+      (second === 255 && third === 255 && fourth === 255))) return false;
+  if (first === 172 && second === 16 && third === 0 && fourth === 0) return false;
+  if (first === 172 && second === 31 && third === 255 && fourth === 255) return false;
+  if (first === 192 && second === 168 && third === 0 && fourth === 0) return false;
+  if (first === 192 && second === 168 && third === 255 && fourth === 255) return false;
+  return true;
+}
+
 /**
- * Trust gate for CoovaChilli hand-back params (sweep round 3). uamip/uamport
- * are CLIENT-supplied query parameters: the old code happily built
- * `http://<uamip>:<uamport>/logon?username=<code>&password=<code>` for any
- * value, so a phishing link (?uamip=6.6.6.6&uamport=80) redirected the victim
- * — and the freshly minted voucher code riding the query string — to any
- * attacker host after the 2.5s auto-redirect. A chilli controller always sits
- * on the LAN it serves, so the params are trusted only when the controller is
- * a private/scope-restricted address OR the exact ipAddress of a registered
- * NAS. Public targets fail closed. (Caller is responsible for only passing
- * this gate's verdict through to buildNasRedirect.)
+ * Trust gate for CoovaChilli hand-back params. Both uamip and uamport are
+ * browser-supplied and therefore untrusted. The only accepted destination is
+ * an exact registered RFC1918 IPv4 endpoint on the selected NAS record. Port
+ * 3990 is the default; a custom UAM port is accepted only when registered on
+ * that same endpoint. This prevents voucher credentials in the required
+ * /logon query from reaching arbitrary LAN hosts or other NAS services.
  */
-export function chilliHandbackTrusted(uamip: string | null | undefined, knownNasIps: string[] = []): boolean {
-  const ip = (uamip ?? "").trim().replace(/^\[|\]$/g, "");
-  if (!ip) return false;
-  if (knownNasIps.some((n) => n.trim() === ip)) return true;
-  // Strict shape checks FIRST: isPrivateIpv4/isPrivateIpv6 fail CLOSED for the
-  // SSRF guard (unparseable = private = block), which here would mean "unparseable
-  // = LAN = trusted" — exactly backwards for this gate. Garbage must be rejected.
-  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) return isPrivateIpv4(ip);
-  if (ip.includes(":")) return isPrivateIpv6(ip);
-  return false;
+export function chilliHandbackTrusted(uamip: string | null | undefined, knownNasIps: string[] = [], uamport?: string | null): boolean {
+  const ip = (uamip ?? "").trim();
+  const portText = String(uamport ?? "");
+  const port = Number(portText);
+  if (!isRfc1918Ipv4(ip) || !/^\d{1,5}$/.test(portText) ||
+      !Number.isInteger(port) || port < 1 || port > 65535) return false;
+  return knownNasIps.some((registered) => {
+    const match = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(registered.trim());
+    if (!match || !isRfc1918Ipv4(match[1])) return false;
+    const registeredPort = Number(match[2] ?? "3990");
+    return match[1] === ip && registeredPort === port;
+  });
 }
 
 /**
@@ -100,40 +114,52 @@ export function buildNasRedirect(opts: {
   uamport?: string | null;
 }): NasRedirect {
   const dst = safeDst(opts.dst);
-  // CoovaChilli params win when present — they identify the controller that
-  // actually intercepted the client, which a NAS row cannot.
+  // Browser-supplied UAM values are accepted only when both IP and port
+  // exactly match the selected NAS's registered hotspot endpoint.
   const uamip = (opts.uamip ?? "").trim();
   const uamport = (opts.uamport ?? "").trim();
-  if (/^[0-9a-fA-F.:]{3,45}$/.test(uamip) && /^\d{2,5}$/.test(uamport)) {
+  const registeredEndpoint = (opts.nasIpAddress ?? "").trim();
+  const uamMatch = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(registeredEndpoint);
+  const registeredUamIp = uamMatch?.[1] ?? "";
+  const registeredUamPort = Number(uamMatch?.[2] ?? "3990");
+  const uamPortNumber = Number(uamport);
+  if (uamMatch && isRfc1918Ipv4(registeredUamIp) &&
+      uamip === registeredUamIp &&
+      /^\d{1,5}$/.test(uamport) && Number.isInteger(uamPortNumber) &&
+      uamPortNumber >= 1 && uamPortNumber <= 65535 && uamPortNumber === registeredUamPort) {
     const q = new URLSearchParams({ username: opts.code, password: opts.code });
-    return { adapter: "CHILLI", url: `http://${uamip}:${uamport}/logon?${q.toString()}` };
+    return { adapter: "CHILLI", url: `http://${uamip}:${uamPortNumber}/logon?${q.toString()}` };
   }
-  const nasIp = (opts.nasIpAddress ?? "").trim();
-  // An explicit host:port is a bench/lab NAS on a nonstandard HTTP port (the
-  // §23 wiring generator provisions one on 127.0.0.1:<port>); a physical
-  // RouterOS box serves hotspot login on :80 and stores a bare address, so the
-  // URL stays identical to the §21 pattern there.
-  const hostPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(nasIp);
-  const loginHost = hostPort ? hostPort[1] : nasIp;
-  const loginPort = hostPort ? Number(hostPort[2]) : 80;
+
+  const endpoint = (opts.nasIpAddress ?? "").trim();
+  const endpointMatch = /^([a-zA-Z0-9.-]+)(?::(\d{1,5}))?$/.exec(endpoint);
+  const loginHost = endpointMatch?.[1] ?? "";
+  const explicitPort = Boolean(endpointMatch?.[2]);
+  const loginPort = Number(endpointMatch?.[2] ?? "80");
   const octets = loginHost.split(".");
-  const validIpv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(loginHost)
-    && octets.length === 4
-    && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
+  const validIpv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(loginHost) &&
+    octets.length === 4 && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
   const [a, b] = octets.map(Number);
   const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-  // The URL guard also blocks documentation/reserved ranges; HotSpot login
-  // endpoints must specifically be RFC1918 client-reachable addresses.
-  const internalHostname = /^(?:gateway\.int\.myworldconnect\.com|(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.int\.myworldconnect\.com))$/i.test(loginHost);
-  const privateLoginHost = (validIpv4 && rfc1918 && isPrivateIpv4(loginHost))
-    || internalHostname
-    || (Boolean(hostPort) && loginHost === "127.0.0.1"); // explicit loopback host:port is test-lab only
-  if (nasIp && privateLoginHost && Number.isInteger(loginPort) && loginPort >= 1 && loginPort <= 65535) {
+  const labels = loginHost.toLowerCase().split(".");
+  const validInternalHostname = loginHost.length <= 253 &&
+    labels.length >= 3 &&
+    labels.every((label) => label.length >= 1 && label.length <= 63 &&
+      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) &&
+    loginHost.toLowerCase().endsWith(".int.myworldconnect.com");
+  // Loopback with an explicit port is retained for the isolated simulator;
+  // admin validation and production NAS rendering reject it for real devices.
+  const privateLoginHost = (validIpv4 && rfc1918) || validInternalHostname ||
+    (process.env.NODE_ENV !== "production" && explicitPort && loginHost === "127.0.0.1");
+  if (endpointMatch && privateLoginHost && Number.isInteger(loginPort) && loginPort >= 1 && loginPort <= 65535) {
     const q = new URLSearchParams({ popup: "true" });
     if (dst) q.set("dst", dst);
-    return { adapter: "MIKROTIK", url: `http://${loginHost}${hostPort ? ":" + loginPort : ""}/login?${q.toString()}` };
+    return {
+      adapter: "MIKROTIK",
+      url: `http://${loginHost}${explicitPort ? `:${loginPort}` : ""}/login?${q.toString()}`,
+    };
   }
-  return { adapter: "NONE", url: null }; // lab / direct visit — the receipt stands alone
+  return { adapter: "NONE", url: null };
 }
 
 // ------------------------------------------------------- connect decision map
@@ -188,11 +214,11 @@ export function connectMessage(outcome: ConnectOutcome): string {
     case "ALREADY_USED":
       return "This code has already been used and cannot be redeemed again.";
     case "SUBSCRIPTION_ENDED":
-      return "This code has already been used and its access plan has ended. Buy a new code from any Heedfx agent to get back online.";
+      return "This code has already been used and its access plan has ended. Buy a new code from any myWorldConnect agent to get back online.";
     case "SUBSCRIPTION_EXHAUSTED":
       return "This bundle's data allowance has been used up. Buy a new bundle to continue browsing.";
     case "NOT_SOLD_YET":
-      return "This code is still in stock and has not been sold yet — buy an activated code from a Heedfx agent.";
+      return "This code is still in stock and has not been sold yet — buy an activated code from a myWorldConnect agent.";
     case "CODE_EXPIRED":
       return "This code has expired and can no longer be used.";
     case "CODE_REVOKED":
@@ -200,7 +226,7 @@ export function connectMessage(outcome: ConnectOutcome): string {
     case "DEVICE_MISMATCH":
       // BR-016: the code already lives on the device that first used it — the
       // paper ending up in someone else's hands must not grant them access.
-      return "This code is already active on the device that first used it. One code works only on that device — if this is your device, connect from it; otherwise buy a new code from any Heedfx agent.";
+      return "This code is already active on the device that first used it. One code works only on that device — if this is your device, connect from it; otherwise buy a new code from any myWorldConnect agent.";
   }
 }
 
@@ -289,11 +315,22 @@ export async function ensureWalkinProvision(
   const registeredNas = nasCode
     ? await db.nASDevice.findFirst({
         where: { OR: [{ code: nasCode.slice(0, 60) }, { ipAddress: nasCode.slice(0, 60) }] },
-        select: { id: true },
+        select: { id: true, status: true },
       })
     : null;
+  if (nasCode && (!registeredNas || registeredNas.status !== "ONLINE")) throw Object.assign(new Error("The requested hotspot NAS is not registered and online."), { code: "NAS_NOT_AVAILABLE", status: 422 });
   const existing = await db.service.findUnique({ where: { networkIdentity: identity } });
   if (existing) {
+    if (existing.type !== "HOTSPOT" || existing.status !== "ACTIVE") throw Object.assign(new Error("This device is already registered to an incompatible or inactive service."), { code: "DEVICE_SERVICE_CONFLICT", status: 422 });
+    if (registeredNas) {
+      if (existing.nasDeviceId && existing.nasDeviceId !== registeredNas.id) throw Object.assign(new Error("This device is already bound to a different hotspot."), { code: "NAS_MISMATCH", status: 422 });
+      if (!existing.nasDeviceId) {
+        if (existing.customerAccountId !== account!.id) throw Object.assign(new Error("This device service must be assigned to its hotspot by an administrator."), { code: "NAS_BINDING_REQUIRED", status: 422 });
+        await db.service.updateMany({ where: { id: existing.id, customerAccountId: account!.id, nasDeviceId: null, type: "HOTSPOT", status: "ACTIVE" }, data: { nasDeviceId: registeredNas.id } });
+        const current = await db.service.findUnique({ where: { id: existing.id }, select: { nasDeviceId: true } });
+        if (!current || current.nasDeviceId !== registeredNas.id) throw Object.assign(new Error("The device could not be safely bound to this hotspot."), { code: "NAS_BINDING_CONFLICT", status: 409 });
+      }
+    }
     // Registration claim: a walk-in-owned device service moves to the real
     // account. MAC-backed identities only; already-owned services stay put.
     // Guarded claim (sweep round 3): the plain update let two concurrent
@@ -396,7 +433,16 @@ export async function ensureWalkinProvision(
     } catch (err) {
       if ((err as { code?: string })?.code !== "P2002") throw err;
       const raced = await db.service.findUnique({ where: { networkIdentity: identity } });
-      if (raced) return { serviceId: raced.id, provisioned: false, claimed: false };
+      if (raced) {
+        // A concurrent first visit may have won on another NAS. Never return
+        // that service to this request: doing so can consume a voucher against
+        // the wrong POP before the later CHAP hand-back notices the mismatch.
+        if (raced.type !== "HOTSPOT" || raced.status !== "ACTIVE" ||
+            (registeredNas && raced.nasDeviceId !== registeredNas.id)) {
+          throw Object.assign(new Error("This device was concurrently provisioned on a different or inactive hotspot."), { code: "NAS_BINDING_CONFLICT", status: 409 });
+        }
+        return { serviceId: raced.id, provisioned: false, claimed: false };
+      }
     }
   }
   throw Object.assign(new Error("Could not allocate a unique service code"), { code: "REF_EXHAUSTED", status: 500 });
@@ -486,12 +532,11 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
     throw Object.assign(new Error("Voucher codes look like HFXV-1234-ABCD-5678 — check the code and try again."), { code: "INVALID_CODE", status: 422 });
   }
 
-  const nas = opts.nas
-    ? await db.nASDevice.findFirst({ where: { OR: [{ code: opts.nas.trim().slice(0, 60) }, { ipAddress: opts.nas.trim().slice(0, 60) }] } })
-    : null;
-  if (opts.nas && (!nas || nas.status !== "ONLINE" || (nas.vendor === "MIKROTIK" && !nas.hotspotAddress))) {
-    throw Object.assign(new Error("The requested hotspot NAS is not registered and online."), { code: "NAS_NOT_AVAILABLE", status: 422 });
-  }
+  // Production voucher redemption requires a registered NAS and canonical MAC.
+  const normalizedMac = normalizeMac(opts.mac);
+  if (!normalizedMac || !opts.nas?.trim()) throw Object.assign(new Error("Hotspot device or NAS context is incomplete. Reconnect to the Wi-Fi network and try again."), { code: "MISSING_NAS_CONTEXT", status: 422 });
+  const nas = await db.nASDevice.findFirst({ where: { OR: [{ code: opts.nas.trim().slice(0, 60) }, { ipAddress: opts.nas.trim().slice(0, 60) }] } });
+  if (!nas || nas.status !== "ONLINE" || (nas.vendor === "MIKROTIK" && !nas.hotspotAddress)) throw Object.assign(new Error("The requested hotspot NAS is not registered and online."), { code: "NAS_NOT_AVAILABLE", status: 422 });
 
   const voucher = await db.voucher.findUnique({
     where: { code },
@@ -515,7 +560,7 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
     throw Object.assign(new Error(connectMessage(cls.outcome)), { code: cls.outcome, status: 422 });
   }
 
-  const identity = deviceIdentity(opts.mac, opts.ip);
+  const identity = normalizedMac;
   let subscriptionId = voucher.subscription?.id ?? null;
   let reconnected = false;
   let provisioned = false;
@@ -602,16 +647,16 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
   // entirely — the redirect falls back to the NAS row (or NONE in the lab),
   // never to an attacker-chosen host.
   const uamipTrim = (opts.uamip ?? "").trim();
+  const trustedHotspotEndpoint = nas.hotspotAddress?.trim() || nas.ipAddress;
   const uamipTrusted = chilliHandbackTrusted(
     uamipTrim,
-    uamipTrim
-      ? [(await db.nASDevice.findFirst({ where: { ipAddress: uamipTrim }, select: { ipAddress: true } }))?.ipAddress ?? ""]
-      : [],
+    [trustedHotspotEndpoint],
+    opts.uamport,
   );
   const redirect = buildNasRedirect({
     code,
     dst: opts.dst ?? null,
-    nasIpAddress: nas?.hotspotAddress ?? null,
+    nasIpAddress: trustedHotspotEndpoint,
     uamip: uamipTrusted ? opts.uamip : null,
     uamport: uamipTrusted ? opts.uamport : null,
   });

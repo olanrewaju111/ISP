@@ -1,39 +1,34 @@
 #!/usr/bin/env bash
-# Rotate the RADIUS REST shared secret and physical NAS<->FreeRADIUS secret.
-# Values are stored only in local .env; tracked config uses runtime placeholders.
+# Rotate only the FreeRADIUS <-> platform REST secret.
+# NAS_RADIUS_SECRET is deliberately not rotated here: its encrypted NAS DB
+# record and every physical RouterOS client must change in a coordinated window.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 ENVF="$ROOT/.env"
 SITES="$ROOT/infra/freeradius/etc/sites-enabled/heedfx"
-CLIENTS="$ROOT/infra/freeradius/etc/clients.conf"
 
 [[ -f "$ENVF" ]] || { echo "ERROR: $ENVF is missing; refusing to create an incomplete environment." >&2; exit 1; }
 grep -q '__RADIUS_REST_SECRET__' "$SITES" || { echo "ERROR: REST placeholder missing." >&2; exit 1; }
-grep -q '__NAS_RADIUS_SECRET__' "$CLIENTS" || { echo "ERROR: NAS placeholder missing." >&2; exit 1; }
 
 REST_SECRET="$(openssl rand -hex 24)"
-NAS_SECRET="$(openssl rand -hex 32)"
 TMP="$(mktemp "${ENVF}.XXXXXX")"
-trap 'rm -f "$TMP"; unset REST_SECRET NAS_SECRET' EXIT
+trap 'rm -f "$TMP"; unset REST_SECRET' EXIT
 
-awk -v rest="$REST_SECRET" -v nas="$NAS_SECRET" '
-  BEGIN { r=0; n=0 }
+awk -v rest="$REST_SECRET" '
+  BEGIN { r=0 }
   /^RADIUS_REST_SECRET=/ { if (!r) print "RADIUS_REST_SECRET=" rest; r=1; next }
-  /^NAS_RADIUS_SECRET=/ { if (!n) print "NAS_RADIUS_SECRET=" nas; n=1; next }
   { print }
-  END {
-    if (!r) print "RADIUS_REST_SECRET=" rest
-    if (!n) print "NAS_RADIUS_SECRET=" nas
-  }
+  END { if (!r) print "RADIUS_REST_SECRET=" rest }
 ' "$ENVF" > "$TMP"
 chmod --reference="$ENVF" "$TMP"
 mv "$TMP" "$ENVF"
 trap - EXIT
-unset REST_SECRET NAS_SECRET
+unset REST_SECRET
 
-echo "RADIUS_REST_SECRET and NAS_RADIUS_SECRET rotated in .env. Values were not printed or written to tracked files."
-echo "Update the MikroTik /radius client secret to match NAS_RADIUS_SECRET before restarting FreeRADIUS."
-echo "Then recreate: docker compose up -d --force-recreate app freeradius"
+echo "RADIUS_REST_SECRET rotated in .env. NAS_RADIUS_SECRET and encrypted NAS records were not changed."
+echo "Recreate the app and FreeRADIUS containers to inject the new REST secret:"
+echo "  docker compose up -d --force-recreate app freeradius"
 echo "For the lab, restart with: bash scripts/dev/start-freeradius-lab.sh"
+echo "To rotate a physical NAS secret, coordinate Admin → Network coaSecret and the RouterOS /radius secret, regenerate the clients file, then restart FreeRADIUS."

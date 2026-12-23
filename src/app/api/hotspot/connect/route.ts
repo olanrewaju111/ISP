@@ -4,19 +4,21 @@
 // bought from an agent. Business rules stay in the engine (redeemVoucher —
 // BR-012 sold-before-redeemed, BR-015 single redemption, FR-VCH-011 expiry);
 // this route adds the public-surface hygiene:
-//   - fixed-window rate limits (per caller IP): 10 connects/min + a tighter
-//     5/min per (IP, code) pair so code fishing is slow even inside the first
-//     window (memory store in the lab, Redis counters in production);
+//   - fixed-window rate limits: shared-egress IP safety ceiling, per-device flood
+//    ceiling and failure-only per-voucher buckets (memory store in the lab,
+//    Redis counters in production);
 //   - strict shape validation before any DB read (codes are 12-hex HFXV-…);
 //   - lifecycle outcomes are explained messages, never raw 500s.
 import { NextRequest } from "next/server";
-import { handle, ok } from "@/lib/api";
+import { createHash } from "node:crypto";
+import { ApiError, handle, ok } from "@/lib/api";
 import { connectVoucher, normalizeMac } from "@/lib/hotspot";
 import { ensureHotspotPortalCredential, type HotspotPortalCredential } from "@/lib/hotspot-portal";
 import {
   HOTSPOT_RECONNECT_COOKIE_OPTIONS,
 } from "@/lib/hotspot-credentials";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 
 function str(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
@@ -26,32 +28,54 @@ function str(v: unknown, max: number): string | null {
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
+    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     const ip = clientIp(req);
     // The public source IP is often a shared Starlink/NAT egress for an entire
     // hotspot cell. Keep a broad IP safety ceiling and enforce the tighter
     // limits per device and per voucher instead of throttling every subscriber
     // behind the same public address.
-    await enforceRateLimit(`hotspot-conn:ip:${ip}`, 6000, 60_000);
-    const body = await req.json().catch(() => ({})) as Record<string, unknown>;
-    const code = str(body.code, 32) ?? "";
-    // Tighter per-code bucket: an attacker cycling guessed codes burns the
-    // 10/min IP bucket anyway, but a repeated single code stalls after 5.
-    await enforceRateLimit(`hotspot-conn:${ip}:${code.slice(0, 9)}`, 5, 60_000);
+    await enforceRateLimitStrict(`hotspot-conn:ip:${ip}`, 6000, 60_000);
+    const parsed = await req.json().catch(() => null);
+    const body = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : {};
+    const code = (str(body.code, 32) ?? "").toUpperCase();
+    const voucherKey = createHash("sha256").update(code).digest("hex");
     const mac = str(body.mac, 40) ?? "";
     const nas = str(body.nas, 60);
     const normalizedMac = normalizeMac(mac);
+    const deviceScope = normalizedMac && nas
+      ? `nas:${nas.toUpperCase()}:mac:${normalizedMac}`
+      : `ip:${ip}`;
     if (normalizedMac && nas) {
-      await enforceRateLimit(`hotspot-conn:device:${nas.toUpperCase()}:${normalizedMac}`, 10, 60_000);
+      // A per-device ceiling protects the NAS from request floods. Keep it
+      // high enough for captive-portal retries on shared public NAT addresses.
+      await enforceRateLimitStrict(`hotspot-conn:device:${nas.toUpperCase()}:${normalizedMac}`, 600, 60_000);
     }
-    const result = await connectVoucher({
-      code,
-      mac,
-      ip: str(body.ip, 45),
-      nas,
-      dst: str(body.dst, 512),
-      uamip: str(body.uamip, 45),
-      uamport: str(body.uamport, 5),
-    });
+    let result: Awaited<ReturnType<typeof connectVoucher>>;
+    try {
+      result = await connectVoucher({
+        code,
+        mac,
+        ip: str(body.ip, 45),
+        nas,
+        dst: str(body.dst, 512),
+        uamip: str(body.uamip, 45),
+        uamport: str(body.uamport, 5),
+      });
+    } catch (error) {
+      // Count only failed voucher attempts. Never pre-block a valid redemption
+      // because someone else exhausted a shared-IP/code bucket; a legitimate
+      // holder can still succeed even while failure counters are saturated.
+      const status = Number((error as { status?: unknown } | null)?.status);
+      if (Number.isInteger(status) && status >= 400 && status < 500) {
+        await enforceRateLimitStrict(`hotspot-conn:voucher-failure:${voucherKey}:device:${deviceScope}`, 5, 60_000);
+        await enforceRateLimitStrict(`hotspot-conn:voucher-failure:${voucherKey}:ip:${ip}`, 300, 60_000);
+      }
+      throw error;
+    }
 
     // A successful voucher connect is also the proof needed to establish the
     // device's private usage-view session. The credential is never returned

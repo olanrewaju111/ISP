@@ -9,26 +9,33 @@
 # verify-flw-live-path.ts) are superseded by the per-feature suites below and
 # remain runnable standalone — they are not part of the canonical rail.
 set -u
+if [[ "${NODE_ENV:-}" == "production" ]]; then
+  echo "ERROR: refusing to run destructive developer verification in NODE_ENV=production." >&2
+  exit 2
+fi
+if [[ "${HFX_ALLOW_DESTRUCTIVE_DEV_SWEEP:-0}" != "1" ]]; then
+  echo "ERROR: this sweep starts a lab RADIUS stack and mutates test records. Re-run only after verifying the target DB is a disposable dev/staging database with HFX_ALLOW_DESTRUCTIVE_DEV_SWEEP=1." >&2
+  exit 2
+fi
 cd /home/z/my-project
 ROOT=/home/z/my-project
 
-echo "=== [0] env self-heal (VM recycle may regenerate .env from template) ==="
-ENV_FIXED=0
-if ! grep -q "^RADIUS_REST_SECRET=" .env 2>/dev/null; then
-  printf '\n# FreeRADIUS <-> platform REST shared secret (lab value; rotate before production - see Runbook)\nRADIUS_REST_SECRET=hfx-lab-radius-5be3060cc4ca826354453bcb28f00f88\n' >> .env
-  ENV_FIXED=1
-  echo ".env was missing RADIUS_REST_SECRET - appended lab value (Runbook §2 table)"
-else
-  echo ".env ok"
+echo "=== [0] validate operator-provided lab secrets ==="
+if [ ! -f .env ]; then
+  echo "ERROR: .env is missing. Copy .env.example and generate RADIUS_REST_SECRET (48 hex) and NAS_RADIUS_SECRET (64 hex)." >&2
+  exit 1
 fi
+REST_SECRET=$(sed -n 's/^RADIUS_REST_SECRET=//p' .env | tail -n 1 | tr -d "\"'[:space:]")
+NAS_SECRET=$(sed -n 's/^NAS_RADIUS_SECRET=//p' .env | tail -n 1 | tr -d "\"'[:space:]")
+if [[ ! "$REST_SECRET" =~ ^[0-9a-fA-F]{48}$ || ! "$NAS_SECRET" =~ ^[0-9a-fA-F]{64}$ ]]; then
+  echo "ERROR: .env must contain RADIUS_REST_SECRET (48 hex) and NAS_RADIUS_SECRET (64 hex). No known defaults are installed." >&2
+  exit 1
+fi
+echo ".env secret shape checks passed; values were not printed."
 
 echo ""
 echo "=== [1] Next.js dev server ==="
-if [ "$ENV_FIXED" = "1" ] && pgrep -f "next dev -p 3000" > /dev/null; then
-  echo ".env repaired -> restarting running dev server so it picks up the secret"
-  pkill -f "next dev -p 3000"; pkill -f "bun run dev"; sleep 2
-fi
-if [ "$ENV_FIXED" = "1" ] || ! curl -s -o /dev/null --max-time 3 http://127.0.0.1:3000/api/payments/config; then
+if ! curl -s -o /dev/null --max-time 3 http://127.0.0.1:3000/api/payments/config; then
   setsid bash -c 'exec bun run dev > dev.log 2>&1 < /dev/null' & disown
   for i in $(seq 1 40); do
     sleep 1

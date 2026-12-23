@@ -3,11 +3,60 @@
 // Adapter credentials (apiSecret/coaSecret) are WRITE-ONLY: stored for the dispatch
 // layer, never returned by GET and never echoed in responses.
 import { NextRequest } from "next/server";
+import { isIP } from "node:net";
+import { timingSafeEqual } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { assertPublicHttpUrl, isPrivateIpv4 } from "@/lib/url-guard";
-import { fetchPinnedPublicHttp } from "@/lib/pinned-http";
+import { isPrivateIpv4 } from "@/lib/url-guard";
+import { fetchPinnedNasHttp } from "@/lib/pinned-http";
+import { encryptNasSecret, decryptNasSecret } from "@/lib/nas-credentials";
+
+
+const NAS_VENDORS = new Set(["MIKROTIK", "OPNSENSE", "CISCO", "OTHER"]);
+const NAS_STATUSES = new Set(["ONLINE", "OFFLINE", "MAINTENANCE"]);
+function nasText(value: unknown, field: string, max: number): string {
+  if (typeof value !== "string") throw new ApiError("VALIDATION", `${field} is required`);
+  const v = value.trim();
+  if (!v || v.length > max || /[\r\n\0]/.test(v)) throw new ApiError("VALIDATION", `${field} must be 1–${max} characters`);
+  return v;
+}
+function validateNasCode(value: unknown): string {
+  const v = nasText(value, "code", 60).toUpperCase();
+  if (!/^[A-Z0-9][A-Z0-9._-]{1,59}$/.test(v)) throw new ApiError("VALIDATION", "code must contain 2–60 letters, numbers, dots, underscores or hyphens");
+  return v;
+}
+function isRfc1918NasAddress(ip: string): boolean {
+  if (isIP(ip) !== 4) return false;
+  const [first, second] = ip.split(".").map(Number);
+  return first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168);
+}
+
+export function validateNasIpAddress(value: unknown): string {
+  const v = nasText(value, "ipAddress", 45);
+  if (!isRfc1918NasAddress(v)) {
+    throw new ApiError("VALIDATION", "ipAddress must be a single RFC1918 private IPv4 address (no CIDR, port, hostname, public IP or IPv6)");
+  }
+  return v;
+}
+function validateNasVendor(value: unknown): string {
+  const v = String(value ?? "MIKROTIK").trim().toUpperCase();
+  if (!NAS_VENDORS.has(v)) throw new ApiError("VALIDATION", "vendor must be MIKROTIK, OPNSENSE, CISCO or OTHER");
+  return v;
+}
+function validateNasStatus(value: unknown): string {
+  const v = String(value ?? "OFFLINE").trim().toUpperCase();
+  if (!NAS_STATUSES.has(v)) throw new ApiError("VALIDATION", "status must be ONLINE, OFFLINE or MAINTENANCE");
+  return v;
+}
+function validateNasInterim(value: unknown): number {
+  const n = Number(value ?? 300);
+  if (!Number.isInteger(n) || n < 15 || n > 3600) throw new ApiError("VALIDATION", "interimIntervalSec must be an integer from 15 to 3600");
+  return n;
+}
 
 /**
  * SSRF guard for the MikroTik REST base URI: the server fetches
@@ -29,9 +78,122 @@ export function validateAdapterBaseUriShape(raw: string): string {
   return raw.trim();
 }
 
-/** Full validation: shape + resolved-IP public check (async — DNS resolution). */
-export async function validateAdapterBaseUri(raw: string): Promise<string> {
-  return assertPublicHttpUrl(validateAdapterBaseUriShape(raw));
+/**
+ * NAS API management is restricted to the exact IP already registered for
+ * that NAS's RADIUS source. This deliberately disallows hostnames/DNS and
+ * arbitrary private targets: a compromised NAS row cannot turn the app into
+ * a general RFC1918/metadata proxy.
+ */
+
+export function requireOnlineNasRadiusSecret(
+  vendor: string,
+  status: string,
+  candidate: string | null | undefined,
+): void {
+  if (status !== "ONLINE") return;
+  if (!candidate) {
+    throw new ApiError("VALIDATION", `An ONLINE ${vendor} NAS requires an encrypted RADIUS/CoA shared secret`);
+  }
+  if (!/^[0-9a-fA-F]{64}$/.test(candidate)) {
+    throw new ApiError("VALIDATION", `The ${vendor} NAS RADIUS/CoA shared secret must be exactly 64 hexadecimal characters`);
+  }
+  const normalized = candidate.toLowerCase();
+  const otherSecrets = [
+    process.env.RADIUS_REST_SECRET,
+    process.env.HFX_NAS_CREDENTIAL_KEY,
+    process.env.HFX_HOTSPOT_RECOVERY_PEPPER,
+    process.env.HOTSPOT_ENFORCEMENT_CRON_SECRET,
+    process.env.NEXTAUTH_SECRET,
+    process.env.JWT_SECRET,
+  ].filter((value): value is string => Boolean(value));
+  if (otherSecrets.some((value) => value.toLowerCase() === normalized)) {
+    throw new ApiError("VALIDATION", "NAS RADIUS/CoA secret must not be reused for another platform security purpose");
+  }
+}
+
+function isUsableNasRfc1918Ipv4(ipAddress: string): boolean {
+  if (isIP(ipAddress) !== 4 || !isPrivateIpv4(ipAddress)) return false;
+  const [a, b, c, d] = ipAddress.split(".").map(Number);
+  const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  if (!rfc1918) return false;
+  // Do not accept the network or directed-broadcast address for the
+  // corresponding private block as a NAS host address.
+  if (a === 10 && ((b === 0 && c === 0 && d === 0) || (b === 255 && c === 255 && d === 255))) return false;
+  if (a === 172 && b === 16 && c === 0 && d === 0) return false;
+  if (a === 172 && b === 31 && c === 255 && d === 255) return false;
+  if (a === 192 && b === 168 && c === 0 && d === 0) return false;
+  if (a === 192 && b === 168 && c === 255 && d === 255) return false;
+  return true;
+}
+
+export function requireOnlineNasPrivateSource(status: string, ipAddress: string): void {
+  if (status === "ONLINE" && !isUsableNasRfc1918Ipv4(ipAddress)) {
+    throw new ApiError("VALIDATION", "An ONLINE NAS must use a usable RFC1918 private IPv4 source address");
+  }
+}
+
+export function requireOnlineNasNotBench(status: string, capabilities: unknown): void {
+  if (status !== "ONLINE" || capabilities === undefined || capabilities === null) return;
+  let value = capabilities;
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); }
+    catch { throw new ApiError("VALIDATION", "NAS capabilities must be a valid JSON object"); }
+  }
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new ApiError("VALIDATION", "NAS capabilities must be a JSON object");
+  }
+  if ((value as Record<string, unknown>).benchSim === true) {
+    throw new ApiError("VALIDATION", "Bench/simulator NAS records cannot be marked ONLINE in production-capable configuration");
+  }
+}
+
+async function withNasRadiusSecretLock<T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  // Serialize every API write that can introduce or enable a NAS shared secret.
+  // The lock is transaction-scoped and works across app replicas/processes.
+  return db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('myworldconnect:nas-radius-secret-uniqueness:v1')::bigint)`;
+    return work(tx);
+  });
+}
+
+async function requireUniqueNasRadiusSecret(
+  candidate: string | null | undefined,
+  tx: Prisma.TransactionClient,
+  exceptNasId?: string,
+): Promise<void> {
+  if (!candidate) return;
+  const candidateBytes = Buffer.from(candidate.toLowerCase(), "utf8");
+  const rows = await tx.nASDevice.findMany({
+    where: exceptNasId ? { id: { not: exceptNasId } } : undefined,
+    select: { code: true, coaSecret: true },
+  });
+  for (const row of rows) {
+    const existing = decryptNasSecret(row.coaSecret, `${row.code}:coa`);
+    if (!existing) continue;
+    const existingBytes = Buffer.from(existing.toLowerCase(), "utf8");
+    if (candidateBytes.length === existingBytes.length && timingSafeEqual(candidateBytes, existingBytes)) {
+      throw new ApiError("VALIDATION", "RADIUS/CoA shared secrets must be unique per NAS device");
+    }
+  }
+}
+
+export function validateAdapterBaseUri(raw: string, registeredNasIp: string): string {
+  const value = validateAdapterBaseUriShape(raw);
+  const url = new URL(value);
+  const loopbackTest = process.env.NODE_ENV !== "production" &&
+    process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS === "1" &&
+    url.protocol === "http:" && url.hostname === "127.0.0.1" &&
+    registeredNasIp === "127.0.0.1";
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new ApiError("VALIDATION", "apiBaseUri must be an origin without credentials, path, query or fragment");
+  }
+  if (isIP(url.hostname) !== 4 || url.hostname !== registeredNasIp) {
+    throw new ApiError("VALIDATION", "apiBaseUri host must exactly match this NAS registered IPv4 address; DNS names and alternate IPs are not allowed");
+  }
+  if (url.protocol !== "https:" && !loopbackTest) {
+    throw new ApiError("VALIDATION", "NAS management must use HTTPS (HTTP is permitted only for the explicit loopback simulator)");
+  }
+  return value;
 }
 /** Client-facing RouterOS HotSpot address; unlike apiBaseUri this must be private. */
 export function validateHotspotAddress(raw: string): string {
@@ -39,14 +201,22 @@ export function validateHotspotAddress(raw: string): string {
   const match = /^((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?$/.exec(value);
   const octets = match?.[1].split(".") ?? [];
   const validIpv4 = octets.length === 4 && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
-  const [a, b] = octets.map(Number);
+  const [a, b, c, d] = octets.map(Number);
   const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  const networkOrBroadcast =
+    (a === 10 && ((b === 0 && c === 0 && d === 0) || (b === 255 && c === 255 && d === 255))) ||
+    (a === 172 && b === 16 && c === 0 && d === 0) ||
+    (a === 172 && b === 31 && c === 255 && d === 255) ||
+    (a === 192 && b === 168 && c === 0 && d === 0) ||
+    (a === 192 && b === 168 && c === 255 && d === 255);
 
   const hostnameMatch = /^([a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?)(?::(\d{1,5}))?$/.exec(value);
   const hostname = hostnameMatch?.[1]?.toLowerCase() ?? "";
-  const internalHostname = hostname === "gateway.int.myworldconnect.com" || hostname.endsWith(".int.myworldconnect.com");
+  const labels = hostname.split(".");
+  const validHostname = hostname.length <= 253 && labels.every((label) => label.length >= 1 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
+  const internalHostname = validHostname && hostname.endsWith(".int.myworldconnect.com");
 
-  if ((!match || !validIpv4 || !rfc1918 || !isPrivateIpv4(match[1])) && (!hostnameMatch || !internalHostname)) {
+  if ((!match || !validIpv4 || !rfc1918 || networkOrBroadcast || !isPrivateIpv4(match[1])) && (!hostnameMatch || !internalHostname)) {
     throw new ApiError("VALIDATION", "hotspotAddress must be an RFC1918 IPv4 address or an internal myWorldConnect hostname, optionally with a port");
   }
   const port = match?.[2] ? Number(match[2]) : hostnameMatch?.[2] ? Number(hostnameMatch[2]) : 80;
@@ -109,12 +279,12 @@ export async function GET(req: NextRequest) {
         subscription: s.subscription?.reference, service: s.service.name,
         nas: s.nasDevice.code, site: s.nasDevice.site,
         startedAt: s.startedAt, lastUpdateAt: s.lastUpdateAt, sessionTimeSec: s.sessionTimeSec,
-        downGb: +(s.inputOctetsMb / 1024).toFixed(2), upGb: +(s.outputOctetsMb / 1024).toFixed(2),
+        downGb: +(s.outputOctetsMb / 1024).toFixed(2), upGb: +(s.inputOctetsMb / 1024).toFixed(2),
       })),
       accounting: accounting.map((a) => ({
         id: a.id, eventType: a.eventType, acctUniqueId: a.acctUniqueId,
         session: a.session.sessionKey, username: a.session.username, subscription: a.session.subscription?.reference,
-        downMb: +a.inputOctetsMb.toFixed(1), upMb: +a.outputOctetsMb.toFixed(1),
+        downMb: +a.outputOctetsMb.toFixed(1), upMb: +a.inputOctetsMb.toFixed(1),
         sessionTimeSec: a.sessionTimeSec, reportedAt: a.reportedAt, anomaly: a.anomaly,
       })),
       enforcement: enforcement.map((e) => ({
@@ -133,33 +303,49 @@ export async function POST(req: NextRequest) {
     const action = String(body.action ?? "");
 
     if (action === "CREATE_DEVICE") {
-      if (!body.code || !body.name || !body.ipAddress || !body.site) {
-        throw new ApiError("VALIDATION", "code, name, ipAddress and site are required");
-      }      if (String(body.vendor ?? "MIKROTIK").toUpperCase() === "MIKROTIK" && !body.hotspotAddress) {
-        throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
-      }
-      const exists = await db.nASDevice.findUnique({ where: { code: String(body.code) } });
-      if (exists) throw new ApiError("CODE_TAKEN", `Device code ${body.code} already exists`);
+      const code = validateNasCode(body.code);
+      const name = nasText(body.name, "name", 120);
+      const site = nasText(body.site, "site", 80);
+      const ipAddress = validateNasIpAddress(body.ipAddress);
+      const vendor = validateNasVendor(body.vendor);
+      const status = validateNasStatus(body.status);
+      requireOnlineNasPrivateSource(status, ipAddress);
+      requireOnlineNasNotBench(status, body.capabilities);
+      // Each NAS receives its own RADIUS/CoA secret. Never silently reuse a
+      // deployment-wide secret when onboarding another MikroTik.
+      const configuredCoaSecret = body.coaSecret ? String(body.coaSecret) : undefined;
+      requireOnlineNasRadiusSecret(vendor, status, configuredCoaSecret);
+      const interimIntervalSec = validateNasInterim(body.interimIntervalSec);
+      if (vendor === "MIKROTIK" && !body.hotspotAddress) throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
+      const [exists, duplicateIp] = await Promise.all([
+        db.nASDevice.findUnique({ where: { code } }),
+        db.nASDevice.findFirst({ where: { ipAddress } }),
+      ]);
+      if (exists) throw new ApiError("CODE_TAKEN", `Device code ${code} already exists`);
+      if (duplicateIp) throw new ApiError("VALIDATION", "ipAddress is already assigned to another NAS");
       const coaPort = Number(body.coaPort ?? 3799);
       if (!Number.isInteger(coaPort) || coaPort < 1 || coaPort > 65535) {
         throw new ApiError("VALIDATION", "coaPort must be an integer between 1 and 65535");
       }
-      const device = await db.nASDevice.create({
-        data: {
-          code: String(body.code), name: String(body.name),
-          vendor: String(body.vendor ?? "MIKROTIK"),
-          model: body.model ? String(body.model) : null,
-          softwareVersion: body.softwareVersion ? String(body.softwareVersion) : null,
-          ipAddress: String(body.ipAddress), hotspotAddress: body.hotspotAddress ? validateHotspotAddress(String(body.hotspotAddress)) : null, site: String(body.site),
-          status: String(body.status ?? "ONLINE"),
-          interimIntervalSec: Number(body.interimIntervalSec ?? 300),
-          apiBaseUri: body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null,
-          apiUsername: body.apiUsername ? String(body.apiUsername) : null,
-          apiSecret: body.apiSecret ? String(body.apiSecret) : null,
-          coaPort,
-          coaSecret: body.coaSecret ? String(body.coaSecret) : null,
-          capabilitiesJson: JSON.stringify(body.capabilities ?? {}),
-        },
+      const device = await withNasRadiusSecretLock(async (tx) => {
+        await requireUniqueNasRadiusSecret(configuredCoaSecret, tx);
+        return tx.nASDevice.create({
+          data: {
+            code, name,
+            vendor,
+            model: body.model ? String(body.model) : null,
+            softwareVersion: body.softwareVersion ? String(body.softwareVersion) : null,
+            ipAddress, hotspotAddress: body.hotspotAddress ? validateHotspotAddress(nasText(body.hotspotAddress, "hotspotAddress", 253)) : null, site,
+            status,
+            interimIntervalSec,
+            apiBaseUri: body.apiBaseUri ? validateAdapterBaseUri(String(body.apiBaseUri), ipAddress) : null,
+            apiUsername: body.apiUsername ? String(body.apiUsername) : null,
+            apiSecret: body.apiSecret ? encryptNasSecret(String(body.apiSecret), `${code}:api`) : null,
+            coaPort,
+            coaSecret: configuredCoaSecret ? encryptNasSecret(configuredCoaSecret, `${code}:coa`) : null,
+            capabilitiesJson: JSON.stringify(body.capabilities ?? {}),
+          },
+        });
       });
       await audit({ actor: user, action: "NAS_DEVICE_CREATE", entityType: "NASDevice", entityId: device.id, after: { code: device.code, vendor: device.vendor, adapterConfigured: Boolean(device.apiBaseUri || device.coaSecret) } });
       return ok({ id: device.id, code: device.code }, 201);
@@ -169,11 +355,28 @@ export async function POST(req: NextRequest) {
       const device = await db.nASDevice.findUnique({ where: { id: String(body.deviceId ?? "") } });
       if (!device) throw new ApiError("NOT_FOUND", "NAS device not found", 404);
       const data: Record<string, unknown> = {};
-      for (const f of ["name", "vendor", "model", "softwareVersion", "ipAddress", "hotspotAddress", "site", "status"] as const) {
-        if (body[f] !== undefined) data[f === "softwareVersion" ? "softwareVersion" : f] = String(body[f]);
+      if (body.name !== undefined) data.name = nasText(body.name, "name", 120);
+      if (body.vendor !== undefined) data.vendor = validateNasVendor(body.vendor);
+      for (const f of ["model", "softwareVersion"] as const) {
+        if (body[f] !== undefined) data[f] = body[f] === null || body[f] === "" ? null : nasText(body[f], f, 120);
       }
-      if (body.interimIntervalSec !== undefined) data.interimIntervalSec = Number(body.interimIntervalSec) || 300;
-      if (body.hotspotAddress !== undefined) data.hotspotAddress = body.hotspotAddress ? validateHotspotAddress(String(body.hotspotAddress)) : null;
+      if (body.ipAddress !== undefined) {
+        const ipAddress = validateNasIpAddress(body.ipAddress);
+        const duplicate = await db.nASDevice.findFirst({ where: { ipAddress, id: { not: device.id } } });
+        if (duplicate) throw new ApiError("VALIDATION", "ipAddress is already assigned to another NAS");
+        data.ipAddress = ipAddress;
+        // A changed RADIUS/source address invalidates the previously pinned
+        // RouterOS management origin unless the operator supplies its matching
+        // replacement in this same update.
+        if (body.apiBaseUri === undefined) data.apiBaseUri = null;
+      }
+      if (body.site !== undefined) data.site = nasText(body.site, "site", 80);
+      if (body.status !== undefined) data.status = validateNasStatus(body.status);
+      if (body.interimIntervalSec !== undefined) data.interimIntervalSec = validateNasInterim(body.interimIntervalSec);
+      if (body.hotspotAddress !== undefined) data.hotspotAddress = body.hotspotAddress ? validateHotspotAddress(nasText(body.hotspotAddress, "hotspotAddress", 253)) : null;
+      if (String(data.vendor ?? device.vendor) === "MIKROTIK" && (data.hotspotAddress === null || (data.hotspotAddress === undefined && !device.hotspotAddress))) {
+        throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
+      }
       if (body.coaPort !== undefined) {
         const port = Number(body.coaPort);
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -181,14 +384,43 @@ export async function POST(req: NextRequest) {
         }
         data.coaPort = port;
       }
+      const effectiveVendor = String(data.vendor ?? device.vendor);
+      const effectiveStatus = String(data.status ?? device.status);
+      if (body.clearCoaSecret && body.coaSecret) {
+        throw new ApiError("VALIDATION", "Choose either a new RADIUS/CoA shared secret or clear the stored secret, not both");
+      }
+      const existingCoaSecret = decryptNasSecret(device.coaSecret, `${device.code}:coa`);
+      const candidateCoaSecret = body.clearCoaSecret
+        ? null
+        : body.coaSecret
+          ? String(body.coaSecret)
+          : existingCoaSecret;
+      requireOnlineNasRadiusSecret(effectiveVendor, effectiveStatus, candidateCoaSecret);
+      requireOnlineNasPrivateSource(effectiveStatus, String(data.ipAddress ?? device.ipAddress));
+      let existingCapabilities: unknown = {};
+      try { existingCapabilities = JSON.parse(device.capabilitiesJson || "{}"); }
+      catch { throw new ApiError("VALIDATION", "Stored NAS capabilities are malformed; repair the NAS record before enabling it"); }
+      requireOnlineNasNotBench(effectiveStatus, existingCapabilities);
+      const mustCheckSecretUniqueness = body.coaSecret !== undefined ||
+        (body.status !== undefined && effectiveStatus === "ONLINE");
+      if (!body.coaSecret && !body.clearCoaSecret && !existingCoaSecret && candidateCoaSecret) {
+        data.coaSecret = encryptNasSecret(candidateCoaSecret, `${device.code}:coa`);
+      }
       // Credentials: write-only — empty string clears, absent leaves untouched
-      if (body.apiBaseUri !== undefined) data.apiBaseUri = body.apiBaseUri ? await validateAdapterBaseUri(String(body.apiBaseUri)) : null;
+      if (body.apiBaseUri !== undefined) data.apiBaseUri = body.apiBaseUri ? validateAdapterBaseUri(String(body.apiBaseUri), String(data.ipAddress ?? device.ipAddress)) : null;
       if (body.apiUsername !== undefined) data.apiUsername = body.apiUsername ? String(body.apiUsername) : null;
-      if (body.apiSecret !== undefined && body.apiSecret !== "") data.apiSecret = String(body.apiSecret);
+      if (body.apiSecret !== undefined && body.apiSecret !== "") data.apiSecret = encryptNasSecret(String(body.apiSecret), `${device.code}:api`);
       if (body.clearApiSecret) data.apiSecret = null;
-      if (body.coaSecret !== undefined && body.coaSecret !== "") data.coaSecret = String(body.coaSecret);
+      if (body.coaSecret !== undefined && body.coaSecret !== "") data.coaSecret = encryptNasSecret(String(body.coaSecret), `${device.code}:coa`);
       if (body.clearCoaSecret) data.coaSecret = null;
-      await db.nASDevice.update({ where: { id: device.id }, data });
+      if (mustCheckSecretUniqueness) {
+        await withNasRadiusSecretLock(async (tx) => {
+          await requireUniqueNasRadiusSecret(candidateCoaSecret, tx, device.id);
+          await tx.nASDevice.update({ where: { id: device.id }, data });
+        });
+      } else {
+        await db.nASDevice.update({ where: { id: device.id }, data });
+      }
       await audit({ actor: user, action: "NAS_DEVICE_UPDATE", entityType: "NASDevice", entityId: device.id, after: { ...data, apiSecret: data.apiSecret ? "«set»" : undefined, coaSecret: data.coaSecret ? "«set»" : undefined } });
       return ok({ id: device.id });
     }
@@ -259,9 +491,11 @@ export async function POST(req: NextRequest) {
         try {
           // Re-validate the stored URI at dispatch time (defence in depth — the
           // device row may predate the guard, and DNS pinning changes over time).
-          await validateAdapterBaseUri(device.apiBaseUri);
-          const auth = Buffer.from(`${device.apiUsername}:${device.apiSecret}`).toString("base64");
-          const res = await fetchPinnedPublicHttp(`${device.apiBaseUri.replace(/\/$/, "")}/rest/system/resource`, {
+          validateAdapterBaseUri(device.apiBaseUri, device.ipAddress);
+          const apiSecret = decryptNasSecret(device.apiSecret, `${device.code}:api`);
+          if (!apiSecret) throw new Error("NAS API secret is not configured");
+          const auth = Buffer.from(`${device.apiUsername}:${apiSecret}`).toString("base64");
+          const res = await fetchPinnedNasHttp(`${device.apiBaseUri.replace(/\/$/, "")}/rest/system/resource`, device.ipAddress, {
             headers: { Authorization: `Basic ${auth}` },
             signal: AbortSignal.timeout(8000),
           });

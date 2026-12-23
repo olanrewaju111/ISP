@@ -7,12 +7,16 @@ import { ingestAccounting, verifyRadiusSecret, rateLimit, radiusSecretGate, note
 import { clientIp } from "@/lib/rate-limit";
 import { audit, newCorrelationId } from "@/lib/audit";
 
-function n(v: unknown, max = 2147483647): number | undefined {
-  if (v === undefined || v === null || v === "") return undefined;
+function n(v: unknown, max = 4294967295): number | undefined {
+  if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) return undefined;
+  if (typeof v !== "number" && typeof v !== "string") return Number.NaN;
+  if (typeof v === "string" && !/^\d+$/.test(v.trim())) return Number.NaN;
   const num = Number(v);
-  // Int32 ceiling — Prisma Int columns overflow on larger payloads (adversarial sweep:
-  // sessionTimeSec 1e15 previously 500'd the endpoint and spammed error logs).
-  return Number.isFinite(num) && num >= 0 ? Math.min(num, max) : undefined;
+  // RADIUS octet/gigaword attributes are unsigned 32-bit integers; session
+  // time is separately capped to Prisma Int32. Preserve invalidity as NaN so
+  // ingestAccounting rejects the packet instead of treating a bad counter as
+  // a missing attribute or clamping it into a valid-looking value.
+  return Number.isSafeInteger(num) && num >= 0 && num <= max ? num : Number.NaN;
 }
 
 function pick(body: Record<string, unknown>, ...keys: string[]): unknown {
@@ -37,9 +41,11 @@ export async function POST(req: NextRequest) {
   }
   let body: Record<string, unknown>;
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    const parsed: unknown = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+    body = parsed as Record<string, unknown>;
   } catch {
-    return NextResponse.json({ error: "BAD_JSON", message: "Body must be JSON" }, { status: 400 });
+    return NextResponse.json({ error: "BAD_JSON", message: "Body must be a JSON object" }, { status: 400 });
   }
 
   const statusRaw = String(pick(body, "statusType", "Acct-Status-Type", "acct-status-type") ?? "").toUpperCase();
@@ -69,6 +75,24 @@ export async function POST(req: NextRequest) {
   }
 
   const nasIdentifier = String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas");
+  const invalidUnsigned = (value: unknown, max: number) => {
+    if (value === undefined || value === null || (typeof value === "string" && value.trim() === "")) return false;
+    if (typeof value !== "number" && typeof value !== "string") return true;
+    if (typeof value === "string" && !/^\d+$/.test(value.trim())) return true;
+    const num = Number(value);
+    return !Number.isSafeInteger(num) || num < 0 || num > max;
+  };
+  const rawCounters = [
+    [pick(body, "inputOctets", "Acct-Input-Octets"), 0xffffffff],
+    [pick(body, "inputGigawords", "Acct-Input-Gigawords"), 0xffffffff],
+    [pick(body, "outputOctets", "Acct-Output-Octets"), 0xffffffff],
+    [pick(body, "outputGigawords", "Acct-Output-Gigawords"), 0xffffffff],
+    [pick(body, "sessionTimeSec", "Acct-Session-Time"), 2147483647],
+    [pick(body, "acctDelayTimeSec", "Acct-Delay-Time"), 86400],
+  ] as const;
+  if (rawCounters.some(([value, max]) => invalidUnsigned(value, max))) {
+    return NextResponse.json({ processed: false, anomaly: "COUNTER_INVALID" }, { status: 400 });
+  }
 
   const payload: RadiusAccountingPayload = {
     statusType,
@@ -79,15 +103,16 @@ export async function POST(req: NextRequest) {
     userName,
     nasIdentifier,
     nasIp: pick(body, "nasIp", "NAS-IP-Address") ? String(pick(body, "nasIp", "NAS-IP-Address")).slice(0, 45) : undefined,
+    radiusSourceIp: pick(body, "radiusSourceIp") ? String(pick(body, "radiusSourceIp")).slice(0, 45) : undefined,
     framedIp: pick(body, "framedIp", "Framed-IP-Address") ? String(pick(body, "framedIp", "Framed-IP-Address")).slice(0, 45) : undefined,
     inputOctets: n(pick(body, "inputOctets", "Acct-Input-Octets")),
     inputGigawords: n(pick(body, "inputGigawords", "Acct-Input-Gigawords")),
     outputOctets: n(pick(body, "outputOctets", "Acct-Output-Octets")),
     outputGigawords: n(pick(body, "outputGigawords", "Acct-Output-Gigawords")),
-    sessionTimeSec: n(pick(body, "sessionTimeSec", "Acct-Session-Time")),
+    sessionTimeSec: n(pick(body, "sessionTimeSec", "Acct-Session-Time"), 2147483647),
+    acctDelayTimeSec: n(pick(body, "acctDelayTimeSec", "Acct-Delay-Time"), 86400),
     calledStationId: pick(body, "calledStationId", "Called-Station-Id") ? String(pick(body, "calledStationId", "Called-Station-Id")).slice(0, 64) : undefined,
     callingStationId: pick(body, "callingStationId", "Calling-Station-Id") ? String(pick(body, "callingStationId", "Calling-Station-Id")).slice(0, 64) : undefined,
-    reportedAt: new Date(),
   };
 
   try {
@@ -96,7 +121,7 @@ export async function POST(req: NextRequest) {
       actor: null,
       action: "RADIUS_ACCOUNTING_EVENT",
       entityType: "RadiusSession",
-      entityId: sessionKey,
+      entityId: sessionKey || `NAS:${nasIdentifier}`,
       after: {
         statusType,
         username: userName.startsWith("HFXD-") ? "HFXD-••••••••••" : "masked-subscriber",
@@ -108,8 +133,16 @@ export async function POST(req: NextRequest) {
       source: "radius_rest",
       correlationId: newCorrelationId("rad-acct"),
     }).catch(() => undefined);
-    // Accounting deliveries are always 200 once authenticated — anomalies are recorded
-    // on the event row for reconciliation (FR-RAD-013 monitoring), not surfaced as HTTP errors.
+    // A bounded serializable retry exhaustion is transient and no accounting
+    // event was committed. Return 503 (not an acknowledged 200) so FreeRADIUS /
+    // the NAS can retry the same cumulative snapshot. Persisted anomalies and
+    // idempotent duplicates remain 200 to avoid retry storms.
+    if (result.anomaly === "CONCURRENT_ACCOUNTING_UPDATE") {
+      return NextResponse.json({ ok: false, ...result, retryable: true }, {
+        status: 503,
+        headers: { "Retry-After": "2" },
+      });
+    }
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
     // PII redaction: log only the error class, never the payload (usernames, framed IPs)

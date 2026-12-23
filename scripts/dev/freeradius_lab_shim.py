@@ -21,31 +21,36 @@ import socket
 import struct
 import sys
 import threading
+from pathlib import Path
 import urllib.request
 
 HOST = "127.0.0.1"
 AUTH_PORT = 1812
 ACCT_PORT = 1813
-SECRET = b"hfx-lab-nas-secret-2026"  # clients.conf lab-loopback
+SECRET = b""  # supplied at runtime as NAS_RADIUS_SECRET
 
 # platform REST (mods-enabled/rest contract); secret read from .env to stay in sync
-PROJECT = "/home/z/my-project"
+PROJECT = Path(__file__).resolve().parents[2]
 PLATFORM = "http://127.0.0.1:3000"
 REST_SECRET = ""
 
 
 def load_env() -> None:
-    global REST_SECRET
+    global REST_SECRET, SECRET
     try:
-        with open(os.path.join(PROJECT, ".env")) as fh:
+        with open(PROJECT / ".env") as fh:
             for line in fh:
                 line = line.strip()
                 if line.startswith("RADIUS_REST_SECRET="):
                     REST_SECRET = line.split("=", 1)[1].strip()
+                elif line.startswith("NAS_RADIUS_SECRET="):
+                    SECRET = line.split("=", 1)[1].strip().encode()
     except OSError:
         pass
     if not REST_SECRET:
-        REST_SECRET = os.environ.get("RADIUS_REST_SECRET", "hfx-lab-radius-5be3060cc4ca826354453bcb28f00f88")
+        REST_SECRET = os.environ.get("RADIUS_REST_SECRET", "")
+    if not SECRET:
+        SECRET = os.environ.get("NAS_RADIUS_SECRET", "").encode()
 
 
 # ---------------------------------------------------------------- attributes
@@ -157,6 +162,7 @@ def handle_auth(sock: socket.socket, data: bytes, addr) -> None:
         "userName": user,
         "password": clear,
         "nasIdentifier": nas,
+        "radiusSourceIp": addr[0],
     })
 
     if status == 200:
@@ -213,6 +219,7 @@ def handle_acct(sock: socket.socket, data: bytes, addr) -> None:
         "sessionKey": unique,
         "userName": user,
         "nasIdentifier": nas,
+        "radiusSourceIp": addr[0],
         "framedIp": dotted(attrs.get(A_FRAMED_IP, b"")) if A_FRAMED_IP in attrs else None,
         "inputOctets": u32(attrs.get(A_INPUT, b"")),
         "outputOctets": u32(attrs.get(A_OUTPUT, b"")),
@@ -241,6 +248,8 @@ def serve(port: int, handler) -> None:
 
 def main() -> None:
     load_env()
+    if not REST_SECRET or not SECRET:
+        raise SystemExit("RADIUS_REST_SECRET and NAS_RADIUS_SECRET must be supplied; no lab defaults are embedded")
     threading.Thread(target=serve, args=(AUTH_PORT, handle_auth), daemon=True).start()
     threading.Thread(target=serve, args=(ACCT_PORT, handle_acct), daemon=True).start()
     print(f"heedfx freeradius lab shim up (REST secret loaded: {'yes' if REST_SECRET else 'NO'})", flush=True)

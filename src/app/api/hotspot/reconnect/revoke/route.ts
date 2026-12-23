@@ -3,14 +3,15 @@ import { handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { HOTSPOT_RECONNECT_COOKIE, reconnectSecretMatches } from "@/lib/hotspot-credentials";
 import { disconnectHotspotCredentialSessions } from "@/lib/hotspot-recovery";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
-    const origin = req.headers.get("origin");
-    if (origin && origin !== req.nextUrl.origin) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
-    if (req.headers.get("sec-fetch-site") === "cross-site") throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
-    await enforceRateLimit(`hotspot-reconnect-revoke:${clientIp(req)}`, 10, 60_000);
+    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
+    await enforceRateLimitStrict(`hotspot-reconnect-revoke:${clientIp(req)}`, 10, 60_000);
 
     const cookie = req.cookies.get(HOTSPOT_RECONNECT_COOKIE)?.value ?? "";
     const split = cookie.indexOf(".");

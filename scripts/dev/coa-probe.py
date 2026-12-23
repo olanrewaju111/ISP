@@ -3,7 +3,9 @@
 send it to the sim's CoA listener, print the raw attr walk the sim would do."""
 import hashlib, hmac, os, socket, struct, sys
 
-SECRET = sys.argv[3].encode() if len(sys.argv) > 3 else b"hfx-bench-coa-secret-2026"
+SECRET = (os.environ.get("NAS_COA_SECRET") or os.environ.get("NAS_RADIUS_SECRET") or "").encode()
+if not SECRET:
+    raise SystemExit("set NAS_COA_SECRET (or NAS_RADIUS_SECRET for MikroTik) in the protected environment; do not pass secrets on the command line")
 
 
 def attr(t: int, v: bytes) -> bytes:

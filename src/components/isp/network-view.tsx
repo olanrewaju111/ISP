@@ -53,7 +53,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
   const [clearCoaSecret, setClearCoaSecret] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [deviceForm, setDeviceForm] = useState({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
+  const [deviceForm, setDeviceForm] = useState({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", status: "OFFLINE", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
   const [policyForm, setPolicyForm] = useState({ name: "", productCode: "", nasDeviceId: "", downloadKbps: "", uploadKbps: "", priority: "0" });
 
   const canWrite = me.permissions.includes("*") || me.permissions.includes("network.write");
@@ -99,6 +99,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
       ipAddress: device.ipAddress,
       hotspotAddress: device.hotspotAddress ?? "",
       site: device.site,
+      status: device.status,
       apiBaseUri: device.apiBaseUri ?? "",
       apiUsername: device.apiUsername ?? "",
       apiSecret: "",
@@ -124,7 +125,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
       setDeviceEditId(null);
       setClearApiSecret(false);
       setClearCoaSecret(false);
-      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
+      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", status: "OFFLINE", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
       await load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Update failed");
@@ -139,7 +140,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
       await post("/api/network", { action: "CREATE_DEVICE", ...deviceForm });
       toast.success(`NAS device ${deviceForm.code} registered (audited)`);
       setDeviceOpen(false);
-      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
+      setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", status: "OFFLINE", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" });
       load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Create failed");
@@ -208,7 +209,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
         <div className="ml-auto flex gap-1.5">
           {canWrite ? (
             <>
-              <Button size="sm" variant="outline" onClick={() => { setDeviceEditId(null); setClearApiSecret(false); setClearCoaSecret(false); setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" }); setDeviceOpen(true); }}><Plus className="h-3.5 w-3.5" /> NAS device</Button>
+              <Button size="sm" variant="outline" onClick={() => { setDeviceEditId(null); setClearApiSecret(false); setClearCoaSecret(false); setDeviceForm({ code: "", name: "", vendor: "MIKROTIK", model: "", ipAddress: "", hotspotAddress: "", site: "", status: "OFFLINE", apiBaseUri: "", apiUsername: "", apiSecret: "", coaPort: "3799", coaSecret: "" }); setDeviceOpen(true); }}><Plus className="h-3.5 w-3.5" /> NAS device</Button>
               <Button size="sm" variant="outline" onClick={() => setPolicyOpen(true)}><Plus className="h-3.5 w-3.5" /> Speed profile</Button>
               <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" onClick={tick} disabled={ticking}>
                 <Signal className="h-4 w-4" /> {ticking ? "Simulating..." : "Simulate accounting tick"}
@@ -394,21 +395,33 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
             <div><Label>RADIUS source IP</Label><Input value={deviceForm.ipAddress} onChange={(e) => setDeviceForm((f) => ({ ...f, ipAddress: e.target.value }))} placeholder="10.22.32.1" /></div>
             <div><Label>HotSpot login address</Label><Input value={deviceForm.hotspotAddress} onChange={(e) => setDeviceForm((f) => ({ ...f, hotspotAddress: e.target.value }))} placeholder="10.32.0.1" /></div>
             <div><Label>Site</Label><Input value={deviceForm.site} onChange={(e) => setDeviceForm((f) => ({ ...f, site: e.target.value }))} placeholder="Lekki" /></div>
+            <div>
+              <Label>Operational status</Label>
+              <Select value={deviceForm.status} onValueChange={(v) => setDeviceForm((f) => ({ ...f, status: v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="OFFLINE">OFFLINE — not yet authorized</SelectItem>
+                  <SelectItem value="ONLINE">ONLINE — provisioned and ready</SelectItem>
+                  <SelectItem value="MAINTENANCE">MAINTENANCE — block authentication</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="mt-1 text-[10px] text-muted-foreground">Keep OFFLINE until its RADIUS client, secret and RouterOS portal configuration are installed and verified.</p>
+            </div>
             <div className="col-span-2 rounded-lg border border-dashed p-3">
               <p className="text-xs font-medium text-slate-700">Gateway adapter credentials (write-only, real enforcement)</p>
-              <p className="mb-2 text-[10px] text-muted-foreground">RouterOS 7 REST credentials enable live speed changes, disconnects and social rules. The CoA secret enables RADIUS Change-of-Authorization. Secrets are stored server-side and never returned.</p>
-              <p className="mb-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-[10px] text-amber-900">LOG_ONLY means neither adapter is configured, so no live command is sent. CoA can target a private management IP when the RADIUS server can route to it. RouterOS REST currently requires a trusted HTTPS certificate and a public IPv4 endpoint; private RFC1918 REST addresses are blocked by the SSRF guard. Do not expose RouterOS REST publicly to bypass this restriction.</p>
+              <p className="mb-2 text-[10px] text-muted-foreground">RouterOS 7 REST credentials enable live speed changes, disconnects and social rules. The RADIUS/CoA shared secret is unique to this NAS and is used by FreeRADIUS and Change-of-Authorization. For MikroTik it must match this router's /radius secret and incoming CoA configuration. Use a different 64-character hexadecimal secret for every NAS; duplicate secrets are rejected. The secret is encrypted at rest, write-only and never returned; every ONLINE NAS must have one.</p>
+              <p className="mb-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-[10px] text-amber-900">LOG_ONLY means neither adapter is configured, so no live command is sent. CoA can target a private management IP when the RADIUS server can route to it. RouterOS REST requires HTTPS with a trusted certificate and the exact IPv4 address registered on this NAS. A private RFC1918 address is allowed only when explicitly registered and covered by the host egress allowlist. Do not expose RouterOS REST publicly.</p>
               <div className="grid grid-cols-2 gap-2">
                 <div><Label className="text-[10px]">API base URL</Label><Input className="h-8" value={deviceForm.apiBaseUri} onChange={(e) => setDeviceForm((f) => ({ ...f, apiBaseUri: e.target.value }))} placeholder="https://10.10.0.1" /></div>
                 <div><Label className="text-[10px]">API username</Label><Input className="h-8" value={deviceForm.apiUsername} onChange={(e) => setDeviceForm((f) => ({ ...f, apiUsername: e.target.value }))} /></div>
                 <div><Label className="text-[10px]">API secret</Label><Input className="h-8" type="password" value={deviceForm.apiSecret} onChange={(e) => setDeviceForm((f) => ({ ...f, apiSecret: e.target.value }))} /></div>
                 <div><Label className="text-[10px]">CoA UDP port</Label><Input className="h-8" inputMode="numeric" value={deviceForm.coaPort} onChange={(e) => setDeviceForm((f) => ({ ...f, coaPort: e.target.value }))} /></div>
-                <div><Label className="text-[10px]">CoA secret</Label><Input className="h-8" type="password" autoComplete="new-password" value={deviceForm.coaSecret} onChange={(e) => setDeviceForm((f) => ({ ...f, coaSecret: e.target.value }))} placeholder={deviceEditId ? (data?.devices.find((d) => d.id === deviceEditId)?.coaConfigured ? "Leave blank to keep current secret" : "Not configured") : ""} /></div>
+                <div><Label className="text-[10px]">RADIUS/CoA shared secret</Label><Input className="h-8" type="password" autoComplete="new-password" value={deviceForm.coaSecret} onChange={(e) => setDeviceForm((f) => ({ ...f, coaSecret: e.target.value }))} placeholder={deviceEditId ? (data?.devices.find((d) => d.id === deviceEditId)?.coaConfigured ? "Leave blank to keep current secret" : "Not configured") : ""} /></div>
                 {deviceEditId ? (
                   <div className="col-span-2 grid gap-2 text-xs">
                     <label className="flex items-center gap-2"><input type="checkbox" checked={clearApiSecret} onChange={(e) => setClearApiSecret(e.target.checked)} /> Clear stored RouterOS API secret</label>
-                    <label className="flex items-center gap-2"><input type="checkbox" checked={clearCoaSecret} onChange={(e) => setClearCoaSecret(e.target.checked)} /> Clear stored CoA secret</label>
-                    <p className="text-[10px] text-muted-foreground">Leave secret fields blank to retain existing credentials. Clearing a secret disables that adapter until a new credential is saved.</p>
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={clearCoaSecret} disabled={deviceForm.status === "ONLINE"} onChange={(e) => setClearCoaSecret(e.target.checked)} /> Clear stored RADIUS/CoA shared secret</label>
+                    <p className="text-[10px] text-muted-foreground">Leave secret fields blank to retain existing credentials. Clearing a shared secret is blocked while a NAS is ONLINE; an OFFLINE NAS cannot authenticate until a new credential is saved.</p>
                   </div>
                 ) : null}
               </div>

@@ -74,26 +74,52 @@ describe("buyerSafeFailureReason", () => {
 // ------------------------------------------------------------- chilli trust
 
 describe("chilli hand-back trust gate", () => {
-  test("RFC1918 controller addresses are trusted", () => {
-    expect(chilliHandbackTrusted("10.10.0.1")).toBe(true);
-    expect(chilliHandbackTrusted("192.168.24.1")).toBe(true);
-    expect(chilliHandbackTrusted("172.16.5.5")).toBe(true);
+  test("unregistered RFC1918 addresses are rejected (LAN membership is not NAS identity)", () => {
+    expect(chilliHandbackTrusted("10.10.0.1", [], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("192.168.24.1", [], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("172.16.5.5", [], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("100.64.0.1", ["100.64.0.1"], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("169.254.1.1", ["169.254.1.1"], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("192.0.2.1", ["192.0.2.1"], "3990")).toBe(false);
   });
-  test("public IPv4 is rejected (the phishing vector)", () => {
-    expect(chilliHandbackTrusted("6.6.6.6")).toBe(false);
-    expect(chilliHandbackTrusted("8.8.8.8")).toBe(false);
+  test("public IPv4 is rejected even if accidentally listed as a NAS", () => {
+    expect(chilliHandbackTrusted("6.6.6.6", ["6.6.6.6"], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("8.8.8.8", [], "3990")).toBe(false);
   });
-  test("IPv4-mapped IPv6 literals are judged by the embedded address", () => {
-    expect(chilliHandbackTrusted("::ffff:6.6.6.6")).toBe(false);
-    expect(chilliHandbackTrusted("::ffff:10.0.0.9")).toBe(true);
+  test("a custom UAM port is accepted only when explicitly registered with that NAS IP", () => {
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1:8080"], "8080")).toBe(true);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "8080")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.2", ["10.10.0.1:8080"], "8080")).toBe(false);
   });
-  test("a registered NAS ipAddress is trusted even if public", () => {
-    expect(chilliHandbackTrusted("6.6.6.6", ["6.6.6.6"])).toBe(true);
+  test("registered loopback, link-local and CGNAT addresses are never accepted", () => {
+    for (const ip of ["127.0.0.1", "169.254.1.1", "100.64.0.1"]) {
+      expect(chilliHandbackTrusted(ip, [ip], "3990")).toBe(false);
+    }
+  });
+  test("IPv4-mapped and native IPv6 literals are rejected", () => {
+    expect(chilliHandbackTrusted("::ffff:6.6.6.6", ["6.6.6.6"], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("::ffff:10.0.0.9", ["10.0.0.9"], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("2001:db8::1", ["2001:db8::1"], "3990")).toBe(false);
+  });
+  test("only an exact registered private IPv4 NAS on the UAM listener is trusted", () => {
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "3990")).toBe(true);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1:8080"], "8080")).toBe(true);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1:8080"], "3990")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.2", ["10.10.0.1"], "3990")).toBe(false);
+    expect(chilliHandbackTrusted(" 10.10.0.1 ", ["10.10.0.1"], "3990")).toBe(true);
+  });
+  test("unregistered, malformed and out-of-range UAM ports are rejected", () => {
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "80")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "8080")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "0")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "65536")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "abc")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"])).toBe(false);
   });
   test("empty/garbage fails closed", () => {
     expect(chilliHandbackTrusted("")).toBe(false);
     expect(chilliHandbackTrusted(null)).toBe(false);
-    expect(chilliHandbackTrusted("not-an-ip")).toBe(false);
+    expect(chilliHandbackTrusted("not-an-ip", ["not-an-ip"], "3990")).toBe(false);
   });
 });
 
