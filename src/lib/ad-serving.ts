@@ -31,20 +31,103 @@ export function viewerHash(ip: string, now: Date): string {
   return viewerHashOf(ip, now);
 }
 
-export async function recordImpression(placementId: string, campaignId: string, surface: string, ip: string, now: Date): Promise<void> {
-  const vh = viewerHash(ip, now);
-  await db.$transaction([
-    db.advertisementPlacement.update({ where: { id: placementId }, data: { impressions: { increment: 1 } } }),
-    db.adImpression.create({ data: { placementId, campaignId, surface, viewerHash: vh, createdAt: now } }),
-  ]);
+/**
+ * Serialize billable events on the campaign row. The earlier getServable()
+ * check is only an inexpensive preflight: it is inherently stale under load.
+ * Every writer takes the same PostgreSQL row lock, reloads current lifecycle,
+ * window and aggregate counters, checks the next event against the budget,
+ * then commits the counter and immutable event row in one transaction.
+ *
+ * READ COMMITTED is intentional: after waiting for the row lock, the following
+ * SELECT sees the previous writer's committed counters. Do not replace this
+ * with a read-then-update transaction without the campaign lock.
+ */
+async function withBillableCampaignLock<T>(
+  campaignId: string,
+  placementId: string,
+  now: Date,
+  eventType: "IMPRESSION" | "CLICK",
+  write: (tx: Parameters<Parameters<typeof db.$transaction>[0]>[0], placement: any, campaign: any) => Promise<T>,
+): Promise<T | null> {
+  return db.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdvertisingCampaign" WHERE "id" = ${campaignId} FOR UPDATE`;
+    if (!locked.length) return null;
+
+    const placement = await tx.advertisementPlacement.findUnique({
+      where: { id: placementId },
+      include: {
+        campaign: {
+          include: {
+            advertiser: { select: { status: true } },
+            placements: { select: { impressions: true, clicks: true } },
+          },
+        },
+      },
+    });
+    if (!placement || placement.campaignId !== campaignId || placement.status !== "ACTIVE") return null;
+
+    const campaign = placement.campaign;
+    if (campaign.status !== "LIVE" || campaign.advertiser.status !== "ACTIVE") return null;
+    if (!withinEffectiveWindow(campaign.startsAt, campaign.endsAt, now)) return null;
+    const totals = campaign.placements.map((p: { impressions: number; clicks: number }) => ({
+      impressions: p.impressions,
+      clicks: p.clicks,
+    }));
+    if (!budgetAllowsNextEvent(campaign, totals, eventType)) return null;
+
+    return write(tx, placement, campaign);
+  });
 }
 
-export async function recordClick(placementId: string, campaignId: string, ip: string, now: Date, revenueKobo: number): Promise<void> {
+/** Returns true only when the event was atomically accepted and accounted. */
+export async function recordImpression(
+  placementId: string,
+  campaignId: string,
+  surface: string,
+  ip: string,
+  now: Date,
+): Promise<boolean> {
   const vh = viewerHash(ip, now);
-  await db.$transaction([
-    db.advertisementPlacement.update({ where: { id: placementId }, data: { clicks: { increment: 1 } } }),
-    db.adClickEvent.create({ data: { placementId, campaignId, viewerHash: vh, revenueKobo, createdAt: now } }),
-  ]);
+  const accepted = await withBillableCampaignLock(campaignId, placementId, now, "IMPRESSION", async (tx, placement) => {
+    if (placement.surface !== surface) return false;
+    await tx.advertisementPlacement.update({
+      where: { id: placementId },
+      data: { impressions: { increment: 1 } },
+    });
+    await tx.adImpression.create({
+      data: { placementId, campaignId, surface: placement.surface, viewerHash: vh, createdAt: now },
+    });
+    return true;
+  });
+  return accepted === true;
+}
+
+/**
+ * Returns true only when the click is accepted. Revenue is derived from the
+ * locked campaign row, never trusted from a stale caller-supplied amount.
+ * The optional legacy argument is intentionally ignored for compatibility
+ * with older callers until all deployed consumers are upgraded.
+ */
+export async function recordClick(
+  placementId: string,
+  campaignId: string,
+  ip: string,
+  now: Date,
+  _legacyRevenueKobo?: number,
+): Promise<boolean> {
+  const vh = viewerHash(ip, now);
+  const accepted = await withBillableCampaignLock(campaignId, placementId, now, "CLICK", async (tx, placement, campaign) => {
+    const revenueKobo = campaign.pricingModel === "CPC" ? Math.max(0, campaign.cpcKobo ?? 0) : 0;
+    await tx.advertisementPlacement.update({
+      where: { id: placementId },
+      data: { clicks: { increment: 1 } },
+    });
+    await tx.adClickEvent.create({
+      data: { placementId, campaignId, viewerHash: vh, revenueKobo, createdAt: now },
+    });
+    return true;
+  });
+  return accepted === true;
 }
 
 // ---------------------------------------------------------------------------
