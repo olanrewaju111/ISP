@@ -6,7 +6,7 @@
 //
 // Usage:
 //   bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 --register \
-//       [--ip 127.0.0.1 --hotspot-address 127.0.0.1:8080] [--hotspot-address 127.0.0.1:8080] [--site LAB] [--coa-port 3799]
+//       [--ip 127.0.0.1] [--hotspot-address 127.0.0.1:8080] [--site LAB] [--coa-port 3799]
 //
 //       [--api-base https://<nas-ip>] [--api-user hfx-api] (set NAS_API_SECRET in environment)
 //   bun scripts/dev/nas-wiring.ts --code NAS-LKK-01            # print only
