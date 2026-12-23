@@ -193,12 +193,12 @@ export async function GET(req: NextRequest) {
         subscription: s.subscription?.reference, service: s.service.name,
         nas: s.nasDevice.code, site: s.nasDevice.site,
         startedAt: s.startedAt, lastUpdateAt: s.lastUpdateAt, sessionTimeSec: s.sessionTimeSec,
-        downGb: +(s.inputOctetsMb / 1024).toFixed(2), upGb: +(s.outputOctetsMb / 1024).toFixed(2),
+        downGb: +(s.outputOctetsMb / 1024).toFixed(2), upGb: +(s.inputOctetsMb / 1024).toFixed(2),
       })),
       accounting: accounting.map((a) => ({
         id: a.id, eventType: a.eventType, acctUniqueId: a.acctUniqueId,
         session: a.session.sessionKey, username: a.session.username, subscription: a.session.subscription?.reference,
-        downMb: +a.inputOctetsMb.toFixed(1), upMb: +a.outputOctetsMb.toFixed(1),
+        downMb: +a.outputOctetsMb.toFixed(1), upMb: +a.inputOctetsMb.toFixed(1),
         sessionTimeSec: a.sessionTimeSec, reportedAt: a.reportedAt, anomaly: a.anomaly,
       })),
       enforcement: enforcement.map((e) => ({
