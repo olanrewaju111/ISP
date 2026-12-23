@@ -20,17 +20,19 @@
 // Usage: bun scripts/dev/verify-otp-delivery.ts
 import { PrismaClient } from "@prisma/client";
 import { randomBytes } from "node:crypto";
-import { registerCustomerIdentity, verifyContactCode, requestPasswordReset, otpEchoEnabled } from "../../src/lib/customer-auth";
+import { registerCustomerIdentity, verifyContactCode, requestPasswordReset, resetPassword, verifyCustomerPassword, otpEchoEnabled } from "../../src/lib/customer-auth";
 import { dispatchOtp } from "../../src/lib/otp-delivery";
 import { sendNotification } from "../../src/lib/notifications";
 import { resetRateLimiter } from "../../src/lib/rate-limit";
-import { codeDigest, maskPhone, maskEmail } from "../../src/lib/otp";
+import { codeDigestHmac, maskPhone, maskEmail } from "../../src/lib/otp";
 
 const db = new PrismaClient();
 const ts = Date.now().toString(36);
 const EMAIL = `otp-live-${ts}@heedfx.ng`;
 const EMAIL_UNKNOWN = `otp-unknown-${ts}@heedfx.ng`;
 const PHONE = "+2348012345678";
+const OTP_PEPPER = process.env.HFX_PORTAL_OTP_PEPPER || "local-otp-integration-pepper-2026-with-32-bytes";
+process.env.HFX_PORTAL_OTP_PEPPER = OTP_PEPPER;
 
 let failures = 0;
 function banner(t: string) { console.log(`\n== ${t}`); }
@@ -63,7 +65,7 @@ async function cleanup() {
   const ids = accounts.map((a) => a.id);
   await db.notification.deleteMany({ where: { customerAccountId: { in: ids } } });
   await db.auditLog.deleteMany({ where: { actorName: { in: [EMAIL, EMAIL_UNKNOWN] } } });
-  await db.systemSetting.deleteMany({ where: { key: { startsWith: `portal_verify:${EMAIL}` } } });
+  await db.systemSetting.deleteMany({ where: { key: { contains: EMAIL } } });
   await db.wallet.deleteMany({ where: { customerAccountId: { in: ids } } });
   await db.customerPortalUser.deleteMany({ where: { email: EMAIL } });
   await db.customerAccount.deleteMany({ where: { id: { in: ids } } });
@@ -99,8 +101,9 @@ try {
   check("email: body carries the code", String(emWire?.body.text ?? "").includes(reg.verifyCode));
 
   banner("3. redaction — no code, no raw contact, in ANY human-readable row");
-  const codeAtRest = await db.systemSetting.findUnique({ where: { key: `portal_verify:${EMAIL}` } });
-  check("code row stored hashed (h1:<sha256>:...)", !!codeAtRest && codeAtRest.value.startsWith(`h1:${codeDigest(reg.verifyCode)}`), codeAtRest?.value?.slice(0, 20));
+  const registerCodeKey = `portal_verify:register:${EMAIL}`;
+  const codeAtRest = await db.systemSetting.findUnique({ where: { key: registerCodeKey } });
+  check("code row stored as keyed HMAC (h2:<hmac>:...)", !!codeAtRest && codeAtRest.value.startsWith(`h2:${codeDigestHmac(reg.verifyCode, OTP_PEPPER)}`), codeAtRest?.value?.slice(0, 20));
   check("code row contains no plaintext code", !codeAtRest?.value.includes(reg.verifyCode));
   const inbox = await db.notification.findMany({ where: { customerAccountId: reg.accountId } });
   check("one inbox row per leg (WHATSAPP+EMAIL)", inbox.length === 2 && inbox.every((n) => n.channel === "WHATSAPP" || n.channel === "EMAIL"), `${inbox.length} rows`);
@@ -114,14 +117,14 @@ try {
       && (j.includes(maskPhone(PHONE)) || j.includes(maskEmail(EMAIL)));
   }), JSON.stringify(audits.map((a) => a.afterJson)));
 
-  banner("4. hashed-at-rest verification round-trip (+ legacy plaintext compatibility)");
+  banner("4. HMAC-at-rest verification, purpose isolation, atomic one-time use (+ legacy compatibility)");
   let threw = false;
   try { await verifyContactCode(EMAIL, "000000"); } catch { threw = true; }
   check("wrong code rejected", threw);
-  const afterFail = await db.systemSetting.findUnique({ where: { key: `portal_verify:${EMAIL}` } });
-  check("failed guess bumps the attempt counter, digest intact", !!afterFail && afterFail.value.endsWith(":1") && afterFail.value.startsWith(`h1:${codeDigest(reg.verifyCode)}`), afterFail?.value?.slice(0, 30));
+  const afterFail = await db.systemSetting.findUnique({ where: { key: registerCodeKey } });
+  check("failed guess bumps the attempt counter, HMAC intact", !!afterFail && afterFail.value.endsWith(":1") && afterFail.value.startsWith(`h2:${codeDigestHmac(reg.verifyCode, OTP_PEPPER)}`), afterFail?.value?.slice(0, 30));
   await verifyContactCode(EMAIL, reg.verifyCode);
-  const afterOk = await db.systemSetting.findUnique({ where: { key: `portal_verify:${EMAIL}` } });
+  const afterOk = await db.systemSetting.findUnique({ where: { key: registerCodeKey } });
   check("right code verifies and deletes the row", afterOk === null);
   // legacy compatibility against a REAL account: plant a pre-BR-044 plaintext
   // row for the same email (deploy-window rows) and verify through it
@@ -149,7 +152,7 @@ try {
     const r = await dispatchOtp({ purpose: "CONTACT_VERIFY", email: EMAIL, phone: PHONE, code: `${100000 + i}` });
     if (i === 3) blockedDetail = r.find((d) => d.channel === "WHATSAPP")?.detail ?? "";
   }
-  check("4th WhatsApp leg blocked by budget", blockedDetail.includes("budget exhausted"), blockedDetail);
+  check("4th WhatsApp leg blocked by recipient budget", blockedDetail.includes("temporarily unavailable"), blockedDetail);
   // 3 WhatsApp passes + 4 email passes reach the stub; the blocked 4th WhatsApp leg makes NO call
   check("no provider call was made for the blocked leg", captured.length - before === 7, `${captured.length - before} calls (3 WhatsApp + 4 email legs)`);
 
