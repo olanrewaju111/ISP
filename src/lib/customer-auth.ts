@@ -197,7 +197,7 @@ export async function registerCustomerIdentity(opts: {
   // registration to seq 1 → five collisions → 503), so the scan skips any
   // non-numeric suffix. Customer + account + wallet are created atomically —
   // no half-provisioned identities on a retry.
-  let created: { customer: { id: string }; account: { id: string; accountNumber: string } } | null = null;
+  let created: { customer: { id: string }; account: { id: string; accountNumber: string }; portalUser: CustomerPortalUser } | null = null;
   for (let attempt = 0; attempt < 5 && !created; attempt++) {
     // §43: prefix-scoped scan + maxNumericSuffix — one more non-numeric
     // HFX-C- sibling in the old take-12 window (HFX-C-HOTSPOT is already at
@@ -228,23 +228,29 @@ export async function registerCustomerIdentity(opts: {
           select: { id: true, accountNumber: true },
         });
         await tx.wallet.create({ data: { customerAccountId: account.id } }); // FR-WAL-001 prepaid wallet
-        return { customer, account };
+        const portalUser = await tx.customerPortalUser.create({
+          data: {
+            email,
+            phone: phone ?? null,
+            passwordHash: hashCustomerPassword(opts.password),
+            customerAccountId: account.id,
+          },
+        });
+        return { customer, account, portalUser };
       });
     } catch (err) {
-      if ((err as { code?: string }).code === "P2002") continue; // concurrent registration took the suffix — retry
+      if ((err as { code?: string }).code === "P2002") {
+        // A simultaneous registration may have claimed this email. Distinguish
+        // that case from a customer/account sequence collision so it returns 409.
+        const duplicateEmail = await db.customerPortalUser.findUnique({ where: { email }, select: { id: true } });
+        if (duplicateEmail) throw new ApiError("VALIDATION", "An account with this email already exists", 409);
+        continue;
+      }
       throw err;
     }
   }
   if (!created) throw new ApiError("VALIDATION", "Could not allocate a customer code, please retry", 503);
-  const { customer, account } = created;
-  const portalUser = await db.customerPortalUser.create({
-    data: {
-      email,
-      phone: phone ?? null,
-      passwordHash: hashCustomerPassword(opts.password),
-      customerAccountId: account.id,
-    },
-  });
+  const { customer, account, portalUser } = created;
 
   const verifyCode = newVerifyCode();
   await storeVerifyCode(email, verifyCode, "register");
