@@ -433,8 +433,8 @@ try {
     const uploadOnlyResult = await processAccountingEvent({
       sessionKey: accountingFixture.sessionKey,
       eventType: "INTERIM",
-      inputOctetsMb: 10,
-      outputOctetsMb: 21,
+      inputOctetsMb: 11,
+      outputOctetsMb: 20,
       sessionTimeSec: 101,
       reportedAt: new Date(),
     });
@@ -442,8 +442,10 @@ try {
     check("upload-only Interim atomically advances session and subscriber usage",
       Boolean(uploadOnlyResult.processed && uploadSubBefore && uploadSubAfter &&
         Math.abs(uploadSubAfter.uploadUsedMb - uploadSubBefore.uploadUsedMb - 1) < 0.001 &&
-        Math.abs(uploadSubAfter.dataUsedMb - uploadSubBefore.dataUsedMb - 1) < 0.001),
-      { result: uploadOnlyResult, before: uploadSubBefore?.uploadUsedMb, after: uploadSubAfter?.uploadUsedMb });
+        Math.abs(uploadSubAfter.dataUsedMb - uploadSubBefore.dataUsedMb - 1) < 0.001 &&
+        uploadSubAfter.downloadUsedMb === uploadSubBefore.downloadUsedMb),
+      { result: uploadOnlyResult, before: uploadSubBefore?.uploadUsedMb, after: uploadSubAfter?.uploadUsedMb,
+        downloadBefore: uploadSubBefore?.downloadUsedMb, downloadAfter: uploadSubAfter?.downloadUsedMb });
 
     const beforeMacMismatch = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
     const subBeforeMacMismatch = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
@@ -469,6 +471,26 @@ try {
       { result: macMismatch, before: beforeMacMismatch, after: afterMacMismatch,
         usageBefore: subBeforeMacMismatch?.dataUsedMb, usageAfter: subAfterMacMismatch?.dataUsedMb });
 
+    // Acct-Output-Octets is bytes sent TO the client: subscriber download.
+    const downloadSubBefore = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    const downloadOnlyResult = await processAccountingEvent({
+      sessionKey: accountingFixture.sessionKey,
+      eventType: "INTERIM",
+      inputOctetsMb: 11,
+      outputOctetsMb: 21,
+      sessionTimeSec: 102,
+      reportedAt: new Date(),
+    });
+    const downloadSubAfter = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
+    check("download-only Interim increments download usage, not upload usage",
+      Boolean(downloadOnlyResult.processed && downloadSubBefore && downloadSubAfter &&
+        Math.abs(downloadSubAfter.downloadUsedMb - downloadSubBefore.downloadUsedMb - 1) < 0.001 &&
+        downloadSubAfter.uploadUsedMb === downloadSubBefore.uploadUsedMb &&
+        Math.abs(downloadSubAfter.dataUsedMb - downloadSubBefore.dataUsedMb - 1) < 0.001),
+      { result: downloadOnlyResult, downloadBefore: downloadSubBefore?.downloadUsedMb,
+        downloadAfter: downloadSubAfter?.downloadUsedMb, uploadBefore: downloadSubBefore?.uploadUsedMb,
+        uploadAfter: downloadSubAfter?.uploadUsedMb });
+
     // RADIUS may omit one octet attribute. It must remain undefined, not zero.
     const beforeMissingOctets = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
     const subBeforeMissingOctets = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
@@ -478,8 +500,8 @@ try {
       userName: code,
       nasIdentifier: NAS_CODE,
       radiusSourceIp: "127.0.0.1",
-      inputOctets: Math.round(10.001 * 1048576),
-      sessionTimeSec: 101,
+      inputOctets: Math.round(11 * 1048576),
+      sessionTimeSec: 103,
       reportedAt: new Date(),
     });
     const afterMissingOctets = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
@@ -527,7 +549,7 @@ try {
       radiusSourceIp: "127.0.0.1",
       inputOctets: Math.round(9.5 * 1048576),
       outputOctets: Math.round(19.5 * 1048576),
-      sessionTimeSec: 101,
+      sessionTimeSec: 103,
     });
     const afterUnconfirmedReset = await db.radiusSession.findUnique({ where: { id: accountingFixture.id } });
     const subAfterUnconfirmedReset = await db.subscription.findUnique({ where: { id: subscriptionBefore.id } });
