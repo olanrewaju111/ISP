@@ -122,6 +122,11 @@ jobs:
           bash -n infra/freeradius/radtest-lab.sh
           bash -n tests/compose-entrypoint-proof.sh
           bash -n scripts/security/nas-egress-firewall.sh
+          bash -n scripts/security/mwc-radius-firewall.sh
+          bash -n scripts/security/install-radius-firewall.sh
+          bash -n scripts/security/remove-radius-firewall.sh
+          bash -n scripts/dev/rotate-radius-secret.sh
+          python3 -m py_compile scripts/dev/validate-production-stack.py
           node --check scripts/maintenance/render-freeradius-clients.mjs
           python3 -m py_compile scripts/dev/mikrotik-nas-sim.py scripts/dev/freeradius_lab_shim.py scripts/dev/radius_lab_client.py scripts/dev/coa-probe.py
       - name: Validate Compose files
