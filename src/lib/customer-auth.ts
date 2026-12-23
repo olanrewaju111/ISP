@@ -431,10 +431,16 @@ export async function resetPassword(email: string, code: string, newPassword: st
     if (consumed.count !== 1) {
       throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
     }
-    await tx.customerPortalUser.update({
-      where: { id: portalUser.id },
+    // Parent-row CAS serializes against loginCustomer's password-hash
+    // guard. A login that committed first is revoked below; one that starts
+    // after this reset sees the new hash and cannot mint with old credentials.
+    const changed = await tx.customerPortalUser.updateMany({
+      where: { id: portalUser.id, passwordHash: portalUser.passwordHash, status: "ACTIVE" },
       data: { contactVerified: true, passwordHash },
     });
+    if (changed.count !== 1) {
+      throw new ApiError("CONFLICT", "Account credentials changed; request a new password reset code", 409);
+    }
     await tx.customer.update({
       where: { id: portalUser.account.customerId },
       data: { verifiedEmail: true, verifiedPhone: Boolean(portalUser.phone) },
