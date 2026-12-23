@@ -65,9 +65,17 @@ export type NasRedirect =
 /** Only RFC1918 addresses are valid NAS/UAM targets for this private deployment. */
 function isRfc1918Ipv4(ip: string): boolean {
   if (isIP(ip) !== 4) return false;
-  const [first, second] = ip.split(".").map(Number);
-  return first === 10 || (first === 172 && second >= 16 && second <= 31) ||
+  const [first, second, third, fourth] = ip.split(".").map(Number);
+  const privateBlock = first === 10 || (first === 172 && second >= 16 && second <= 31) ||
     (first === 192 && second === 168);
+  if (!privateBlock) return false;
+  if (first === 10 && ((second === 0 && third === 0 && fourth === 0) ||
+      (second === 255 && third === 255 && fourth === 255))) return false;
+  if (first === 172 && second === 16 && third === 0 && fourth === 0) return false;
+  if (first === 172 && second === 31 && third === 255 && fourth === 255) return false;
+  if (first === 192 && second === 168 && third === 0 && fourth === 0) return false;
+  if (first === 192 && second === 168 && third === 255 && fourth === 255) return false;
+  return true;
 }
 
 /**
