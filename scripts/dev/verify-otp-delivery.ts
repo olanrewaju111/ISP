@@ -127,9 +127,13 @@ try {
   check("wrong code rejected", threw);
   const afterFail = await db.systemSetting.findUnique({ where: { key: registerCodeKey } });
   check("failed guess bumps the attempt counter, HMAC intact", !!afterFail && afterFail.value.endsWith(":1") && afterFail.value.startsWith(`h2:${codeDigestHmac(reg.verifyCode, OTP_PEPPER)}`), afterFail?.value?.slice(0, 30));
-  await verifyContactCode(EMAIL, reg.verifyCode);
+  const concurrentVerification = await Promise.allSettled([
+    verifyContactCode(EMAIL, reg.verifyCode),
+    verifyContactCode(EMAIL, reg.verifyCode),
+  ]);
+  check("contact-verification OTP succeeds exactly once under concurrency", concurrentVerification.filter((x) => x.status === "fulfilled").length === 1 && concurrentVerification.filter((x) => x.status === "rejected").length === 1, JSON.stringify(concurrentVerification.map((x) => x.status)));
   const afterOk = await db.systemSetting.findUnique({ where: { key: registerCodeKey } });
-  check("right code verifies and deletes the row", afterOk === null);
+  check("successful contact verification consumes the OTP row", afterOk === null);
   // legacy compatibility against a REAL account: plant a pre-BR-044 plaintext
   // row for the same email (deploy-window rows) and verify through it
   await db.systemSetting.create({ data: { key: `portal_verify:${EMAIL}`, value: `246810:${Date.now() + 600000}:0`, category: "PORTAL", label: "legacy" } });
