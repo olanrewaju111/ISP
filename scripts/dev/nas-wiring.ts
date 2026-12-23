@@ -7,8 +7,8 @@
 // Usage:
 //   bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 --register \
 //       [--ip 127.0.0.1 --hotspot-address 127.0.0.1:8080] [--hotspot-address 127.0.0.1:8080] [--site LAB] [--coa-port 3799]
-//       [--coa-secret <must-equal-NAS_RADIUS_SECRET-for-MikroTik>]
-//       [--api-base http://127.0.0.1:8081] [--api-user hfx-api] [--api-secret <operator-generated-api-secret>]
+//
+//       [--api-base https://<nas-ip>] [--api-user hfx-api] (set NAS_API_SECRET in environment)
 //   bun scripts/dev/nas-wiring.ts --code NAS-LKK-01            # print only
 import { PrismaClient } from "@prisma/client";
 import { isIP } from "node:net";
@@ -25,6 +25,7 @@ function flag(name: string): boolean {
 }
 
 const nasRadiusSecret = process.env.NAS_RADIUS_SECRET?.trim();
+const nasApiSecret = process.env.NAS_API_SECRET?.trim();
 if (!nasRadiusSecret || !/^[0-9a-fA-F]{64}$/.test(nasRadiusSecret)) {
   throw new Error("NAS_RADIUS_SECRET must be a 64-character hex secret supplied by the operator; no lab default is provided");
 }
@@ -33,7 +34,7 @@ const code = arg("code");
 const requestedIp = arg("ip");
 if (requestedIp && isIP(requestedIp) !== 4) throw new Error("--ip must be the bare IPv4 address observed by FreeRADIUS (no port or hostname)");
 if (!code) {
-  console.log("usage: bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 [--register --ip 127.0.0.1 --hotspot-address 127.0.0.1:8080 --site LAB --coa-port 3799 --coa-secret S --api-base U --api-user U --api-secret S]");
+  console.log("usage: bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 [--register --ip 127.0.0.1 --hotspot-address 127.0.0.1:8080 --site LAB --coa-port 3799 --api-base U --api-user U (NAS_API_SECRET from environment)]");
   process.exit(1);
 }
 
@@ -58,10 +59,10 @@ if (flag("register")) {
         capabilitiesJson: JSON.stringify({ coa: true, disconnect: true, api: Boolean(arg("api-base")), strictQuota: false, benchSim: true }),
         interimIntervalSec: 300,
         coaPort: Number(arg("coa-port") ?? 3799),
-        coaSecret: encryptNasSecret(arg("coa-secret") ?? nasRadiusSecret, `${code}:coa`),
+        coaSecret: encryptNasSecret(nasRadiusSecret, `${code}:coa`),
         apiBaseUri: arg("api-base") ?? null,
         apiUsername: arg("api-user") ?? null,
-        apiSecret: arg("api-secret") ? encryptNasSecret(arg("api-secret")!, `${code}:api`) : null,
+        apiSecret: nasApiSecret ? encryptNasSecret(nasApiSecret, `${code}:api`) : null,
         lastSeenAt: new Date(),
       },
     });
@@ -71,8 +72,8 @@ if (flag("register")) {
     const patch: Record<string, unknown> = {};
     for (const [k, v] of Object.entries({
       ipAddress: arg("ip"), hotspotAddress: arg("hotspot-address"), coaPort: arg("coa-port") ? Number(arg("coa-port")) : undefined,
-      coaSecret: arg("coa-secret") ? encryptNasSecret(arg("coa-secret")!, `${code}:coa`) : (!existing.coaSecret && existing.vendor === "MIKROTIK" ? encryptNasSecret(nasRadiusSecret, `${code}:coa`) : undefined), apiBaseUri: arg("api-base"),
-      apiUsername: arg("api-user"), apiSecret: arg("api-secret") ? encryptNasSecret(arg("api-secret")!, `${code}:api`) : undefined,
+      coaSecret: !existing.coaSecret && existing.vendor === "MIKROTIK" ? encryptNasSecret(nasRadiusSecret, `${code}:coa`) : undefined, apiBaseUri: arg("api-base"),
+      apiUsername: arg("api-user"), apiSecret: nasApiSecret && !existing.apiSecret ? encryptNasSecret(nasApiSecret, `${code}:api`) : undefined,
     })) {
       if (v !== undefined && !(existing as Record<string, unknown>)[k]) patch[k] = v;
     }
@@ -127,11 +128,11 @@ console.log(`
 #   • RouterOS REST (MIKROTIK_API): create an API user and put it on the row
 ${nas.apiBaseUri
       ? `#       ✓ registered: apiBaseUri=${nas.apiBaseUri} user=${nas.apiUsername ?? "?"}`
-      : `#       bun scripts/dev/nas-wiring.ts --code ${nas.code} --register --api-base https://<nas-ip> --api-user <user> --api-secret <secret>`}
+      : `#       set NAS_API_SECRET in the protected environment, then run bun scripts/dev/nas-wiring.ts --code ${nas.code} --register --api-base https://<nas-ip> --api-user <user>`}
 #   • RADIUS CoA (RADIUS_COA): shared secret + port on the row
 ${nas.coaSecret
       ? `#       ✓ registered: coaSecret «set» coaPort=${nas.coaPort}`
-      : `#       bun scripts/dev/nas-wiring.ts --code ${nas.code} --register --coa-port 3799 --coa-secret "$NAS_RADIUS_SECRET"`}
+      : `#       coaSecret is the encrypted NAS_RADIUS_SECRET shared with RouterOS /radius`}
 
 2) External portal login.html — current RouterOS HTTP-CHAP flow:
    Render the DB-managed template with: bun scripts/dev/render-mikrotik-hotspot-template.ts --code ${nas.code} --portal-origin ${portal} --output /tmp/${nas.code}-login.html; review and upload that generated file.
