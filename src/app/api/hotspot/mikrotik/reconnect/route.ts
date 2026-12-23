@@ -5,6 +5,7 @@ import { buildNasRedirect, normalizeMac } from "@/lib/hotspot";
 import { routerOsChapResponse } from "@/lib/hotspot-chap";
 import {
   HOTSPOT_RECONNECT_COOKIE,
+  HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES,
   decryptReconnectSecret,
   reconnectSecretMatches,
 } from "@/lib/hotspot-credentials";
@@ -112,7 +113,7 @@ export async function POST(req: NextRequest) {
       where: { id: credential.subscriptionId },
       include: { service: true, account: { include: { customer: true } } },
     });
-    if (!sub || !["VOUCHER", "WALLET", "PAYMENT", "ADMIN_GRANT", "COMPLIMENTARY", "PROMOTION"].includes(sub.source) || sub.status !== "ACTIVE" ||
+    if (!sub || !HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES.includes(sub.source as typeof HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES[number]) || sub.status !== "ACTIVE" ||
         (sub.expiryTime && sub.expiryTime <= now) || sub.serviceId !== credential.serviceId ||
         sub.service.type !== "HOTSPOT" || sub.service.status !== "ACTIVE" ||
         normalizeMac(sub.service.networkIdentity) !== credential.deviceMac ||
