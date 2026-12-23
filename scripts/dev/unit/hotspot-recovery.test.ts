@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { afterAll, describe, expect, test } from "bun:test";
 import {
   decryptReconnectSecret,
@@ -9,6 +10,7 @@ import {
 import {
   recoveryChallengeUsable,
   recoveryDeviceMatches,
+  recoveryFailureConsumesAttempt,
   recoveryNasEligible,
   recoveryResendCooldownOpen,
 } from "../../../src/lib/hotspot-recovery";
@@ -68,6 +70,16 @@ describe("hotspot recovery cryptography and policy", () => {
     expect(recoveryResendCooldownOpen({ createdAt: new Date(now.getTime() - 60_000) }, now)).toBe(true);
     expect(recoveryResendCooldownOpen({ createdAt: new Date(now.getTime() + 1_000) }, now)).toBe(false);
     expect(recoveryResendCooldownOpen({ createdAt: new Date(Number.NaN) }, now)).toBe(false);
+  });
+
+  test("remote wrong-code probes do not consume the recipient's OTP attempt budget", () => {
+    const pepper = "test-pepper-value-that-is-long-enough-32-bytes";
+    process.env.HFX_HOTSPOT_RECOVERY_PEPPER = pepper;
+    const requesterIp = "203.0.113.10";
+    const requesterHash = createHmac("sha256", pepper).update(`hotspot-ip:v1:${requesterIp}`).digest("hex");
+    expect(recoveryFailureConsumesAttempt(requesterHash, requesterIp)).toBe(true);
+    expect(recoveryFailureConsumesAttempt(requesterHash, "203.0.113.11")).toBe(false);
+    expect(recoveryFailureConsumesAttempt(null, "203.0.113.11")).toBe(true);
   });
 
   test("binds recovery to the same canonical MAC only", () => {
