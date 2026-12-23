@@ -1683,9 +1683,10 @@ Design — derived from the accounting rail, never fabricated:
   the instant +60 min and reading the UTC date part — deterministic on any
   host regardless of its TZ setting; pinned by unit tests at the 23:30Z
   boundary.
-- **The down/up mapping follows the codebase, not the RADIUS folklore**:
-  `processAccountingEvent` credits `inputOctetsMb → downloadUsedMb`,
-  `outputOctetsMb → uploadUsedMb`; the chart uses the same mapping.
+- **The down/up mapping follows RFC 2866 and MikroTik's RADIUS manual**:
+  `Acct-Input-Octets → uploadUsedMb` (bytes received from the client) and
+  `Acct-Output-Octets → downloadUsedMb` (bytes sent to the client). Daily and
+  monthly charts use the same direction mapping as subscription/FUP accounting.
 - **Bounded by caps, honestly degraded.** 200 most recent sessions
   (walk-in services are the high-cardinality case) and 5000 accounting
   rows fetched OLDEST-FIRST so every baseline is real — a DESC fetch would
