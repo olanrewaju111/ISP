@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 // RADIUS Change-of-Authorization (RFC 5176) wire helpers — pure functions only
 // (no db / no side effects) so the unit suite can exercise them directly.
 //
@@ -42,6 +43,18 @@ export function coaAckAuthenticatorValid(msg: Buffer, requestAuth: Buffer, secre
     .digest();
   const given = msg.subarray(4, 20); // Response Authenticator field
   return expected.length === given.length && expected.equals(given);
+}
+
+/**
+ * A valid Response-Authenticator proves knowledge of the shared secret, but
+ * does not prove which NAS sent the UDP datagram when multiple NAS devices
+ * share a secret. Require the reply's observed source IP to be the exact
+ * registered destination NAS as a second, independent peer check.
+ */
+export function coaResponsePeerMatches(expectedNasIp: string, remoteAddress: string): boolean {
+  return isIP(expectedNasIp) === 4 &&
+    isIP(remoteAddress) === 4 &&
+    expectedNasIp === remoteAddress;
 }
 
 /** Max RADIUS attribute value length (length byte is 1-byte: 2 + value ≤ 255). */
