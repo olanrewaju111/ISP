@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { logoutCookieOptions, revokeBeforeLogout } from "@/lib/logout-policy";
+import { bearerTokenFromHeader, logoutCookieOptions, revokeBeforeLogout, revokeLogoutCredentials } from "@/lib/logout-policy";
 
 describe("logout policy", () => {
   test("does not call the revoker when no credential is present", async () => {
@@ -24,6 +24,39 @@ describe("logout policy", () => {
     await expect(revokeBeforeLogout("session-token", async () => {
       throw failure;
     })).rejects.toBe(failure);
+  });
+
+  test("revokes both distinct Bearer and cookie credentials before logout completes", async () => {
+    const revoked: string[] = [];
+    await revokeLogoutCredentials(["bearer-token", "cookie-token"], async (token) => {
+      revoked.push(token);
+    });
+    expect(revoked).toEqual(["bearer-token", "cookie-token"]);
+  });
+
+  test("deduplicates credentials and ignores empty values", async () => {
+    const revoked: string[] = [];
+    await revokeLogoutCredentials(["same-token", " same-token ", undefined, ""], async (token) => {
+      revoked.push(token);
+    });
+    expect(revoked).toEqual(["same-token"]);
+  });
+
+  test("propagates a failure while revoking any presented credential", async () => {
+    const failure = new Error("database unavailable");
+    await expect(revokeLogoutCredentials(["first", "second"], async (token) => {
+      if (token === "second") throw failure;
+    })).rejects.toBe(failure);
+  });
+
+  test("parses Bearer credentials case-insensitively and rejects empty or malformed values", () => {
+    expect(bearerTokenFromHeader("Bearer abc123")).toBe("abc123");
+    expect(bearerTokenFromHeader("bearer abc123")).toBe("abc123");
+    expect(bearerTokenFromHeader("BEARER abc123")).toBe("abc123");
+    expect(bearerTokenFromHeader("Bearer   abc123  ")).toBe("abc123");
+    expect(bearerTokenFromHeader("Bearer ")).toBeUndefined();
+    expect(bearerTokenFromHeader("Basic abc123")).toBeUndefined();
+    expect(bearerTokenFromHeader(null)).toBeUndefined();
   });
 
   test("clears the cookie with the authentication security attributes", () => {
