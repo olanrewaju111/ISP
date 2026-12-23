@@ -1254,12 +1254,15 @@ plain `Lock` self-deadlocked the box and made every later CoA reply time out.
 # Put independently generated values in the protected local .env (never in argv or source):
 # NAS_RADIUS_SECRET=<64 hex>  HFX_NAS_CREDENTIAL_KEY=<64 hex>
 # NAS_API_SECRET=<64 hex>     RADIUS_REST_SECRET=<48 hex>
+# For the physical NAS also set:
+# RADIUS_HOST=10.22.32.10
+# PORTAL_BASE_URL=https://<client-reachable-portal-host>
 set -a; source .env; set +a
 bash scripts/dev/boot-portal-lab.sh                                   # app + FreeRADIUS
 bun scripts/dev/verify-nas-wiring.ts NAS-BENCH-01                     # self-contained bench row + CHAP/RADIUS/CoA/REST acceptance
 
 # Print the physical RB5009 config from its existing NASDevice row:
-PORTAL_BASE_URL=https://portal.int.myworldconnect.com bun scripts/dev/nas-wiring.ts --code NAS-LKK-01
+bun scripts/dev/nas-wiring.ts --code NAS-LKK-01
 
 # If registering a new physical NAS, pass only non-secret metadata as arguments.
 # Keep NAS_API_SECRET in the protected environment; MikroTik CoA uses NAS_RADIUS_SECRET.
