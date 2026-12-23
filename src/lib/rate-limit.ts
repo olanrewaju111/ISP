@@ -99,8 +99,8 @@ export async function rateLimitAsync(key: string, limit: number, windowMs = 60_0
       if (!redis) redis = new RedisClient(url);
       return await redisHit(key, limit, windowMs, now);
     } catch (err) {
-      // Degrade to memory so auth availability never depends on Redis; retry
-      // the Redis path after a cool-down instead of on every request.
+      // Non-sensitive callers may degrade to memory; security-sensitive callers
+      // use enforceRateLimitStrict and fail closed instead.
       redisBrokenUntil = now + 30_000;
       if (!redisWarned) {
         redisWarned = true;
