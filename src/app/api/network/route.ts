@@ -245,6 +245,10 @@ export async function POST(req: NextRequest) {
         const duplicate = await db.nASDevice.findFirst({ where: { ipAddress, id: { not: device.id } } });
         if (duplicate) throw new ApiError("VALIDATION", "ipAddress is already assigned to another NAS");
         data.ipAddress = ipAddress;
+        // A changed RADIUS/source address invalidates the previously pinned
+        // RouterOS management origin unless the operator supplies its matching
+        // replacement in this same update.
+        if (body.apiBaseUri === undefined) data.apiBaseUri = null;
       }
       if (body.site !== undefined) data.site = nasText(body.site, "site", 80);
       if (body.status !== undefined) data.status = validateNasStatus(body.status);
