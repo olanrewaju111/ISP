@@ -366,11 +366,6 @@ export async function requestHotspotRecovery(input: {
     return HOTSPOT_RECOVERY_GENERIC;
   }
 
-  // Only consume the verified-contact email bucket after the supplied
-  // subscription/email pair is actually eligible. Invalid references must
-  // not let unauthenticated callers exhaust a customer's recovery quota.
-  await enforceRateLimitStrict(`hotspot-recovery-request:email:${email}`, 3, 60 * 60_000);
-
   const code = newHotspotRecoveryCode();
   const digest = digestHotspotRecoveryCode(code, pepper());
   if (!digest) throw new ApiError("CONFIGURATION", "Hotspot recovery is temporarily unavailable", 503);
@@ -429,6 +424,20 @@ export async function requestHotspotRecovery(input: {
     throw error;
   }
   if (!challengeRow) return HOTSPOT_RECOVERY_GENERIC;
+
+  // Consume the email quota only when this request actually created/replaced
+  // a challenge eligible for delivery. Requests blocked by an existing active
+  // challenge must not burn the recipient's quota.
+  try {
+    await enforceRateLimitStrict(`hotspot-recovery-request:email:${email}`, 3, 60 * 60_000);
+  } catch (error) {
+    await db.hotspotRecoveryChallenge.updateMany({
+      where: { id: challengeRow.id, codeDigest: digest, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+    if ((error as { code?: string }).code === "RATE_LIMITED") return HOTSPOT_RECOVERY_GENERIC;
+    throw error;
+  }
 
   const delivery = await dispatchOtp({
     purpose: "HOTSPOT_RECOVERY",
