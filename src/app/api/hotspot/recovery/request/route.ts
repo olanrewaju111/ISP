@@ -2,9 +2,11 @@ import { NextRequest } from "next/server";
 import { handle, ok, ApiError } from "@/lib/api";
 import { requestHotspotRecovery } from "@/lib/hotspot-recovery";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
+    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
     const ip = clientIp(req);
     await enforceRateLimitStrict(`hotspot-recovery-request:ip:${ip}`, 5, 60_000);
     const parsed = await req.json().catch(() => null);
