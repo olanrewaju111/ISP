@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { requireOnlineNasRadiusSecret, validateAdapterBaseUri, validateNasIpAddress } from "@/app/api/network/route";
+import { requireOnlineNasRadiusSecret, validateAdapterBaseUri, validateHotspotAddress, validateNasIpAddress } from "@/app/api/network/route";
 
 const originalNodeEnv = process.env.NODE_ENV;
 const originalLoopback = process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS;
@@ -70,6 +70,20 @@ describe("online NAS source and role gates", () => {
     expect(() => requireOnlineNasNotBench("ONLINE", { benchSim: true })).toThrow(/Bench\/simulator/);
     expect(() => requireOnlineNasNotBench("ONLINE", { benchSim: false })).not.toThrow();
     expect(() => requireOnlineNasNotBench("OFFLINE", { benchSim: true })).not.toThrow();
+  });
+});
+
+describe("client-facing HotSpot endpoint validation", () => {
+  test("accepts usable RFC1918 IPv4 addresses and internal myWorldConnect hostnames", () => {
+    expect(validateHotspotAddress("10.32.0.1")).toBe("10.32.0.1");
+    expect(validateHotspotAddress("192.168.88.1:8080")).toBe("192.168.88.1:8080");
+    expect(validateHotspotAddress("nas-epe-01.int.myworldconnect.com:8088")).toBe("nas-epe-01.int.myworldconnect.com:8088");
+  });
+
+  test("rejects public, loopback, link-local, network and broadcast endpoints", () => {
+    for (const value of ["8.8.8.8", "127.0.0.1", "169.254.1.1", "10.0.0.0", "10.255.255.255", "172.16.0.0", "172.31.255.255", "192.168.0.0", "192.168.255.255", "router.example.com"]) {
+      expect(() => validateHotspotAddress(value)).toThrow();
+    }
   });
 });
 
