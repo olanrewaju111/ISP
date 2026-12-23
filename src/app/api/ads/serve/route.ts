@@ -16,7 +16,7 @@ import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
 import { enforceRateLimitStrict } from "@/lib/rate-limit";
 import { parseTargeting, targetingMatches, withinEffectiveWindow, budgetAllowsNextEvent, hasCreativeText } from "@/lib/advertising";
-import { publicHttpUrlOrNull } from "@/lib/ad-serving";
+import { platformCreativeUrlOrNull } from "@/lib/ad-serving";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -76,7 +76,7 @@ export async function GET(req: NextRequest) {
     // URLs; strip everything else (rows written before the guard could carry
     // javascript:/data: or arbitrary schemes) so a poisoned creative can never
     // become a browser-side fetch from the portal.
-    const imageUrl = publicHttpUrlOrNull(chosen.creativeImageUrl);
+    const imageUrl = platformCreativeUrlOrNull(chosen.creativeImageUrl);
 
     return ok({
       ad: {
