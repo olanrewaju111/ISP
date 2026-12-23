@@ -93,7 +93,12 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
     // FOR SHARE, so a racing login is either rejected or included in revocation.
     const customer = await db.$transaction(async (tx) => {
       if (body.status !== undefined && before.account) {
-        await tx.$queryRaw<Array<{ id: string }>>`SELECT ca."id" FROM "CustomerAccount" ca JOIN "Customer" c ON c."id" = ca."customerId" WHERE ca."id" = ${before.account.id} FOR UPDATE OF ca, c`;
+        if (process.env.DATABASE_URL?.startsWith("postgres")) {
+          await tx.$queryRaw<Array<{ id: string }>>`SELECT ca."id" FROM "CustomerAccount" ca JOIN "Customer" c ON c."id" = ca."customerId" WHERE ca."id" = ${before.account.id} FOR UPDATE OF ca, c`;
+        } else {
+          await tx.customerAccount.findUnique({ where: { id: before.account.id }, select: { id: true } });
+          await tx.customer.findUnique({ where: { id }, select: { id: true } });
+        }
       }
       const updated = await tx.customer.update({ where: { id }, data });
       if (body.status !== undefined && before.account) {
