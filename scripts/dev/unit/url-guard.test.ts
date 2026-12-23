@@ -66,6 +66,11 @@ describe("checkPublicHttpUrl", () => {
     }
   });
 
+  test("rejects embedded credentials even when the destination host is public", async () => {
+    expect((await checkPublicHttpUrl("https://user:password@example.com/landing")).allowed).toBe(false);
+    expect((await checkPublicHttpUrl("https://user@example.com/landing")).allowed).toBe(false);
+  });
+
   test("accepts a public literal IP target", async () => {
     expect((await checkPublicHttpUrl("http://8.8.8.8/rest/system/resource")).allowed).toBe(true);
   });
