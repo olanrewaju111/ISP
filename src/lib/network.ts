@@ -321,8 +321,11 @@ export async function simulateAccountingTick(correlationId?: string): Promise<{ 
     // Average household throughput ~ scaled by product speed; deterministic-ish jitter
     const dlKbps = s.subscription?.product.downloadKbps ?? 10240;
     const mbPerTick = Math.max(2, Math.round((dlKbps * 300) / 8 / 1024 / 10)); // ~10% duty cycle
-    const inMb = s.inputOctetsMb + mbPerTick;
-    const outMb = s.outputOctetsMb + Math.round(mbPerTick * 0.15);
+    // The simulated dlKbps is subscriber download: it increments
+    // Acct-Output-Octets (bytes sent TO the client). A smaller return path
+    // increments Acct-Input-Octets (subscriber upload).
+    const inMb = s.inputOctetsMb + Math.round(mbPerTick * 0.15);
+    const outMb = s.outputOctetsMb + mbPerTick;
     const sessionTime = s.sessionTimeSec + 300;
     usageAdded += mbPerTick;
     const r = await processAccountingEvent({
