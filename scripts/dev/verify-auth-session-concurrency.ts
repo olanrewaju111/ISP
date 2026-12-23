@@ -24,6 +24,8 @@ const suffix = randomUUID().replace(/-/g, "").slice(0, 12);
 const staffEmail = `ci-session-staff-${suffix}@example.invalid`;
 const customerEmail = `ci-session-customer-${suffix}@example.invalid`;
 let staffId: string | null = null;
+let agentId: string | null = null;
+let agentUserId: string | null = null;
 let portalUserId: string | null = null;
 let accountId: string | null = null;
 let customerId: string | null = null;
@@ -80,6 +82,56 @@ try {
   assert(
     remainingActiveSuperAdmins >= 1 && lastAdminRaces.some((result) => result.status === "rejected"),
     `concurrent last-admin suspension preserves an active SUPER_ADMIN (remaining=${remainingActiveSuperAdmins}, outcomes=${lastAdminRaces.map((result) => result.status).join(",")})`,
+  );
+
+  await db.role.upsert({
+    where: { code: "AGENT" },
+    create: { code: "AGENT", name: "CI Session Test Agent", description: "Ephemeral CI fixture" },
+    update: {},
+  });
+  const agency = await db.agent.create({
+    data: {
+      code: `AG-CI-${suffix}`,
+      businessName: "CI Session Test Agency",
+      contactName: "CI Operator",
+      phone: "+2348000000000",
+      region: "CI",
+      status: "ACTIVE",
+    },
+  });
+  agentId = agency.id;
+  const agentPasswordHash = hashPassword("CI-only-agent-password-NotForProduction-2026");
+  const agentUser = await db.user.create({
+    data: {
+      email: `ci-agent-session-${suffix}@example.invalid`,
+      name: "CI Session Test Agent User",
+      passwordHash: agentPasswordHash,
+      roleCode: "AGENT",
+      agentId: agency.id,
+      status: "ACTIVE",
+    },
+  });
+  agentUserId = agentUser.id;
+  const agentLoginRace = await Promise.allSettled([
+    createSession(agentUser.id, "postgres-ci-agent-suspension-race", agentPasswordHash, "AGENT", agency.id),
+    db.$transaction(async (tx) => {
+      await tx.agent.update({ where: { id: agency.id }, data: { status: "SUSPENDED" } });
+      await tx.userSession.updateMany({
+        where: { userId: agentUser.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }),
+  ]);
+  // Reactivation must not resurrect a session that raced with suspension.
+  await db.agent.update({ where: { id: agency.id }, data: { status: "ACTIVE" } });
+  const agentSession = agentLoginRace[0].status === "fulfilled" ? agentLoginRace[0].value : null;
+  const agentSessionRow = agentSession
+    ? await db.userSession.findUnique({ where: { token: hashSessionToken(agentSession.token) } })
+    : null;
+  assert(
+    (!agentSession && agentLoginRace[0].status === "rejected") ||
+      (!!agentSessionRow && agentSessionRow.revokedAt !== null && await getSessionUser(agentSession!.token) === null),
+    `agency suspension cannot leave a reusable agent session after reactivation (login=${agentLoginRace[0].status})`,
   );
 
   const initialStaffPasswordHash = hashPassword("CI-only-staff-password-NotForProduction-2026");
@@ -294,6 +346,11 @@ try {
       await db.userSession.deleteMany({ where: { userId: staffId } });
       await db.user.delete({ where: { id: staffId } });
     }
+    if (agentUserId) {
+      await db.userSession.deleteMany({ where: { userId: agentUserId } });
+      await db.user.delete({ where: { id: agentUserId } });
+    }
+    if (agentId) await db.agent.delete({ where: { id: agentId } });
     if (lastAdminFixtureIds.length) {
       await db.userSession.deleteMany({ where: { userId: { in: lastAdminFixtureIds } } });
       await db.user.deleteMany({ where: { id: { in: lastAdminFixtureIds } } });
