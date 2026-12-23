@@ -17,7 +17,7 @@ import { ensureHotspotPortalCredential, type HotspotPortalCredential } from "@/l
 import {
   HOTSPOT_RECONNECT_COOKIE_OPTIONS,
 } from "@/lib/hotspot-credentials";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 
 function str(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
@@ -32,7 +32,7 @@ export async function POST(req: NextRequest) {
     // hotspot cell. Keep a broad IP safety ceiling and enforce the tighter
     // limits per device and per voucher instead of throttling every subscriber
     // behind the same public address.
-    await enforceRateLimit(`hotspot-conn:ip:${ip}`, 6000, 60_000);
+    await enforceRateLimitStrict(`hotspot-conn:ip:${ip}`, 6000, 60_000);
     const parsed = await req.json().catch(() => null);
     const body = parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>
@@ -48,7 +48,7 @@ export async function POST(req: NextRequest) {
     if (normalizedMac && nas) {
       // A per-device ceiling protects the NAS from request floods. Keep it
       // high enough for captive-portal retries on shared public NAT addresses.
-      await enforceRateLimit(`hotspot-conn:device:${nas.toUpperCase()}:${normalizedMac}`, 600, 60_000);
+      await enforceRateLimitStrict(`hotspot-conn:device:${nas.toUpperCase()}:${normalizedMac}`, 600, 60_000);
     }
     let result: Awaited<ReturnType<typeof connectVoucher>>;
     try {
@@ -67,8 +67,8 @@ export async function POST(req: NextRequest) {
       // holder can still succeed even while failure counters are saturated.
       const status = Number((error as { status?: unknown } | null)?.status);
       if (Number.isInteger(status) && status >= 400 && status < 500) {
-        await enforceRateLimit(`hotspot-conn:voucher-failure:${voucherKey}:device:${deviceScope}`, 5, 60_000);
-        await enforceRateLimit(`hotspot-conn:voucher-failure:${voucherKey}:ip:${ip}`, 300, 60_000);
+        await enforceRateLimitStrict(`hotspot-conn:voucher-failure:${voucherKey}:device:${deviceScope}`, 5, 60_000);
+        await enforceRateLimitStrict(`hotspot-conn:voucher-failure:${voucherKey}:ip:${ip}`, 300, 60_000);
       }
       throw error;
     }
