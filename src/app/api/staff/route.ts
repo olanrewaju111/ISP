@@ -56,15 +56,26 @@ export async function POST(req: NextRequest) {
     if (roleCode === "AGENT" && !agentId) {
       throw new ApiError("VALIDATION", "An AGENT user must be linked to an ACTIVE agency");
     }
-    const created = await db.user.create({
-      data: {
-        name, email, roleCode,
-        passwordHash: await hashPassword(password),
-        phone: body.phone ? String(body.phone) : null,
-        agentId,
-        status: "ACTIVE",
-      },
-    });
+    const passwordHash = await hashPassword(password);
+    const created = await db.$transaction(async (tx) => {
+      if (roleCode === "AGENT") {
+        const linkedAgent = agentId
+          ? await tx.agent.findUnique({ where: { id: agentId }, select: { status: true } })
+          : null;
+        if (!linkedAgent || linkedAgent.status !== "ACTIVE") {
+          throw new ApiError("AGENT_INACTIVE", "An AGENT user must be linked to an ACTIVE agency", 409);
+        }
+      }
+      return tx.user.create({
+        data: {
+          name, email, roleCode,
+          passwordHash,
+          phone: body.phone ? String(body.phone) : null,
+          agentId,
+          status: "ACTIVE",
+        },
+      });
+    }, { isolationLevel: "Serializable" });
     await audit({ actor: user, action: "STAFF_CREATE", entityType: "User", entityId: created.id, after: { email, roleCode, agentId } });
     return ok({ id: created.id, email: created.email, roleCode: created.roleCode }, 201);
   });
