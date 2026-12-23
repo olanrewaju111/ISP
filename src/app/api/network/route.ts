@@ -26,9 +26,19 @@ function validateNasCode(value: unknown): string {
   if (!/^[A-Z0-9][A-Z0-9._-]{1,59}$/.test(v)) throw new ApiError("VALIDATION", "code must contain 2–60 letters, numbers, dots, underscores or hyphens");
   return v;
 }
-function validateNasIpAddress(value: unknown): string {
+function isRfc1918NasAddress(ip: string): boolean {
+  if (isIP(ip) !== 4) return false;
+  const [first, second] = ip.split(".").map(Number);
+  return first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168);
+}
+
+export function validateNasIpAddress(value: unknown): string {
   const v = nasText(value, "ipAddress", 45);
-  if (isIP(v) !== 4) throw new ApiError("VALIDATION", "ipAddress must be a single IPv4 address (no CIDR, port, hostname or IPv6; NAS RADIUS source binding currently uses IPv4)");
+  if (!isRfc1918NasAddress(v)) {
+    throw new ApiError("VALIDATION", "ipAddress must be a single RFC1918 private IPv4 address (no CIDR, port, hostname, public IP or IPv6)");
+  }
   return v;
 }
 function validateNasVendor(value: unknown): string {
