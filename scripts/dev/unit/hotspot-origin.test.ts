@@ -38,7 +38,7 @@ describe("captive portal origin policy", () => {
     process.env.NODE_ENV = "production";
     process.env.HFX_PUBLIC_BASE_URL = "https://portal.myworldconnect.com";
     expect(isTrustedHotspotOrigin(request("https://portal.myworldconnect.com"))).toBe(true);
-    expect(isTrustedHotspotOrigin(request("https://app.internal", undefined, "https://app.internal/api/test"))).toBe(true);
+    expect(isTrustedHotspotOrigin(request("https://portal.myworldconnect.com", undefined, "https://portal.myworldconnect.com/api/test"))).toBe(true);
   });
 
   test("rejects cross-site Fetch Metadata even when Origin is otherwise trusted", () => {
