@@ -98,6 +98,19 @@ export function requireOnlineNasRadiusSecret(
   }
 }
 
+export function requireOnlineNasPrivateSource(status: string, ipAddress: string): void {
+  if (status === "ONLINE" && !isPrivateIpv4(ipAddress)) {
+    throw new ApiError("VALIDATION", "An ONLINE NAS must use a usable RFC1918 private IPv4 source address");
+  }
+}
+
+export function requireOnlineNasNotBench(status: string, capabilities: unknown): void {
+  if (status !== "ONLINE" || !capabilities || typeof capabilities !== "object") return;
+  if ((capabilities as Record<string, unknown>).benchSim === true) {
+    throw new ApiError("VALIDATION", "Bench/simulator NAS records cannot be marked ONLINE in production-capable configuration");
+  }
+}
+
 async function requireUniqueNasRadiusSecret(candidate: string | null | undefined, exceptNasId?: string): Promise<void> {
   if (!candidate) return;
   const candidateBytes = Buffer.from(candidate.toLowerCase(), "utf8");
@@ -241,6 +254,8 @@ export async function POST(req: NextRequest) {
       const ipAddress = validateNasIpAddress(body.ipAddress);
       const vendor = validateNasVendor(body.vendor);
       const status = validateNasStatus(body.status);
+      requireOnlineNasPrivateSource(status, ipAddress);
+      requireOnlineNasNotBench(status, body.capabilities);
       // Each NAS receives its own RADIUS/CoA secret. Never silently reuse a
       // deployment-wide secret when onboarding another MikroTik.
       const configuredCoaSecret = body.coaSecret ? String(body.coaSecret) : undefined;
@@ -324,6 +339,11 @@ export async function POST(req: NextRequest) {
           ? String(body.coaSecret)
           : existingCoaSecret;
       requireOnlineNasRadiusSecret(effectiveVendor, effectiveStatus, candidateCoaSecret);
+      requireOnlineNasPrivateSource(effectiveStatus, String(data.ipAddress ?? device.ipAddress));
+      let existingCapabilities: unknown = {};
+      try { existingCapabilities = JSON.parse(device.capabilitiesJson || "{}"); }
+      catch { throw new ApiError("VALIDATION", "Stored NAS capabilities are malformed; repair the NAS record before enabling it"); }
+      requireOnlineNasNotBench(effectiveStatus, existingCapabilities);
       if (body.coaSecret !== undefined || (body.status !== undefined && effectiveStatus === "ONLINE")) {
         await requireUniqueNasRadiusSecret(candidateCoaSecret, device.id);
       }
