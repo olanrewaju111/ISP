@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // POST /api/mobile/auth/register — customer self-registration (UI-UX §6.3, FR-CUS-001/004)
 // BR-044: the code is dispatched to the customer's contacts (Commtunnel WhatsApp
 // when a phone is on file, email always) and the response carries the MASKED
@@ -7,16 +8,16 @@
 import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
 import { otpEchoEnabled, registerCustomerIdentity } from "@/lib/customer-auth";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
-    await enforceRateLimit(`register:${clientIp(req)}`, 10);
+    await enforceRateLimitStrict(`register:${clientIp(req)}`, 10);
     const body = await req.json();
     // Per-EMAIL bucket (adversarial sweep): XFF rotation defeated the per-IP
     // limit and scripted registration minted unlimited portal identities.
     const regEmail = String(body.email ?? "").trim().toLowerCase().slice(0, 200);
-    if (regEmail) await enforceRateLimit(`register-email:${regEmail}`, 4);
+    if (regEmail) await enforceRateLimitStrict(`register-email:${createHash("sha256").update(regEmail).digest("hex")}`, 4);
     const result = await registerCustomerIdentity({
       name: String(body.name ?? ""),
       email: String(body.email ?? ""),
