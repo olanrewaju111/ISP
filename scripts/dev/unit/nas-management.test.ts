@@ -55,6 +55,24 @@ describe("NAS management URL allowlist", () => {
   });
 });
 
+describe("online NAS source and role gates", () => {
+  test("ONLINE NAS source must be a usable private IPv4 address", () => {
+    expect(() => requireOnlineNasPrivateSource("ONLINE", "10.22.32.1")).not.toThrow();
+    expect(() => requireOnlineNasPrivateSource("ONLINE", "172.16.1.10")).not.toThrow();
+    expect(() => requireOnlineNasPrivateSource("ONLINE", "192.168.88.1")).not.toThrow();
+    for (const ip of ["8.8.8.8", "127.0.0.1", "169.254.1.1", "100.64.1.1", "0.0.0.0"]) {
+      expect(() => requireOnlineNasPrivateSource("ONLINE", ip)).toThrow(/RFC1918 private IPv4/);
+    }
+    expect(() => requireOnlineNasPrivateSource("OFFLINE", "8.8.8.8")).not.toThrow();
+  });
+
+  test("bench/simulator capability cannot be enabled as an ONLINE NAS", () => {
+    expect(() => requireOnlineNasNotBench("ONLINE", { benchSim: true })).toThrow(/Bench\/simulator/);
+    expect(() => requireOnlineNasNotBench("ONLINE", { benchSim: false })).not.toThrow();
+    expect(() => requireOnlineNasNotBench("OFFLINE", { benchSim: true })).not.toThrow();
+  });
+});
+
 describe("online NAS shared-secret requirement", () => {
   test("ONLINE MikroTik NAS cannot be created or left without a secret", () => {
     expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", null)).toThrow(/requires an encrypted RADIUS\/CoA shared secret/);
