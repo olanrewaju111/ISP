@@ -172,32 +172,44 @@ services:
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
       NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
     entrypoint:
-      - /bin/sh
-      - -c
-      - |
-        set -eu
-        printf '%s' "$${RADIUS_REST_SECRET}" | grep -Eq '^[0-9a-fA-F]{48}$' || { echo "Invalid RADIUS_REST_SECRET" >&2; exit 1; }
-        printf '%s' "$${NAS_RADIUS_SECRET}" | grep -Eq '^[0-9a-fA-F]{64}$' || { echo "Invalid NAS_RADIUS_SECRET" >&2; exit 1; }
+        - /bin/sh
+        - -c
+        - |
+          set -eu
 
-        RUNTIME_RADDB=$$$(mktemp -d /tmp/mwc-raddb.XXXXXX)
-        cp -a /etc/raddb/. "$$${RUNTIME_RADDB}/"
-        if [ ! -s "$$${RUNTIME_RADDB}/clients.generated.conf" ]; then
-          echo "Generated production RADIUS client allowlist is missing or empty" >&2
-          exit 1
-        fi
-        NAS_COUNT=$$$(awk '$$$$1 == "client" { n++ } END { print n+0 }' "$$${RUNTIME_RADDB}/clients.generated.conf")
-        if [ "$$${NAS_COUNT}" -lt 1 ]; then
-          echo "No ONLINE NAS clients were rendered; refusing to start FreeRADIUS" >&2
-          exit 1
-        fi
+          printf '%s' "$${RADIUS_REST_SECRET}" |
+            grep -Eq '^[0-9a-fA-F]{48}$' ||
+            { echo "Invalid RADIUS_REST_SECRET" >&2; exit 1; }
 
-        sed -i "s|__RADIUS_REST_SECRET__|$${RADIUS_REST_SECRET}|g" "$$${RUNTIME_RADDB}/sites-enabled/heedfx"
-        if grep -Eq '__RADIUS_REST_SECRET__|__NAS_RADIUS_SECRET__' "$$${RUNTIME_RADDB}/sites-enabled/heedfx" "$$${RUNTIME_RADDB}/clients.generated.conf"; then
-          echo "Unresolved FreeRADIUS secret placeholder" >&2
-          exit 1
-        fi
-        freeradius -C -d "$$${RUNTIME_RADDB}" || { echo "FreeRADIUS configuration validation failed" >&2; exit 1; }
-        exec freeradius -d "$$${RUNTIME_RADDB}" -f
+          RUNTIME_RADDB=$$(mktemp -d /tmp/mwc-raddb.XXXXXX)
+          cp -a /etc/raddb/. "$${RUNTIME_RADDB}/"
+          if [ ! -s "$${RUNTIME_RADDB}/clients.generated.conf" ]; then
+            echo "Generated production RADIUS client allowlist is missing or empty" >&2
+            exit 1
+          fi
+
+          NAS_COUNT=$$(awk '$$1 == "client" { n++ } END { print n+0 }' "$${RUNTIME_RADDB}/clients.generated.conf")
+          if [ "$${NAS_COUNT}" -lt 1 ]; then
+            echo "No ONLINE NAS clients were rendered; refusing to start FreeRADIUS" >&2
+            exit 1
+          fi
+
+          sed -i "s|__RADIUS_REST_SECRET__|$${RADIUS_REST_SECRET}|g" \
+            "$${RUNTIME_RADDB}/sites-enabled/heedfx"
+
+          if grep -Eq '__RADIUS_REST_SECRET__|__NAS_RADIUS_SECRET__' \
+            "$${RUNTIME_RADDB}/sites-enabled/heedfx" \
+            "$${RUNTIME_RADDB}/clients.generated.conf"; then
+            echo "Unresolved FreeRADIUS secret placeholder" >&2
+            exit 1
+          fi
+
+          freeradius -C -d "$${RUNTIME_RADDB}" ||
+            { echo "FreeRADIUS configuration validation failed" >&2; exit 1; }
+
+          exec freeradius -d "$${RUNTIME_RADDB}" -f
+
+
     volumes:
       - ../freeradius/etc:/etc/raddb
     depends_on:
