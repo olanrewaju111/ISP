@@ -36,6 +36,8 @@ The RouterOS API URL host must be the exact IPv4 literal registered in that NAS 
 
 For MikroTik RouterOS, the CoA/Disconnect listener authenticates incoming requests with the shared secret of the matching `/radius` entry. Therefore the encrypted NAS `coaSecret` must equal `NAS_RADIUS_SECRET`; the Admin API and gateway reject a mismatch. Do not configure a separate CoA secret on MikroTik. Other vendors may have separate CoA credentials.
 
+The generated RouterOS configuration pins `/radius` with `src-address=<NASDevice.ipAddress>`, so the source seen by FreeRADIUS matches the DB record. It configures the CoA listener with `/radius incoming set accept=yes port=<coaPort>` (the RouterOS incoming menu is a singleton; do not use `add`) and adds a narrowly scoped input rule for UDP CoA from the configured RADIUS server address. Confirm `RADIUS_HOST` is the source address the NAS actually sees after Docker/host NAT.
+
 The application-level exact-IP pin is not a substitute for host firewall policy. Before enabling the API adapter in production, allow the application container/host to reach only the registered NAS management IPs on TCP 443 (or the explicitly approved management port), and deny other private-network egress from that workload. Apply firewall rules with a tested rollback path; do not flush or replace existing host firewall chains.
 
 ### Encrypt existing NAS credentials
