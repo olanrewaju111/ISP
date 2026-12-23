@@ -63,17 +63,21 @@ async function withBillableCampaignLock<T>(
   write: (tx: Prisma.TransactionClient, placement: BillablePlacement, campaign: BillableCampaign) => Promise<T>,
 ): Promise<T | null> {
   return db.$transaction(async (tx) => {
-    // Lock in a consistent parent-to-child order. Status changes to campaign,
-    // advertiser or placement then serialize against the billable event too.
-    // A no-op UPDATE is a portable write lock: PostgreSQL holds the row lock,
-    // while SQLite serializes writers at database level. The same code path is
-    // exercised by the SQLite CI integration database and PostgreSQL runtime.
-    const campaignLock = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "id" = "id" WHERE "id" = ${campaignId}`;
-    if (campaignLock !== 1) return null;
-    const advertiserLock = await tx.$executeRaw`UPDATE "Advertiser" SET "id" = "id" WHERE "id" = (SELECT "advertiserId" FROM "AdvertisingCampaign" WHERE "id" = ${campaignId})`;
-    if (advertiserLock !== 1) return null;
-    const placementLock = await tx.$executeRaw`UPDATE "AdvertisementPlacement" SET "id" = "id" WHERE "id" = ${placementId} AND "campaignId" = ${campaignId}`;
-    if (placementLock !== 1) return null;
+    // The first statement is a no-op UPDATE on the campaign row. Unlike
+    // SELECT ... FOR UPDATE, this is supported by both PostgreSQL and SQLite:
+    // PostgreSQL takes a row lock; SQLite obtains its write reservation before
+    // reading counters. Every billable writer uses the same lock order.
+    const campaignLock = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "name" = "name" WHERE "id" = ${campaignId}`;
+    if (campaignLock === 0) return null;
+    const campaignRef = await tx.advertisingCampaign.findUnique({
+      where: { id: campaignId },
+      select: { advertiserId: true },
+    });
+    if (!campaignRef) return null;
+    const advertiserLock = await tx.$executeRaw`UPDATE "Advertiser" SET "name" = "name" WHERE "id" = ${campaignRef.advertiserId}`;
+    if (advertiserLock === 0) return null;
+    const placementLock = await tx.$executeRaw`UPDATE "AdvertisementPlacement" SET "name" = "name" WHERE "id" = ${placementId} AND "campaignId" = ${campaignId}`;
+    if (placementLock === 0) return null;
 
     const placement = await tx.advertisementPlacement.findUnique({
       where: { id: placementId },
