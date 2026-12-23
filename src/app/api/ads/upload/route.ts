@@ -54,6 +54,7 @@ export async function POST(req: NextRequest) {
     // EXIF/metadata, rejects malformed/polyglot inputs and caps decoded pixels
     // to protect the portal/browser from decompression bombs.
     let output: Buffer;
+    let outputMetadata: sharp.Metadata;
     try {
       const image = sharp(input, { limitInputPixels: 16_000_000, failOn: "error" });
       const metadata = await image.metadata();
@@ -62,6 +63,7 @@ export async function POST(req: NextRequest) {
         throw new Error("image dimensions exceed the 4096px / 16MP limit");
       }
       output = await image.rotate().webp({ quality: 82, effort: 4 }).toBuffer();
+      outputMetadata = await sharp(output).metadata();
     } catch (error) {
       throw new ApiError("VALIDATION", error instanceof Error && error.message.includes("dimensions")
         ? error.message
@@ -78,8 +80,8 @@ export async function POST(req: NextRequest) {
       url: `/uploads/ads/${name}`,
       bytes: output.length,
       contentType: "image/webp",
-      width: (await sharp(output).metadata()).width,
-      height: (await sharp(output).metadata()).height,
+      width: outputMetadata.width,
+      height: outputMetadata.height,
     });
   });
 }
