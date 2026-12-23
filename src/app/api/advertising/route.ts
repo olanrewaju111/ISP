@@ -513,8 +513,28 @@ export async function POST(req: NextRequest) {
         data.approvedAt = null;
       }
       if (!Object.keys(data).length) throw new ApiError("VALIDATION", "nothing to update");
-      const placement = await db.advertisementPlacement.update({ where: { id: existing.id }, data });
-      await audit({ actor: user, action: "PLACEMENT_UPDATE", entityType: "AdvertisementPlacement", entityId: placement.id, before: { status: existing.status }, after: { status: placement.status, contentChanged, campaign: existing.campaign.name } });
+      const placement = await db.$transaction(async (tx) => {
+        // Match the billable writer's parent-to-child lock order. This prevents
+        // campaign resume/pause and creative edits from racing each other.
+        const campaignLock = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "name" = "name" WHERE "id" = ${existing.campaignId}`;
+        if (campaignLock === 0) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+        const placementLock = await tx.$executeRaw`UPDATE "AdvertisementPlacement" SET "name" = "name" WHERE "id" = ${existing.id} AND "campaignId" = ${existing.campaignId}`;
+        if (placementLock === 0) throw new ApiError("NOT_FOUND", "Placement not found", 404);
+        const current = await tx.advertisementPlacement.findUnique({
+          where: { id: existing.id },
+          include: { campaign: { select: { id: true, name: true, status: true } } },
+        });
+        if (!current) throw new ApiError("NOT_FOUND", "Placement not found", 404);
+        if (JSON.stringify(current) !== JSON.stringify(existing)) {
+          throw new ApiError("CONFLICT", "Placement or campaign changed while this edit was being saved. Reload and retry.", 409);
+        }
+        if (!(PLACEMENT_EDITABLE_CAMPAIGN_STATUSES as readonly string[]).includes(current.campaign.status)) {
+          throw new ApiError("CONFLICT", "Campaign is no longer editable. Pause it and reload before editing the placement.", 409);
+        }
+        const updated = await tx.advertisementPlacement.update({ where: { id: current.id }, data });
+        await auditInTx(tx, { actor: user, action: "PLACEMENT_UPDATE", entityType: "AdvertisementPlacement", entityId: updated.id, before: { status: current.status }, after: { status: updated.status, contentChanged, campaign: current.campaign.name } });
+        return updated;
+      });
       return ok({ placement: { id: placement.id, status: placement.status, reReview: contentChanged && existing.status !== "PENDING_APPROVAL" } });
     }
 
