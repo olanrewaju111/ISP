@@ -127,11 +127,12 @@ function secretsEqual(a: string, b: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-function assertMikrotikCoaUsesRadiusSecret(vendor: string, coaSecret: string): void {
-  if (vendor !== "MIKROTIK") return;
-  const radiusSecret = process.env.NAS_RADIUS_SECRET?.trim();
-  if (!radiusSecret || !secretsEqual(coaSecret, radiusSecret)) {
-    throw new Error("MikroTik CoA secret must match NAS_RADIUS_SECRET configured in RouterOS /radius; RouterOS uses that RADIUS entry's shared secret for incoming CoA");
+function assertMikrotikCoaSecretShape(vendor: string, coaSecret: string): void {
+  // The encrypted NAS row is the source of truth for both FreeRADIUS client
+  // authentication and RouterOS incoming CoA. Per-NAS secrets are independent;
+  // a global NAS_RADIUS_SECRET would unnecessarily couple every MikroTik.
+  if (vendor === "MIKROTIK" && !/^[0-9a-fA-F]{64}$/.test(coaSecret)) {
+    throw new Error("MikroTik RADIUS/CoA shared secret must be 64 hexadecimal characters");
   }
 }
 
@@ -615,7 +616,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       !["PROVISION", "SOCIAL_SCOPE_APPLY", "SOCIAL_SCOPE_REMOVE"].includes(opts.operation);
 
     if (sessionScoped) {
-      assertMikrotikCoaUsesRadiusSecret(device.vendor, coaSecret!);
+      assertMikrotikCoaSecretShape(device.vendor, coaSecret!);
       outcome.adapter = "RADIUS_COA";
 
       const username = opts.radiusUserName;
@@ -716,7 +717,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       device.coaSecret &&
       !["PROVISION", "SOCIAL_SCOPE_APPLY", "SOCIAL_SCOPE_REMOVE"].includes(opts.operation)
     ) {
-      assertMikrotikCoaUsesRadiusSecret(device.vendor, coaSecret!);
+      assertMikrotikCoaSecretShape(device.vendor, coaSecret!);
       outcome.adapter = "RADIUS_COA";
 
       const username = opts.radiusUserName;
