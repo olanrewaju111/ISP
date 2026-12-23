@@ -534,6 +534,22 @@ try {
   check("ROL-POOL", "usage draws the banked pool first, then the paid allowance", afterUse.rolloverUsedMb === 1024 && afterUse.dataUsedMb === 1500 && Math.abs(rem - 2596) < 1,
     `900MB delta vs 1024MB pool -> rolloverUsedMb ${afterUse.rolloverUsedMb} (pool exhausted first), dataUsedMb ${afterUse.dataUsedMb} total, remaining ${rem} MB = 3072 - (1500-1024)`);
 
+  // Output-only Interim updates must still be attributed. The old accounting
+  // path gated all subscription usage on inputOctetsMb being present, silently
+  // dropping upload-only snapshots.
+  const beforeUploadOnly = await db.subscription.findUnique({ where: { id: rolW.subscriptionId } });
+  await processAccountingEvent({
+    sessionKey: sess.sessionKey, eventType: "INTERIM", outputOctetsMb: 25,
+    reportedAt: new Date(t1.getTime() + 120000),
+  });
+  const afterUploadOnly = await db.subscription.findUnique({ where: { id: rolW.subscriptionId } });
+  check("RAD-UPLOAD-ONLY", "output-only accounting snapshots are charged atomically",
+    !!beforeUploadOnly && !!afterUploadOnly &&
+    afterUploadOnly.uploadUsedMb - beforeUploadOnly.uploadUsedMb === 25 &&
+    afterUploadOnly.dataUsedMb - beforeUploadOnly.dataUsedMb === 25 &&
+    (await db.radiusSession.findUnique({ where: { id: sess.id } }))?.outputOctetsMb === 25,
+    `upload +25MB -> subscription upload +${afterUploadOnly?.uploadUsedMb! - beforeUploadOnly?.uploadUsedMb!}MB, total +${afterUploadOnly?.dataUsedMb! - beforeUploadOnly?.dataUsedMb!}MB, session output counter ${(await db.radiusSession.findUnique({ where: { id: sess.id } }))?.outputOctetsMb}MB`);
+
   // (g) forfeit sweep: pool remainder dies at the grace deadline, consumption trail kept
   await db.subscription.update({ where: { id: rolAG.subscriptionId }, data: { rolloverMb: 1024, rolloverUsedMb: 100, rolloverExpiresAt: new Date(Date.now() - 36e5) } });
   const sweep = await runRolloverSweep();
