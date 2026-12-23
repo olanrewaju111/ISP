@@ -86,6 +86,14 @@ try {
     }
     const secret = decryptCoaSecret(nas.coaSecret, nas.code, key);
     if (!/^[0-9a-fA-F]{64}$/.test(secret)) throw new Error(`NAS ${nas.code} RADIUS secret must be 64 hexadecimal characters`);
+    const platformSecrets = [
+      process.env.HFX_NAS_CREDENTIAL_KEY,
+      process.env.RADIUS_REST_SECRET,
+    ].filter((value) => typeof value === "string" && value.length > 0)
+      .map((value) => value.toLowerCase());
+    if (platformSecrets.includes(secret.toLowerCase())) {
+      throw new Error(`NAS ${nas.code} reuses a platform security secret; rotate it before rendering`);
+    }
     if (secrets.has(secret.toLowerCase())) {
       throw new Error(`NAS ${nas.code} reuses a RADIUS/CoA secret assigned to another NAS; use a unique per-device secret`);
     }
