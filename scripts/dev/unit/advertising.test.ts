@@ -6,7 +6,7 @@ import { describe, test, expect } from "bun:test";
 import {
   isLegalTransition, isApprovalGradeTransition,
   validateTargeting, parseTargeting, targetingMatches,
-  withinEffectiveWindow,
+  withinEffectiveWindow, parseCampaignDate,
   derivedSpendKobo, budgetAllowsNextEvent,
   daySalt, viewerHashOf,
   sanitizeCreativeText,
@@ -88,6 +88,22 @@ describe("targeting", () => {
     expect(targetingMatches(t, { customerType: "SME", productCategories: ["FIXED_DATA"] })).toBe(true);
     expect(targetingMatches(t, { customerType: "SME", productCategories: ["UNLIMITED"] })).toBe(false);
     expect(targetingMatches(t, { customerType: "RESIDENTIAL", productCategories: ["FIXED_DATA"] })).toBe(false);
+  });
+});
+
+describe("campaign date input boundaries", () => {
+  test("date-only start is inclusive at UTC midnight", () => {
+    expect(parseCampaignDate("2026-12-23", "start")?.toISOString()).toBe("2026-12-23T00:00:00.000Z");
+  });
+  test("date-only end includes the selected calendar day", () => {
+    expect(parseCampaignDate("2026-12-23", "end")?.toISOString()).toBe("2026-12-24T00:00:00.000Z");
+  });
+  test("ISO timestamps retain their exact instant", () => {
+    expect(parseCampaignDate("2026-12-23T14:30:00.000Z", "end")?.toISOString()).toBe("2026-12-23T14:30:00.000Z");
+  });
+  test("empty and invalid values are handled without throwing", () => {
+    expect(parseCampaignDate(null, "start")).toBeNull();
+    expect(Number.isNaN(parseCampaignDate("not-a-date", "end")?.getTime())).toBe(true);
   });
 });
 
