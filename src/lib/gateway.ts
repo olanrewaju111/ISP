@@ -47,7 +47,7 @@ export type EnforcementDispatch = {
 import { createSocket, type RemoteInfo } from "node:dgram";
 import { isIP } from "node:net";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { clampAttrValue, coaAckAuthenticatorValid, COA_ACK, COA_NAK, DISCONNECT_ACK, DISCONNECT_NAK } from "@/lib/coa";
+import { clampAttrValue, coaAckAuthenticatorValid, coaResponsePeerMatches, COA_ACK, COA_NAK, DISCONNECT_ACK, DISCONNECT_NAK } from "@/lib/coa";
 
 /**
  * Build a CoA-Request (43) or Disconnect-Request (40) packet with
@@ -143,11 +143,12 @@ function sendCoa(nasIp: string, port: number, secret: string, packet: Buffer, ex
       try { sock.close(); } catch { /* already closed */ }
       reject(new Error(`CoA timeout after ${timeoutMs}ms — no validated ACK from ${nasIp}:${port}`));
     }, timeoutMs);
-    sock.on("message", (msg: Buffer, _rinfo: RemoteInfo) => {
+    sock.on("message", (msg: Buffer, rinfo: RemoteInfo) => {
       if (msg.length >= 1 && (msg[0] === expectAck || msg[0] === expectNak)) {
         // RFC 5176: validate the Response Authenticator before trusting ACK/NAK.
         // Spoofed or corrupt datagrams are silently ignored — keep listening for
         // the genuine reply until the timeout closes the window.
+        if (!coaResponsePeerMatches(nasIp, rinfo.address)) return;
         if (!coaAckAuthenticatorValid(msg, requestAuth, secret)) return;
         clearTimeout(timer);
         try { sock.close(); } catch { /* already closed */ }
