@@ -8,7 +8,7 @@ import re
 import yaml
 from pathlib import Path
 
-ROOT = Path("/home/z/my-project")
+ROOT = Path(__file__).resolve().parents[2]
 fails: list[str] = []
 runs = 0
 
@@ -25,7 +25,7 @@ def check(name, ok, detail=""):
 d = yaml.safe_load((ROOT / "infra/production/docker-compose.yml").read_text())
 svcs = d["services"]
 
-check("(core) services exactly postgres/redis/app/freeradius", set(svcs) == {"postgres", "redis", "app", "freeradius"})
+check("(core) services include DB-backed NAS renderer before FreeRADIUS", set(svcs) == {"postgres", "redis", "app", "radius-client-render", "freeradius"})
 app_env = svcs["app"]["environment"]
 core = ["DATABASE_URL", "REDIS_URL", "NODE_ENV", "RADIUS_REST_SECRET"]
 check("(core) env wired into app", all(k in app_env for k in core), ", ".join(core))
@@ -37,10 +37,12 @@ check("(core) postgres requires POSTGRES_PASSWORD (:? gate)",
       str(svcs["postgres"]["environment"]["POSTGRES_PASSWORD"]).startswith("${POSTGRES_PASSWORD:?"))
 check("(core) app requires RADIUS_REST_SECRET (:? gate)",
       str(app_env["RADIUS_REST_SECRET"]).startswith("${RADIUS_REST_SECRET:?"))
-check("(core) healthcheck chain pg/redis healthy -> app healthy -> freeradius",
+check("(core) app healthy -> DB-backed NAS renderer completed -> FreeRADIUS",
       svcs["app"]["depends_on"]["postgres"]["condition"] == "service_healthy"
       and svcs["app"]["depends_on"]["redis"]["condition"] == "service_healthy"
+      and svcs["radius-client-render"]["depends_on"]["app"]["condition"] == "service_healthy"
       and svcs["freeradius"]["depends_on"]["app"]["condition"] == "service_healthy"
+      and svcs["freeradius"]["depends_on"]["radius-client-render"]["condition"] == "service_completed_successfully"
       and all("healthcheck" in svcs[s] for s in ("postgres", "redis", "app")))
 fr_entry = svcs["freeradius"]["entrypoint"][2]
 check("(core) freeradius entrypoint swaps secret through the closing quote (no doubling)",
@@ -56,14 +58,22 @@ check("(core) ports 3000/tcp + LAN-bound 1812-1813/udp only",
       svcs["app"]["ports"] == ["3000:3000"] and svcs["freeradius"]["ports"] ==
       ["${HFX_RADIUS_BIND_IP:-10.22.32.10}:1812:1812/udp",
        "${HFX_RADIUS_BIND_IP:-10.22.32.10}:1813:1813/udp"])
+check("(core) NAS renderer uses isolated Docker target and encrypted DB inputs",
+      svcs["radius-client-render"]["build"]["target"] == "radius-config"
+      and "HFX_NAS_CREDENTIAL_KEY" in svcs["radius-client-render"]["environment"]
+      and "NAS_RADIUS_SECRET" in svcs["radius-client-render"]["environment"]
+      and svcs["radius-client-render"]["restart"] == "no")
+check("(core) FreeRADIUS clients.conf includes generated runtime allowlist",
+      "$INCLUDE ${confdir}/clients.generated.conf" in (ROOT / "infra/freeradius/etc/clients.conf").read_text()
+      and "clients.generated.conf" in (ROOT / ".gitignore").read_text())
 check("(core) named volumes pgdata/redisdata", sorted(d["volumes"]) == ["pgdata", "redisdata"])
 
 # ── B. root docker-compose.yml — unified full stack
 r = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
 rs = r["services"]
 
-check("(unified) services = core 4 + migrate + adminer(tools)",
-      set(rs) == {"postgres", "redis", "migrate", "app", "freeradius", "adminer"}
+check("(unified) services include NAS renderer + migrate + adminer(tools)",
+      set(rs) == {"postgres", "redis", "migrate", "app", "radius-client-render", "freeradius", "adminer"}
       and rs["adminer"].get("profiles") == ["tools"], f"{sorted(rs)}")
 renv = rs["app"]["environment"]
 check("(unified) app env covers core + providers + OTP gate",
@@ -81,10 +91,13 @@ dockerfile_txt = (ROOT / "infra/production/Dockerfile").read_text()
 check("(unified) migrate target CMD runs prisma migrate deploy on the postgres schema",
       "FROM deps AS migrate" in dockerfile_txt and mig_cmd in dockerfile_txt
       and "schema.postgres.prisma" in dockerfile_txt)
-check("(unified) app waits for migrate service_completed_successfully + pg/redis healthy",
+check("(unified) app waits for migrate + NAS renderer waits for app health",
       rs["app"]["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
       and rs["app"]["depends_on"]["postgres"]["condition"] == "service_healthy"
-      and rs["app"]["depends_on"]["redis"]["condition"] == "service_healthy")
+      and rs["app"]["depends_on"]["redis"]["condition"] == "service_healthy"
+      and rs["radius-client-render"]["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
+      and rs["radius-client-render"]["depends_on"]["postgres"]["condition"] == "service_healthy"
+      and rs["freeradius"]["depends_on"]["radius-client-render"]["condition"] == "service_completed_successfully")
 check("(unified) app healthcheck present (unauthenticated DB-backed /api/health)",
       "wget" in rs["app"]["healthcheck"]["test"][1] and "/api/health" in rs["app"]["healthcheck"]["test"][1])
 check("(unified) freeradius entrypoint: quote-safe secret swap + bridge URI sed then exec -f",
@@ -98,6 +111,11 @@ check("(unified) parameterized app/adminer ports + LAN-bound RADIUS ports",
       ["${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_AUTH_PORT:-1812}:1812/udp",
        "${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"]
       and rs["adminer"]["ports"] == ["${HFX_ADMINER_PORT:-8081}:8080"])
+check("(unified) NAS renderer uses isolated Docker target and encrypted DB inputs",
+      rs["radius-client-render"]["build"]["target"] == "radius-config"
+      and "HFX_NAS_CREDENTIAL_KEY" in rs["radius-client-render"]["environment"]
+      and "NAS_RADIUS_SECRET" in rs["radius-client-render"]["environment"]
+      and rs["radius-client-render"]["restart"] == "no")
 check("(unified) named volumes pgdata/redisdata",
       sorted(r["volumes"]) == ["pgdata", "redisdata"])
 check("(unified) project name heedfx shared with core stack (mixed bring-up refused)",
@@ -191,6 +209,13 @@ check("(firewall) installer is explicit, preflighted, and reapplies after Docker
 check("(firewall) rollback removes only MWC-owned chains",
       all(name in rollback for name in ("MWC-RADIUS-IN", "MWC-RADIUS-DOCKER",
                                         "MWC-RADIUS6-IN", "MWC-RADIUS6-DOCKER")))
+egress_fw = (ROOT / "scripts/security/nas-egress-firewall.sh").read_text()
+check("(firewall) app private egress is dry-run by default and scoped to DOCKER-USER",
+      'MODE="${1:---dry-run}"' in egress_fw and "MWC-NAS-EGRESS" in egress_fw
+      and "ESTABLISHED,RELATED" in egress_fw and "DOCKER-USER" in egress_fw)
+check("(firewall) RADIUS ingress and app egress are separate owned policies",
+      "MWC-RADIUS-IN" in fw and "MWC-NAS-EGRESS" in egress_fw
+      and "HFX_NAS_EGRESS_ALLOWLIST" in egress_fw)
 
 print(f"\nCOMPOSE VALIDATION: {runs - len(fails)} PASS / {len(fails)} FAIL")
 raise SystemExit(1 if fails else 0)
