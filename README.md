@@ -38,8 +38,9 @@ agent portal `/agent`, customer portal `/portal` self-registration or the
 
 ## Docker stack
 
-`docker-compose.yml` is the unified development/staging stack and uses the lab `NAS_RADIUS_SECRET`.
-`infra/production/docker-compose.yml` uses independently encrypted per-NAS secrets instead. Both provide
+`docker-compose.yml` and `infra/production/docker-compose.yml` use independently encrypted per-NAS secrets.
+Only the isolated `infra/freeradius` lab stack and `scripts/dev/nas-wiring.ts` use the lab-only
+`NAS_RADIUS_SECRET`. Both production-capable stacks provide
 platform + FreeRADIUS (1812/1813 UDP) + Adminer only in the tools profile. The app binds to host
 loopback on `${HFX_APP_PORT:-3000}`; use the provided Nginx site example in
 `infra/production/nginx-site.conf` for public HTTPS. Only publish ports 80/443
