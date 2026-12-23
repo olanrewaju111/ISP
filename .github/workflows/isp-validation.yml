@@ -107,6 +107,7 @@ jobs:
           bash -n scripts/dev/rotate-radius-secret.sh
           bash -n infra/freeradius/radtest-lab.sh
           bash -n tests/compose-entrypoint-proof.sh
+          bash -n scripts/security/nas-egress-firewall.sh
       - name: Validate Compose files
         env:
           POSTGRES_PASSWORD: test-postgres-password
