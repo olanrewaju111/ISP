@@ -351,8 +351,19 @@ export async function POST(req: NextRequest) {
         if (locked === 0) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
         const current = await tx.advertisingCampaign.findUnique({ where: { id: existing.id }, include: { placements: true } });
         if (!current) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
-        if (JSON.stringify(current) !== JSON.stringify(existing)) {
-          throw new ApiError("CONFLICT", "Campaign or its placements changed while this edit was being saved. Reload and retry.", 409);
+        const campaignChanged =
+          current.status !== existing.status
+          || current.name !== existing.name
+          || current.startsAt?.getTime() !== existing.startsAt?.getTime()
+          || current.endsAt?.getTime() !== existing.endsAt?.getTime()
+          || current.budgetKobo !== existing.budgetKobo
+          || current.pricingModel !== existing.pricingModel
+          || current.cpmKobo !== existing.cpmKobo
+          || current.cpcKobo !== existing.cpcKobo
+          || current.targetingJson !== existing.targetingJson
+          || current.notes !== existing.notes;
+        if (campaignChanged) {
+          throw new ApiError("CONFLICT", "Campaign changed while this edit was being saved. Reload and retry.", 409);
         }
         if (!(CAMPAIGN_EDITABLE_STATUSES as readonly string[]).includes(current.status)) {
           throw new ApiError("CONFLICT", "Campaign is no longer editable. Reload and retry.", 409);
