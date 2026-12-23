@@ -652,6 +652,7 @@ export type RadiusAccountingPayload = {
   outputOctets?: number;
   outputGigawords?: number;
   sessionTimeSec?: number;
+  acctDelayTimeSec?: number; // RFC 2866 Acct-Delay-Time; used to estimate NAS event time
   calledStationId?: string;
   callingStationId?: string;
   reportedAt?: Date;
@@ -694,6 +695,11 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   // Accounting-On/Off are NAS lifecycle notifications, not session events.
   if (p.statusType === "ACCOUNTING_ON" || p.statusType === "ACCOUNTING_OFF") {
     return { processed: true, anomaly: p.statusType, sessionId: undefined };
+  }
+  // Session-Time is monotonic within one NAS session. Without it, a delayed
+  // snapshot or counter reset cannot be distinguished safely in production.
+  if (process.env.NODE_ENV === "production" && p.sessionTimeSec === undefined) {
+    return { processed: false, anomaly: "SESSION_TIME_REQUIRED" };
   }
   const sessionKey = p.sessionKey.slice(0, 128);
   const acctSessionId = p.acctSessionId?.slice(0, 128) || null;
@@ -808,7 +814,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
     inputOctetsMb: inMb === undefined ? undefined : Number(inMb.toFixed(3)),
     outputOctetsMb: outMb === undefined ? undefined : Number(outMb.toFixed(3)),
     sessionTimeSec: p.sessionTimeSec,
-    reportedAt: p.reportedAt,
+    reportedAt: p.reportedAt ?? new Date(Date.now() - Math.max(0, Math.min(86400, p.acctDelayTimeSec ?? 0)) * 1000),
     correlationId: corr,
   });
 }
