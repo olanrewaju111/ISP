@@ -20,7 +20,9 @@ export function isTrustedHotspotOrigin(req: NextRequest): boolean {
   if (configured) {
     try {
       const publicUrl = new URL(configured);
-      if (!publicUrl.username && !publicUrl.password && (process.env.NODE_ENV !== "production" || publicUrl.protocol === "https:") && publicUrl.origin === origin.origin) return true;
+      if (!publicUrl.username && !publicUrl.password &&
+          (publicUrl.protocol === "https:" || process.env.NODE_ENV !== "production" && publicUrl.protocol === "http:") &&
+          publicUrl.origin === origin.origin) return true;
     } catch {
       // Invalid public-origin configuration is not trusted.
     }
