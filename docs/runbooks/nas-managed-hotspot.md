@@ -26,6 +26,10 @@ Production clients.conf contains only the explicitly configured physical NAS cli
 
 ## NAS source binding, private management and credential encryption
 
+### Session identity binding
+
+For an existing accounting session, NAS identity, subscriber/service ownership and the first observed Calling-Station-Id are immutable bindings. A later packet that changes the MAC is quarantined as `CALLING_STATION_MISMATCH`; it cannot rewrite the session's device identity or redirect a targeted CoA/Disconnect. Correct the NAS session lifecycle and start a fresh session rather than editing the historical binding.
+
 ### Accounting event ordering and counter resets
 
 FreeRADIUS forwards `Acct-Delay-Time` and `Acct-Session-Time`. The platform estimates the NAS event time from the delay attribute and rejects a session-time regression within the same session key. `Acct-Session-Time` is used to confirm a lower octet counter as a new epoch. If it is absent or does not advance, the lower counter is recorded as `COUNTER_RESET_UNCONFIRMED` and is not charged; ordinary monotonic counters can still be processed. A regression is stored as an unprocessed anomaly and is not charged. A lower octet counter is treated as a new counter epoch only when session time has advanced; a decrease without session-time advance is recorded as `COUNTER_RESET_UNCONFIRMED` and not charged. `Accounting-Stop` is terminal: an identical retransmission is idempotent, while any later changed Stop or late Start/Interim is rejected without mutating session counters or usage. This is deliberately fail-closed to avoid charging delayed pre-reset counters twice. Investigate `SESSION_TIME_REGRESSION` and `COUNTER_RESET_UNCONFIRMED` anomalies; establish a fresh RADIUS session before restoring a session whose NAS counters reset.
