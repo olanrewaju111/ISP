@@ -76,6 +76,15 @@ jobs:
             echo "dig=missing"
           fi
           echo
+          echo "=== VPS SSH automation prerequisites (key contents withheld) ==="
+          if [ -d "$HOME/.ssh" ]; then
+            find "$HOME/.ssh" -maxdepth 1 -type f ! -name known_hosts ! -name config -printf '%f mode=%m\\n' | sort
+            if ssh-keygen -F 187.77.102.3 >/dev/null 2>&1; then echo "vps_host_key=known"; else echo "vps_host_key=not-known"; fi
+          else
+            echo "ssh_directory=absent"
+          fi
+          if [ -n "${SSH_AUTH_SOCK:-}" ]; then ssh-add -l 2>/dev/null || true; else echo "ssh_agent=not-configured"; fi
+          echo
           echo "=== Outbound IPv4 for HostAfrica API allowlist ==="
           curl -4 --connect-timeout 5 --max-time 8 -sS https://api.ipify.org || true
           echo
