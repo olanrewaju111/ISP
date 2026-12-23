@@ -28,7 +28,7 @@ Production clients.conf contains only the explicitly configured physical NAS cli
 
 ### Accounting event ordering and counter resets
 
-FreeRADIUS forwards `Acct-Delay-Time` and `Acct-Session-Time`. The platform estimates the NAS event time from the delay attribute and rejects a session-time regression within the same session key. Production accounting requires `Acct-Session-Time` for Start/Interim/Stop. A regression is stored as an unprocessed anomaly and is not charged; the NAS must establish a fresh RADIUS session rather than reusing a reset session key. This is deliberately fail-closed to avoid charging delayed pre-reset counters twice. Investigate `SESSION_TIME_REGRESSION` anomalies before restoring the subscriber session.
+FreeRADIUS forwards `Acct-Delay-Time` and `Acct-Session-Time`. The platform estimates the NAS event time from the delay attribute and rejects a session-time regression within the same session key. Production accounting requires `Acct-Session-Time` for Start/Interim/Stop. A regression is stored as an unprocessed anomaly and is not charged. A lower octet counter is treated as a new counter epoch only when session time has advanced; a decrease without session-time advance is recorded as `COUNTER_RESET_UNCONFIRMED` and not charged. This is deliberately fail-closed to avoid charging delayed pre-reset counters twice. Investigate `SESSION_TIME_REGRESSION` and `COUNTER_RESET_UNCONFIRMED` anomalies; establish a fresh RADIUS session before restoring a session whose NAS counters reset.
 
 ### RADIUS source identity
 
