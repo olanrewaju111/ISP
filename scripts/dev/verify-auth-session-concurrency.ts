@@ -96,6 +96,14 @@ try {
   }
   assert(staleStaffLoginRejected, "staff login cannot mint a session with a password hash invalidated by reset");
 
+  let staleStaffRoleRejected = false;
+  try {
+    await createSession(staff.id, "postgres-ci-stale-role", resetStaffPasswordHash, "AGENT", null);
+  } catch {
+    staleStaffRoleRejected = true;
+  }
+  assert(staleStaffRoleRejected, "staff login cannot mint a session with a role snapshot invalidated by an administrative change");
+
   const customer = await db.customer.create({
     data: {
       code: `HFX-C-CI-${suffix}`,
