@@ -263,7 +263,7 @@ const storedCredential = reconnectUsername
 check("reconnect secret is not stored in plaintext", !!storedCredential && storedCredential.secretDigest !== reconnectSecret && !storedCredential.secretCiphertext.includes(reconnectSecret));
 check("credential is bound to the redeemed device and NAS", storedCredential?.deviceMac === MAC_A && !!storedCredential.nasDeviceId);
 const forgedRevoke = await fetch(`${BASE}/api/hotspot/reconnect/revoke`, {
-  method: "POST", headers: { Cookie: `mwc_hotspot_reconnect=${reconnectUsername}.not-the-secret` },
+  method: "POST", headers: { "content-type": "application/json", Cookie: `mwc_hotspot_reconnect=${reconnectUsername}.not-the-secret` }, body: JSON.stringify({}),
 });
 const afterForgedRevoke = reconnectUsername ? await db.hotspotReconnectCredential.findUnique({ where: { username: reconnectUsername } }) : null;
 check("knowing the random RADIUS username alone cannot revoke a credential", forgedRevoke.status === 200 && forgedRevoke.ok && !afterForgedRevoke?.revokedAt);
@@ -378,6 +378,17 @@ check("the device-bound portal keeps authorized plan/history access after Accoun
 const stoppedStatus = await api("GET", `/api/hotspot/status?mac=${encodeURIComponent(MAC_A)}&ip=${encodeURIComponent(stepIp(8))}&nas=NAS-LKK-01`, undefined, stepIp(8));
 check("status goes offline after Accounting-Stop", stoppedStatus.status === 200 && stoppedStatus.json.data?.online === false);
 // Rotate once more to prove that recovery invalidates the previous credential.
+ // Consumed challenges retain the production 60-second resend cooldown; wait
+ // for that persisted cooldown rather than weakening the production policy.
+const previousChallenge = await db.hotspotRecoveryChallenge.findUnique({
+  where: { subscriptionId: activeSub!.id },
+  select: { createdAt: true },
+});
+const recoveryCooldownRemaining = Math.max(0, 60_000 - (Date.now() - (previousChallenge?.createdAt.getTime() ?? 0)));
+if (recoveryCooldownRemaining > 0) {
+  console.log(`Waiting ${Math.ceil(recoveryCooldownRemaining / 1000)}s for the recovery resend cooldown...`);
+  await new Promise((resolve) => setTimeout(resolve, recoveryCooldownRemaining));
+}
 const recoveryRequest2 = await api("POST", "/api/hotspot/recovery/request", {
   email: EMAIL, subscriptionReference: activeSub!.reference,
 }, stepIp(9));
@@ -411,7 +422,7 @@ const activeReconnectSecret = secret2;
 
 const beforeRevoke = await db.hotspotReconnectCredential.findUnique({ where: { username: activeReconnectUsername } });
 const revoke = await fetch(`${BASE}/api/hotspot/reconnect/revoke`, {
-  method: "POST", headers: { Cookie: `mwc_hotspot_reconnect=${activeReconnectCookie}` },
+  method: "POST", headers: { "content-type": "application/json", Cookie: `mwc_hotspot_reconnect=${activeReconnectCookie}` }, body: JSON.stringify({}),
 });
 const afterRevoke = await db.hotspotReconnectCredential.findUnique({ where: { username: activeReconnectUsername } });
 check("customer revoke marks the credential revoked", revoke.status === 200 && !!beforeRevoke && !!afterRevoke?.revokedAt);
