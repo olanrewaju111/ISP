@@ -139,6 +139,10 @@ try {
     !(await recordImpression(gatePlacement.id, gateCampaign.id, "CUSTOMER_APP", "192.0.2.10", new Date())),
     "writer rejects a caller-supplied surface that differs from the stored placement",
   );
+  assert(
+    !(await recordClick(gatePlacement.id, gateCampaign.id, "192.0.2.10", new Date())),
+    "writer rejects direct click accounting when the placement has no destination URL",
+  );
   await db.advertisementPlacement.update({ where: { id: gatePlacement.id }, data: { status: "PAUSED" } });
   assert(
     !(await recordImpression(gatePlacement.id, gateCampaign.id, "CAPTIVE_PORTAL", "192.0.2.10", new Date())),
