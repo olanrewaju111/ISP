@@ -235,22 +235,31 @@ export async function POST(req: NextRequest) {
       if (startsAt && endsAt && endsAt.getTime() <= startsAt.getTime()) {
         throw new ApiError("VALIDATION", "endsAt must be after startsAt");
       }
-      const camp = await db.advertisingCampaign.create({
-        data: {
-          advertiserId: advertiser.id,
-          name,
-          status: "PENDING_APPROVAL", // FR-ADV-003 approval workflow
-          startsAt, endsAt,
-          budgetKobo,
-          pricingModel,
-          cpmKobo,
-          cpcKobo,
-          targetingJson: Object.keys(targeting.value).length ? JSON.stringify(targeting.value) : null,
-          createdBy: user.userId, // four-eyes base: this actor can never approve it
-          notes: body.notes ? sanitizeCreativeText(String(body.notes), 500) : null,
-        },
+      const camp = await db.$transaction(async (tx) => {
+        const locked = await tx.$executeRaw`UPDATE "Advertiser" SET "name" = "name" WHERE "id" = ${advertiser.id}`;
+        if (locked === 0) throw new ApiError("NOT_FOUND", "Advertiser not found", 404);
+        const currentAdvertiser = await tx.advertiser.findUnique({ where: { id: advertiser.id } });
+        if (!currentAdvertiser || currentAdvertiser.status !== "ACTIVE") {
+          throw new ApiError("CONFLICT", "Advertiser is no longer ACTIVE; campaign was not created.", 409);
+        }
+        const created = await tx.advertisingCampaign.create({
+          data: {
+            advertiserId: currentAdvertiser.id,
+            name,
+            status: "PENDING_APPROVAL", // FR-ADV-003 approval workflow
+            startsAt, endsAt,
+            budgetKobo,
+            pricingModel,
+            cpmKobo,
+            cpcKobo,
+            targetingJson: Object.keys(targeting.value).length ? JSON.stringify(targeting.value) : null,
+            createdBy: user.userId, // four-eyes base: this actor can never approve it
+            notes: body.notes ? sanitizeCreativeText(String(body.notes), 500) : null,
+          },
+        });
+        await auditInTx(tx, { actor: user, action: "CAMPAIGN_CREATE", entityType: "AdvertisingCampaign", entityId: created.id, after: { name: created.name, advertiser: currentAdvertiser.name, pricingModel, budgetKobo: created.budgetKobo } });
+        return created;
       });
-      await audit({ actor: user, action: "CAMPAIGN_CREATE", entityType: "AdvertisingCampaign", entityId: camp.id, after: { name: camp.name, advertiser: advertiser.name, pricingModel, budgetKobo: camp.budgetKobo } });
       return ok({ campaign: { id: camp.id, name: camp.name, status: camp.status } }, 201);
     }
 
@@ -326,8 +335,21 @@ export async function POST(req: NextRequest) {
         data.approvedBy = null;
         data.approvedAt = null;
       }
-      const camp = await db.advertisingCampaign.update({ where: { id: existing.id }, data });
-      await audit({ actor: user, action: "CAMPAIGN_UPDATE", entityType: "AdvertisingCampaign", entityId: camp.id, before: { status: existing.status }, after: { status: camp.status, fields: Object.keys(data) } });
+      const camp = await db.$transaction(async (tx) => {
+        const locked = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "name" = "name" WHERE "id" = ${existing.id}`;
+        if (locked === 0) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+        const current = await tx.advertisingCampaign.findUnique({ where: { id: existing.id }, include: { placements: true } });
+        if (!current) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+        if (JSON.stringify(current) !== JSON.stringify(existing)) {
+          throw new ApiError("CONFLICT", "Campaign or its placements changed while this edit was being saved. Reload and retry.", 409);
+        }
+        if (!(CAMPAIGN_EDITABLE_STATUSES as readonly string[]).includes(current.status)) {
+          throw new ApiError("CONFLICT", "Campaign is no longer editable. Reload and retry.", 409);
+        }
+        const updated = await tx.advertisingCampaign.update({ where: { id: current.id }, data });
+        await auditInTx(tx, { actor: user, action: "CAMPAIGN_UPDATE", entityType: "AdvertisingCampaign", entityId: updated.id, before: { status: current.status }, after: { status: updated.status, fields: Object.keys(data) } });
+        return updated;
+      });
       return ok({ campaign: { id: camp.id, status: camp.status, reReview: reset === "PENDING_APPROVAL" } });
     }
 
