@@ -43,9 +43,15 @@ export function recoveryNasEligible(nas: { vendor: string; status: string; hotsp
   const validIpv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) &&
     octets.length === 4 && octets.every((part) => Number.isInteger(part) && part >= 0 && part <= 255);
   if (validIpv4) {
-    const [a, b] = octets;
+    const [a, b, c, d] = octets;
     const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-    const privateAddress = rfc1918 && isPrivateIpv4(host);
+    const networkOrBroadcast =
+      (a === 10 && ((b === 0 && c === 0 && d === 0) || (b === 255 && c === 255 && d === 255))) ||
+      (a === 172 && b === 16 && c === 0 && d === 0) ||
+      (a === 172 && b === 31 && c === 255 && d === 255) ||
+      (a === 192 && b === 168 && c === 0 && d === 0) ||
+      (a === 192 && b === 168 && c === 255 && d === 255);
+    const privateAddress = rfc1918 && !networkOrBroadcast && isPrivateIpv4(host);
     const labLoopback = process.env.NODE_ENV !== "production" && a === 127 && Boolean(match[2]) && isPrivateIpv4(host);
     return privateAddress || labLoopback;
   }
