@@ -2157,8 +2157,7 @@ pins the new pure guards); `npx tsc --noEmit` stays clean.
   UAM listener port `3990`. Arbitrary RFC1918 hosts, public targets, IPv6,
   malformed values and alternate ports are rejected so voucher credentials
   cannot be sent to another LAN service.
-  ipAddress (DB-checked in connectVoucher). Public targets drop to the NAS-row
-  fallback.
+  `ipAddress` and `hotspotAddress` are supplied from the selected DB-registered NAS. If the UAM tuple is untrusted, it is discarded and the redirect uses only the registered NAS fallback (or no redirect if no safe address exists).
 - **Poll resilience.** Persistent poll errors were swallowed forever; the buy
   panel now surfaces flaky connections after 5 consecutive failures, offers
   "Check payment again" + "Start over", persists the ref+token in sessionStorage
