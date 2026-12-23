@@ -34,7 +34,7 @@ const ADS = [
     name: "Refer & Earn banner",
     image: "/uploads/ads/ad-refer-earn.png",
     title: "Refer a friend — you both get 1 GB free",
-    body: "Invite a friend to any Heedfx hotspot and 1 GB lands in your account instantly.",
+    body: "Invite a friend to any myWorldConnect hotspot and 1 GB lands in your account instantly.",
     weight: 6,
   },
 ];
