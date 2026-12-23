@@ -13,7 +13,7 @@ import { NextRequest } from "next/server";
 import { requirePermission, handle, ok } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { derivedSpendKobo } from "@/lib/advertising";
+import { reconcileCampaignSpend } from "@/lib/advertising";
 import { toCsv, csvResponse } from "@/lib/reports/csv";
 
 const STATEMENT_WINDOW_DAYS = 30;
@@ -41,18 +41,10 @@ export async function GET(req: NextRequest) {
           db.adClickEvent.aggregate({ where: { campaignId: c.id }, _sum: { revenueKobo: true }, _count: true }),
         ]);
         const lifetimeClicks = lifetimeClickAgg._count;
-        const counterSpendKobo = derivedSpendKobo(c, c.placements);
-        const eventSpendKobo = c.pricingModel === "CPC"
-          ? (lifetimeClickAgg._sum.revenueKobo ?? 0)
-          : Math.floor((lifetimeImpressions * Math.max(0, c.cpmKobo ?? 0)) / 1000);
-        const counterImpressions = c.placements.reduce((sum, p) => sum + p.impressions, 0);
-        const counterClicks = c.placements.reduce((sum, p) => sum + p.clicks, 0);
-        const reconciliationStatus = counterImpressions === lifetimeImpressions
-          && counterClicks === lifetimeClicks
-          && counterSpendKobo === eventSpendKobo
-          ? "RECONCILED"
-          : "MISMATCH";
-        const lifetimeSpendKobo = eventSpendKobo;
+        const reconciliation = reconcileCampaignSpend(
+          c, c.placements, lifetimeImpressions, lifetimeClicks, lifetimeClickAgg._sum.revenueKobo ?? 0,
+        );
+        const lifetimeSpendKobo = reconciliation.eventSpendKobo;
 
         // Window figures re-derive from the event tables (pseudonymous rows only).
         const wImp = await db.adImpression.count({ where: { campaignId: c.id, createdAt: { gte: since } } });
@@ -71,11 +63,11 @@ export async function GET(req: NextRequest) {
           rateNaira: (c.pricingModel === "CPC" ? (c.cpcKobo ?? 0) : (c.cpmKobo ?? 0)) / 100,
           window: { impressions: wImp, clicks: windowClicks, spendNaira: windowSpendKobo / 100 },
           reconciliation: {
-            status: reconciliationStatus,
-            counterSpendNaira: counterSpendKobo / 100,
-            eventSpendNaira: eventSpendKobo / 100,
-            counterImpressions, eventImpressions: lifetimeImpressions,
-            counterClicks, eventClicks: lifetimeClicks,
+            status: reconciliation.status,
+            counterSpendNaira: reconciliation.counterSpendKobo / 100,
+            eventSpendNaira: reconciliation.eventSpendKobo / 100,
+            counterImpressions: reconciliation.counterImpressions, eventImpressions: reconciliation.eventImpressions,
+            counterClicks: reconciliation.counterClicks, eventClicks: reconciliation.eventClicks,
           },
           lifetime: {
             impressions: lifetimeImpressions, clicks: lifetimeClicks, spendNaira: lifetimeSpendKobo / 100,
