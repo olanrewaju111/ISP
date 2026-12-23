@@ -25,6 +25,8 @@ function flag(name: string): boolean {
 }
 
 const code = arg("code");
+const requestedIp = arg("ip");
+if (requestedIp && isIP(requestedIp) !== 4) throw new Error("--ip must be the bare IPv4 address observed by FreeRADIUS (no port or hostname)");
 if (!code) {
   console.log("usage: bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 [--register --ip 127.0.0.1 --hotspot-address 127.0.0.1:8080 --site LAB --coa-port 3799 --coa-secret S --api-base U --api-user U --api-secret S]");
   process.exit(1);
