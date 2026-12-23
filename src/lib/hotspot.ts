@@ -202,11 +202,11 @@ export function connectMessage(outcome: ConnectOutcome): string {
     case "ALREADY_USED":
       return "This code has already been used and cannot be redeemed again.";
     case "SUBSCRIPTION_ENDED":
-      return "This code has already been used and its access plan has ended. Buy a new code from any Heedfx agent to get back online.";
+      return "This code has already been used and its access plan has ended. Buy a new code from any myWorldConnect agent to get back online.";
     case "SUBSCRIPTION_EXHAUSTED":
       return "This bundle's data allowance has been used up. Buy a new bundle to continue browsing.";
     case "NOT_SOLD_YET":
-      return "This code is still in stock and has not been sold yet — buy an activated code from a Heedfx agent.";
+      return "This code is still in stock and has not been sold yet — buy an activated code from a myWorldConnect agent.";
     case "CODE_EXPIRED":
       return "This code has expired and can no longer be used.";
     case "CODE_REVOKED":
@@ -214,7 +214,7 @@ export function connectMessage(outcome: ConnectOutcome): string {
     case "DEVICE_MISMATCH":
       // BR-016: the code already lives on the device that first used it — the
       // paper ending up in someone else's hands must not grant them access.
-      return "This code is already active on the device that first used it. One code works only on that device — if this is your device, connect from it; otherwise buy a new code from any Heedfx agent.";
+      return "This code is already active on the device that first used it. One code works only on that device — if this is your device, connect from it; otherwise buy a new code from any myWorldConnect agent.";
   }
 }
 
