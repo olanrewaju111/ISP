@@ -87,6 +87,14 @@ describe("buildNasRedirect", () => {
     expect(r.adapter).toBe("CHILLI");
     expect(r.url).toBe(`http://10.5.50.1:3990/logon?username=${encodeURIComponent(code)}&password=${encodeURIComponent(code)}`);
   });
+  test("CoovaChilli: arbitrary UAM ports never receive voucher credentials", () => {
+    for (const uamport of ["22", "80", "443", "8728", "8729", "3991", "0", "99999"]) {
+      const r = buildNasRedirect({ code, nasIpAddress: "10.10.4.1", uamip: "10.5.50.1", uamport });
+      expect(r.adapter).toBe("MIKROTIK");
+      expect(r.url).not.toContain("username=");
+      expect(r.url).not.toContain("password=");
+    }
+  });
   test("MikroTik: trusted login endpoint contains no voucher credentials, dst preserved + popup", () => {
     const r = buildNasRedirect({ code, nasIpAddress: "10.10.4.1", dst: "http://example.com/a b?c=1&d=2" });
     expect(r.adapter).toBe("MIKROTIK");
