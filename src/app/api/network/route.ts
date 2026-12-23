@@ -96,6 +96,18 @@ export function requireOnlineNasRadiusSecret(
   if (!/^[0-9a-fA-F]{64}$/.test(candidate)) {
     throw new ApiError("VALIDATION", `The ${vendor} NAS RADIUS/CoA shared secret must be exactly 64 hexadecimal characters`);
   }
+  const normalized = candidate.toLowerCase();
+  const otherSecrets = [
+    process.env.RADIUS_REST_SECRET,
+    process.env.HFX_NAS_CREDENTIAL_KEY,
+    process.env.HFX_HOTSPOT_RECOVERY_PEPPER,
+    process.env.HOTSPOT_ENFORCEMENT_CRON_SECRET,
+    process.env.NEXTAUTH_SECRET,
+    process.env.JWT_SECRET,
+  ].filter((value): value is string => Boolean(value));
+  if (otherSecrets.some((value) => value.toLowerCase() === normalized)) {
+    throw new ApiError("VALIDATION", "NAS RADIUS/CoA secret must not be reused for another platform security purpose");
+  }
 }
 
 function isUsableNasRfc1918Ipv4(ipAddress: string): boolean {
