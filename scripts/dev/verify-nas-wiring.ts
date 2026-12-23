@@ -13,6 +13,7 @@ import { randomBytes } from "node:crypto";
 import { decryptNasSecret, encryptNasSecret } from "@/lib/nas-credentials";
 import { dispatchEnforcement } from "@/lib/gateway";
 import { processAccountingEvent } from "@/lib/network";
+import { ingestAccounting } from "@/lib/aaa/radius";
 import { buildSocialRuleset } from "@/lib/social-bundles";
 
 // This integration harness is the only caller that may target its own local
@@ -345,6 +346,34 @@ try {
       Math.abs(uploadSubAfter.uploadUsedMb - uploadSubBefore.uploadUsedMb - 1) < 0.001 &&
       Math.abs(uploadSubAfter.dataUsedMb - uploadSubBefore.dataUsedMb - 1) < 0.001),
     { result: uploadOnlyResult, before: uploadSubBefore?.uploadUsedMb, after: uploadSubAfter?.uploadUsedMb });
+
+  // RADIUS may omit one octet attribute. It must remain undefined, not be
+  // coerced to zero and mistaken for a counter reset.
+  const beforeMissingOctets = await db.radiusSession.findUnique({ where: { id: session!.id } });
+  const subBeforeMissingOctets = session?.subscriptionId
+    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
+    : null;
+  const missingOutputResult = await ingestAccounting({
+    statusType: "INTERIM",
+    sessionKey: session!.sessionKey,
+    userName: code,
+    nasIdentifier: NAS_CODE,
+    radiusSourceIp: "127.0.0.1",
+    inputOctets: Math.round((beforeMissingOctets?.inputOctetsMb ?? 0) * 1048576),
+    reportedAt: new Date(),
+  });
+  const afterMissingOctets = await db.radiusSession.findUnique({ where: { id: session!.id } });
+  const subAfterMissingOctets = session?.subscriptionId
+    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
+    : null;
+  check("missing output octets preserve the previous counter and upload usage",
+    missingOutputResult.processed === true &&
+      afterMissingOctets?.outputOctetsMb === beforeMissingOctets?.outputOctetsMb &&
+      (!subBeforeMissingOctets || (subAfterMissingOctets?.uploadUsedMb === subBeforeMissingOctets.uploadUsedMb &&
+        subAfterMissingOctets.dataUsedMb === subBeforeMissingOctets.dataUsedMb)),
+    { result: missingOutputResult, outputBefore: beforeMissingOctets?.outputOctetsMb,
+      outputAfter: afterMissingOctets?.outputOctetsMb,
+      uploadBefore: subBeforeMissingOctets?.uploadUsedMb, uploadAfter: subAfterMissingOctets?.uploadUsedMb });
 
   const portalStatus = await api(`/api/hotspot/status?mac=${CLIENT_MAC}&ip=${encodeURIComponent(CLIENT_IP)}&nas=${encodeURIComponent(NAS_CODE)}`);
   check("device status online for the walk-in visitor card", portalStatus.body.data?.online === true, portalStatus.body);
