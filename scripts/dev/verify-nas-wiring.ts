@@ -9,6 +9,7 @@
 //
 // Usage: bun scripts/dev/verify-nas-wiring.ts [NAS_CODE]   (default NAS-BENCH-01)
 import { PrismaClient } from "@prisma/client";
+import { randomBytes } from "node:crypto";
 import { dispatchEnforcement } from "@/lib/gateway";
 import { buildSocialRuleset } from "@/lib/social-bundles";
 
@@ -24,7 +25,8 @@ const CLIENT_IP = "10.5.50.41";
 const HTTP_PORT = 8080;
 const REST_PORT = 8081;
 const COA_PORT = 3799;
-const COA_SECRET = "hfx-bench-coa-secret-2026";
+const COA_SECRET = randomBytes(32).toString("hex");
+const API_SECRET = randomBytes(32).toString("hex");
 const XFF = "203.0.113.77"; // fresh bucket — portal rate limits are per-IP
 
 let failed = 0;
@@ -131,13 +133,13 @@ const bench = await db.nASDevice.upsert({
     coaSecret: COA_SECRET,
     apiBaseUri: `http://127.0.0.1:${REST_PORT}`,
     apiUsername: "hfx-api",
-    apiSecret: "hfx-api-secret-2026",
+    apiSecret: API_SECRET,
     lastSeenAt: new Date(),
   },
   update: {
     ipAddress: `127.0.0.1:${HTTP_PORT}`, hotspotAddress: `127.0.0.1:${HTTP_PORT}`,
     coaPort: COA_PORT, coaSecret: COA_SECRET,
-    apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: "hfx-api-secret-2026",
+    apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: API_SECRET,
     status: "ONLINE", lastSeenAt: new Date(),
   },
 });
@@ -343,7 +345,7 @@ try {
   // -------------------------------------------------------- 11. RouterOS REST leg (MIKROTIK_API)
   await db.nASDevice.update({
     where: { id: bench.id },
-    data: { apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: "hfx-api-secret-2026" },
+    data: { apiBaseUri: `http://127.0.0.1:${REST_PORT}`, apiUsername: "hfx-api", apiSecret: API_SECRET },
   });
 
   const hotspotProvision = await dispatchEnforcement({
