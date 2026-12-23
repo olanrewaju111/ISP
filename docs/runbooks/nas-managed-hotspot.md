@@ -59,3 +59,26 @@ The migration `20261223000000_unique_nas_source_ip` creates a unique index on `N
 ### Multi-NAS limitation
 
 This branch still uses a static FreeRADIUS client configuration and a deployment-level `NAS_RADIUS_SECRET`. The observed source-IP check is defense in depth, not a replacement for per-NAS RADIUS client secrets. Do not onboard multiple production NAS devices until per-NAS secret provisioning, config generation/validation, atomic reload and rollback are implemented and tested.
+
+
+### Scoped Docker egress firewall (opt-in)
+
+The app container uses a pinned NAS transport, but host-level egress filtering is an additional defense. The script below scopes rules to the current app container IPv4 addresses only; it does not flush or replace existing host firewall chains. It refuses to apply if the app container has IPv6 addresses, because equivalent IPv6 policy must be installed and verified first.
+
+Review the dry-run output and exact endpoints before applying. Include RouterOS HTTPS and the NAS CoA UDP port (or the configured custom ports):
+
+```sh
+COMPOSE_FILE=infra/production/docker-compose.yml \
+HFX_NAS_EGRESS_ALLOWLIST=10.22.32.1:443/tcp,10.22.32.1:3799/udp \
+  bash scripts/security/nas-egress-firewall.sh --dry-run
+
+# Apply only after confirming the displayed app source IPs and NAS endpoints.
+COMPOSE_FILE=infra/production/docker-compose.yml \
+HFX_NAS_EGRESS_ALLOWLIST=10.22.32.1:443/tcp,10.22.32.1:3799/udp \
+  sudo -E bash scripts/security/nas-egress-firewall.sh --apply
+
+# Roll back only this script's dedicated chain and jumps.
+sudo bash scripts/security/nas-egress-firewall.sh --remove
+```
+
+Run the script again after recreating the app container because Docker may assign new container IPs. The rules allow only listed NAS destination/protocol/port combinations and drop other private, loopback, link-local, CGNAT and special-use IPv4 egress from the app container. They do not change the NAS firewall or inbound client traffic. Do not apply without reviewing other app dependencies that legitimately require private-network egress.
