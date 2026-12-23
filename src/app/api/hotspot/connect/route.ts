@@ -4,8 +4,9 @@
 // bought from an agent. Business rules stay in the engine (redeemVoucher —
 // BR-012 sold-before-redeemed, BR-015 single redemption, FR-VCH-011 expiry);
 // this route adds the public-surface hygiene:
-//   - fixed-window rate limits: shared-egress IP safety ceiling, tighter per-device
-//    and per-voucher buckets (memory store in the lab, Redis counters in production);
+//   - fixed-window rate limits: shared-egress IP safety ceiling, per-device flood
+//    ceiling and failure-only per-voucher buckets (memory store in the lab,
+//    Redis counters in production);
 //   - strict shape validation before any DB read (codes are 12-hex HFXV-…);
 //   - lifecycle outcomes are explained messages, never raw 500s.
 import { NextRequest } from "next/server";
