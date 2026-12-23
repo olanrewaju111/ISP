@@ -100,9 +100,12 @@ describe("chilli hand-back trust gate", () => {
     expect(chilliHandbackTrusted("10.10.0.2", ["10.10.0.1"], "3990")).toBe(false);
     expect(chilliHandbackTrusted(" 10.10.0.1 ", ["10.10.0.1"], "3990")).toBe(true);
   });
-  test("arbitrary ports and missing UAM port are rejected", () => {
+  test("unregistered, malformed and out-of-range UAM ports are rejected", () => {
     expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "80")).toBe(false);
     expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "8080")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "0")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "65536")).toBe(false);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "abc")).toBe(false);
     expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"])).toBe(false);
   });
   test("empty/garbage fails closed", () => {
