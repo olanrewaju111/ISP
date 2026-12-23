@@ -9,7 +9,7 @@ import { ApiError } from "@/lib/api";
 import { codeDigest, codeDigestHmac, OTP_TTL_MINUTES, parseStoredCodeValue, storedCodeValueHmac } from "@/lib/otp";
 import { dispatchOtp, type OtpDeliveryAttempt } from "@/lib/otp-delivery";
 import { hashSessionToken, isSessionDigest } from "@/lib/session-token";
-import { CUSTOMER_SESSION_CAP, pickSessionEvictions } from "@/lib/session-policy";
+import { CUSTOMER_SESSION_CAP, isSessionExpired, pickSessionEvictions } from "@/lib/session-policy";
 import { maxNumericSuffix } from "@/lib/sequence";
 import type { Customer, CustomerAccount, CustomerPortalUser } from "@prisma/client";
 
@@ -353,7 +353,7 @@ export async function customerFromToken(token: string | undefined): Promise<Cust
       await db.customerSession.update({ where: { id: session.id }, data: { token: hashSessionToken(token) } }).catch(() => { });
     }
   }
-  if (!session || session.revokedAt || session.expiresAt < new Date()) return null;
+  if (!session || session.revokedAt || isSessionExpired(session.expiresAt)) return null;
   if (session.portalUser.status !== "ACTIVE") return null;
   return { sessionId: session.id, portalUser: session.portalUser, account: session.portalUser.account };
 }
