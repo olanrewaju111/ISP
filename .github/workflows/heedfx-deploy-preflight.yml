@@ -1,0 +1,77 @@
+name: Heedfx deployment preflight
+
+on:
+  push:
+    branches:
+      - ops/heedfx-deploy-preflight-20261223
+
+permissions:
+  contents: read
+
+concurrency:
+  group: heedfx-deployment-preflight
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Read-only production host preflight
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - name: Inspect host, WireGuard, services, proxy and TLS (read-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== Host ==="
+          hostname
+          uname -srm
+          . /etc/os-release
+          printf 'OS=%s %s\n' "$NAME" "$VERSION_ID"
+          printf 'runner_user=%s\n' "$(id -un)"
+          echo
+          echo "=== WireGuard state (no private keys) ==="
+          ip -brief address show wg0 || true
+          sudo wg show wg0 || true
+          echo
+          echo "=== Relevant systemd units ==="
+          for unit in wg-quick@wg0.service mwc-private-proxy.service docker.service; do
+            printf '\n--- %s ---\n' "$unit"
+            systemctl show "$unit" -p LoadState -p ActiveState -p SubState -p UnitFileState --no-pager || true
+          done
+          echo
+          echo "=== Docker container state ==="
+          for name in mwc-private-proxy myworldconnect-npm technitium-dns heedfx-app-1 heedfx-postgres-1 heedfx-redis-1 heedfx-freeradius-1; do
+            if sudo docker inspect "$name" >/dev/null 2>&1; then
+              sudo docker inspect --format '{{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}n/a{{end}} restart={{.HostConfig.RestartPolicy.Name}}' "$name"
+            else
+              printf '%s=absent\n' "$name"
+            fi
+          done
+          echo
+          echo "=== Listening sockets ==="
+          sudo ss -lntup | grep -E ':(53|80|81|443|5380|8080|8443|1812|1813|3799)\b' || true
+          echo
+          echo "=== App and proxy HTTP checks ==="
+          for url in http://127.0.0.1:3000/api/health https://hotspot.int.heedfx.com:8443/api/health; do
+            printf '%s -> ' "$url"
+            curl --connect-timeout 3 --max-time 8 -k -sS -o /dev/null -w '%{http_code}\n' "$url" || echo "UNREACHABLE"
+          done
+          echo
+          echo "=== Private wildcard certificate metadata ==="
+          cert=/etc/letsencrypt/live/heedfx-internal-wildcard/fullchain.pem
+          if [ -r "$cert" ]; then
+            sudo openssl x509 -in "$cert" -noout -subject -issuer -dates
+          else
+            echo "CERTIFICATE_MISSING"
+          fi
+          echo
+          echo "=== Proxy config validation ==="
+          if sudo docker inspect mwc-private-proxy >/dev/null 2>&1; then
+            sudo docker start mwc-private-proxy >/dev/null 2>&1 || true
+            sudo docker exec mwc-private-proxy nginx -t
+            sudo docker stop mwc-private-proxy >/dev/null 2>&1 || true
+          else
+            echo "PRIVATE_PROXY_CONTAINER_MISSING"
+          fi
+          echo
+          echo "PREFLIGHT_RESULT=COMPLETE"
