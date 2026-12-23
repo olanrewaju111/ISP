@@ -1,10 +1,10 @@
 // GET /api/advertising/billing — Stage 8 "Billing" closure (TRD Stage 8;
 // BRD §16: billing accrual + reporting now, cash settlement stays later-phase).
 //
-// Per-advertiser accrued-spend statements: lifetime spend derives from the
-// placement counters via derivedSpendKobo (the SAME function the serving gate
-// and budget cap use, so statements can never disagree with the cap ledger);
-// window spend re-derives from the anonymised event tables. Requires the
+// Per-advertiser accrued-spend statements: immutable anonymised event rows are
+// the billing source of truth; placement counters are independently reconciled
+// against those events so drift is visible rather than silently invoiced.
+// Requires the
 // dedicated advertising.read permission (FR-ADV-005 isolation). Reads only
 // pseudonymous event data — no customer identifiers enter the statement
 // (BR-042). CSV export goes through the formula-neutralizing toCsv escaper and
@@ -107,7 +107,7 @@ export async function GET(req: NextRequest) {
       return csvResponse(
         "advertiser-billing-statements",
         toCsv(rows),
-        "Accrued ad spend per advertiser/campaign (TRD Stage 8 billing) — cash settlement is a later-phase feature per BRD §16; amounts derive from the same counters as the serving budget caps",
+        "Accrued ad spend per advertiser/campaign (TRD Stage 8 billing) — event ledger is authoritative; counter reconciliation is included; cash settlement is a later-phase feature per BRD §16",
       );
     }
 
