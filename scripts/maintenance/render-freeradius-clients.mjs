@@ -38,6 +38,7 @@ try {
   if (nasRows.length === 0) throw new Error("No ONLINE NAS records exist; refusing to start production FreeRADIUS without an explicit client allowlist");
 
   const ips = new Set();
+  const secrets = new Set();
   const clientNames = new Set();
   const blocks = [];
   for (const nas of nasRows) {
@@ -72,6 +73,10 @@ try {
     }
     const secret = decryptCoaSecret(nas.coaSecret, nas.code, key);
     if (!/^[0-9a-fA-F]{64}$/.test(secret)) throw new Error(`NAS ${nas.code} RADIUS secret must be 64 hexadecimal characters`);
+    if (secrets.has(secret.toLowerCase())) {
+      throw new Error(`NAS ${nas.code} reuses a RADIUS/CoA secret assigned to another NAS; use a unique per-device secret`);
+    }
+    secrets.add(secret.toLowerCase());
     // The per-NAS encrypted secret is shared by RouterOS /radius and its
     // incoming CoA listener, but is independent of every other NAS.
     const nasType = vendor === "MIKROTIK" ? "mikrotik" : "other";
