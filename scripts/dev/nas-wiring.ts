@@ -7,7 +7,7 @@
 // Usage:
 //   bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 --register \
 //       [--ip 127.0.0.1 --hotspot-address 127.0.0.1:8080] [--hotspot-address 127.0.0.1:8080] [--site LAB] [--coa-port 3799]
-//       [--coa-secret <operator-generated-coa-secret>]
+//       [--coa-secret <must-equal-NAS_RADIUS_SECRET-for-MikroTik>]
 //       [--api-base http://127.0.0.1:8081] [--api-user hfx-api] [--api-secret <operator-generated-api-secret>]
 //   bun scripts/dev/nas-wiring.ts --code NAS-LKK-01            # print only
 import { PrismaClient } from "@prisma/client";
@@ -131,7 +131,7 @@ ${nas.apiBaseUri
 #   • RADIUS CoA (RADIUS_COA): shared secret + port on the row
 ${nas.coaSecret
       ? `#       ✓ registered: coaSecret «set» coaPort=${nas.coaPort}`
-      : `#       bun scripts/dev/nas-wiring.ts --code ${nas.code} --register --coa-port 3799 --coa-secret <secret>`}
+      : `#       bun scripts/dev/nas-wiring.ts --code ${nas.code} --register --coa-port 3799 --coa-secret "$NAS_RADIUS_SECRET"`}
 
 2) External portal login.html — current RouterOS HTTP-CHAP flow:
    Render the DB-managed template with: bun scripts/dev/render-mikrotik-hotspot-template.ts --code ${nas.code} --portal-origin ${portal} --output /tmp/${nas.code}-login.html; review and upload that generated file.
