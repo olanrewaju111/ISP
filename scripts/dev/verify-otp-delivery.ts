@@ -151,9 +151,12 @@ try {
   // legacy compatibility against a REAL account: plant a pre-BR-044 plaintext
   // row for the same email (deploy-window rows) and verify through it
   await db.systemSetting.create({ data: { key: `portal_verify:${EMAIL}`, value: `246810:${Date.now() + 600000}:0`, category: "PORTAL", label: "legacy" } });
-  await verifyContactCode(EMAIL, "246810"); // must not throw
+  let ambiguousLegacyResetRejected = false;
+  try { await resetPassword(EMAIL, "246810", "ambiguous-legacy-reset"); } catch { ambiguousLegacyResetRejected = true; }
+  check("ambiguous legacy OTP is never accepted as password-reset proof", ambiguousLegacyResetRejected);
+  await verifyContactCode(EMAIL, "246810"); // legacy registration verification remains supported
   const legacyGone = await db.systemSetting.findUnique({ where: { key: `portal_verify:${EMAIL}` } });
-  check("legacy plaintext row still verifies (normalised on read)", legacyGone === null);
+  check("legacy plaintext row still verifies for contact (normalised on read)", legacyGone === null);
 
   banner("5. anti-enumeration — unknown email stays silent");
   const ghost = await requestPasswordReset(EMAIL_UNKNOWN);
