@@ -158,7 +158,8 @@ export async function PATCH(req: NextRequest) {
     // the parent User row first serializes with createSession's password-hash
     // compare-and-swap: a racing login either fails on the new hash or commits
     // first and is included in this revocation sweep.
-    await db.$transaction(async (tx) => {
+    try {
+      await db.$transaction(async (tx) => {
       const currentTarget = await tx.user.findUnique({ where: { id: target.id }, select: { id: true, roleCode: true, status: true, agentId: true } });
       if (!currentTarget) throw new ApiError("NOT_FOUND", "Staff user not found", 404);
       if (currentTarget.id === user.userId && data.status === "SUSPENDED") {
@@ -194,7 +195,13 @@ export async function PATCH(req: NextRequest) {
           data: { revokedAt: new Date() },
         });
       }
-    }, { isolationLevel: "Serializable" });
+      }, { isolationLevel: "Serializable" });
+    } catch (error) {
+      if ((error as { code?: string })?.code === "P2034") {
+        throw new ApiError("CONFLICT", "Another staff update happened concurrently. Reload the account and retry.", 409);
+      }
+      throw error;
+    }
     await audit({ actor: user, action, entityType: "User", entityId: target.id, before: { roleCode: target.roleCode, status: target.status }, after: { ...data, passwordHash: data.passwordHash ? "«rotated»" : undefined } });
     return ok({ id: target.id, action });
   });
