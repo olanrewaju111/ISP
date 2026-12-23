@@ -97,6 +97,18 @@ d, s = api(admin, "/api/advertising", {"action": "CREATE_CAMPAIGN", "advertiserI
     "name": "QA CRUD campaign", "pricingModel": "CPM", "cpmNaira": 25, "budgetNaira": 100})
 cid = d["data"]["campaign"]["id"]
 check("QA campaign created (PENDING_APPROVAL)", s == 201 and d["data"]["campaign"]["status"] == "PENDING_APPROVAL", cid)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
+    "pricingModel": "CPC", "cpcNaira": 0.5})
+read_data, read_status = api(admin, "/api/advertising")
+camp_row = next((camp for adv in read_data["data"]["advertisers"] for camp in adv["campaigns"] if camp["id"] == cid), None)
+check("API CPM to CPC transition clears inactive CPM rate", s == 200 and read_status == 200 and bool(camp_row)
+      and camp_row["pricingModel"] == "CPC" and camp_row["cpcNaira"] == 0.5 and camp_row["cpmNaira"] is None, camp_row)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
+    "pricingModel": "CPM", "cpmNaira": 25})
+read_data, read_status = api(admin, "/api/advertising")
+camp_row = next((camp for adv in read_data["data"]["advertisers"] for camp in adv["campaigns"] if camp["id"] == cid), None)
+check("API CPC to CPM transition clears inactive CPC rate", s == 200 and read_status == 200 and bool(camp_row)
+      and camp_row["pricingModel"] == "CPM" and camp_row["cpmNaira"] == 25 and camp_row["cpcNaira"] is None, camp_row)
 d, s = api(admin, "/api/advertising", {"action": "DELETE_ADVERTISER", "advertiserId": adv_id})
 check("DELETE_ADVERTISER refused while a campaign remains", s == 400 and "campaign(s)" in err(d), err(d))
 
