@@ -7,6 +7,7 @@ import { db } from "@/lib/db";
 import { createSession, hashPassword, isLegacyHash, recordAuthEvent, verifyPassword, SESSION_COOKIE } from "@/lib/auth";
 import { handle, ApiError, ok } from "@/lib/api";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { shouldUseSecureCookie } from "@/lib/auth-cookie";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
@@ -43,12 +44,25 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // transparent upgrade from legacy unsalted demo hashes
+    // Upgrade legacy hashes with compare-and-swap. A concurrent password
+    // reset must not be overwritten by a login that verified the old hash.
+    let authenticatedPasswordHash = user.passwordHash;
     if (isLegacyHash(user.passwordHash)) {
-      await db.user.update({ where: { id: user.id }, data: { passwordHash: hashPassword(password) } });
+      authenticatedPasswordHash = hashPassword(password);
+      const upgraded = await db.user.updateMany({
+        where: { id: user.id, passwordHash: user.passwordHash, status: "ACTIVE" },
+        data: { passwordHash: authenticatedPasswordHash },
+      });
+      if (upgraded.count !== 1) throw new ApiError("INVALID_CREDENTIALS", "Credentials changed; please sign in again", 401);
     }
 
-    const { token, expiresAt, evicted } = await createSession(user.id, req.headers.get("user-agent") ?? undefined);
+    const { token, expiresAt, evicted } = await createSession(
+      user.id,
+      req.headers.get("user-agent") ?? undefined,
+      authenticatedPasswordHash,
+      user.roleCode,
+      user.agentId,
+    );
     await recordAuthEvent("LOGIN_SUCCESS", email, true, `Role ${user.roleCode}${evicted ? ` — BR-045 cap evicted ${evicted} older session(s)` : ""}`);
 
     const res = ok({
@@ -58,7 +72,7 @@ export async function POST(req: NextRequest) {
     });
     res.cookies.set(SESSION_COOKIE, token, {
       httpOnly: true, sameSite: "lax", path: "/", expires: expiresAt,
-      secure: process.env.AUTH_COOKIE_SECURE === "true",
+      secure: shouldUseSecureCookie(),
     });
     return res;
   });

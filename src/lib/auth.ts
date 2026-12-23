@@ -5,7 +5,7 @@
 import { db } from "@/lib/db";
 import type { RoleCode } from "@/lib/rbac";
 import { hashSessionToken, isSessionDigest } from "@/lib/session-token";
-import { STAFF_SESSION_CAP, pickSessionEvictions } from "@/lib/session-policy";
+import { STAFF_SESSION_CAP, isSessionExpired, pickSessionEvictions } from "@/lib/session-policy";
 import { randomBytes } from "node:crypto";
 import { hashPassword, isLegacyHash, verifyPassword } from "@/lib/password-hash.mjs";
 
@@ -27,7 +27,7 @@ export type SessionUser = {
  *  the same tick as the mint so the excess cannot pile up between logins).
  *  `evicted` is surfaced by the login response so the UI can say honestly
  *  which other devices were signed out. */
-export async function createSession(userId: string, userAgent?: string): Promise<{ token: string; expiresAt: Date; evicted: number }> {
+export async function createSession(userId: string, userAgent: string | undefined, expectedPasswordHash: string, expectedRoleCode: string, expectedAgentId: string | null): Promise<{ token: string; expiresAt: Date; evicted: number }> {
   let timeoutMin = DEFAULT_SESSION_MIN;
   try {
     const setting = await db.systemSetting.findUnique({ where: { key: "session_timeout_min" } });
@@ -40,24 +40,60 @@ export async function createSession(userId: string, userAgent?: string): Promise
   // longer yields usable staff credentials. The plaintext token lives only in
   // the session cookie.
   const expiresAt = new Date(Date.now() + timeoutMin * 60000);
-  const created = await db.userSession.create({
-    data: { token: hashSessionToken(token), userId, expiresAt, userAgent: userAgent?.slice(0, 200), ipAddress: "demo" },
+  const now = new Date();
+  // Lock the parent user row before reading the session set. Concurrent logins
+  // for this identity serialize on this write, so each transaction sees the
+  // previous login's committed session and cannot overrun STAFF_SESSION_CAP.
+  const result = await db.$transaction(async (tx) => {
+    // Compare-and-swap the exact password hash verified by the login route.
+    // A concurrent password reset either commits first (this login fails) or
+    // waits for this transaction and then revokes the newly-created session.
+    const passwordGuard = await tx.user.updateMany({
+      where: { id: userId, passwordHash: expectedPasswordHash, status: "ACTIVE", roleCode: expectedRoleCode, agentId: expectedAgentId },
+      data: { lastLoginAt: now },
+    });
+    if (passwordGuard.count !== 1) {
+      throw Object.assign(new Error("Credentials changed; please sign in again"), {
+        code: "UNAUTHENTICATED",
+        status: 401,
+      });
+    }
+    if (expectedRoleCode === "AGENT") {
+      // Hold a shared row lock until this session transaction commits. An
+      // agency status update takes an exclusive row lock and then revokes all
+      // linked sessions; it therefore cannot miss a session being minted now.
+      let activeAgency = false;
+      if (expectedAgentId && process.env.DATABASE_URL?.startsWith("postgres")) {
+        const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Agent" WHERE "id" = ${expectedAgentId} AND "status" = 'ACTIVE' FOR SHARE`;
+        activeAgency = rows.length === 1;
+      } else if (expectedAgentId) {
+        const agent = await tx.agent.findUnique({ where: { id: expectedAgentId }, select: { status: true } });
+        activeAgency = agent?.status === "ACTIVE";
+      }
+      if (!activeAgency) {
+        throw Object.assign(new Error("Agency is not active; please contact support"), {
+          code: "AGENT_INACTIVE",
+          status: 403,
+        });
+      }
+    }
+    const created = await tx.userSession.create({
+      data: { token: hashSessionToken(token), userId, expiresAt, userAgent: userAgent?.slice(0, 200), ipAddress: "demo" },
+    });
+    const active = await tx.userSession.findMany({
+      where: { userId, revokedAt: null, expiresAt: { gt: now } },
+      select: { id: true, createdAt: true, revokedAt: true, expiresAt: true },
+      orderBy: { createdAt: "desc" },
+    });
+    const plan = pickSessionEvictions(active, STAFF_SESSION_CAP, now, created.id);
+    let evicted = 0;
+    if (plan.evictedIds.length) {
+      const res = await tx.userSession.updateMany({ where: { id: { in: plan.evictedIds } }, data: { revokedAt: now } });
+      evicted = res.count;
+    }
+    return { evicted };
   });
-  // BR-045: keep only the newest STAFF_SESSION_CAP live sessions for this user.
-  const active = await db.userSession.findMany({
-    where: { userId, revokedAt: null, expiresAt: { gt: new Date() } },
-    select: { id: true, createdAt: true, revokedAt: true, expiresAt: true },
-    orderBy: { createdAt: "desc" },
-    take: 64,
-  });
-  const plan = pickSessionEvictions(active, STAFF_SESSION_CAP, new Date(), created.id);
-  let evicted = 0;
-  if (plan.evictedIds.length) {
-    const res = await db.userSession.updateMany({ where: { id: { in: plan.evictedIds } }, data: { revokedAt: new Date() } });
-    evicted = res.count;
-  }
-  await db.user.update({ where: { id: userId }, data: { lastLoginAt: new Date() } });
-  return { token, expiresAt, evicted };
+  return { token, expiresAt, evicted: result.evicted };
 }
 
 export async function getSessionUser(token: string | undefined): Promise<SessionUser | null> {
@@ -76,11 +112,11 @@ export async function getSessionUser(token: string | undefined): Promise<Session
       await db.userSession.update({ where: { id: session.id }, data: { token: hashSessionToken(token) } }).catch(() => { });
     }
   }
-  if (!session || session.revokedAt || session.expiresAt < new Date()) return null;
+  if (!session || session.revokedAt || isSessionExpired(session.expiresAt)) return null;
   if (session.user.status !== "ACTIVE") return null;
   // FR-AGT-003 deepening: role AGENT is identity-linked to an agency — a live
   // session is only valid while that agency is ACTIVE (see the header note).
-  if (session.user.roleCode === "AGENT" && session.user.agent && session.user.agent.status !== "ACTIVE") return null;
+  if (session.user.roleCode === "AGENT" && (!session.user.agent || session.user.agent.status !== "ACTIVE")) return null;
   return {
     sessionId: session.id,
     userId: session.user.id,

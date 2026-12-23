@@ -34,20 +34,24 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
       }
       data.commissionRate = rate;
     }
-    const agent = await db.agent.update({ where: { id }, data });
-    // FR-AGT-003 deepening: a status change takes effect IMMEDIATELY — every
-    // live session of the agency's portal users is revoked (suspension is
-    // "sign out everywhere" for the agency). getSessionUser also re-checks
-    // the agency status per request, so a session minted in the microseconds
-    // between revoke and commit still dies on its next call.
-    let revokedSessions = 0;
-    if (body.status && data.status !== before.status) {
-      const res = await db.userSession.updateMany({
-        where: { revokedAt: null, user: { agentId: id } },
-        data: { revokedAt: new Date() },
-      });
-      revokedSessions = res.count;
-    }
+    // Agency status and all linked staff-session revocations commit
+    // together. createSession holds a shared lock on the agency row while
+    // minting an AGENT session, so this update waits for in-flight logins and
+    // the revocation sweep cannot miss a session created during suspension.
+    const { agent, revokedSessions } = await db.$transaction(async (tx) => {
+      const current = await tx.agent.findUnique({ where: { id }, select: { status: true } });
+      if (!current) throw new ApiError("NOT_FOUND", "Agent not found", 404);
+      const updated = await tx.agent.update({ where: { id }, data });
+      let revoked = 0;
+      if (body.status && data.status !== current.status) {
+        const result = await tx.userSession.updateMany({
+          where: { revokedAt: null, user: { agentId: id } },
+          data: { revokedAt: new Date() },
+        });
+        revoked = result.count;
+      }
+      return { agent: updated, revokedSessions: revoked };
+    });
     await audit({ actor: user, action: "AGENT_UPDATE", entityType: "Agent", entityId: id, before, after: { ...data, revokedSessions } });
     return ok({ agent: { id: agent.id, code: agent.code, status: agent.status } });
   });

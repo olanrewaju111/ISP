@@ -9,7 +9,8 @@ import { ApiError } from "@/lib/api";
 import { codeDigest, codeDigestHmac, OTP_TTL_MINUTES, parseStoredCodeValue, storedCodeValueHmac } from "@/lib/otp";
 import { dispatchOtp, type OtpDeliveryAttempt } from "@/lib/otp-delivery";
 import { hashSessionToken, isSessionDigest } from "@/lib/session-token";
-import { CUSTOMER_SESSION_CAP, pickSessionEvictions } from "@/lib/session-policy";
+import { bearerTokenFromHeader } from "@/lib/logout-policy";
+import { CUSTOMER_SESSION_CAP, isSessionExpired, pickSessionEvictions } from "@/lib/session-policy";
 import { maxNumericSuffix } from "@/lib/sequence";
 import type { Customer, CustomerAccount, CustomerPortalUser } from "@prisma/client";
 
@@ -318,6 +319,24 @@ export async function loginCustomer(email: string, password: string, deviceLabel
     if (passwordGuard.count !== 1) {
       throw new ApiError("UNAUTHENTICATED", "Invalid credentials", 401);
     }
+    // Hold shared locks on both the account and customer rows until the login
+    // transaction commits. A concurrent suspension waits, then revokes this
+    // newly-created session; a suspension that commits first makes this query
+    // return no row and prevents session creation.
+    let accountActive = false;
+    if (process.env.DATABASE_URL?.startsWith("postgres")) {
+      const rows = await tx.$queryRaw<Array<{ accountId: string }>>`SELECT ca."id" AS "accountId" FROM "CustomerAccount" ca JOIN "Customer" c ON c."id" = ca."customerId" WHERE ca."id" = ${portalUser.customerAccountId} AND ca."status" = 'ACTIVE' AND c."status" = 'ACTIVE' FOR SHARE OF ca, c`;
+      accountActive = rows.length === 1;
+    } else {
+      const account = await tx.customerAccount.findUnique({
+        where: { id: portalUser.customerAccountId },
+        select: { status: true, customer: { select: { status: true } } },
+      });
+      accountActive = account?.status === "ACTIVE" && account.customer.status === "ACTIVE";
+    }
+    if (!accountActive) {
+      throw new ApiError("ACCOUNT_SUSPENDED", "This account is not active. Contact support.", 403);
+    }
     const created = await tx.customerSession.create({
       data: { token: hashSessionToken(token), portalUserId: portalUser.id, expiresAt, deviceLabel: deviceLabel?.slice(0, 120), ipAddress: ip?.slice(0, 60) },
     });
@@ -325,7 +344,6 @@ export async function loginCustomer(email: string, password: string, deviceLabel
       where: { portalUserId: portalUser.id, revokedAt: null, expiresAt: { gt: new Date() } },
       select: { id: true, createdAt: true, revokedAt: true, expiresAt: true },
       orderBy: { createdAt: "desc" },
-      take: 64,
     });
     const plan = pickSessionEvictions(active, CUSTOMER_SESSION_CAP, new Date(), created.id);
     let n = 0;
@@ -353,15 +371,14 @@ export async function customerFromToken(token: string | undefined): Promise<Cust
       await db.customerSession.update({ where: { id: session.id }, data: { token: hashSessionToken(token) } }).catch(() => { });
     }
   }
-  if (!session || session.revokedAt || session.expiresAt < new Date()) return null;
+  if (!session || session.revokedAt || isSessionExpired(session.expiresAt)) return null;
   if (session.portalUser.status !== "ACTIVE") return null;
   return { sessionId: session.id, portalUser: session.portalUser, account: session.portalUser.account };
 }
 
 /** FR-CUS-010: every mobile route resolves its caller; missing/bad token -> 401. */
 export async function requireCustomer(req: NextRequest): Promise<CustomerContext> {
-  const auth = req.headers.get("authorization");
-  const token = auth?.startsWith("Bearer ") ? auth.slice(7) : req.cookies.get(CUSTOMER_COOKIE)?.value;
+  const token = bearerTokenFromHeader(req.headers.get("authorization")) ?? req.cookies.get(CUSTOMER_COOKIE)?.value;
   const ctx = await customerFromToken(token);
   if (!ctx) throw new ApiError("UNAUTHENTICATED", "Customer authentication required", 401);
   if (ctx.account.status !== "ACTIVE" || ctx.account.customer.status !== "ACTIVE") {
@@ -432,10 +449,16 @@ export async function resetPassword(email: string, code: string, newPassword: st
     if (consumed.count !== 1) {
       throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
     }
-    await tx.customerPortalUser.update({
-      where: { id: portalUser.id },
+    // Parent-row CAS serializes against loginCustomer's password-hash
+    // guard. A login that committed first is revoked below; one that starts
+    // after this reset sees the new hash and cannot mint with old credentials.
+    const changed = await tx.customerPortalUser.updateMany({
+      where: { id: portalUser.id, passwordHash: portalUser.passwordHash, status: "ACTIVE" },
       data: { contactVerified: true, passwordHash },
     });
+    if (changed.count !== 1) {
+      throw new ApiError("CONFLICT", "Account credentials changed; request a new password reset code", 409);
+    }
     await tx.customer.update({
       where: { id: portalUser.account.customerId },
       data: { verifiedEmail: true, verifiedPhone: Boolean(portalUser.phone) },
