@@ -57,10 +57,10 @@ export async function processAccountingEvent(opts: {
             terminalStop.inputOctetsMb === (opts.inputOctetsMb ?? session.inputOctetsMb) &&
             terminalStop.outputOctetsMb === (opts.outputOctetsMb ?? session.outputOctetsMb) &&
             terminalStop.sessionTimeSec === (opts.sessionTimeSec ?? session.sessionTimeSec);
-          return {
-            kind: repeatsTerminalStop ? "duplicate" as const : "late" as const,
-            subscriptionId: session.subscriptionId,
-          };
+          if (repeatsTerminalStop) {
+            return { kind: "duplicate" as const, subscriptionId: session.subscriptionId };
+          }
+          return { kind: "late" as const, subscriptionId: session.subscriptionId };
         }
 
         if (opts.sessionTimeSec !== undefined && opts.sessionTimeSec < session.sessionTimeSec) {
