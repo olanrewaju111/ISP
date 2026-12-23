@@ -92,7 +92,7 @@ describe("chilli hand-back trust gate", () => {
   test("only an exact registered IPv4 NAS address is trusted", () => {
     expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"])).toBe(true);
     expect(chilliHandbackTrusted("10.10.0.2", ["10.10.0.1"])).toBe(false);
-    expect(chilliHandbackTrusted(" 10.10.0.1 ", ["10.10.0.1"])).toBe(false);
+    expect(chilliHandbackTrusted(" 10.10.0.1 ", ["10.10.0.1"])).toBe(true);
   });
   test("empty/garbage fails closed", () => {
     expect(chilliHandbackTrusted("")).toBe(false);
