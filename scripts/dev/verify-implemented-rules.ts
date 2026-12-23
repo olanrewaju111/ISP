@@ -631,7 +631,7 @@ try {
     });
     const cpcPlace = await db.advertisementPlacement.create({ data: { campaignId: cpcCamp.id, name: "app interstitial", surface: "CUSTOMER_APP", status: "ACTIVE", targetUrl: "https://example.com/landing" } });
     const concurrentClickResults = await Promise.all(
-      Array.from({ length: 20 }, (_, i) => recordClick(cpcPlace.id, cpcCamp.id, `10.79.${i}.4`, new Date(), 999_999)),
+      Array.from({ length: 20 }, (_, i) => recordClick(cpcPlace.id, cpcCamp.id, `10.79.${i}.4`, new Date(), 999_999, true)),
     );
     const cpcRows = await db.adClickEvent.findMany({ where: { campaignId: cpcCamp.id } });
     const cpcPlacement = await db.advertisementPlacement.findUnique({ where: { id: cpcPlace.id } })!;
