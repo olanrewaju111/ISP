@@ -27,7 +27,7 @@ export type SessionUser = {
  *  the same tick as the mint so the excess cannot pile up between logins).
  *  `evicted` is surfaced by the login response so the UI can say honestly
  *  which other devices were signed out. */
-export async function createSession(userId: string, userAgent?: string): Promise<{ token: string; expiresAt: Date; evicted: number }> {
+export async function createSession(userId: string, userAgent: string | undefined, expectedPasswordHash: string): Promise<{ token: string; expiresAt: Date; evicted: number }> {
   let timeoutMin = DEFAULT_SESSION_MIN;
   try {
     const setting = await db.systemSetting.findUnique({ where: { key: "session_timeout_min" } });
@@ -45,7 +45,19 @@ export async function createSession(userId: string, userAgent?: string): Promise
   // for this identity serialize on this write, so each transaction sees the
   // previous login's committed session and cannot overrun STAFF_SESSION_CAP.
   const result = await db.$transaction(async (tx) => {
-    await tx.user.update({ where: { id: userId }, data: { lastLoginAt: now } });
+    // Compare-and-swap the exact password hash verified by the login route.
+    // A concurrent password reset either commits first (this login fails) or
+    // waits for this transaction and then revokes the newly-created session.
+    const passwordGuard = await tx.user.updateMany({
+      where: { id: userId, passwordHash: expectedPasswordHash, status: "ACTIVE" },
+      data: { lastLoginAt: now },
+    });
+    if (passwordGuard.count !== 1) {
+      throw Object.assign(new Error("Credentials changed; please sign in again"), {
+        code: "UNAUTHENTICATED",
+        status: 401,
+      });
+    }
     const created = await tx.userSession.create({
       data: { token: hashSessionToken(token), userId, expiresAt, userAgent: userAgent?.slice(0, 200), ipAddress: "demo" },
     });
