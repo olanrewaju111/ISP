@@ -7,6 +7,7 @@ import { normalizeMac } from "@/lib/hotspot";
 import { isPrivateIpv4 } from "@/lib/url-guard";
 import { remainingMb } from "@/lib/rollover";
 import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
+import { enforceRateLimitStrict } from "@/lib/rate-limit";
 import {
   digestHotspotRecoveryCode, HOTSPOT_RECOVERY_MAX_ATTEMPTS, HOTSPOT_RECOVERY_TTL_MS, newHotspotRecoveryCode, recoveryCodeMatches,
   issueReconnectCredential, encryptReconnectSecret, HOTSPOT_RECONNECT_COOKIE,
@@ -364,6 +365,11 @@ export async function requestHotspotRecovery(input: {
       (activeEntitlement.dataAllowanceMb !== null && remainingMb(activeEntitlement, now) <= 0)) {
     return HOTSPOT_RECOVERY_GENERIC;
   }
+
+  // Only consume the verified-contact email bucket after the supplied
+  // subscription/email pair is actually eligible. Invalid references must
+  // not let unauthenticated callers exhaust a customer's recovery quota.
+  await enforceRateLimitStrict(`hotspot-recovery-request:email:${email}`, 3, 60 * 60_000);
 
   const code = newHotspotRecoveryCode();
   const digest = digestHotspotRecoveryCode(code, pepper());
