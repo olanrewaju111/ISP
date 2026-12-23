@@ -4,8 +4,8 @@
 # Optional observability (prometheus/grafana/minio/nginx) intentionally omitted —
 # add them per the Readiness Plan when the deployment warrants them.
 #
-# Prerequisites: set POSTGRES_PASSWORD, RADIUS_REST_SECRET and NAS_RADIUS_SECRET in .env.
-# Generate the two RADIUS values with scripts/dev/rotate-radius-secret.sh.
+# Prerequisites: set POSTGRES_PASSWORD and RADIUS_REST_SECRET in .env.
+# Each ONLINE NAS stores its own encrypted RADIUS/CoA shared secret in Admin → Network.
 #   bun scripts/dev/build-postgres-schema.ts   # refresh prisma/schema.postgres.prisma
 #   DATABASE_URL="postgresql://heedfx:…@postgres:5432/heedfx" bunx prisma migrate deploy \
 #     --schema prisma/schema.postgres.prisma   # first boot (or from the app container)
@@ -59,7 +59,6 @@ services:
       # header below (injected there at boot). Generate per deployment:
       #   openssl rand -hex 24 > .env   # RADIUS_REST_SECRET=...
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
-      NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
       HFX_NAS_CREDENTIAL_KEY: ${HFX_NAS_CREDENTIAL_KEY:?set HFX_NAS_CREDENTIAL_KEY in .env (64 hex chars)}
       HFX_HOTSPOT_RECOVERY_PEPPER: ${HFX_HOTSPOT_RECOVERY_PEPPER:?set HFX_HOTSPOT_RECOVERY_PEPPER in .env}
       HFX_HOTSPOT_CREDENTIAL_KEY: ${HFX_HOTSPOT_CREDENTIAL_KEY:?set HFX_HOTSPOT_CREDENTIAL_KEY in .env}
@@ -170,7 +169,6 @@ services:
     environment:
       DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
       HFX_NAS_CREDENTIAL_KEY: ${HFX_NAS_CREDENTIAL_KEY:?set HFX_NAS_CREDENTIAL_KEY in .env}
-      NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
     volumes:
       - ../freeradius/etc:/runtime/raddb
     depends_on:
