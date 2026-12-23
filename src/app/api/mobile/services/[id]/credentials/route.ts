@@ -8,7 +8,7 @@
 import { NextRequest } from "next/server";
 import { handle, ok, ApiError } from "@/lib/api";
 import { requireCustomer } from "@/lib/customer-auth";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { db } from "@/lib/db";
 import { generatePppoeSecret } from "@/lib/pppoe-secret";
 
@@ -38,9 +38,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       // Reveal is an unauthenticated-equivalent oracle if abused: one call per
       // line per hour, per account and per IP caps on top — a harvested
       // customer session cannot mine the whole estate's secrets quickly.
-      await enforceRateLimit(`pppoe-reveal:ip:${ip}`, 20, 3_600_000);
-      await enforceRateLimit(`pppoe-reveal:acct:${auth.account.id}`, 10, 3_600_000);
-      await enforceRateLimit(`pppoe-reveal:svc:${service.id}`, 5, 3_600_000);
+      await enforceRateLimitStrict(`pppoe-reveal:ip:${ip}`, 20, 3_600_000);
+      await enforceRateLimitStrict(`pppoe-reveal:acct:${auth.account.id}`, 10, 3_600_000);
+      await enforceRateLimitStrict(`pppoe-reveal:svc:${service.id}`, 5, 3_600_000);
       await db.auditLog.create({
         data: {
           actorType: "CUSTOMER", actorId: null, actorName: auth.portalUser.email,
@@ -65,9 +65,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     // CPE presents changes) and live RADIUS sessions are not killed — PPPoE
     // sessions persist until the NAS drops them; the next re-auth uses the new
     // secret. The new secret is returned exactly once and never logged.
-    await enforceRateLimit(`pppoe-rotate:ip:${ip}`, 12, 86_400_000);
-    await enforceRateLimit(`pppoe-rotate:acct:${auth.account.id}`, 6, 86_400_000);
-    await enforceRateLimit(`pppoe-rotate:svc:${service.id}`, 4, 86_400_000);
+    await enforceRateLimitStrict(`pppoe-rotate:ip:${ip}`, 12, 86_400_000);
+    await enforceRateLimitStrict(`pppoe-rotate:acct:${auth.account.id}`, 6, 86_400_000);
+    await enforceRateLimitStrict(`pppoe-rotate:svc:${service.id}`, 4, 86_400_000);
     const secret = generatePppoeSecret();
     await db.service.update({ where: { id: service.id }, data: { radiusSecret: secret } });
     await db.auditLog.create({
