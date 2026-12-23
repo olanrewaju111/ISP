@@ -126,8 +126,14 @@ export async function PATCH(req: NextRequest) {
       }
       revokeSessions = true;
     }
-    if (resultingRoleCode === "AGENT" && !resultingAgentId) {
-      throw new ApiError("VALIDATION", "An AGENT user must be linked to an ACTIVE agency");
+    if (resultingRoleCode === "AGENT") {
+      if (!resultingAgentId) {
+        throw new ApiError("VALIDATION", "An AGENT user must be linked to an ACTIVE agency");
+      }
+      const linkedAgent = await db.agent.findUnique({ where: { id: resultingAgentId }, select: { status: true } });
+      if (!linkedAgent || linkedAgent.status !== "ACTIVE") {
+        throw new ApiError("AGENT_INACTIVE", "An AGENT user must be linked to an ACTIVE agency", 409);
+      }
     }
     if (body.status) {
       if (!["ACTIVE", "SUSPENDED"].includes(String(body.status))) throw new ApiError("VALIDATION", "status must be ACTIVE or SUSPENDED");
