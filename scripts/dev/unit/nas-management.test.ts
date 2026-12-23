@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { requireOnlineNasRadiusSecret, validateAdapterBaseUri, validateHotspotAddress, validateNasIpAddress } from "@/app/api/network/route";
+import { requireOnlineNasNotBench, requireOnlineNasPrivateSource, requireOnlineNasRadiusSecret, validateAdapterBaseUri, validateHotspotAddress, validateNasIpAddress } from "@/app/api/network/route";
 
 const originalNodeEnv = process.env.NODE_ENV;
 const originalLoopback = process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS;
