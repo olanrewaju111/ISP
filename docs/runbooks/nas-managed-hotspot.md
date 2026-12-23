@@ -34,6 +34,8 @@ FreeRADIUS supplies `Packet-Src-IP-Address` to both REST authorize and accountin
 
 The RouterOS API URL host must be the exact IPv4 literal registered in that NAS row. Hostnames, DNS aliases, alternate IPs, URL credentials, paths and redirects are rejected. The socket is pinned to the registered address. Production requires HTTPS with normal certificate verification; install a certificate trusted by the application host and containing the NAS IP in its SAN. Do not disable TLS verification to accommodate RouterOS's default self-signed certificate. The HTTP exception is restricted to the explicit non-production loopback simulator.
 
+For MikroTik RouterOS, the CoA/Disconnect listener authenticates incoming requests with the shared secret of the matching `/radius` entry. Therefore the encrypted NAS `coaSecret` must equal `NAS_RADIUS_SECRET`; the Admin API and gateway reject a mismatch. Do not configure a separate CoA secret on MikroTik. Other vendors may have separate CoA credentials.
+
 The application-level exact-IP pin is not a substitute for host firewall policy. Before enabling the API adapter in production, allow the application container/host to reach only the registered NAS management IPs on TCP 443 (or the explicitly approved management port), and deny other private-network egress from that workload. Apply firewall rules with a tested rollback path; do not flush or replace existing host firewall chains.
 
 ### Encrypt existing NAS credentials
