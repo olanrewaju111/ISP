@@ -58,6 +58,9 @@ export async function POST(req: NextRequest) {
     try {
       const image = sharp(input, { limitInputPixels: 16_000_000, failOn: "error" });
       const metadata = await image.metadata();
+      if ((metadata.pages ?? 1) > 1) {
+        throw new Error("animated images are not supported; upload a static banner");
+      }
       if (!metadata.width || !metadata.height || metadata.width > 4096 || metadata.height > 4096
         || metadata.width * metadata.height > 16_000_000) {
         throw new Error("image dimensions exceed the 4096px / 16MP limit");
