@@ -420,17 +420,16 @@ export function AdvertisingView({ me }: ViewProps) {
                                     {p.status === "PAUSED" ? (
                                       <Button size="sm" variant="outline" className="h-6 border-emerald-200 px-2 text-[10px] text-emerald-700 hover:bg-emerald-50" onClick={() => setPlacementStatus(p.id, "ACTIVE")}>Resume</Button>
                                     ) : null}
-                                    {placementEditable ? (
-                                      <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => setEditFor({ p, campaignName: c.name })}>Edit</Button>
-                                    ) : null}
-                                    {c.status !== "LIVE" ? (
-                                      <Button size="sm" variant="outline" className="h-6 border-red-200 px-2 text-[10px] text-red-600 hover:bg-red-50"
-                                        disabled={c.status === "LIVE" || p.impressions > 0 || p.clicks > 0}
-                                        title={c.status === "LIVE" ? "Pause the campaign before deleting a placement" : p.impressions || p.clicks ? "Serving history is retained for billing — pause or reject this placement instead" : "Delete this placement"}
-                                        onClick={() => setDeleteFor({ kind: "placement", id: p.id, name: p.name, context: (p.impressions || p.clicks) ? `${p.impressions} impr / ${p.clicks} clicks of history — billing records must be retained` : "no serving history" })}>
-                                        <Trash2 className="h-2.5 w-2.5" /> Delete
-                                      </Button>
-                                    ) : null}
+                                    <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]"
+                                      disabled={!placementEditable}
+                                      title={placementEditable ? "Edit placement creative and settings" : `Pause the campaign before editing (current campaign status: ${c.status})`}
+                                      onClick={() => setEditFor({ p, campaignName: c.name })}>Edit</Button>
+                                    <Button size="sm" variant="outline" className="h-6 border-red-200 px-2 text-[10px] text-red-600 hover:bg-red-50"
+                                      disabled={c.status === "LIVE" || p.impressions > 0 || p.clicks > 0}
+                                      title={c.status === "LIVE" ? "Pause the campaign before deleting a placement" : p.impressions || p.clicks ? "Serving history is retained for billing — pause or reject this placement instead" : "Delete this placement"}
+                                      onClick={() => setDeleteFor({ kind: "placement", id: p.id, name: p.name, context: (p.impressions || p.clicks) ? `${p.impressions} impr / ${p.clicks} clicks of history — billing records must be retained` : "no serving history" })}>
+                                      <Trash2 className="h-2.5 w-2.5" /> Delete
+                                    </Button>
                                   </div>
                                 ) : null}
                               </div>
@@ -475,11 +474,10 @@ export function AdvertisingView({ me }: ViewProps) {
                                       </>
                                     )
                                   ) : null}
-                                  {["PENDING_APPROVAL", "APPROVED", "PAUSED", "REJECTED"].includes(c.status) ? (
-                                    <Button size="sm" variant="outline" className="h-7 px-2"
-                                      title={c.status === "PAUSED" ? "Edit — material changes send it back to PENDING_APPROVAL" : "Edit campaign"}
-                                      onClick={() => setEditCampaignFor({ c, advertiserName: adv.name })}><Pencil className="h-3 w-3" /> Edit</Button>
-                                  ) : null}
+                                  <Button size="sm" variant="outline" className="h-7 px-2"
+                                    disabled={!["PENDING_APPROVAL", "APPROVED", "PAUSED", "REJECTED"].includes(c.status)}
+                                    title={c.status === "LIVE" ? "Pause the campaign before editing" : c.status === "ENDED" ? "Ended campaigns are closed and cannot be edited" : c.status === "PAUSED" ? "Edit — material changes send it back to PENDING_APPROVAL" : "Edit campaign"}
+                                    onClick={() => setEditCampaignFor({ c, advertiserName: adv.name })}><Pencil className="h-3 w-3" /> Edit</Button>
                                   <Button size="sm" variant="outline" className="h-7 border-red-200 px-2 text-red-600 hover:bg-red-50"
                                     disabled={c.status === "LIVE" || c.placements.length > 0}
                                     title={c.status === "LIVE" ? "Pause the campaign before deleting it" : c.placements.length ? "Delete all placements first; placements with serving history must be retained" : "Delete this campaign"}
