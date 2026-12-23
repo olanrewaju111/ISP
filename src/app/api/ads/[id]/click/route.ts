@@ -47,7 +47,6 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       }
       return pixelResponse(); // stored target no longer public — never redirect
     }
-    await recordClick(placement.id, campaign.id, ip, now, revenue);
   }
   return pixelResponse();
 }
