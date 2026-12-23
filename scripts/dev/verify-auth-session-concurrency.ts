@@ -129,8 +129,9 @@ try {
     ? await db.userSession.findUnique({ where: { token: hashSessionToken(agentSession.token) } })
     : null;
   assert(
-    (!agentSession && agentLoginRace[0].status === "rejected") ||
-      (!!agentSessionRow && agentSessionRow.revokedAt !== null && await getSessionUser(agentSession!.token) === null),
+    agentLoginRace[1].status === "fulfilled" &&
+      ((!agentSession && agentLoginRace[0].status === "rejected") ||
+        (!!agentSessionRow && agentSessionRow.revokedAt !== null && await getSessionUser(agentSession!.token) === null)),
     `agency suspension cannot leave a reusable agent session after reactivation (login=${agentLoginRace[0].status})`,
   );
 
