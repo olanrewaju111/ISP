@@ -1,5 +1,5 @@
 import { createDecipheriv } from "node:crypto";
-import { chmod, lstat, rename, writeFile } from "node:fs/promises";
+import { chmod, lstat, rename, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { PrismaClient } from "@prisma/client";
 
@@ -82,9 +82,14 @@ try {
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }
-  await writeFile(tmp, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
-  await chmod(tmp, 0o600);
-  await rename(tmp, outputPath);
+  try {
+    await writeFile(tmp, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    await chmod(tmp, 0o600);
+    await rename(tmp, outputPath);
+  } catch (error) {
+    await unlink(tmp).catch(() => undefined);
+    throw error;
+  }
   process.stdout.write(`Rendered ${blocks.length} ONLINE NAS RADIUS clients to protected runtime configuration. No secrets were logged.\n`);
 } finally {
   await db.$disconnect();
