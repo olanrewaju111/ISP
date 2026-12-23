@@ -132,12 +132,12 @@ describe("RedisClient connection recovery", () => {
           if (!delayed) {
             delayed = true;
             setTimeout(() => {
-              if (!socket.destroyed) socket.write("+LATE\\r\\n");
+              if (!socket.destroyed) socket.write("+LATE\r\n");
             }, 80);
           }
           return;
         }
-        socket.write("+PONG\\r\\n");
+        socket.write("+PONG\r\n");
       });
     });
     await new Promise<void>((resolve, reject) => {
