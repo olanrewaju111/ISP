@@ -792,8 +792,32 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   }
   if (!serviceId) return { processed: false, anomaly: "UNKNOWN_USER" };
 
-  let session = await db.radiusSession.findUnique({ where: { sessionKey } });
-  if (!session) {
+  const session = await db.radiusSession.findUnique({ where: { sessionKey } });
+  const service = await db.service.findUnique({
+    where: { id: serviceId },
+    select: { type: true, nasDeviceId: true, networkIdentity: true, boundDeviceIdentity: true },
+  });
+  if (!service) return { processed: false, anomaly: "UNKNOWN_USER" };
+  // Accounting is not an authorization token. A compromised but registered
+  // NAS must not be able to invent sessions/usage for a service provisioned
+  // on another NAS. Mirror the NAS and device bindings enforced at Access-
+  // Accept before creating a new RadiusSession.
+  if (service.nasDeviceId && service.nasDeviceId !== nas.id) {
+    return { processed: false, anomaly: "SESSION_NAS_MISMATCH", ...(session ? { sessionId: session.id } : {}) };
+  }
+  const observedStation = p.callingStationId ?? session?.callingStationId ?? undefined;
+  if (service.type === "HOTSPOT" &&
+      (!service.nasDeviceId || service.nasDeviceId !== nas.id ||
+        !observedStation || !voucherRadiusDeviceMatches(service.networkIdentity ?? "", observedStation))) {
+    return { processed: false, anomaly: "CALLING_STATION_MISMATCH", ...(session ? { sessionId: session.id } : {}) };
+  }
+  if (service.type === "PPPOE" && service.boundDeviceIdentity &&
+      pppoeDeviceVerdict(service.boundDeviceIdentity, observedStation) !== "MATCH") {
+    return { processed: false, anomaly: "CALLING_STATION_MISMATCH", ...(session ? { sessionId: session.id } : {}) };
+  }
+
+  let sessionToUpdate = session;
+  if (!sessionToUpdate) {
     let subscriptionId: string | null = voucherSubId ?? reconnectSubId;
     if (!subscriptionId) {
       const subs = await db.subscription.findMany({ where: { serviceId } });
@@ -801,7 +825,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
       subscriptionId = pick.sub?.id ?? null;
     }
     try {
-      session = await db.radiusSession.create({
+      sessionToUpdate = await db.radiusSession.create({
         data: {
           sessionKey,
           acctSessionId,
@@ -825,13 +849,13 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
       // Retransmitted concurrent START won the unique sessionKey — reuse its row
       // instead of surfacing a 500 to rlm_rest (L5 sweep finding).
       if ((err as { code?: string }).code === "P2002") {
-        session = await db.radiusSession.findUnique({ where: { sessionKey } });
+        sessionToUpdate = await db.radiusSession.findUnique({ where: { sessionKey } });
       } else {
         throw err;
       }
     }
-    if (session && acctSessionId && !session.acctSessionId) {
-      session = await db.radiusSession.update({ where: { id: session.id }, data: { acctSessionId } });
+    if (sessionToUpdate && acctSessionId && !session.acctSessionId) {
+      sessionToUpdate = await db.radiusSession.update({ where: { id: sessionToUpdate.id }, data: { acctSessionId } });
     }
     // Missing Start is not a reason to discard final counters. The session
     // created above is intentionally ACTIVE until processAccountingEvent
@@ -840,24 +864,24 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   // A session key is globally unique, but it is not an authorization token.
   // Never let a different registered NAS mutate an existing session by replaying
   // or guessing its Acct-Unique-Session-Id.
-  if (session && session.nasDeviceId !== nas.id) {
-    return { processed: false, anomaly: "SESSION_NAS_MISMATCH", sessionId: session.id };
+  if (sessionToUpdate && sessionToUpdate.nasDeviceId !== nas.id) {
+    return { processed: false, anomaly: "SESSION_NAS_MISMATCH", sessionId: sessionToUpdate.id };
   }
-  if (session && session.serviceId !== serviceId) {
-    return { processed: false, anomaly: "SESSION_OWNER_MISMATCH", sessionId: session.id };
+  if (sessionToUpdate && sessionToUpdate.serviceId !== serviceId) {
+    return { processed: false, anomaly: "SESSION_OWNER_MISMATCH", sessionId: sessionToUpdate.id };
   }
 
-  if (session?.callingStationId && p.callingStationId &&
-      macKey(session.callingStationId) !== macKey(p.callingStationId.slice(0, 64))) {
+  if (sessionToUpdate?.callingStationId && p.callingStationId &&
+      macKey(sessionToUpdate.callingStationId) !== macKey(p.callingStationId.slice(0, 64))) {
     // Calling-Station-Id is a session binding, not a mutable display field.
     // A changed MAC must not retarget an existing session's CoA/Disconnect
     // identity. Preserve the original value and quarantine the packet.
-    return { processed: false, anomaly: "CALLING_STATION_MISMATCH", sessionId: session.id };
+    return { processed: false, anomaly: "CALLING_STATION_MISMATCH", sessionId: sessionToUpdate.id };
   }
-  if (session && ((acctSessionId && !session.acctSessionId) || (p.callingStationId && !session.callingStationId))) {
-    session = await db.radiusSession.update({ where: { id: session.id }, data: {
+  if (session && ((acctSessionId && !session.acctSessionId) || (p.callingStationId && !sessionToUpdate.callingStationId))) {
+    sessionToUpdate = await db.radiusSession.update({ where: { id: sessionToUpdate.id }, data: {
       ...(acctSessionId && !session.acctSessionId ? { acctSessionId } : {}),
-      ...(p.callingStationId && !session.callingStationId ? { callingStationId: p.callingStationId.slice(0, 64) } : {}),
+      ...(p.callingStationId && !sessionToUpdate.callingStationId ? { callingStationId: p.callingStationId.slice(0, 64) } : {}),
     } });
   }
 
