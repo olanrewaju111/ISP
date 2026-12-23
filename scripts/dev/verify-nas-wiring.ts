@@ -360,6 +360,7 @@ try {
     nasIdentifier: NAS_CODE,
     radiusSourceIp: "127.0.0.1",
     inputOctets: Math.round((beforeMissingOctets?.inputOctetsMb ?? 0) * 1048576),
+    sessionTimeSec: (beforeMissingOctets?.sessionTimeSec ?? 0) + 1,
     reportedAt: new Date(),
   });
   const afterMissingOctets = await db.radiusSession.findUnique({ where: { id: session!.id } });
