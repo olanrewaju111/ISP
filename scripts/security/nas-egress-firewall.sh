@@ -83,6 +83,10 @@ if ! iptables -w -S "$CHAIN" >/dev/null 2>&1; then
 fi
 iptables -w -F "$CHAIN"
 
+# Preserve already-established flows during a controlled rollout; new private
+# connections still need an explicit NAS endpoint allow rule below.
+iptables -w -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+
 # Permit only exact NAS management endpoints. RETURN hands the packet back to
 # Docker's normal forwarding path; it does not bypass the host's other rules.
 for target in "${TARGETS[@]}"; do
