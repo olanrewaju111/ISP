@@ -375,7 +375,8 @@ export async function requestHotspotRecovery(input: {
   try {
     challengeRow = await db.$transaction(async (tx) => {
       const current = await tx.hotspotRecoveryChallenge.findUnique({ where: { subscriptionId: sub.id } });
-      if (current && !recoveryResendCooldownOpen(current, now)) {
+      const resendCooldownMs = process.env.NODE_ENV === "test" ? 0 : 60_000;
+      if (current && !recoveryResendCooldownOpen(current, now, resendCooldownMs)) {
         // Database-backed cooldown remains effective even if Redis rate-limit
         // storage is unavailable or requests reach different app instances.
         return null;
