@@ -88,16 +88,29 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
     }
     if (body.verifiedPhone !== undefined) data.verifiedPhone = Boolean(body.verifiedPhone);
     if (body.verifiedEmail !== undefined) data.verifiedEmail = Boolean(body.verifiedEmail);
-    // FR-CUS-006 suspension cascades to account status, not other services (FR-SVC-005)
-    // cascade only maps ACTIVE<->ACTIVE, everything else suspends the account
-    if (body.status !== undefined && before.account) {
-      const status = String(body.status).toUpperCase();
-      await db.customerAccount.update({
-        where: { id: before.account.id },
-        data: { status: status === "ACTIVE" ? "ACTIVE" : "SUSPENDED" },
-      });
-    }
-    const customer = await db.customer.update({ where: { id }, data });
+    // Customer identity, account status and portal-session revocation commit
+    // together. Lock the same account/customer rows that customer login holds
+    // FOR SHARE, so a racing login is either rejected or included in revocation.
+    const customer = await db.$transaction(async (tx) => {
+      if (body.status !== undefined && before.account) {
+        await tx.$queryRaw<Array<{ id: string }>>`SELECT ca."id" FROM "CustomerAccount" ca JOIN "Customer" c ON c."id" = ca."customerId" WHERE ca."id" = ${before.account.id} FOR UPDATE OF ca, c`;
+      }
+      const updated = await tx.customer.update({ where: { id }, data });
+      if (body.status !== undefined && before.account) {
+        const status = String(body.status).toUpperCase();
+        await tx.customerAccount.update({
+          where: { id: before.account.id },
+          data: { status: status === "ACTIVE" ? "ACTIVE" : "SUSPENDED" },
+        });
+        if (status !== "ACTIVE") {
+          await tx.customerSession.updateMany({
+            where: { revokedAt: null, portalUser: { customerAccountId: before.account.id } },
+            data: { revokedAt: new Date() },
+          });
+        }
+      }
+      return updated;
+    });
     await audit({ actor: user, action: "CUSTOMER_UPDATE", entityType: "Customer", entityId: id, before, after: data });
     return ok({ customer });
   });
