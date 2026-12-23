@@ -88,8 +88,12 @@ export function requireOnlineNasRadiusSecret(
   status: string,
   candidate: string | null | undefined,
 ): void {
-  if (status === "ONLINE" && !candidate) {
+  if (status !== "ONLINE") return;
+  if (!candidate) {
     throw new ApiError("VALIDATION", `An ONLINE ${vendor} NAS requires an encrypted RADIUS/CoA shared secret`);
+  }
+  if (!/^[0-9a-fA-F]{64}$/.test(candidate)) {
+    throw new ApiError("VALIDATION", `The ${vendor} NAS RADIUS/CoA shared secret must be exactly 64 hexadecimal characters`);
   }
 }
 
