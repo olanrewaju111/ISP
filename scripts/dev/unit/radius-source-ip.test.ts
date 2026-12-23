@@ -19,9 +19,10 @@ describe("RADIUS observed NAS source IP binding", () => {
     expect(radiusSourceMatches("10.22.32.1", undefined, false)).toBe(true);
   });
 
-  test("does not treat NAS-IP-with-port or whitespace variants as the same address", () => {
+  test("rejects ports, whitespace and bracketed representations", () => {
     expect(radiusSourceMatches("10.22.32.1", "10.22.32.1:1812", true)).toBe(false);
-    expect(radiusSourceMatches("10.22.32.1", " 10.22.32.1 ", true)).toBe(true);
+    expect(radiusSourceMatches("10.22.32.1", " 10.22.32.1 ", true)).toBe(false);
+    expect(radiusSourceMatches("10.22.32.1", "[10.22.32.1]", true)).toBe(false);
   });
 
   test("rejects IPv4-mapped and native IPv6 because current RADIUS binding is IPv4-only", () => {
