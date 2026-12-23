@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
       secure: process.env.AUTH_COOKIE_SECURE === "true",
       sameSite: "lax",
       path: "/",
-      domain: process.env.HFX_COOKIE_DOMAIN?.trim() || ".int.myworldconnect.com",
+      domain: process.env.HFX_COOKIE_DOMAIN?.trim() || ".int.heedfx.com",
       expires: new Date(0),
       maxAge: 0,
     });
