@@ -76,7 +76,7 @@ The application-level exact-IP pin is not a substitute for host firewall policy.
 The repository has two separate, scoped firewall controls:
 
 1. **RADIUS ingress (`mwc-radius-firewall.sh`)** restricts UDP 1812/1813 to exact registered NAS source IPs. It covers both host INPUT (userland-proxy path) and Docker DOCKER-USER (DNAT path), and explicitly blocks IPv6 RADIUS ingress. The installer creates a systemd oneshot service that reapplies the owned rules after Docker restarts. It does not restart Docker or FreeRADIUS, modify UFW, or flush unrelated chains. Allowed packets RETURN to the existing INPUT/DOCKER-USER policy rather than bypassing it; confirm that the host's existing firewall permits the registered NAS traffic.
-2. **App private egress (`nas-egress-firewall.sh`)** preserves established app flows and the Compose PostgreSQL/Redis endpoints, allows only exact RFC1918 NAS management endpoints (RouterOS REST TCP 443 and CoA UDP 3799), and drops other private/link-local/CGNAT IPv4 destinations from the app container. It defaults to dry-run and changes only its dedicated DOCKER-USER chain.
+2. **App private egress (`nas-egress-firewall.sh`)** allows the resolved Compose PostgreSQL/Redis endpoints and only the exact operator-listed RFC1918 NAS management endpoints, then drops other private/link-local/CGNAT IPv4 destinations from the app container. It does not exempt established connections; review the impact on existing app-to-private-network flows before applying. It defaults to dry-run and changes only its dedicated DOCKER-USER chain.
 
 First install the RADIUS ingress policy after confirming every ONLINE NAS source IP in Admin → Network. The installer requires typing the explicit confirmation phrase before creating the persistent service:
 
