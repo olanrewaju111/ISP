@@ -398,6 +398,8 @@ try {
           promoDownloadUsedMb: stopOnlyBefore.promoDownloadUsedMb,
           promoUploadUsedMb: stopOnlyBefore.promoUploadUsedMb,
           rolloverUsedMb: stopOnlyBefore.rolloverUsedMb,
+          fupPolicyId: subscriptionBefore.fupPolicyId,
+          fupState: subscriptionBefore.fupState,
         },
       });
       for (const entitlement of entitlementSnapshots) {
@@ -408,7 +410,12 @@ try {
       }
     }
   }
-  const accountingFixture = await db.radiusSession.create({
+  // The stop-only subtest restores the original policy; disable it again for
+  // the isolated delta tests, then restore it in the outer finally below.
+  await db.subscription.update({ where: { id: subscriptionBefore.id }, data: { fupPolicyId: null } });
+  let accountingFixture: Awaited<ReturnType<typeof db.radiusSession.create>>;
+  try {
+    accountingFixture = await db.radiusSession.create({
     data: {
       sessionKey: "TEST-ACCOUNTING-" + randomBytes(16).toString("hex"),
       acctSessionId: "acct-test-" + randomBytes(8).toString("hex"),
@@ -425,7 +432,14 @@ try {
       inputOctetsMb: 10,
       outputOctetsMb: 20,
     },
-  });
+    });
+  } catch (error) {
+    await db.subscription.update({
+      where: { id: subscriptionBefore.id },
+      data: { fupPolicyId: subscriptionBefore.fupPolicyId, fupState: subscriptionBefore.fupState },
+    });
+    throw error;
+  }
   try {
     // Upload-only Interim: no download delta, but subscriber upload + total
     // usage must be charged in the same transaction as the session snapshot.
