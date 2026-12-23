@@ -108,7 +108,7 @@ export function buildNasRedirect(opts: {
   // actually intercepted the client, which a NAS row cannot.
   const uamip = (opts.uamip ?? "").trim();
   const uamport = (opts.uamport ?? "").trim();
-  if (/^[0-9a-fA-F.:]{3,45}$/.test(uamip) && /^\d{2,5}$/.test(uamport)) {
+  if (isIP(uamip) === 4 && uamport === "3990") {
     const q = new URLSearchParams({ username: opts.code, password: opts.code });
     return { adapter: "CHILLI", url: `http://${uamip}:${uamport}/logon?${q.toString()}` };
   }
