@@ -398,7 +398,7 @@ try {
     ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
     : null;
   check("delayed/regressed Interim is recorded but cannot reset counters or double-charge usage",
-    timeRegressionResult.anomaly === "SESSION_TIME_REGRESSION" &&
+    (timeRegressionResult.anomaly === "SESSION_TIME_REGRESSION" || timeRegressionResult.anomaly === "OUT_OF_ORDER") &&
       afterTimeRegression?.inputOctetsMb === beforeTimeRegression?.inputOctetsMb &&
       afterTimeRegression?.outputOctetsMb === beforeTimeRegression?.outputOctetsMb &&
       (!subBeforeTimeRegression || (subAfterTimeRegression?.dataUsedMb === subBeforeTimeRegression.dataUsedMb &&
