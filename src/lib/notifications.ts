@@ -70,12 +70,12 @@ async function sendSms(to: string, body: string): Promise<{ sent: boolean; detai
 }
 
 /** Resolve the contact for a customer account — Customer.phone / Customer.email. */
-async function customerContacts(customerAccountId: string): Promise<{ phone: string | null; email: string | null }> {
+async function customerContacts(customerAccountId: string): Promise<{ phone: string | null; email: string | null; adConsent: boolean }> {
   const account = await db.customerAccount.findUnique({
     where: { id: customerAccountId },
     include: { customer: { select: { phone: true, email: true } } },
   });
-  return { phone: account?.customer.phone ?? null, email: account?.customer.email ?? null };
+  return { phone: account?.customer.phone ?? null, email: account?.customer.email ?? null, adConsent: account?.adConsent === true };
 }
 
 /**
@@ -114,7 +114,7 @@ export async function sendNotification(opts: {
 
   // 2. External channels
   if (channels.includes("SMS") || channels.includes("EMAIL") || channels.includes("WHATSAPP")) {
-    let contacts = { phone: null as string | null, email: null as string | null };
+    let contacts = { phone: null as string | null, email: null as string | null, adConsent: false };
     if (opts.customerAccountId) contacts = await customerContacts(opts.customerAccountId);
     if (opts.agentId && !contacts.email) {
       const agent = await db.agent.findUnique({ where: { id: opts.agentId }, select: { email: true, phone: true } });
@@ -130,13 +130,13 @@ export async function sendNotification(opts: {
         // recipient identifier reaches the ad tables only as an anonymised,
         // daily-rotating pseudonym — never the raw phone number.
         let footer: SmsFooter | null = null;
-        if (opts.audienceType === "CUSTOMER" && opts.customerAccountId) {
-          footer = await pickSmsFooter(new Date()).catch(() => null);
+        if (opts.audienceType === "CUSTOMER" && opts.customerAccountId && contacts.adConsent) {
+          footer = await pickSmsFooter(new Date(), contacts.adConsent).catch(() => null);
         }
         const text = footer ? `${opts.title}. ${opts.body} ${footer.text}` : `${opts.title}. ${opts.body}`;
         const r = await sendSms(contacts.phone, text);
         if (footer && r.sent) {
-          await recordImpression(footer.placementId, footer.campaignId, "SMS_FOOTER", `sms:${contacts.phone}`, new Date())
+          await recordImpression(footer.placementId, footer.campaignId, "SMS_FOOTER", `sms:${contacts.phone}`, new Date(), true)
             .catch(() => { /* impression accounting is best-effort — never fail the notification */ });
         }
         dispatched.push({ channel: "SMS", ...r });
