@@ -15,6 +15,9 @@ import { isIP } from "node:net";
 import { decryptNasSecret, encryptNasSecret } from "@/lib/nas-credentials";
 
 const db = new PrismaClient();
+if (process.env.NODE_ENV === "production") {
+  throw new Error("scripts/dev/nas-wiring.ts is a lab tool; manage production NAS records through Admin → Network");
+}
 
 function arg(name: string, fallback?: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
