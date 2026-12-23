@@ -629,7 +629,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       await sendCoa(
         coaHost,
         device.coaPort,
-        device.coaSecret!,
+        coaSecret!,
         packet,
         disconnect ? DISCONNECT_ACK : COA_ACK,
         disconnect ? DISCONNECT_NAK : COA_NAK,
@@ -729,7 +729,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       await sendCoa(
         coaHost,
         device.coaPort,
-        device.coaSecret,
+        coaSecret!,
         packet,
         disconnect ? DISCONNECT_ACK : COA_ACK,
         disconnect ? DISCONNECT_NAK : COA_NAK,
