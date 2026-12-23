@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import {
   codeDigest, codeDigestHmac, storedCodeValue, storedCodeValueHmac, parseStoredCodeValue,
   maskPhone, maskEmail,
-  otpOutboundText, otpEmailSubject, otpLogBody, OTP_TTL_MINUTES,
+  otpOutboundText, otpEmailSubject, otpLogBody, OTP_TTL_MINUTES, otpRecipientBudgetKey,
 } from "../../../src/lib/otp";
 
 describe("codeDigest — the at-rest representation", () => {
