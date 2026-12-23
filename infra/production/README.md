@@ -87,7 +87,11 @@ PostgreSQL-backed app (before starting FreeRADIUS), create the first
 administrator with the isolated, one-shot bootstrap service:
 
 ```bash
+# Unified stack:
 docker compose --profile bootstrap run --build --rm bootstrap-admin
+
+# Core stack:
+docker compose -f infra/production/docker-compose.yml --profile bootstrap run --build --rm bootstrap-admin
 ```
 
 Enter the administrator's name and email when prompted, then enter and confirm
