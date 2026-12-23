@@ -101,7 +101,7 @@ try {
   });
   const clickResults = await settledValues(
     Array.from({ length: 50 }, (_, i) =>
-      recordClick(cpcPlacement.id, cpcCampaign.id, `203.0.113.${(i % 200) + 1}`, new Date(), 999_999),
+      recordClick(cpcPlacement.id, cpcCampaign.id, `203.0.113.${(i % 200) + 1}`, new Date(), 999_999, true),
     ),
   );
   const cpcAfter = await db.advertisementPlacement.findUniqueOrThrow({ where: { id: cpcPlacement.id } });
