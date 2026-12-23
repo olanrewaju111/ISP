@@ -116,6 +116,20 @@ describe("buildNasRedirect", () => {
     expect(r.url).toContain(`dst=${new URLSearchParams({ dst: "http://example.com/a b?c=1&d=2" }).toString().slice(4)}`);
     expect(r.url).toContain("popup=true");
   });
+  test("internal myWorldConnect hostname is accepted with and without an explicit port", () => {
+    const defaultPort = buildNasRedirect({ code, nasIpAddress: "nas-epe-01.int.myworldconnect.com" });
+    expect(defaultPort.adapter).toBe("MIKROTIK");
+    expect(defaultPort.url).toStartWith("http://nas-epe-01.int.myworldconnect.com/login?");
+
+    const customPort = buildNasRedirect({ code, nasIpAddress: "nas-epe-01.int.myworldconnect.com:8088" });
+    expect(customPort.adapter).toBe("MIKROTIK");
+    expect(customPort.url).toStartWith("http://nas-epe-01.int.myworldconnect.com:8088/login?");
+  });
+  test("external hostnames and malformed internal labels are rejected", () => {
+    for (const host of ["nas.example.com", "nas..int.myworldconnect.com", "-nas.int.myworldconnect.com", "nas.int.myworldconnect.com:99999"]) {
+      expect(buildNasRedirect({ code, nasIpAddress: host }).adapter).toBe("NONE");
+    }
+  });
   test("hostile dst is dropped from the MikroTik hand-back, login itself still proceeds", () => {
     const r = buildNasRedirect({ code, nasIpAddress: "10.10.4.1", dst: "javascript:alert(1)" });
     expect(r.adapter).toBe("MIKROTIK");
