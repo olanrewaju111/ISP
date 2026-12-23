@@ -1,6 +1,27 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { accountingReportedAt, radiusSourceMatches } from "@/lib/aaa/radius";
+import { accountingReportedAt, assembleRadiusCounterMb, radiusSourceMatches } from "@/lib/aaa/radius";
+
+describe("RADIUS 32-bit octet and gigaword assembly", () => {
+  test("combines unsigned octets and gigawords across the 4 GiB rollover", () => {
+    expect(assembleRadiusCounterMb(0, 1).value).toBe(4096);
+    expect(assembleRadiusCounterMb(0xffffffff, 0).value).toBeCloseTo(4096, 3);
+  });
+
+  test("preserves an omitted counter instead of coercing it to zero", () => {
+    expect(assembleRadiusCounterMb()).toEqual({});
+  });
+
+  test("rejects malformed unsigned 32-bit attributes", () => {
+    expect(assembleRadiusCounterMb(-1, 0).anomaly).toBe("COUNTER_INVALID");
+    expect(assembleRadiusCounterMb(0x100000000, 0).anomaly).toBe("COUNTER_INVALID");
+    expect(assembleRadiusCounterMb(0, 0x100000000).anomaly).toBe("COUNTER_INVALID");
+  });
+
+  test("rejects implausible gigaword inflation without clamping or charging it", () => {
+    expect(assembleRadiusCounterMb(0, 2_000_000_000).anomaly).toBe("COUNTER_IMPLAUSIBLE");
+  });
+});
 
 describe("RADIUS observed NAS source IP binding", () => {
   test("accepts the exact registered IPv4 source", () => {
