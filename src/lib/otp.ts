@@ -46,16 +46,20 @@ export function parseStoredCodeValue(value: string, now = Date.now()): ParsedSto
   // `h1:` rows have FOUR segments (prefix, digest, expiry, attempts); legacy
   // plaintext rows have THREE. The digest itself never contains a colon.
   if (value.startsWith("h2:") || value.startsWith("h1:")) {
-    const [scheme, digest, exp, attempts] = value.split(":");
+    const parts = value.split(":");
+    if (parts.length !== 4) return null;
+    const [scheme, digest, exp, attempts] = parts;
     const expiryMs = Number(exp);
     if (!digest || !/^[0-9a-f]{64}$/.test(digest) || exp === undefined || !Number.isSafeInteger(expiryMs)) return null;
     const attemptCount = Number(attempts);
     if (!Number.isSafeInteger(attemptCount) || attemptCount < 0) return null;
     return { digest, attempts: attemptCount, expired: expiryMs < now, scheme: scheme as "h1" | "h2" };
   }
-  const [plaintext, exp, attempts] = value.split(":");
+  const parts = value.split(":");
+  if (parts.length !== 3) return null;
+  const [plaintext, exp, attempts] = parts;
   const expiryMs = Number(exp);
-  if (plaintext === undefined || exp === undefined || !Number.isFinite(expiryMs)) return null;
+  if (plaintext === undefined || exp === undefined || !Number.isSafeInteger(expiryMs)) return null;
   const attemptCount = Number(attempts);
   if (!Number.isSafeInteger(attemptCount) || attemptCount < 0) return null;
   return { digest: codeDigest(plaintext), attempts: attemptCount, expired: expiryMs < now, scheme: "legacy" };
