@@ -71,7 +71,9 @@ value = sys.argv[1]
 try:
     endpoint, proto = value.rsplit("/", 1)
     host, port = endpoint.rsplit(":", 1)
-    ipaddress.IPv4Address(host)
+    address = ipaddress.IPv4Address(host)
+    rfc1918 = any(address in ipaddress.ip_network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+    if not rfc1918: raise ValueError("NAS endpoint must be an RFC1918 private address")
     p = int(port)
     if not 1 <= p <= 65535 or proto not in ("tcp", "udp"): raise ValueError()
 except Exception:
