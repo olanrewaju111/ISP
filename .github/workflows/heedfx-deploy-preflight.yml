@@ -67,9 +67,10 @@ jobs:
           echo
           echo "=== Proxy config validation ==="
           if sudo docker inspect mwc-private-proxy >/dev/null 2>&1; then
-            sudo docker start mwc-private-proxy >/dev/null 2>&1 || true
-            sudo docker exec mwc-private-proxy nginx -t
-            sudo docker stop mwc-private-proxy >/dev/null 2>&1 || true
+            sudo docker run --rm --network host \
+              -v /opt/mwc-private-proxy/default.conf:/etc/nginx/conf.d/default.conf:ro \
+              -v /etc/letsencrypt:/etc/letsencrypt:ro \
+              nginx:1.28-alpine nginx -t
           else
             echo "PRIVATE_PROXY_CONTAINER_MISSING"
           fi
