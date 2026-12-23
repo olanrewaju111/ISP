@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { normalizeMac } from "@/lib/hotspot";
 import {
   HOTSPOT_RECONNECT_COOKIE,
+  HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES,
   HOTSPOT_RECONNECT_COOKIE_OPTIONS,
   reconnectSecretMatches,
 } from "@/lib/hotspot-credentials";
@@ -85,8 +86,7 @@ export async function GET(req: NextRequest) {
               where: {
                 serviceId: service.id,
                 status: "ACTIVE",
-                source: "VOUCHER",
-                voucherId: { not: null },
+                source: { in: [...HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES] },
                 OR: [{ expiryTime: null }, { expiryTime: { gt: new Date() } }],
               },
               select: { id: true, reference: true },
@@ -165,8 +165,7 @@ export async function GET(req: NextRequest) {
       !credentialSubscription ||
       credentialSubscription.serviceId !== service.id ||
       ["REFUNDED", "CANCELLED", "CANCELED", "TERMINATED"].includes(credentialSubscription.status) ||
-      credentialSubscription.source !== "VOUCHER" ||
-      !credentialSubscription.voucherId ||
+      !HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES.includes(credentialSubscription.source as typeof HOTSPOT_PORTAL_SUBSCRIPTION_SOURCES[number]) ||
       credentialSubscription.account.status !== "ACTIVE" ||
       credentialSubscription.account.customer.status !== "ACTIVE"
     ) {
