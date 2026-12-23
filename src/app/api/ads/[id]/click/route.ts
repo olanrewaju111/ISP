@@ -34,30 +34,36 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     return pixelResponse();
   }
 
-  const servable = await getServable(id, now, "CLICK");
-  if (servable) {
-    const { placement, campaign } = servable;
-    let consentGranted = false;
-    if (placement.surface === "CUSTOMER_APP") {
-      try {
-        const customer = await requireCustomer(req);
-        consentGranted = customer.account.adConsent === true;
-      } catch {
-        return pixelResponse();
+  try {
+    const servable = await getServable(id, now, "CLICK");
+    if (servable) {
+      const { placement, campaign } = servable;
+      let consentGranted = false;
+      if (placement.surface === "CUSTOMER_APP") {
+        try {
+          const customer = await requireCustomer(req);
+          consentGranted = customer.account.adConsent === true;
+        } catch {
+          return pixelResponse();
+        }
+        if (!consentGranted) return pixelResponse();
       }
-      if (!consentGranted) return pixelResponse();
-    }
-    if (placement.targetUrl) {
-      const target = placement.targetUrl.startsWith("http") ? placement.targetUrl : `https://${placement.targetUrl}`;
-      // Dispatch-time re-check of the stored target (open-redirect defence).
-      const ok = await checkPublicHttpUrl(target);
-      if (ok.allowed) {
-        const recorded = await recordClick(placement.id, campaign.id, ip, now, undefined, consentGranted);
-        if (recorded) return NextResponse.redirect(target, 302);
-        return pixelResponse();
+      if (placement.targetUrl) {
+        const target = placement.targetUrl.startsWith("http") ? placement.targetUrl : `https://${placement.targetUrl}`;
+        // Dispatch-time re-check of the stored target (open-redirect defence).
+        const ok = await checkPublicHttpUrl(target);
+        if (ok.allowed) {
+          const recorded = await recordClick(placement.id, campaign.id, ip, now, undefined, consentGranted);
+          if (recorded) return NextResponse.redirect(target, 302);
+          return pixelResponse();
+        }
+        return pixelResponse(); // stored target no longer public — never redirect
       }
-      return pixelResponse(); // stored target no longer public — never redirect
     }
+  } catch {
+    // Tracking is best-effort for the browser: never redirect when the
+    // atomic billing write could not be confirmed, and never leak DB errors.
+    return pixelResponse();
   }
   return pixelResponse();
 }
