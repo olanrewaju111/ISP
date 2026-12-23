@@ -6,7 +6,7 @@
 //
 // Usage:
 //   bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 --register \
-//       [--ip 127.0.0.1:8080] [--hotspot-address 127.0.0.1:8080] [--site LAB] [--coa-port 3799]
+//       [--ip 127.0.0.1 --hotspot-address 127.0.0.1:8080] [--hotspot-address 127.0.0.1:8080] [--site LAB] [--coa-port 3799]
 //       [--coa-secret <operator-generated-coa-secret>]
 //       [--api-base http://127.0.0.1:8081] [--api-user hfx-api] [--api-secret <operator-generated-api-secret>]
 //   bun scripts/dev/nas-wiring.ts --code NAS-LKK-01            # print only
@@ -26,7 +26,7 @@ function flag(name: string): boolean {
 
 const code = arg("code");
 if (!code) {
-  console.log("usage: bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 [--register --ip 127.0.0.1:8080 --site LAB --coa-port 3799 --coa-secret S --api-base U --api-user U --api-secret S]");
+  console.log("usage: bun scripts/dev/nas-wiring.ts --code NAS-BENCH-01 [--register --ip 127.0.0.1 --hotspot-address 127.0.0.1:8080 --site LAB --coa-port 3799 --coa-secret S --api-base U --api-user U --api-secret S]");
   process.exit(1);
 }
 
@@ -35,7 +35,7 @@ if (!code) {
 if (flag("register")) {
   const existing = await db.nASDevice.findUnique({ where: { code } });
   if (!existing) {
-    const ip = arg("ip") ?? "127.0.0.1:8080";
+    const ip = arg("ip") ?? "127.0.0.1";
     const device = await db.nASDevice.create({
       data: {
         code,
