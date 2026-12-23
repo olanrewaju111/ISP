@@ -336,6 +336,11 @@ const acctCall = async (statusType: "START" | "INTERIM" | "STOP", inputOctets: n
 });
 const usageBefore = await db.subscription.findUnique({ where: { id: activeSub!.id }, select: { dataUsedMb: true } });
 const acctStart = await acctCall("START", 0, 0);
+const anonymousAfterAccounting = await api("GET", hotspotAccountPath, undefined, stepIp(8));
+check("historical MAC/NAS accounting proof cannot mint a reconnect cookie without OTP recovery",
+  anonymousAfterAccounting.json.data?.authenticated === false &&
+    anonymousAfterAccounting.json.data?.subscription === undefined &&
+    !/mwc_hotspot_reconnect=/.test(anonymousAfterAccounting.headers.get("set-cookie") ?? ""));
 const authenticatedHotspotView = await api("GET", hotspotAccountPath, undefined, stepIp(8), undefined, reconnectCookie);
 check("after RADIUS Accounting-Start the device sees its current plan and active balance",
   authenticatedHotspotView.json.data?.authenticated === true
