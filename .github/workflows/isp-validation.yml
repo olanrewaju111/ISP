@@ -121,6 +121,7 @@ jobs:
           bash -n infra/freeradius/radtest-lab.sh
           bash -n tests/compose-entrypoint-proof.sh
           bash -n scripts/security/nas-egress-firewall.sh
+          python3 -m py_compile scripts/dev/mikrotik-nas-sim.py scripts/dev/freeradius_lab_shim.py scripts/dev/radius_lab_client.py scripts/dev/coa-probe.py
       - name: Validate Compose files
         env:
           POSTGRES_PASSWORD: test-postgres-password
