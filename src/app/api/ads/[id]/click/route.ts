@@ -36,13 +36,12 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   const servable = await getServable(id, now, "CLICK");
   if (servable) {
     const { placement, campaign } = servable;
-    const revenue = campaign.pricingModel === "CPC" ? campaign.cpcKobo ?? 0 : 0;
     if (placement.targetUrl) {
       const target = placement.targetUrl.startsWith("http") ? placement.targetUrl : `https://${placement.targetUrl}`;
       // Dispatch-time re-check of the stored target (open-redirect defence).
       const ok = await checkPublicHttpUrl(target);
       if (ok.allowed) {
-        const recorded = await recordClick(placement.id, campaign.id, ip, now, revenue);
+        const recorded = await recordClick(placement.id, campaign.id, ip, now);
         if (recorded) return NextResponse.redirect(target, 302);
         return pixelResponse();
       }
