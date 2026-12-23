@@ -119,6 +119,23 @@ describe("per-NAS RADIUS shared secrets", () => {
     expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", "ef".repeat(32))).not.toThrow();
   });
 
+  test("rejects reuse of a platform encryption or REST secret as the NAS shared secret", () => {
+    const previousRest = process.env.RADIUS_REST_SECRET;
+    const previousCredentialKey = process.env.HFX_NAS_CREDENTIAL_KEY;
+    process.env.RADIUS_REST_SECRET = "ab".repeat(32);
+    process.env.HFX_NAS_CREDENTIAL_KEY = "cd".repeat(32);
+    try {
+      expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", "ab".repeat(32))).toThrow(/must not be reused/);
+      expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", "cd".repeat(32))).toThrow(/must not be reused/);
+      expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", "ef".repeat(32))).not.toThrow();
+    } finally {
+      if (previousRest === undefined) delete process.env.RADIUS_REST_SECRET;
+      else process.env.RADIUS_REST_SECRET = previousRest;
+      if (previousCredentialKey === undefined) delete process.env.HFX_NAS_CREDENTIAL_KEY;
+      else process.env.HFX_NAS_CREDENTIAL_KEY = previousCredentialKey;
+    }
+  });
+
   test("still requires a strong secret for every ONLINE NAS vendor", () => {
     delete process.env.NAS_RADIUS_SECRET;
     expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", "short")).toThrow(/64 hexadecimal characters/);
