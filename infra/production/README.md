@@ -55,15 +55,15 @@ refused by Compose — pick one file per host:
    docker compose up -d --build postgres redis migrate app
    ```
    The one-shot `migrate` service applies `prisma/migrations/`; the app waits
-   for it to exit successfully. This staged first boot lets you create the
-   initial administrator and register the NAS in the database before
-   FreeRADIUS builds its allowlist.
-4. **Create the initial administrator**, then create the physical NAS under
-   Admin → Network. Set its exact IPv4 RADIUS source address, vendor
-   `MIKROTIK`, status `ONLINE`, and ensure its CoA secret is encrypted in the
-   NAS row. For MikroTik, the API defaults this encrypted value from
-   `NAS_RADIUS_SECRET`; the router's `/radius` shared secret must be identical.
-5. **Render and start FreeRADIUS**:
+   for it to exit successfully. The app remains available while the initial
+   administrator and NAS are provisioned.
+4. **Create the initial administrator** using the bootstrap procedure below.
+5. **Create the physical NAS** under Admin → Network. Set its exact IPv4
+   RADIUS source address, vendor `MIKROTIK`, status `ONLINE`, and ensure its
+   CoA secret is encrypted in the NAS row. For MikroTik, the API defaults this
+   encrypted value from `NAS_RADIUS_SECRET`; the router's `/radius` shared
+   secret must be identical.
+6. **Render and start FreeRADIUS**:
    ```bash
    docker compose up -d --force-recreate radius-client-render
    docker compose up -d freeradius hotspot-enforcement fup-reconcile
@@ -73,8 +73,8 @@ refused by Compose — pick one file per host:
    source addresses and secret mismatches, and writes a mode-0600
    `clients.generated.conf` ignored by Git. FreeRADIUS includes that file,
    validates its runtime configuration, and refuses to start if no client was
-   rendered. The app remains available if no NAS has yet been registered.
-4. **Smoke it**: `BASE=http://127.0.0.1:3000 bash scripts/dev/staging-smoke.sh`
+   rendered.
+7. **Smoke it**: `BASE=http://127.0.0.1:3000 bash scripts/dev/staging-smoke.sh`
    — 11 read-only/auth checks (reachability, staff+customer logins,
    catalogue, authz walls, OTP-echo gate, RADIUS wire pair). Set
    `EXPECT_OTP_ECHO=0` (default) on staging: the register response must NOT
@@ -82,8 +82,9 @@ refused by Compose — pick one file per host:
 
 ### Create the initial production administrator
 
-The normal stack does not run the demo seed. After the unified stack is up,
-create the first administrator with the isolated, one-shot bootstrap service:
+The normal stack does not run the demo seed. After step 3 has brought up the
+PostgreSQL-backed app (before starting FreeRADIUS), create the first
+administrator with the isolated, one-shot bootstrap service:
 
 ```bash
 docker compose --profile bootstrap run --build --rm bootstrap-admin
