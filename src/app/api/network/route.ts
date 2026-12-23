@@ -167,8 +167,14 @@ export function validateHotspotAddress(raw: string): string {
   const match = /^((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?$/.exec(value);
   const octets = match?.[1].split(".") ?? [];
   const validIpv4 = octets.length === 4 && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
-  const [a, b] = octets.map(Number);
+  const [a, b, c, d] = octets.map(Number);
   const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  const networkOrBroadcast =
+    (a === 10 && ((b === 0 && c === 0 && d === 0) || (b === 255 && c === 255 && d === 255))) ||
+    (a === 172 && b === 16 && c === 0 && d === 0) ||
+    (a === 172 && b === 31 && c === 255 && d === 255) ||
+    (a === 192 && b === 168 && c === 0 && d === 0) ||
+    (a === 192 && b === 168 && c === 255 && d === 255);
 
   const hostnameMatch = /^([a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?)(?::(\d{1,5}))?$/.exec(value);
   const hostname = hostnameMatch?.[1]?.toLowerCase() ?? "";
@@ -176,7 +182,7 @@ export function validateHotspotAddress(raw: string): string {
   const validHostname = hostname.length <= 253 && labels.every((label) => label.length >= 1 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
   const internalHostname = validHostname && hostname.endsWith(".int.myworldconnect.com");
 
-  if ((!match || !validIpv4 || !rfc1918 || !isPrivateIpv4(match[1])) && (!hostnameMatch || !internalHostname)) {
+  if ((!match || !validIpv4 || !rfc1918 || networkOrBroadcast || !isPrivateIpv4(match[1])) && (!hostnameMatch || !internalHostname)) {
     throw new ApiError("VALIDATION", "hotspotAddress must be an RFC1918 IPv4 address or an internal myWorldConnect hostname, optionally with a port");
   }
   const port = match?.[2] ? Number(match[2]) : hostnameMatch?.[2] ? Number(hostnameMatch[2]) : 80;
