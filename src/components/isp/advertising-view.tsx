@@ -589,7 +589,7 @@ export function AdvertisingView({ me }: ViewProps) {
 function AdSlotPreview({ surface, name, creativeTitle, creativeBody, creativeImageUrl, targetUrl }: { surface: string; name: string; creativeTitle: string; creativeBody: string; creativeImageUrl: string; targetUrl: string }) {
   const hasText = Boolean(creativeTitle.trim() || creativeBody.trim());
   const imgPath = creativeImageUrl.trim();
-  const imgOk = !imgPath || /^\/uploads\/ads\/[A-Za-z0-9._-]+$/.test(imgPath) || /^https?:\/\//i.test(imgPath);
+  const imgOk = !imgPath || /^\/uploads\/ads\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp)$/i.test(imgPath);
   const title = creativeTitle.trim() || name;
   const body = creativeBody.trim();
   if (!hasText) {
@@ -598,7 +598,7 @@ function AdSlotPreview({ surface, name, creativeTitle, creativeBody, creativeIma
     );
   }
   const imgWarn = imgPath && !imgOk ? (
-    <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">This image path would be stripped at serve time — use a platform upload (/uploads/ads/…) or a plain https URL.</p>
+    <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Legacy external or unsupported image paths are blocked at serve time — re-upload the banner using the platform upload control.</p>
   ) : null;
   if (surface === "CAPTIVE_PORTAL") {
     return (
