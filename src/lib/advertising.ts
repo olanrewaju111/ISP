@@ -218,6 +218,21 @@ export function targetingMatches(
 // ---------------------------------------------------------------------------
 // Effective window (FR-ADV-002: campaigns support placement and effective dates)
 // ---------------------------------------------------------------------------
+/** Parse campaign date inputs. HTML date inputs submit YYYY-MM-DD; the
+ * start is inclusive at UTC midnight and the selected end date is inclusive
+ * by converting it to the following UTC midnight (the serving window treats
+ * endsAt as exclusive). Full ISO timestamps retain their exact instant. */
+export function parseCampaignDate(value: unknown, boundary: "start" | "end"): Date | null {
+  if (value === null || value === undefined || value === "") return null;
+  const raw = String(value);
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(raw);
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime()) && boundary === "end" && dateOnly) {
+    parsed.setUTCDate(parsed.getUTCDate() + 1);
+  }
+  return parsed;
+}
+
 export function withinEffectiveWindow(startsAt: Date | null | undefined, endsAt: Date | null | undefined, now: Date): boolean {
   if (startsAt && now.getTime() < startsAt.getTime()) return false;
   if (endsAt && now.getTime() >= endsAt.getTime()) return false;
