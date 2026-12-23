@@ -18,19 +18,42 @@ export async function GET(req: NextRequest) {
     const campaigns = await db.advertisingCampaign.findMany({ include: { advertiser: { select: { name: true } }, placements: true } });
 
     const byCampaign = await Promise.all(campaigns.map(async (c) => {
-      const [imp, clk] = await Promise.all([
+      const [imp, clk, lifetimeImp, lifetimeClickAgg] = await Promise.all([
         db.adImpression.count({ where: { campaignId: c.id, createdAt: { gte: since } } }),
         db.adClickEvent.count({ where: { campaignId: c.id, createdAt: { gte: since } } }),
+        db.adImpression.count({ where: { campaignId: c.id } }),
+        db.adClickEvent.aggregate({ where: { campaignId: c.id }, _sum: { revenueKobo: true }, _count: true }),
       ]);
       const windowSpendKobo = await db.adClickEvent.aggregate({ where: { campaignId: c.id, createdAt: { gte: since } }, _sum: { revenueKobo: true } });
-      const spendKobo = derivedSpendKobo(c, c.placements);
+      const counterSpendKobo = derivedSpendKobo(c, c.placements);
+      const eventSpendKobo = c.pricingModel === "CPC"
+        ? (lifetimeClickAgg._sum.revenueKobo ?? 0)
+        : Math.floor((lifetimeImp * Math.max(0, c.cpmKobo ?? 0)) / 1000);
+      const counterImpressions = c.placements.reduce((sum, p) => sum + p.impressions, 0);
+      const counterClicks = c.placements.reduce((sum, p) => sum + p.clicks, 0);
+      const reconciliationStatus = counterImpressions === lifetimeImp
+        && counterClicks === lifetimeClickAgg._count
+        && counterSpendKobo === eventSpendKobo
+        ? "RECONCILED"
+        : "MISMATCH";
       const cpcWindowKobo = windowSpendKobo._sum.revenueKobo ?? 0;
       const cpmWindowKobo = Math.floor((imp * Math.max(0, c.cpmKobo ?? 0)) / 1000);
       return {
         campaignId: c.id, campaign: c.name, advertiser: c.advertiser.name, status: c.status,
         pricingModel: c.pricingModel,
         window: { days, impressions: imp, clicks: clk, ctr: imp ? +((clk / imp) * 100).toFixed(2) : 0, cpcRevenueKobo: cpcWindowKobo, windowSpendKobo: c.pricingModel === "CPC" ? cpcWindowKobo : cpmWindowKobo },
-        lifetime: { spendKobo, budgetKobo: c.budgetKobo, budgetRemainingKobo: c.budgetKobo !== null ? Math.max(0, c.budgetKobo - spendKobo) : null, exhausted: c.budgetKobo !== null && spendKobo >= c.budgetKobo },
+        lifetime: {
+          impressions: lifetimeImp,
+          clicks: lifetimeClickAgg._count,
+          spendKobo: eventSpendKobo,
+          budgetKobo: c.budgetKobo,
+          budgetRemainingKobo: c.budgetKobo !== null ? Math.max(0, c.budgetKobo - eventSpendKobo) : null,
+          exhausted: c.budgetKobo !== null && eventSpendKobo >= c.budgetKobo,
+          reconciliationStatus,
+          counterSpendKobo,
+          counterImpressions,
+          counterClicks,
+        },
       };
     }));
 
