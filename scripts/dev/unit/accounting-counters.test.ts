@@ -46,4 +46,13 @@ describe("processAccountingEvent direct counter validation", () => {
       expect(result).toEqual({ processed: false, anomaly: "COUNTER_IMPLAUSIBLE" });
     }
   });
+  test("rejects an implausible combined upload plus download session counter", async () => {
+    const result = await processAccountingEvent({
+      sessionKey: "combined-counter-test",
+      eventType: "INTERIM",
+      inputOctetsMb: MAX_ACCOUNTING_COUNTER_MB * 0.6,
+      outputOctetsMb: MAX_ACCOUNTING_COUNTER_MB * 0.6,
+    });
+    expect(result).toEqual({ processed: false, anomaly: "COUNTER_IMPLAUSIBLE" });
+  });
 });
