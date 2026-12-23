@@ -68,6 +68,8 @@ describe("online NAS source and role gates", () => {
 
   test("bench/simulator capability cannot be enabled as an ONLINE NAS", () => {
     expect(() => requireOnlineNasNotBench("ONLINE", { benchSim: true })).toThrow(/Bench\/simulator/);
+    expect(() => requireOnlineNasNotBench("ONLINE", '{"benchSim":true}')).toThrow(/Bench\/simulator/);
+    expect(() => requireOnlineNasNotBench("ONLINE", "not-json")).toThrow(/valid JSON object/);
     expect(() => requireOnlineNasNotBench("ONLINE", { benchSim: false })).not.toThrow();
     expect(() => requireOnlineNasNotBench("OFFLINE", { benchSim: true })).not.toThrow();
   });
