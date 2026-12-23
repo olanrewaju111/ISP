@@ -436,6 +436,26 @@ if (portalAccountForBuy && portalProduct) {
     body: JSON.stringify({ userName: walletReconnectUsername, password: walletReconnectSecret, authMethod: "PAP", nasIdentifier: "NAS-LKK-01", radiusSourceIp: nasAddress?.ipAddress, callingStationId: MAC_A }),
   });
   check("RADIUS accepts reconnect credentials for a wallet subscription without voucherId", walletRadiusAuth.status === 200);
+  const walletAccounting = await fetch(`${BASE}/api/aaa/radius/accounting`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-radius-secret": process.env.RADIUS_REST_SECRET ?? "" },
+    body: JSON.stringify({
+      statusType: "Start",
+      sessionKey: "wallet-session-" + ts,
+      acctSessionId: "wallet-acct-" + ts,
+      userName: walletReconnectUsername,
+      nasIdentifier: "NAS-LKK-01",
+      radiusSourceIp: nasAddress?.ipAddress,
+      callingStationId: MAC_A,
+      framedIp: stepIp(4),
+    }),
+  });
+  const walletPortalView = await api("GET", hotspotAccountPath, undefined, stepIp(4), undefined, walletCookie);
+  check("wallet-funded hotspot account view accepts its device-bound cookie after RADIUS accounting",
+    walletAccounting.status === 200 && walletPortalView.status === 200 &&
+      walletPortalView.json.data?.authenticated === true &&
+      walletPortalView.json.data?.subscription !== undefined,
+    JSON.stringify({ accountingStatus: walletAccounting.status, portal: walletPortalView.json.data }));
   const selectedReconnect = await api("POST", "/api/mobile/hotspot/reconnect", { serviceId: portalHotspotService?.id }, stepIp(4), token);
   const selectedCookie = /mwc_hotspot_reconnect=([^;]+)/.exec(selectedReconnect.headers.get("set-cookie") ?? "")?.[1] ?? "";
   check("per-service Reconnect action issues its own HttpOnly device-bound cookie", selectedReconnect.status === 200 && !!selectedCookie && /httponly/i.test(selectedReconnect.headers.get("set-cookie") ?? "") && !!selectedReconnect.json.data?.loginUrl);
