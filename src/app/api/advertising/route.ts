@@ -22,7 +22,7 @@ import {
   AD_SURFACES, ADVERTISER_STATUSES, ADVERTISER_TRANSITIONS, CAMPAIGN_TRANSITIONS, isApprovalGradeTransition,
   isLegalTransition, isLegalAdvertiserTransition, validateTargeting, sanitizeCreativeText,
   CREATIVE_TITLE_MAX, CREATIVE_BODY_MAX, PRICING_MODELS, derivedSpendKobo, hasCreativeText,
-  campaignContentBlockers, PLACEMENT_TRANSITIONS, isLegalPlacementTransition,
+  campaignContentBlockers, hasServingHistory, PLACEMENT_TRANSITIONS, isLegalPlacementTransition,
   isApprovalGradePlacementTransition, PLACEMENT_EDITABLE_CAMPAIGN_STATUSES,
   CAMPAIGN_EDITABLE_STATUSES, campaignEditReset, parseCampaignDate, advertiserDeleteBlockers,
   campaignDeleteBlockers, placementDeleteBlockers,
@@ -323,6 +323,17 @@ export async function POST(req: NextRequest) {
         data.targetingJson = Object.keys(targeting.value).length ? JSON.stringify(targeting.value) : null;
       }
       if (!Object.keys(data).length) throw new ApiError("VALIDATION", "nothing to update");
+      const pricingChanged =
+        (data.pricingModel !== undefined && data.pricingModel !== existing.pricingModel)
+        || (data.cpmKobo !== undefined && data.cpmKobo !== existing.cpmKobo)
+        || (data.cpcKobo !== undefined && data.cpcKobo !== existing.cpcKobo);
+      if (pricingChanged && hasServingHistory(existing.placements)) {
+        throw new ApiError(
+          "CONFLICT",
+          "Pricing model and rates are immutable after the first impression or click. Create a new campaign to preserve the historical billing ledger.",
+          409,
+        );
+      }
       // Four-eyes coherence: a material change to what will serve (every field
       // this action accepts is material) on an APPROVED or PAUSED campaign
       // invalidates the prior approval — back to PENDING_APPROVAL for a fresh
