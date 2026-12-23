@@ -100,6 +100,34 @@ export function recoveryFailureConsumesAttempt(requesterIpHash: string | null | 
  * If no real adapter/session identifier exists, record a FAILED enforcement
  * attempt instead of pretending that a database revocation killed live traffic.
  */
+async function enqueueRecoveryDisconnectJob(input: {
+  subscriptionId: string;
+  nasDeviceId: string;
+  username: string;
+  acctSessionId?: string | null;
+  deviceMac?: string | null;
+}): Promise<void> {
+  const sessionKey = input.acctSessionId?.trim() || input.username;
+  const idempotencyKey = `hotspot-recovery:${input.nasDeviceId}:${sessionKey}`.slice(0, 190);
+  await db.hotspotDisconnectJob.upsert({
+    where: { idempotencyKey },
+    create: {
+      idempotencyKey,
+      subscriptionId: input.subscriptionId,
+      nasDeviceId: input.nasDeviceId,
+      username: input.username,
+      acctSessionId: input.acctSessionId || null,
+      deviceMac: input.deviceMac || null,
+      sourceReference: `HOTSPOT_RECOVERY:${input.username}`.slice(0, 120),
+      status: "PENDING",
+      attempts: 0,
+      maxAttempts: 8,
+      nextAttemptAt: new Date(),
+    },
+    update: {},
+  });
+}
+
 export async function disconnectHotspotCredentialSessions(usernames: string[]): Promise<{ disconnected: number; pending: number }> {
   if (!usernames.length) return { disconnected: 0, pending: 0 };
   const credentials = await db.hotspotReconnectCredential.findMany({
@@ -157,7 +185,15 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
           disconnectTarget: { kind: "HOTSPOT_MAC", value: credential.deviceMac },
         });
         if (outcome.status === "SUCCESS" && outcome.adapter !== "SIMULATED") disconnected++;
-        else pending++;
+        else {
+          await enqueueRecoveryDisconnectJob({
+            subscriptionId: credential.subscriptionId,
+            nasDeviceId: credential.nasDeviceId!,
+            username: credential.username,
+            deviceMac: credential.deviceMac,
+          });
+          pending++;
+        }
       } else {
         await db.enforcementLog.create({
           data: {
@@ -169,6 +205,12 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
             attempts: 1,
             detail: "Credential was recently used but Accounting-Start is not present and no RouterOS API adapter is configured.",
           },
+        });
+        await enqueueRecoveryDisconnectJob({
+          subscriptionId: credential.subscriptionId,
+          nasDeviceId: credential.nasDeviceId!,
+          username: credential.username,
+          deviceMac: credential.deviceMac,
         });
         pending++;
       }
@@ -189,6 +231,13 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
             detail: "Reconnect credential revoked, but no live CoA session identifier or configured RouterOS API adapter is available.",
           },
         });
+        await enqueueRecoveryDisconnectJob({
+          subscriptionId: session.subscriptionId ?? credential.subscriptionId,
+          nasDeviceId: session.nasDeviceId,
+          username: session.username,
+          acctSessionId: session.acctSessionId,
+          deviceMac: credential.deviceMac,
+        });
         pending++;
         continue;
       }
@@ -205,7 +254,16 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
           : { kind: "HOTSPOT_USERNAME", value: session.username },
       });
       if (outcome.status === "SUCCESS" && outcome.adapter !== "SIMULATED") disconnected++;
-      else pending++;
+      else {
+        await enqueueRecoveryDisconnectJob({
+          subscriptionId: session.subscriptionId ?? credential.subscriptionId,
+          nasDeviceId: session.nasDeviceId,
+          username: session.username,
+          acctSessionId: session.acctSessionId,
+          deviceMac: credential.deviceMac,
+        });
+        pending++;
+      }
     }
   }
   return { disconnected, pending };
