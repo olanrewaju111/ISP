@@ -55,4 +55,12 @@ describe("processAccountingEvent direct counter validation", () => {
     });
     expect(result).toEqual({ processed: false, anomaly: "COUNTER_IMPLAUSIBLE" });
   });
+  test("rejects invalid direct event timestamps before DB access", async () => {
+    const result = await processAccountingEvent({
+      sessionKey: "invalid-reported-at-test",
+      eventType: "INTERIM",
+      reportedAt: new Date(Number.NaN),
+    });
+    expect(result).toEqual({ processed: false, anomaly: "REPORTED_AT_INVALID" });
+  });
 });
