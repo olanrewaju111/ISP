@@ -269,6 +269,42 @@ try {
       !racedCustomerContext,
     `customer password reset wins PostgreSQL login race; all sessions dead (outcomes=${customerResetRace.map((result) => result.status).join(",")})`,
   );
+  // Customer suspension must revoke all portal sessions atomically. The
+  // same account/customer row locks are used by loginCustomer and the customer
+  // administration route, preventing a session from slipping past the sweep.
+  const customerSuspensionRace = await Promise.allSettled([
+    loginCustomer(customerEmail, newCustomerPassword, "postgres-ci-customer-suspension-race"),
+    db.$transaction(async (tx) => {
+      await tx.$queryRaw<Array<{ id: string }>>`SELECT ca."id" FROM "CustomerAccount" ca JOIN "Customer" c ON c."id" = ca."customerId" WHERE ca."id" = ${account.id} FOR UPDATE OF ca, c`;
+      await tx.customer.update({ where: { id: customer.id }, data: { status: "SUSPENDED" } });
+      await tx.customerAccount.update({ where: { id: account.id }, data: { status: "SUSPENDED" } });
+      await tx.customerSession.updateMany({
+        where: { revokedAt: null, portalUser: { customerAccountId: account.id } },
+        data: { revokedAt: new Date() },
+      });
+    }),
+  ]);
+  const racedSuspensionLogin = customerSuspensionRace[0].status === "fulfilled"
+    ? customerSuspensionRace[0].value
+    : null;
+  // Reactivation must not restore credentials that were live before suspension.
+  await db.$transaction(async (tx) => {
+    await tx.customer.update({ where: { id: customer.id }, data: { status: "ACTIVE" } });
+    await tx.customerAccount.update({ where: { id: account.id }, data: { status: "ACTIVE" } });
+  });
+  const activeAfterCustomerReactivation = await db.customerSession.count({
+    where: { portalUserId: portalUser.id, revokedAt: null, expiresAt: { gt: new Date() } },
+  });
+  const suspensionLoginContext = racedSuspensionLogin
+    ? await customerFromToken(racedSuspensionLogin.token)
+    : null;
+  assert(
+    customerSuspensionRace[1].status === "fulfilled" &&
+      activeAfterCustomerReactivation === 0 &&
+      !suspensionLoginContext,
+    `customer suspension cannot leave reusable sessions after reactivation (login=${customerSuspensionRace[0].status})`,
+  );
+
   let oldCustomerPasswordRejected = false;
   try {
     await loginCustomer(customerEmail, oldCustomerPassword, "postgres-ci-stale-customer-password");
