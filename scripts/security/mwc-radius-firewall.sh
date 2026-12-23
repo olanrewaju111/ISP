@@ -13,13 +13,18 @@ done
 
 python3 - "$BIND_IPV4" "$NAS_IPV4S" <<'PY'
 import ipaddress, sys
-bind = ipaddress.ip_address(sys.argv[1])
-if bind.version != 4 or not bind.is_private:
-    raise SystemExit("MWC_RADIUS_BIND_IPV4 must be a private IPv4 address")
-for raw in sys.argv[2].split(","):
+private = tuple(ipaddress.ip_network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+def valid_host(raw):
     address = ipaddress.ip_address(raw.strip())
-    if address.version != 4 or not address.is_private:
-        raise SystemExit(f"NAS allowlist entries must be private IPv4 addresses: {raw}")
+    return address.version == 4 and any(address in network and address not in (network.network_address, network.broadcast_address) for network in private)
+if not valid_host(sys.argv[1]):
+    raise SystemExit("MWC_RADIUS_BIND_IPV4 must be a usable RFC1918 host address")
+nas_values = [value.strip() for value in sys.argv[2].split(",") if value.strip()]
+if not nas_values:
+    raise SystemExit("NAS allowlist must contain at least one RFC1918 IPv4 host address")
+for raw in nas_values:
+    if not valid_host(raw):
+        raise SystemExit(f"NAS allowlist entries must be usable RFC1918 IPv4 host addresses: {raw}")
 PY
 
 if ! ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -Fxq "$BIND_IPV4"; then
