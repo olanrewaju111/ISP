@@ -75,7 +75,7 @@ export type NasRedirect =
  * NAS. Public targets fail closed. (Caller is responsible for only passing
  * this gate's verdict through to buildNasRedirect.)
  */
-export function chilliHandbackTrusted(uamip: string | null | undefined, knownNasIps: string[] = []): boolean {
+export function chilliHandbackTrusted(uamip: string | null | undefined, knownNasIps: string[] = [], uamport?: string | null): boolean {
   // uamip/uamport arrive from the visitor's browser and are not proof that the
   // request traversed a particular controller. RFC1918 membership alone is
   // insufficient: an attacker on the LAN could nominate another internal host
@@ -83,7 +83,10 @@ export function chilliHandbackTrusted(uamip: string | null | undefined, knownNas
   // Trust only an exact IPv4 literal already registered as a NAS hotspot
   // address (or its explicitly registered RADIUS address for legacy deployments).
   const ip = (uamip ?? "").trim();
-  if (isIP(ip) !== 4) return false;
+  // CoovaChilli's standard UAM HTTP listener is 3990. The port is also
+  // browser-controlled; allowing arbitrary ports on a trusted NAS could leak
+  // voucher credentials to SSH, RouterOS API, or another internal service.
+  if (isIP(ip) !== 4 || String(uamport ?? "") !== "3990") return false;
   return knownNasIps.some((registered) => registered.trim() === ip && isIP(registered.trim()) === 4);
 }
 
@@ -625,6 +628,7 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
   const uamipTrusted = chilliHandbackTrusted(
     uamipTrim,
     [nas.ipAddress, nas.hotspotAddress ?? ""],
+    opts.uamport,
   );
   const redirect = buildNasRedirect({
     code,
