@@ -63,3 +63,5 @@ server.log
 # Generated production FreeRADIUS client allowlist contains decrypted NAS secrets
 /infra/freeradius/etc/clients.generated.conf
 /infra/freeradius/etc/clients.generated.conf.tmp-*
+/infra/freeradius/etc/clients.generated.conf.bak
+/infra/freeradius/etc/clients.generated.conf.bak.tmp-*
