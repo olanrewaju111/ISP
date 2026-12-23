@@ -57,12 +57,12 @@ export function monthlyUsageBuckets(
   const oldest = keys[0];
 
   const buckets = new Map<string, { downMb: number; upMb: number }>();
-  walkSessionDeltas(rows, { now }, (at, dIn, dOut) => {
+  walkSessionDeltas(rows, { now }, (at, uploadDelta, downloadDelta) => {
     const key = lagosMonthKey(at);
     if (key < oldest) return; // fixed-width YYYY-MM keys compare safely as strings
     const b = buckets.get(key) ?? { downMb: 0, upMb: 0 };
-    b.downMb += dIn;
-    b.upMb += dOut;
+    b.downMb += downloadDelta;
+    b.upMb += uploadDelta;
     buckets.set(key, b);
   });
 
