@@ -83,6 +83,11 @@ describe("chilli hand-back trust gate", () => {
     expect(chilliHandbackTrusted("6.6.6.6", ["6.6.6.6"], "3990")).toBe(false);
     expect(chilliHandbackTrusted("8.8.8.8", [], "3990")).toBe(false);
   });
+  test("registered loopback, link-local and CGNAT addresses are never accepted", () => {
+    for (const ip of ["127.0.0.1", "169.254.1.1", "100.64.0.1"]) {
+      expect(chilliHandbackTrusted(ip, [ip], "3990")).toBe(false);
+    }
+  });
   test("IPv4-mapped and native IPv6 literals are rejected", () => {
     expect(chilliHandbackTrusted("::ffff:6.6.6.6", ["6.6.6.6"], "3990")).toBe(false);
     expect(chilliHandbackTrusted("::ffff:10.0.0.9", ["10.0.0.9"], "3990")).toBe(false);
