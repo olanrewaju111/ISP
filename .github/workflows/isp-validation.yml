@@ -167,6 +167,12 @@ jobs:
           RADIUS_REST_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
           HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
         run: bun scripts/dev/verify-advertising-atomicity.ts
+      - name: Prove staff and customer session caps under real PostgreSQL concurrency
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_advertising?schema=public
+          NODE_ENV: test
+          HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
+        run: bun scripts/dev/verify-auth-session-concurrency.ts
       - name: Production application build
         run: bun run build
 
