@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
     const code = str(body.code, 32) ?? "";
     // A voucher has one global attempt bucket; the digest avoids storing the code in Redis keys.
     const voucherKey = createHash("sha256").update(code).digest("hex");
-    await enforceRateLimit(`hotspot-conn:voucher:${voucherKey}`, 5, 60_000);
+    await enforceRateLimit(`hotspot-conn:voucher:${voucherKey}:ip:${ip}`, 5, 60_000);
     const mac = str(body.mac, 40) ?? "";
     const nas = str(body.nas, 60);
     const normalizedMac = normalizeMac(mac);
