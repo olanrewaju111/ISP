@@ -59,17 +59,19 @@ The generated RouterOS configuration pins `/radius` with `src-address=<NASDevice
 
 The application-level exact-IP pin is not a substitute for host firewall policy. Before enabling the API adapter in production, allow the application container/host to reach only the registered NAS management IPs on TCP 443 (or the explicitly approved management port), and deny other private-network egress from that workload. Apply firewall rules with a tested rollback path; do not flush or replace existing host firewall chains.
 
-The repository includes a Docker-aware, app-container-only IPv4 egress policy. It preserves established flows and the Compose PostgreSQL/Redis endpoints, allows only explicit RFC1918 NAS endpoints for new private connections, and drops other private/link-local/CGNAT destinations. It defaults to dry-run and does not touch INPUT, UFW, Docker service state or unrelated chains.
+The repository includes a Docker-aware IPv4 policy scoped to the app and FreeRADIUS containers. It preserves established app egress and the Compose PostgreSQL/Redis endpoints, allows only explicit RFC1918 NAS management endpoints from the app, and allows only exact registered NAS source IPs to reach FreeRADIUS UDP 1812/1813. Other NAS sources to those RADIUS ports are dropped; other private/link-local/CGNAT destinations from the app are dropped. It defaults to dry-run and does not touch INPUT, UFW, Docker service state or unrelated chains.
 
 ```bash
 # Review only; no firewall state changes:
 HFX_NAS_EGRESS_ALLOWLIST="10.22.32.1:443/tcp,10.22.32.1:3799/udp" \
-  sudo --preserve-env=HFX_NAS_EGRESS_ALLOWLIST \
+HFX_RADIUS_SOURCE_ALLOWLIST="10.22.32.1" \
+  sudo --preserve-env=HFX_NAS_EGRESS_ALLOWLIST,HFX_RADIUS_SOURCE_ALLOWLIST \
   bash scripts/security/nas-egress-firewall.sh --dry-run
 
 # Apply only after confirming the app, PostgreSQL, Redis and NAS endpoints:
 HFX_NAS_EGRESS_ALLOWLIST="10.22.32.1:443/tcp,10.22.32.1:3799/udp" \
-  sudo --preserve-env=HFX_NAS_EGRESS_ALLOWLIST \
+HFX_RADIUS_SOURCE_ALLOWLIST="10.22.32.1" \
+  sudo --preserve-env=HFX_NAS_EGRESS_ALLOWLIST,HFX_RADIUS_SOURCE_ALLOWLIST \
   bash scripts/security/nas-egress-firewall.sh --apply
 
 # Roll back only the MWC-NAS-EGRESS chain/jumps:
