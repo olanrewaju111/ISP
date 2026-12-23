@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { validateAdapterBaseUri, validateMikrotikCoaSecret } from "@/app/api/network/route";
+import { requireOnlineMikrotikCoaSecret, validateAdapterBaseUri, validateMikrotikCoaSecret } from "@/app/api/network/route";
 
 const originalNodeEnv = process.env.NODE_ENV;
 const originalLoopback = process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS;
@@ -52,6 +52,22 @@ describe("NAS management URL allowlist", () => {
     process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS = "1";
     expect(validateAdapterBaseUri("http://127.0.0.1:8081", "127.0.0.1")).toBe("http://127.0.0.1:8081");
     expect(() => validateAdapterBaseUri("http://127.0.0.2:8081", "127.0.0.2")).toThrow(/HTTPS/);
+  });
+});
+
+describe("online MikroTik shared-secret requirement", () => {
+  test("ONLINE MikroTik NAS cannot be created or left without a secret", () => {
+    expect(() => requireOnlineMikrotikCoaSecret("MIKROTIK", "ONLINE", null)).toThrow(/requires an encrypted RADIUS\/CoA shared secret/);
+    expect(() => requireOnlineMikrotikCoaSecret("MIKROTIK", "ONLINE", undefined)).toThrow(/requires an encrypted RADIUS\/CoA shared secret/);
+  });
+
+  test("ONLINE MikroTik NAS with a configured secret is accepted", () => {
+    expect(() => requireOnlineMikrotikCoaSecret("MIKROTIK", "ONLINE", "ab".repeat(32))).not.toThrow();
+  });
+
+  test("OFFLINE MikroTik and non-MikroTik records may omit CoA secret", () => {
+    expect(() => requireOnlineMikrotikCoaSecret("MIKROTIK", "OFFLINE", null)).not.toThrow();
+    expect(() => requireOnlineMikrotikCoaSecret("OPNSENSE", "ONLINE", null)).not.toThrow();
   });
 });
 
