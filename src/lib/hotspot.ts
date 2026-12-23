@@ -111,43 +111,47 @@ export function buildNasRedirect(opts: {
   const uamip = (opts.uamip ?? "").trim();
   const uamport = (opts.uamport ?? "").trim();
   const registeredEndpoint = (opts.nasIpAddress ?? "").trim();
-  const endpointMatch = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(registeredEndpoint);
-  const registeredUamIp = endpointMatch?.[1] ?? "";
-  const registeredUamPort = Number(endpointMatch?.[2] ?? "3990");
+  const uamMatch = /^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?$/.exec(registeredEndpoint);
+  const registeredUamIp = uamMatch?.[1] ?? "";
+  const registeredUamPort = Number(uamMatch?.[2] ?? "3990");
   const uamPortNumber = Number(uamport);
-  if (endpointMatch && isRfc1918Ipv4(registeredUamIp) &&
+  if (uamMatch && isRfc1918Ipv4(registeredUamIp) &&
       uamip === registeredUamIp &&
-      /^\d{1,5}$/.test(uamport) && Number.isInteger(uamPortNumber) &&
+      /^\\d{1,5}$/.test(uamport) && Number.isInteger(uamPortNumber) &&
       uamPortNumber >= 1 && uamPortNumber <= 65535 && uamPortNumber === registeredUamPort) {
     const q = new URLSearchParams({ username: opts.code, password: opts.code });
     return { adapter: "CHILLI", url: `http://${uamip}:${uamPortNumber}/logon?${q.toString()}` };
   }
-  const nasIp = (opts.nasIpAddress ?? "").trim();
-  // An explicit host:port is a bench/lab NAS on a nonstandard HTTP port (the
-  // §23 wiring generator provisions one on 127.0.0.1:<port>); a physical
-  // RouterOS box serves hotspot login on :80 and stores a bare address, so the
-  // URL stays identical to the §21 pattern there.
-  const hostPort = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(nasIp);
-  const loginHost = hostPort ? hostPort[1] : nasIp;
-  const loginPort = hostPort ? Number(hostPort[2]) : 80;
+
+  const endpoint = (opts.nasIpAddress ?? "").trim();
+  const endpointMatch = /^([a-zA-Z0-9.-]+)(?::(\\d{1,5}))?$/.exec(endpoint);
+  const loginHost = endpointMatch?.[1] ?? "";
+  const explicitPort = Boolean(endpointMatch?.[2]);
+  const loginPort = Number(endpointMatch?.[2] ?? "80");
   const octets = loginHost.split(".");
-  const validIpv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(loginHost)
-    && octets.length === 4
-    && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
+  const validIpv4 = /^(?:\\d{1,3}\\.){3}\\d{1,3}$/.test(loginHost) &&
+    octets.length === 4 && octets.every((part) => Number(part) >= 0 && Number(part) <= 255);
   const [a, b] = octets.map(Number);
   const rfc1918 = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-  // HotSpot login endpoints must specifically be RFC1918 client-reachable
-  // addresses; the octet and RFC1918 checks above fail closed.
-  const internalHostname = /^(?:gateway\.int\.myworldconnect\.com|(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.int\.myworldconnect\.com))$/i.test(loginHost);
-  const privateLoginHost = (validIpv4 && rfc1918)
-    || internalHostname
-    || (Boolean(hostPort) && loginHost === "127.0.0.1"); // explicit loopback host:port is test-lab only
-  if (nasIp && privateLoginHost && Number.isInteger(loginPort) && loginPort >= 1 && loginPort <= 65535) {
+  const labels = loginHost.toLowerCase().split(".");
+  const validInternalHostname = loginHost.length <= 253 &&
+    labels.length >= 3 &&
+    labels.every((label) => label.length >= 1 && label.length <= 63 &&
+      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) &&
+    loginHost.toLowerCase().endsWith(".int.myworldconnect.com");
+  // Loopback with an explicit port is retained for the isolated simulator;
+  // admin validation and production NAS rendering reject it for real devices.
+  const privateLoginHost = (validIpv4 && rfc1918) || validInternalHostname ||
+    (explicitPort && loginHost === "127.0.0.1");
+  if (endpointMatch && privateLoginHost && Number.isInteger(loginPort) && loginPort >= 1 && loginPort <= 65535) {
     const q = new URLSearchParams({ popup: "true" });
     if (dst) q.set("dst", dst);
-    return { adapter: "MIKROTIK", url: `http://${loginHost}${hostPort ? ":" + loginPort : ""}/login?${q.toString()}` };
+    return {
+      adapter: "MIKROTIK",
+      url: `http://${loginHost}${explicitPort ? `:${loginPort}` : ""}/login?${q.toString()}`,
+    };
   }
-  return { adapter: "NONE", url: null }; // lab / direct visit — the receipt stands alone
+  return { adapter: "NONE", url: null };
 }
 
 // ------------------------------------------------------- connect decision map
