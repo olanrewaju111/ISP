@@ -37,24 +37,40 @@ export async function POST(req: NextRequest) {
       ? parsed as Record<string, unknown>
       : {};
     const code = str(body.code, 32) ?? "";
-    // Scope voucher attempts to this caller IP so a third party cannot lock out the legitimate holder by exhausting a global code bucket. The digest avoids storing the code in Redis keys.
     const voucherKey = createHash("sha256").update(code).digest("hex");
-    await enforceRateLimit(`hotspot-conn:voucher:${voucherKey}:ip:${ip}`, 5, 60_000);
     const mac = str(body.mac, 40) ?? "";
     const nas = str(body.nas, 60);
     const normalizedMac = normalizeMac(mac);
+    const deviceScope = normalizedMac && nas
+      ? `nas:${nas.toUpperCase()}:mac:${normalizedMac}`
+      : `ip:${ip}`;
     if (normalizedMac && nas) {
-      await enforceRateLimit(`hotspot-conn:device:${nas.toUpperCase()}:${normalizedMac}`, 10, 60_000);
+      // A per-device ceiling protects the NAS from request floods. Keep it
+      // high enough for captive-portal retries on shared public NAT addresses.
+      await enforceRateLimit(`hotspot-conn:device:${nas.toUpperCase()}:${normalizedMac}`, 60, 60_000);
     }
-    const result = await connectVoucher({
-      code,
-      mac,
-      ip: str(body.ip, 45),
-      nas,
-      dst: str(body.dst, 512),
-      uamip: str(body.uamip, 45),
-      uamport: str(body.uamport, 5),
-    });
+    let result;
+    try {
+      result = await connectVoucher({
+        code,
+        mac,
+        ip: str(body.ip, 45),
+        nas,
+        dst: str(body.dst, 512),
+        uamip: str(body.uamip, 45),
+        uamport: str(body.uamport, 5),
+      });
+    } catch (error) {
+      // Count only failed voucher attempts. Never pre-block a valid redemption
+      // because someone else exhausted a shared-IP/code bucket; a legitimate
+      // holder can still succeed even while failure counters are saturated.
+      const status = Number((error as { status?: unknown } | null)?.status);
+      if (Number.isInteger(status) && status >= 400 && status < 500) {
+        await enforceRateLimit(`hotspot-conn:voucher-failure:${voucherKey}:device:${deviceScope}`, 5, 60_000);
+        await enforceRateLimit(`hotspot-conn:voucher-failure:${voucherKey}:ip:${ip}`, 300, 60_000);
+      }
+      throw error;
+    }
 
     // A successful voucher connect is also the proof needed to establish the
     // device's private usage-view session. The credential is never returned
