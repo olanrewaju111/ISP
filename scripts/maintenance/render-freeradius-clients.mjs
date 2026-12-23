@@ -46,19 +46,30 @@ try {
   for (const nas of nasRows) {
     if (!/^[A-Z0-9][A-Z0-9._-]{1,59}$/.test(nas.code)) throw new Error(`NAS ${nas.code} has an invalid client identifier`);
     if (isIP(nas.ipAddress) !== 4) throw new Error(`NAS ${nas.code} must use a bare IPv4 RADIUS source address`);
+    const octets = nas.ipAddress.split(".").map(Number);
+    if (octets[0] === 0 || octets[0] === 127 || octets[0] >= 224 ||
+        (octets[0] === 169 && octets[1] === 254) ||
+        nas.ipAddress === "255.255.255.255") {
+      throw new Error(`NAS ${nas.code} uses a non-routable RADIUS source address`);
+    }
     if (ips.has(nas.ipAddress)) throw new Error(`Duplicate ONLINE NAS source address ${nas.ipAddress}`);
     ips.add(nas.ipAddress);
     const clientName = "mwc_" + nas.code.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
     if (clientNames.has(clientName)) throw new Error(`NAS client name collision for ${nas.code}`);
     clientNames.add(clientName);
 
+    const vendor = String(nas.vendor).toUpperCase();
+    if (!["MIKROTIK", "OPNSENSE", "CISCO", "OTHER"].includes(vendor)) {
+      throw new Error(`NAS ${nas.code} has an unsupported vendor value`);
+    }
     const secret = decryptCoaSecret(nas.coaSecret, nas.code, key);
     if (!/^[0-9a-fA-F]{64}$/.test(secret)) throw new Error(`NAS ${nas.code} RADIUS secret must be 64 hexadecimal characters`);
-    if (nas.vendor === "MIKROTIK" && secret !== mikrotikSecret) {
+    if (vendor === "MIKROTIK" && secret !== mikrotikSecret) {
       throw new Error(`NAS ${nas.code} encrypted CoA/RADIUS secret does not match NAS_RADIUS_SECRET; rotate both sides together`);
     }
-    const nasType = nas.vendor === "MIKROTIK" ? "mikrotik" : "other";
-    blocks.push(`client ${clientName} {\n        ipaddr = ${nas.ipAddress}\n        secret = ${secret}\n        shortname = ${nas.code}\n        nas_type = ${nasType}\n        require_message_authenticator = yes\n}`);
+    const nasType = vendor === "MIKROTIK" ? "mikrotik" : "other";
+    const requireMessageAuthenticator = vendor === "MIKROTIK" ? "yes" : "no";
+    blocks.push(`client ${clientName} {\n        ipaddr = ${nas.ipAddress}\n        secret = ${secret}\n        shortname = ${nas.code}\n        nas_type = ${nasType}\n        require_message_authenticator = ${requireMessageAuthenticator}\n}`);
   }
 
   const content = "# Generated from ONLINE NASDevice rows. DO NOT EDIT OR COMMIT.\n" +
