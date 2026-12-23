@@ -5,7 +5,7 @@
 import { db } from "@/lib/db";
 import type { RoleCode } from "@/lib/rbac";
 import { hashSessionToken, isSessionDigest } from "@/lib/session-token";
-import { STAFF_SESSION_CAP, pickSessionEvictions } from "@/lib/session-policy";
+import { STAFF_SESSION_CAP, isSessionExpired, pickSessionEvictions } from "@/lib/session-policy";
 import { randomBytes } from "node:crypto";
 import { hashPassword, isLegacyHash, verifyPassword } from "@/lib/password-hash.mjs";
 
@@ -40,24 +40,30 @@ export async function createSession(userId: string, userAgent?: string): Promise
   // longer yields usable staff credentials. The plaintext token lives only in
   // the session cookie.
   const expiresAt = new Date(Date.now() + timeoutMin * 60000);
-  const created = await db.userSession.create({
-    data: { token: hashSessionToken(token), userId, expiresAt, userAgent: userAgent?.slice(0, 200), ipAddress: "demo" },
+  const now = new Date();
+  // Lock the parent user row before reading the session set. Concurrent logins
+  // for this identity serialize on this write, so each transaction sees the
+  // previous login's committed session and cannot overrun STAFF_SESSION_CAP.
+  const result = await db.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: userId }, data: { lastLoginAt: now } });
+    const created = await tx.userSession.create({
+      data: { token: hashSessionToken(token), userId, expiresAt, userAgent: userAgent?.slice(0, 200), ipAddress: "demo" },
+    });
+    const active = await tx.userSession.findMany({
+      where: { userId, revokedAt: null, expiresAt: { gt: now } },
+      select: { id: true, createdAt: true, revokedAt: true, expiresAt: true },
+      orderBy: { createdAt: "desc" },
+      take: 64,
+    });
+    const plan = pickSessionEvictions(active, STAFF_SESSION_CAP, now, created.id);
+    let evicted = 0;
+    if (plan.evictedIds.length) {
+      const res = await tx.userSession.updateMany({ where: { id: { in: plan.evictedIds } }, data: { revokedAt: now } });
+      evicted = res.count;
+    }
+    return { evicted };
   });
-  // BR-045: keep only the newest STAFF_SESSION_CAP live sessions for this user.
-  const active = await db.userSession.findMany({
-    where: { userId, revokedAt: null, expiresAt: { gt: new Date() } },
-    select: { id: true, createdAt: true, revokedAt: true, expiresAt: true },
-    orderBy: { createdAt: "desc" },
-    take: 64,
-  });
-  const plan = pickSessionEvictions(active, STAFF_SESSION_CAP, new Date(), created.id);
-  let evicted = 0;
-  if (plan.evictedIds.length) {
-    const res = await db.userSession.updateMany({ where: { id: { in: plan.evictedIds } }, data: { revokedAt: new Date() } });
-    evicted = res.count;
-  }
-  await db.user.update({ where: { id: userId }, data: { lastLoginAt: new Date() } });
-  return { token, expiresAt, evicted };
+  return { token, expiresAt, evicted: result.evicted };
 }
 
 export async function getSessionUser(token: string | undefined): Promise<SessionUser | null> {
@@ -76,7 +82,7 @@ export async function getSessionUser(token: string | undefined): Promise<Session
       await db.userSession.update({ where: { id: session.id }, data: { token: hashSessionToken(token) } }).catch(() => { });
     }
   }
-  if (!session || session.revokedAt || session.expiresAt < new Date()) return null;
+  if (!session || session.revokedAt || isSessionExpired(session.expiresAt)) return null;
   if (session.user.status !== "ACTIVE") return null;
   // FR-AGT-003 deepening: role AGENT is identity-linked to an agency — a live
   // session is only valid while that agency is ACTIVE (see the header note).
