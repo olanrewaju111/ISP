@@ -52,10 +52,23 @@ jobs:
           ss -lntup | grep -E ':(53|80|81|443|5380|8080|8443|1812|1813|3799)\b' || true
           echo
           echo "=== App and proxy HTTP checks ==="
-          printf 'app -> '
+          printf 'app health -> '
           curl --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health || echo "UNREACHABLE"
-          printf 'private proxy (LAN bind) -> '
-          curl --resolve hotspot.int.heedfx.com:8443:10.22.32.10 --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' https://hotspot.int.heedfx.com:8443/api/health || echo "UNREACHABLE"
+          for path in / /hotspot /portal /agent /admin /api/health; do
+            printf 'LAN proxy %-12s -> ' "$path"
+            curl --resolve hotspot.int.heedfx.com:8443:10.22.32.10 --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' "https://hotspot.int.heedfx.com:8443$path" || echo "UNREACHABLE"
+          done
+          printf 'WireGuard proxy health -> '
+          curl --resolve hotspot.int.heedfx.com:8443:10.255.240.2 --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' https://hotspot.int.heedfx.com:8443/api/health || echo "UNREACHABLE"
+          printf 'Public edge (expected 503 until upstream cutover) -> '
+          curl --resolve hotspot.int.heedfx.com:443:187.77.102.3 --connect-timeout 5 --max-time 10 -sS -o /dev/null -w '%{http_code}\n' https://hotspot.int.heedfx.com/ || echo "UNREACHABLE"
+          if command -v dig >/dev/null 2>&1; then
+            printf 'Technitium hotspot DNS -> '; dig +short @10.22.32.10 hotspot.int.heedfx.com A
+            printf 'Technitium admin DNS -> '; dig +short @10.22.32.10 admin.int.heedfx.com A
+            printf 'Public hotspot DNS -> '; dig +short @1.1.1.1 hotspot.int.heedfx.com A
+          else
+            echo "dig=missing"
+          fi
           echo
           echo "=== Private wildcard certificate metadata ==="
           printf 'certificate -> '
