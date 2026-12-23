@@ -1273,8 +1273,11 @@ bun scripts/dev/nas-wiring.ts --code NAS-LKK-01 --register --ip 10.22.32.1 \
 
 `buildNasRedirect` also honours `ip:port` on the row (bench/labs on
 nonstandard HTTP ports); production hotspot always serves :80 and keeps a bare
-address. The NAS↔FreeRADIUS secret stays the `clients.conf` value; the CoA
-secret and the RouterOS REST credentials live on the NAS row (write-only).
+address. The per-NAS RADIUS/CoA shared secret is encrypted in the NAS row. The production
+`radius-client-render` service decrypts ONLINE NAS rows into the ignored,
+mode-0600 `clients.generated.conf`; do not hand-edit or commit that file. For
+MikroTik, the encrypted CoA/RADIUS secret must equal `NAS_RADIUS_SECRET` and
+the RouterOS `/radius` entry.
 
 ### Verification (all live, this lifecycle)
 
@@ -1301,8 +1304,10 @@ Evidence: `download/nas-wiring-acceptance.log` (18/18 PASS, timestamps),
 1. Point the box at the platform: paste the generated block (portal host +
    Flutterwave walled garden, `/radius add` with the NAS↔FreeRADIUS secret,
    `/radius incoming add accept=yes`).
-2. Pin the NAS in `infra/freeradius/etc/clients.conf` (generator prints the
-   stanza) — real address, **rotated secret**; keep `lab-loopback` lab-only.
+2. Ensure the NAS row is ONLINE with the exact RADIUS packet-source IPv4 and
+   encrypted shared secret. Run `docker compose up -d --force-recreate
+   radius-client-render`, then restart FreeRADIUS; the renderer builds the
+   production allowlist from PostgreSQL. Keep `lab-loopback` lab-only.
 3. Fill the row's adapter credentials (REST user + CoA secret) — the
    enforcement dispatch prefers MIKROTIK_API and falls back to RADIUS_COA.
 4. Rotate every lab secret (NAS↔FreeRADIUS, CoA, REST API user), serve the
@@ -1342,7 +1347,7 @@ enforcement row with the genuine error — exactly what an operator wants to see
 
 The historical NAS-LKK-01 paste pack contained stale addressing, a hardcoded portal redirect and a committed RADIUS credential. It is removed from the current tree and must not be used.
 
-For the current DB-managed NAS flow, follow `docs/runbooks/nas-managed-hotspot.md` and render the RouterOS login template from the Admin-managed NAS record. The live appliance configuration remains a separate operator action. Production FreeRADIUS still has a static single-NAS client definition; Admin changes are not synchronized automatically. Do not add a second NAS or cut traffic over until the DB-to-FreeRADIUS trust synchronization and physical acceptance gates are complete.
+For the current DB-managed NAS flow, follow `docs/runbooks/nas-managed-hotspot.md` and render the RouterOS login template from the Admin-managed NAS record. The live appliance configuration remains a separate operator action. Production FreeRADIUS now renders its client allowlist from all ONLINE NASDevice rows and their encrypted per-NAS credentials. Admin changes are not hot-reloaded: rerun `radius-client-render` and restart FreeRADIUS in a controlled window. The physical RB5009 acceptance gates still remain before cutting traffic over.
 
 ## 24. Voucher device binding (BR-016) — a used code works only on the device that used it (2026-11-23)
 
