@@ -99,6 +99,14 @@ for cidr in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16
 done
 iptables -w -A "$CHAIN" -j RETURN
 
+# Remove stale source-IP jumps from a previous app container before
+# attaching the current container addresses to this dedicated chain.
+while IFS= read -r rule; do
+  [[ "$rule" == *"-j $CHAIN"* ]] || continue
+  read -r -a fields <<<"${rule#-A DOCKER-USER }"
+  iptables -w -D DOCKER-USER "${fields[@]}"
+done < <(iptables -w -S DOCKER-USER)
+
 for source in "${APP_SOURCES[@]}"; do
   iptables -w -C DOCKER-USER -s "$source/32" -j "$CHAIN" 2>/dev/null ||
     iptables -w -I DOCKER-USER 1 -s "$source/32" -j "$CHAIN"
