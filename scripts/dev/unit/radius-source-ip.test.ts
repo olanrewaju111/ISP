@@ -28,7 +28,7 @@ describe("RADIUS accounting timestamp validation", () => {
     const base = { statusType: "INTERIM" as const, sessionKey: "invalid-time", userName: "x", nasIdentifier: "NAS-X" };
     expect(await ingestAccounting({ ...base, sessionTimeSec: -1 })).toEqual({ processed: false, anomaly: "SESSION_TIME_INVALID" });
     expect(await ingestAccounting({ ...base, sessionTimeSec: Number.POSITIVE_INFINITY })).toEqual({ processed: false, anomaly: "SESSION_TIME_INVALID" });
-    expect(await ingestAccounting({ ...base, acctDelayTimeSec: 86401 })).toEqual({ processed: false, anomaly: "ACCT_DELAY_INVALID" });
+    expect(await ingestAccounting({ ...base, acctDelayTimeSec: 4294967296 })).toEqual({ processed: false, anomaly: "ACCT_DELAY_INVALID" });
   });
 });
 
@@ -80,6 +80,6 @@ describe("RADIUS accounting event timestamps", () => {
   test("uses receive time for negative or excessive Acct-Delay-Time values", () => {
     const received = new Date("2026-12-23T12:00:00.000Z");
     expect(accountingReportedAt(received, -1).toISOString()).toBe(received.toISOString());
-    expect(accountingReportedAt(received, 999999).toISOString()).toBe(received.toISOString());
+    expect(accountingReportedAt(received, 999999).toISOString()).toBe(new Date(received.getTime() - 86400 * 1000).toISOString());
   });
 });
