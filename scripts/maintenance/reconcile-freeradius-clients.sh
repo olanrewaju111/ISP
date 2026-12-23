@@ -9,9 +9,6 @@ cd "$ROOT_DIR"
 COMPOSE_FILE="${MWC_COMPOSE_FILE:-infra/production/docker-compose.yml}"
 RADIUS_DIR="${MWC_RADIUS_CONFIG_DIR:-$ROOT_DIR/infra/freeradius/etc}"
 GENERATED="$RADIUS_DIR/clients.generated.conf"
-ROLLBACK_FILE="$(mktemp /tmp/mwc-radius-clients.XXXXXX)"
-chmod 0600 "$ROLLBACK_FILE"
-cp -- "$GENERATED" "$ROLLBACK_FILE"
 
 dc() {
   docker compose -f "$COMPOSE_FILE" "$@"
@@ -29,6 +26,10 @@ if ! dc ps --status running --services | grep -qx 'freeradius'; then
   echo "FreeRADIUS must already be running; refusing an uncoordinated first start." >&2
   exit 2
 fi
+
+ROLLBACK_FILE="$(mktemp /tmp/mwc-radius-clients.XXXXXX)"
+chmod 0600 "$ROLLBACK_FILE"
+cp -- "$GENERATED" "$ROLLBACK_FILE"
 
 candidate_installed=0
 restart_started=0
