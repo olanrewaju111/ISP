@@ -7,7 +7,8 @@ import { PrismaClient } from "@prisma/client";
 export const db = new PrismaClient();
 export const TS = Date.now().toString(36);
 export const BASE = "http://127.0.0.1:3000";
-export const RADIUS_SECRET = process.env.RADIUS_REST_SECRET ?? "hfx-lab-radius-5be3060cc4ca826354453bcb28f00f88";
+export const RADIUS_SECRET = process.env.RADIUS_REST_SECRET?.trim() ?? "";
+if (RADIUS_SECRET.length < 32) throw new Error("RADIUS_REST_SECRET must be supplied by the protected environment; no lab default is embedded.");
 const GIGA = 4294967296;
 
 let pass = 0, fail = 0;
