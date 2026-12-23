@@ -24,9 +24,11 @@ export async function POST(req: NextRequest) {
 
     let body: Record<string, unknown>;
     try {
-      body = (await req.json()) as Record<string, unknown>;
+      const parsed: unknown = await req.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+      body = parsed as Record<string, unknown>;
     } catch {
-      throw new ApiError("BAD_JSON", "Request body must be valid JSON", 400);
+      throw new ApiError("BAD_JSON", "Request body must be a JSON object", 400);
     }
 
     const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
