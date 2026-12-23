@@ -32,9 +32,8 @@ export function isTrustedHotspotOrigin(req: NextRequest): boolean {
   if (process.env.NODE_ENV !== "production" && origin.origin === req.nextUrl.origin) return true;
 
   const deployedHosts = new Set([
-    "hotspot.int.myworldconnect.com",
-    "portal.int.myworldconnect.com",
-    "gateway.int.myworldconnect.com",
+    "hotspot.int.heedfx.com",
+    "portal.int.heedfx.com",
   ]);
   if (deployedHosts.has(origin.hostname.toLowerCase()) && origin.port === "" &&
       (origin.protocol === "https:" || process.env.NODE_ENV !== "production" && origin.protocol === "http:")) return true;
