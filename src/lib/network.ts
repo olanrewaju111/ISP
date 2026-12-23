@@ -41,7 +41,8 @@ export async function processAccountingEvent(opts: {
     (opts.inputOctetsMb !== undefined &&
       (!Number.isFinite(opts.inputOctetsMb) || opts.inputOctetsMb < 0 || opts.inputOctetsMb > MAX_ACCOUNTING_COUNTER_MB)) ||
     (opts.outputOctetsMb !== undefined &&
-      (!Number.isFinite(opts.outputOctetsMb) || opts.outputOctetsMb < 0 || opts.outputOctetsMb > MAX_ACCOUNTING_COUNTER_MB))
+      (!Number.isFinite(opts.outputOctetsMb) || opts.outputOctetsMb < 0 || opts.outputOctetsMb > MAX_ACCOUNTING_COUNTER_MB)) ||
+    (opts.inputOctetsMb ?? 0) + (opts.outputOctetsMb ?? 0) > MAX_ACCOUNTING_COUNTER_MB
   ) {
     return { processed: false, anomaly: "COUNTER_IMPLAUSIBLE" };
   }
