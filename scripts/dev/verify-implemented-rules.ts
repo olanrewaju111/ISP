@@ -543,12 +543,12 @@ try {
     reportedAt: new Date(t1.getTime() + 120000),
   });
   const afterUploadOnly = await db.subscription.findUnique({ where: { id: rolW.subscriptionId } });
+  const afterUploadSession = await db.radiusSession.findUnique({ where: { id: sess.id } });
+  const uploadDelta = beforeUploadOnly && afterUploadOnly ? afterUploadOnly.uploadUsedMb - beforeUploadOnly.uploadUsedMb : null;
+  const totalDelta = beforeUploadOnly && afterUploadOnly ? afterUploadOnly.dataUsedMb - beforeUploadOnly.dataUsedMb : null;
   check("RAD-UPLOAD-ONLY", "output-only accounting snapshots are charged atomically",
-    !!beforeUploadOnly && !!afterUploadOnly &&
-    afterUploadOnly.uploadUsedMb - beforeUploadOnly.uploadUsedMb === 25 &&
-    afterUploadOnly.dataUsedMb - beforeUploadOnly.dataUsedMb === 25 &&
-    (await db.radiusSession.findUnique({ where: { id: sess.id } }))?.outputOctetsMb === 25,
-    `upload +25MB -> subscription upload +${afterUploadOnly?.uploadUsedMb! - beforeUploadOnly?.uploadUsedMb!}MB, total +${afterUploadOnly?.dataUsedMb! - beforeUploadOnly?.dataUsedMb!}MB, session output counter ${(await db.radiusSession.findUnique({ where: { id: sess.id } }))?.outputOctetsMb}MB`);
+    uploadDelta === 25 && totalDelta === 25 && afterUploadSession?.outputOctetsMb === 25,
+    `upload +25MB -> subscription upload +${uploadDelta}MB, total +${totalDelta}MB, session output counter ${afterUploadSession?.outputOctetsMb}MB`);
 
   // (g) forfeit sweep: pool remainder dies at the grace deadline, consumption trail kept
   await db.subscription.update({ where: { id: rolAG.subscriptionId }, data: { rolloverMb: 1024, rolloverUsedMb: 100, rolloverExpiresAt: new Date(Date.now() - 36e5) } });
