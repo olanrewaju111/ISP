@@ -54,7 +54,12 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
         const ok = await checkPublicHttpUrl(target);
         if (ok.allowed) {
           const recorded = await recordClick(placement.id, campaign.id, ip, now, undefined, consentGranted);
-          if (recorded) return NextResponse.redirect(target, 302);
+          if (recorded) {
+            const response = NextResponse.redirect(target, 302);
+            response.headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
+            response.headers.set("Referrer-Policy", "no-referrer");
+            return response;
+          }
           return pixelResponse();
         }
         return pixelResponse(); // stored target no longer public — never redirect
