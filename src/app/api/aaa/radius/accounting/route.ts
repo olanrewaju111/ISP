@@ -86,9 +86,9 @@ export async function POST(req: NextRequest) {
     outputOctets: n(pick(body, "outputOctets", "Acct-Output-Octets")),
     outputGigawords: n(pick(body, "outputGigawords", "Acct-Output-Gigawords")),
     sessionTimeSec: n(pick(body, "sessionTimeSec", "Acct-Session-Time"), 2147483647),
+    acctDelayTimeSec: n(pick(body, "acctDelayTimeSec", "Acct-Delay-Time"), 86400),
     calledStationId: pick(body, "calledStationId", "Called-Station-Id") ? String(pick(body, "calledStationId", "Called-Station-Id")).slice(0, 64) : undefined,
     callingStationId: pick(body, "callingStationId", "Calling-Station-Id") ? String(pick(body, "callingStationId", "Calling-Station-Id")).slice(0, 64) : undefined,
-    reportedAt: new Date(),
   };
 
   try {
