@@ -194,7 +194,7 @@ docker compose -f infra/production/docker-compose.yml up -d freeradius hotspot-e
 After any NAS create/update/disable/delete, repeat the renderer command and
 restart FreeRADIUS so its in-memory client registry matches the database.
 The renderer is fail-closed: no ONLINE NAS row, plaintext/malformed secret,
-duplicate IP, or MikroTik secret mismatch blocks FreeRADIUS startup.
+duplicate IP or reused per-NAS RADIUS/CoA secret blocks FreeRADIUS startup.
 
 (`migrate deploy` is the audited path — `prisma/migrations/` now carries the
 generated init migration, one table per model. `prisma db push` is the
@@ -242,19 +242,19 @@ For the core stack, use the same host paths and
 Do not remove the backup until the new NAS has passed RADIUS authentication,
 accounting, and CoA acceptance.
 
-**Secret rotation (Runbook §14 gate).** `RADIUS_REST_SECRET` must rotate on
-both sides in the same change window: the app environment and the FreeRADIUS
-`sites-enabled/heedfx` REST header. For MikroTik, the encrypted NAS
-`coaSecret`, the `NAS_RADIUS_SECRET` environment value, and the RouterOS
-`/radius` shared secret must all match. Rotate them together, regenerate
-the DB-backed clients file, and restart FreeRADIUS only after the router and
-server values match. Historical lab literals are compromised and must never
-be reused. The secret is read at process start; a one-sided edit produces
-`401 BAD_SHARED_SECRET` for REST or unknown-client drops for RADIUS. The
-lab procedure is scripted: `bash scripts/dev/rotate-radius-secret.sh`
-(generate → both sides → restart both → wire proof). Flutterwave live keys
-rotate in the provider dashboard; the platform picks them up from `.env`
-at restart.
+**Secret rotation (Runbook §14 gate).** `RADIUS_REST_SECRET` must rotate
+on both sides in the same change window: the app environment and the
+FreeRADIUS `sites-enabled/heedfx` REST header. For each MikroTik, the
+encrypted NAS `coaSecret` is the per-device RADIUS/CoA secret and must match
+that router's `/radius` shared secret and incoming CoA configuration. Rotate
+one NAS at a time: update the router and Admin → Network record in the same
+maintenance window, regenerate the DB-backed clients file, then restart
+FreeRADIUS. Do not reuse another NAS's secret or any historical lab literal.
+A one-sided REST secret edit produces `401 BAD_SHARED_SECRET`; a one-sided
+NAS secret edit produces unknown-client drops or failed CoA. The lab procedure
+`scripts/dev/rotate-radius-secret.sh` is for the isolated lab stack only.
+Flutterwave live keys rotate in the provider dashboard; the platform picks
+them up from `.env` at restart.
 
 ## What Redis changes (and what it does not)
 
