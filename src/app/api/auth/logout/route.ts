@@ -1,5 +1,5 @@
 // POST /api/auth/logout
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { revokeSession, SESSION_COOKIE } from "@/lib/auth";
 import { handle, ok } from "@/lib/api";
 import { logoutCookieOptions, revokeBeforeLogout } from "@/lib/logout-policy";
