@@ -86,11 +86,11 @@ export function chilliHandbackTrusted(uamip: string | null | undefined, knownNas
   if (!rfc1918) return false;
   return knownNasIps.some((registered) => {
     const configured = registered.trim();
-    const match = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{2,5}))?$/.exec(configured);
+    const match = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(configured);
     if (!match) return false;
     const registeredIp = match[1];
-    const registeredPort = match[2] ?? "3990";
-    return registeredIp === ip && registeredPort === String(uamport) && isIP(registeredIp) === 4;
+    const registeredPort = Number(match[2] ?? "3990");
+    return registeredIp === ip && registeredPort === requestedPort && isIP(registeredIp) === 4;
   });
 }
 
