@@ -49,7 +49,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
         if (!consentGranted) return pixelResponse();
       }
       if (placement.targetUrl) {
-        const target = placement.targetUrl.startsWith("http") ? placement.targetUrl : `https://${placement.targetUrl}`;
+        const target = /^https?:\/\//i.test(placement.targetUrl) ? placement.targetUrl : `https://${placement.targetUrl}`;
         // Dispatch-time re-check of the stored target (open-redirect defence).
         const ok = await checkPublicHttpUrl(target);
         if (ok.allowed) {
