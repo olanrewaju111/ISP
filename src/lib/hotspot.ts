@@ -28,15 +28,6 @@ import { remainingMb } from "@/lib/rollover";
 
 // --------------------------------------------------------------- pure helpers
 
-/** Only RFC1918 addresses are valid NAS/UAM targets for this private deployment. */
-function isRfc1918NasIpv4(ip: string): boolean {
-  if (isIP(ip) !== 4) return false;
-  const [first, second] = ip.split(".").map(Number);
-  return first === 10 ||
-    (first === 172 && second >= 16 && second <= 31) ||
-    (first === 192 && second === 168);
-}
-
 /** Canonicalise a MAC from any NAS dialect (`aa-bb-cc…`, `aabbcc…`, dotted) → `AA:BB:CC:DD:EE:FF`, or null. */
 export function normalizeMac(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -71,6 +62,7 @@ export type NasRedirect =
   | { adapter: "CHILLI"; url: string }
   | { adapter: "NONE"; url: null };
 
+/** Only RFC1918 addresses are valid NAS/UAM targets for this private deployment. */
 function isRfc1918Ipv4(ip: string): boolean {
   if (isIP(ip) !== 4) return false;
   const [first, second] = ip.split(".").map(Number);
