@@ -53,7 +53,6 @@ export async function createSession(userId: string, userAgent?: string): Promise
       where: { userId, revokedAt: null, expiresAt: { gt: now } },
       select: { id: true, createdAt: true, revokedAt: true, expiresAt: true },
       orderBy: { createdAt: "desc" },
-      take: 64,
     });
     const plan = pickSessionEvictions(active, STAFF_SESSION_CAP, now, created.id);
     let evicted = 0;
