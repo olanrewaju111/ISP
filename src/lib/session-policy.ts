@@ -65,7 +65,7 @@ export function pickSessionEvictions(
   const capN = clampSessionCap(cap);
   const active = rows
     .filter((r) => !r.revokedAt && r.expiresAt > now)
-    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()); // newest first
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id)); // newest first, deterministic ties
   const survivors = new Set<string>();
   for (const r of active.slice(0, capN)) survivors.add(r.id);
   // The pinned session always survives — a fresh login evicting itself (ms
