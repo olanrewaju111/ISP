@@ -94,6 +94,8 @@ export type RadiusAuthorizeRequest = {
   password?: string;
   authMethod?: "PAP" | "CHAP";
   nasIdentifier: string;
+  /** Source IP observed by FreeRADIUS from the UDP packet, not NAS-IP-Address. */
+  radiusSourceIp?: string;
   calledStationId?: string;
   callingStationId?: string; // subscriber CPE MAC — hotspot flows AND the BR-043 PPPoE device binding
 };
@@ -223,10 +225,13 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
   // development-only unknown-nas compatibility path keeps isolated simulator
   // tests working without weakening deployed AAA.
   const requestingNas = req.nasIdentifier
-    ? await db.nASDevice.findUnique({ where: { code: req.nasIdentifier }, select: { id: true, status: true } })
+    ? await db.nASDevice.findUnique({ where: { code: req.nasIdentifier }, select: { id: true, status: true, ipAddress: true } })
     : null;
   if ((!requestingNas || requestingNas.status !== "ONLINE") && process.env.NODE_ENV === "production") {
     return { accept: false, reason: requestingNas ? "NAS_NOT_ONLINE" : "UNKNOWN_NAS" };
+  }
+  if (requestingNas && !radiusSourceMatches(requestingNas.ipAddress, req.radiusSourceIp, process.env.NODE_ENV === "production")) {
+    return { accept: false, reason: "NAS_SOURCE_IP_MISMATCH" };
   }
 
   // --- Revocable hotspot reconnect credential path -------------------------
@@ -244,8 +249,8 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
       return { accept: false, reason: "HOTSPOT_CREDENTIAL_DEVICE_MISMATCH" };
     }
     if (!credential.nasDeviceId) return { accept: false, reason: "HOTSPOT_CREDENTIAL_NAS_UNBOUND" };
-    const nas = await db.nASDevice.findUnique({ where: { id: credential.nasDeviceId }, select: { code: true, status: true } });
-    if (!nas || nas.status !== "ONLINE" || !timingSafeStrEq(req.nasIdentifier, nas.code)) {
+    const nas = await db.nASDevice.findUnique({ where: { id: credential.nasDeviceId }, select: { code: true, status: true, ipAddress: true } });
+    if (!nas || nas.status !== "ONLINE" || !timingSafeStrEq(req.nasIdentifier, nas.code) || !radiusSourceMatches(nas.ipAddress, req.radiusSourceIp, process.env.NODE_ENV === "production")) {
       return { accept: false, reason: "HOTSPOT_CREDENTIAL_NAS_MISMATCH" };
     }
     const sub = await db.subscription.findUnique({
@@ -638,6 +643,8 @@ export type RadiusAccountingPayload = {
   userName: string;
   nasIdentifier: string;
   nasIp?: string;
+  /** Packet-Src-IP-Address set by FreeRADIUS; never trust NAS-IP-Address for this check. */
+  radiusSourceIp?: string;
   framedIp?: string;
   inputOctets?: number; // raw 32-bit counter
   inputGigawords?: number;
@@ -649,18 +656,27 @@ export type RadiusAccountingPayload = {
   reportedAt?: Date;
 };
 
+/** Compare the packet source with the exact configured RADIUS source address. */
+function radiusSourceMatches(configured: string, observed: string | undefined, required: boolean): boolean {
+  if (!observed) return !required;
+  const clean = (value: string) => value.trim().replace(/^\[|\]$/g, "").replace(/:\d{1,5}$/, (suffix) => {
+    // A colon suffix is a port only for IPv4; IPv6 literals remain intact.
+    return value.includes(".") ? "" : suffix;
+  });
+  const expected = clean(configured);
+  const actual = observed.trim().replace(/^\[|\]$/g, "");
+  return Boolean(expected && actual && expected === actual);
+}
+
 /** Resolve only a pre-registered NAS. Accounting must never provision trust. */
-async function resolveNas(identifier: string) {
+async function resolveNas(identifier: string, sourceIp?: string) {
   if (!identifier) return null;
   const nas = await db.nASDevice.findUnique({ where: { code: identifier } });
   if (!nas) return null;
+  if (!radiusSourceMatches(nas.ipAddress, sourceIp, process.env.NODE_ENV === "production")) return null;
 
-  // Delayed STOP packets from a known NAS remain valid accounting, but
-  // accounting traffic must never reactivate an administratively disabled NAS.
-  await db.nASDevice.update({
-    where: { id: nas.id },
-    data: { lastSeenAt: new Date() },
-  });
+  // Update liveness only after the observed UDP source has been verified.
+  await db.nASDevice.update({ where: { id: nas.id }, data: { lastSeenAt: new Date() } });
   return nas;
 }
 export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ processed: boolean; anomaly?: string; sessionId?: string }> {
@@ -668,7 +684,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   // Defensive length caps — rlm_rest payloads are attacker-shapeable once the
   // secret leaks; unbounded strings poison rows and logs (adversarial sweep).
   if (!p.statusType || !p.nasIdentifier) return { processed: false, anomaly: "VALIDATION" };
-  const nas = await resolveNas(p.nasIdentifier.slice(0, 60));
+  const nas = await resolveNas(p.nasIdentifier.slice(0, 60), p.radiusSourceIp);
   if (!nas) return { processed: false, anomaly: "UNKNOWN_NAS" };
   // Once administratively disabled, a NAS may send its final STOP/Accounting-Off
   // but cannot create or refresh sessions by continuing to send Start/Interim.
