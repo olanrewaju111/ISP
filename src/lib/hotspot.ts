@@ -111,14 +111,19 @@ export function buildNasRedirect(opts: {
   uamport?: string | null;
 }): NasRedirect {
   const dst = safeDst(opts.dst);
-  // CoovaChilli params win when present — they identify the controller that
-  // actually intercepted the client, which a NAS row cannot.
+  // Browser-supplied UAM values are accepted only when both IP and port
+  // exactly match the selected NAS's registered hotspot endpoint.
   const uamip = (opts.uamip ?? "").trim();
   const uamport = (opts.uamport ?? "").trim();
+  const registeredEndpoint = (opts.nasIpAddress ?? "").trim();
+  const endpointMatch = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(registeredEndpoint);
+  const registeredUamIp = endpointMatch?.[1] ?? "";
+  const registeredUamPort = Number(endpointMatch?.[2] ?? "3990");
   const uamPortNumber = Number(uamport);
-  if (isIP(uamip) === 4 && isPrivateIpv4(uamip) &&
+  if (endpointMatch && isIP(registeredUamIp) === 4 && isPrivateIpv4(registeredUamIp) &&
+      uamip === registeredUamIp &&
       /^\d{1,5}$/.test(uamport) && Number.isInteger(uamPortNumber) &&
-      uamPortNumber >= 1 && uamPortNumber <= 65535) {
+      uamPortNumber >= 1 && uamPortNumber <= 65535 && uamPortNumber === registeredUamPort) {
     const q = new URLSearchParams({ username: opts.code, password: opts.code });
     return { adapter: "CHILLI", url: `http://${uamip}:${uamPortNumber}/logon?${q.toString()}` };
   }
@@ -644,7 +649,7 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
   const redirect = buildNasRedirect({
     code,
     dst: opts.dst ?? null,
-    nasIpAddress: nas?.hotspotAddress ?? null,
+    nasIpAddress: trustedHotspotEndpoint,
     uamip: uamipTrusted ? opts.uamip : null,
     uamport: uamipTrusted ? opts.uamport : null,
   });
