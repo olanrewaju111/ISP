@@ -32,6 +32,11 @@ export function clampSessionCap(n: number): number {
   return Math.min(CAP_CEILING, Math.max(CAP_FLOOR, Math.trunc(n)));
 }
 
+/** Expiry is exclusive: a session is invalid at the exact expiresAt instant. */
+export function isSessionExpired(expiresAt: Date, now = new Date()): boolean {
+  return !Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= now.getTime();
+}
+
 export type SessionRowLike = {
   id: string;
   createdAt: Date;
