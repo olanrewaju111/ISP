@@ -613,25 +613,32 @@ try {
       data: { advertiserId: advertiser.id, name: `ADV Capped ${TS}`, status: "LIVE", pricingModel: "CPM", cpmKobo: 1000, budgetKobo: 5, createdBy: "verify-suite-creator", startsAt: new Date(Date.now() - 60_000) },
     });
     const cappedPlace = await db.advertisementPlacement.create({ data: { campaignId: cappedCamp.id, name: "capped banner", surface: "CAPTIVE_PORTAL", status: "ACTIVE" } });
-    for (let i = 0; i < 5; i++) await recordImpression(cappedPlace.id, cappedCamp.id, "CAPTIVE_PORTAL", `10.78.${i}.9`, new Date());
+    const concurrentImpressionResults = await Promise.all(
+      Array.from({ length: 25 }, (_, i) => recordImpression(cappedPlace.id, cappedCamp.id, "CAPTIVE_PORTAL", `10.78.${i}.9`, new Date())),
+    );
     const atCap = await db.advertisementPlacement.findUnique({ where: { id: cappedPlace.id } })!;
+    const cappedImpressionEvents = await db.adImpression.count({ where: { placementId: cappedPlace.id } });
     const gateAtCap = await getServable(cappedPlace.id, new Date(), "IMPRESSION");
     const spendAtCap = derivedSpendKobo(cappedCamp, [{ impressions: atCap.impressions, clicks: 0 }]);
-    check("ADV-BUDGET", "budget cap stops serving exactly at the booked amount (BRD §16 billing)", atCap.impressions === 5 && !gateAtCap && spendAtCap === 5 && !budgetAllowsNextEvent(cappedCamp, [{ impressions: 5, clicks: 0 }], "IMPRESSION"),
-      `5 impressions allowed (5 kobo spend = 5 kobo budget), gate closes after cap, no over-delivery possible`);
+    const acceptedImpressions = concurrentImpressionResults.filter(Boolean).length;
+    check("ADV-BUDGET", "concurrent CPM event writes serialize and never exceed budget", atCap.impressions === 5 && cappedImpressionEvents === 5 && acceptedImpressions === 5 && !gateAtCap && spendAtCap === 5 && !budgetAllowsNextEvent(cappedCamp, [{ impressions: 5, clicks: 0 }], "IMPRESSION"),
+      `25 concurrent impression attempts → exactly 5 accepted, 5 counter increments, 5 event rows, spend 5 kobo == budget, all excess attempts rejected`);
 
     // (4) CPC billing trail: click events record the exact per-click revenue.
     // CPM campaigns accrue zero per click — the revenue trail lives on CPC campaigns.
     const cpcCamp = await db.advertisingCampaign.create({
-      data: { advertiserId: advertiser.id, name: `ADV CPC ${TS}`, status: "LIVE", pricingModel: "CPC", cpcKobo: 300, createdBy: "verify-suite-creator", startsAt: new Date(Date.now() - 60_000) },
+      data: { advertiserId: advertiser.id, name: `ADV CPC ${TS}`, status: "LIVE", pricingModel: "CPC", cpcKobo: 300, budgetKobo: 600, createdBy: "verify-suite-creator", startsAt: new Date(Date.now() - 60_000) },
     });
     const cpcPlace = await db.advertisementPlacement.create({ data: { campaignId: cpcCamp.id, name: "app interstitial", surface: "CUSTOMER_APP", status: "ACTIVE" } });
-    await recordClick(cpcPlace.id, cpcCamp.id, "10.79.3.4", new Date(), cpcCamp.cpcKobo ?? 0);
-    await recordClick(cpcPlace.id, cpcCamp.id, "10.79.5.6", new Date(), cpcCamp.cpcKobo ?? 0);
+    const concurrentClickResults = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => recordClick(cpcPlace.id, cpcCamp.id, `10.79.${i}.4`, new Date(), 999_999)),
+    );
     const cpcRows = await db.adClickEvent.findMany({ where: { campaignId: cpcCamp.id } });
+    const cpcPlacement = await db.advertisementPlacement.findUnique({ where: { id: cpcPlace.id } })!;
     const cpcRevenue = cpcRows.reduce((s, r) => s + r.revenueKobo, 0);
-    check("ADV-CPC", "click events carry the exact CPC revenue accrual (billing trail)", cpcRows.length === 2 && cpcRevenue === 600 && derivedSpendKobo(cpcCamp, [{ impressions: 0, clicks: cpcRows.length }]) === 600,
-      `2 click events, revenueKobo 300 each (600 total), derived spend 600 kobo matches`);
+    const acceptedClicks = concurrentClickResults.filter(Boolean).length;
+    check("ADV-CPC", "concurrent CPC clicks serialize, derive trusted rate and never exceed budget", cpcRows.length === 2 && cpcPlacement.clicks === 2 && acceptedClicks === 2 && cpcRevenue === 600 && derivedSpendKobo(cpcCamp, [{ impressions: 0, clicks: cpcRows.length }]) === 600,
+      `20 concurrent click attempts with forged legacy rate → exactly 2 accepted, 2 events, 2 counter increments, server-derived 300 kobo each, spend 600 kobo == budget`);
 
     // (5) targeting round-trip + consent default (BR-042 privacy): stored targeting
     // JSON drives matching; accounts are consent-off by default; viewer hashes rotate daily.
