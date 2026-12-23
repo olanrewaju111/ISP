@@ -158,6 +158,7 @@ jobs:
           bash -n scripts/dev/rotate-radius-secret.sh
           bash -n scripts/maintenance/reconcile-freeradius-clients.sh
           python3 -m py_compile scripts/dev/validate-production-stack.py
+          python3 -m py_compile scripts/dev/adhoc/verify-ad-crud.py
           node --check scripts/maintenance/render-freeradius-clients.mjs
           python3 -m py_compile scripts/dev/mikrotik-nas-sim.py scripts/dev/freeradius_lab_shim.py scripts/dev/radius_lab_client.py scripts/dev/coa-probe.py
       - name: Validate Compose files
