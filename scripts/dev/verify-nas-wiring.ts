@@ -12,6 +12,7 @@ import { PrismaClient } from "@prisma/client";
 import { randomBytes } from "node:crypto";
 import { encryptNasSecret } from "@/lib/nas-credentials";
 import { dispatchEnforcement } from "@/lib/gateway";
+import { processAccountingEvent } from "@/lib/network";
 import { buildSocialRuleset } from "@/lib/social-bundles";
 
 // This integration harness is the only caller that may target its own local
@@ -289,7 +290,7 @@ try {
   const sid = hb.session_id as string;
 
   // -------------------------------------------------------- 7. accounting start/interim land in the DB
-  let session: { status: string; nasDeviceId: string; inputOctetsMb: number } | null = null;
+  let session: { id: string; sessionKey: string; subscriptionId: string | null; status: string; nasDeviceId: string; inputOctetsMb: number; outputOctetsMb: number } | null = null;
   for (let i = 0; i < 20; i++) {
     session = await db.radiusSession.findFirst({ where: { username: code, nasDeviceId: bench.id }, orderBy: { startedAt: "desc" } });
     if (session && session.status === "ACTIVE" && session.inputOctetsMb > 0) break;
@@ -297,6 +298,29 @@ try {
   }
   check("RadiusSession ACTIVE on the bench NAS (acct Start) with Interim counters flowing (lab-accelerated 3 s)",
     Boolean(session && session.status === "ACTIVE" && session.inputOctetsMb > 0), session);
+
+  // Adversarial accounting regression: upload-only Interim snapshots must
+  // consume usage atomically even when the download counter is unchanged.
+  const uploadSubBefore = session?.subscriptionId
+    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
+    : null;
+  const uploadOnlyResult = session?.subscriptionId
+    ? await processAccountingEvent({
+        sessionKey: session.sessionKey,
+        eventType: "INTERIM",
+        inputOctetsMb: session.inputOctetsMb,
+        outputOctetsMb: session.outputOctetsMb + 1,
+        reportedAt: new Date(),
+      })
+    : null;
+  const uploadSubAfter = session?.subscriptionId
+    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
+    : null;
+  check("upload-only Interim atomically advances session and subscriber usage",
+    Boolean(uploadOnlyResult?.processed && uploadSubBefore && uploadSubAfter &&
+      Math.abs(uploadSubAfter.uploadUsedMb - uploadSubBefore.uploadUsedMb - 1) < 0.001 &&
+      Math.abs(uploadSubAfter.dataUsedMb - uploadSubBefore.dataUsedMb - 1) < 0.001),
+    { result: uploadOnlyResult, before: uploadSubBefore?.uploadUsedMb, after: uploadSubAfter?.uploadUsedMb });
 
   const portalStatus = await api(`/api/hotspot/status?mac=${CLIENT_MAC}&ip=${encodeURIComponent(CLIENT_IP)}&nas=${encodeURIComponent(NAS_CODE)}`);
   check("device status online for the walk-in visitor card", portalStatus.body.data?.online === true, portalStatus.body);
