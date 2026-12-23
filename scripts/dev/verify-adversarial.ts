@@ -688,11 +688,19 @@ let portalToken40 = "";
       body: JSON.stringify({ statusType: "INTERIM", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity, nasIdentifier: nasBound.code, inputGigawords: 2000000000, inputOctets: 0, outputGigawords: 0, outputOctets: 0, sessionTimeSec: 60 }),
     }).then(async (x) => ({ status: x.status, json: await x.json().catch(() => null) }));
     const after = await db.subscription.findUnique({ where: { id: sub.id }, select: { dataUsedMb: true } });
-    check("AX-45", "implausible gigaword inflation is rejected without charging subscriber usage",
+    const sessionAfterInflation = await db.radiusSession.findUnique({
+      where: { sessionKey: `ax-sess-${TS}` }, select: { inputOctetsMb: true, outputOctetsMb: true },
+    });
+    const accountingRowsAfterInflation = await db.radiusAccounting.count({
+      where: { session: { sessionKey: `ax-sess-${TS}` } },
+    });
+    check("AX-45", "implausible gigaword inflation is rejected without charging or mutating the session",
       start === 200 && inflated.status === 200 && inflated.json?.processed === false &&
         inflated.json?.anomaly === "COUNTER_IMPLAUSIBLE" &&
-        after?.dataUsedMb === beforeInflation?.dataUsedMb,
-      `START HTTP ${start}, inflated HTTP ${inflated.status}, anomaly ${inflated.json?.anomaly}, usage before/after ${beforeInflation?.dataUsedMb}/${after?.dataUsedMb}`);
+        after?.dataUsedMb === beforeInflation?.dataUsedMb &&
+        sessionAfterInflation?.inputOctetsMb === 0.001 &&
+        sessionAfterInflation?.outputOctetsMb === 0.001 && accountingRowsAfterInflation === 1,
+      `START HTTP ${start}, inflated HTTP ${inflated.status}, anomaly ${inflated.json?.anomaly}, usage ${beforeInflation?.dataUsedMb}/${after?.dataUsedMb}, session ${JSON.stringify(sessionAfterInflation)}, accounting rows ${accountingRowsAfterInflation}`);
     const invalidCounter = await fetch(`${BASE}/api/aaa/radius/accounting`, {
       method: "POST", headers: { ...authHeaders, "X-Forwarded-For": "10.90.0.3" },
       body: JSON.stringify({ statusType: "INTERIM", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity,
