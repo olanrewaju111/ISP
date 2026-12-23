@@ -74,21 +74,25 @@ describe("buyerSafeFailureReason", () => {
 // ------------------------------------------------------------- chilli trust
 
 describe("chilli hand-back trust gate", () => {
-  test("RFC1918 controller addresses are trusted", () => {
-    expect(chilliHandbackTrusted("10.10.0.1")).toBe(true);
-    expect(chilliHandbackTrusted("192.168.24.1")).toBe(true);
-    expect(chilliHandbackTrusted("172.16.5.5")).toBe(true);
+  test("unregistered RFC1918 addresses are rejected (LAN membership is not NAS identity)", () => {
+    expect(chilliHandbackTrusted("10.10.0.1")).toBe(false);
+    expect(chilliHandbackTrusted("192.168.24.1")).toBe(false);
+    expect(chilliHandbackTrusted("172.16.5.5")).toBe(false);
   });
-  test("public IPv4 is rejected (the phishing vector)", () => {
+  test("public IPv4 is rejected unless it is an exact registered NAS address", () => {
     expect(chilliHandbackTrusted("6.6.6.6")).toBe(false);
     expect(chilliHandbackTrusted("8.8.8.8")).toBe(false);
-  });
-  test("IPv4-mapped IPv6 literals are judged by the embedded address", () => {
-    expect(chilliHandbackTrusted("::ffff:6.6.6.6")).toBe(false);
-    expect(chilliHandbackTrusted("::ffff:10.0.0.9")).toBe(true);
-  });
-  test("a registered NAS ipAddress is trusted even if public", () => {
     expect(chilliHandbackTrusted("6.6.6.6", ["6.6.6.6"])).toBe(true);
+  });
+  test("IPv4-mapped and native IPv6 literals are rejected", () => {
+    expect(chilliHandbackTrusted("::ffff:6.6.6.6")).toBe(false);
+    expect(chilliHandbackTrusted("::ffff:10.0.0.9", ["10.0.0.9"])).toBe(false);
+    expect(chilliHandbackTrusted("2001:db8::1", ["2001:db8::1"])).toBe(false);
+  });
+  test("only an exact registered IPv4 NAS address is trusted", () => {
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"])).toBe(true);
+    expect(chilliHandbackTrusted("10.10.0.2", ["10.10.0.1"])).toBe(false);
+    expect(chilliHandbackTrusted(" 10.10.0.1 ", ["10.10.0.1"])).toBe(false);
   });
   test("empty/garbage fails closed", () => {
     expect(chilliHandbackTrusted("")).toBe(false);
