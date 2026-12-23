@@ -579,8 +579,38 @@ export async function POST(req: NextRequest) {
       if (status === "REJECTED" && body.reviewNote) {
         data.notes = sanitizeCreativeText(String(body.reviewNote), 500);
       }
-      const camp = await db.advertisingCampaign.update({ where: { id: existing.id }, data });
-      await audit({ actor: user, action: "CAMPAIGN_STATUS", entityType: "AdvertisingCampaign", entityId: camp.id, before: { status: existing.status }, after: { status: camp.status } });
+      const camp = await db.$transaction(async (tx) => {
+        const locked = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "name" = "name" WHERE "id" = ${existing.id}`;
+        if (locked === 0) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+        const current = await tx.advertisingCampaign.findUnique({
+          where: { id: existing.id },
+          include: { placements: { select: { creativeTitle: true, creativeBody: true } } },
+        });
+        if (!current) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+        if (current.status !== existing.status || current.createdBy !== existing.createdBy) {
+          throw new ApiError("CONFLICT", "Campaign changed while its status was being updated. Reload and retry.", 409);
+        }
+        if (!isLegalTransition(current.status, status)) {
+          throw new ApiError("CONFLICT", "Campaign status changed; reload before applying this transition.", 409);
+        }
+        if (isApprovalGradeTransition(status) && current.createdBy && current.createdBy !== "system" && current.createdBy === user.userId) {
+          throw new ApiError("CONFLICT", "SELF_APPROVAL_FORBIDDEN — the campaign creator cannot approve or go-live their own campaign.", 409);
+        }
+        if (status === "LIVE") {
+          const freshPlacements = await tx.advertisementPlacement.findMany({ where: { campaignId: current.id } });
+          const freshSpend = derivedSpendKobo(current, freshPlacements);
+          if (current.budgetKobo !== null && freshSpend >= current.budgetKobo) {
+            throw new ApiError("VALIDATION", "budget is already exhausted — raise the budget before going live");
+          }
+        }
+        if (status === "APPROVED") {
+          const blockers = campaignContentBlockers(current.placements);
+          if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
+        }
+        const updated = await tx.advertisingCampaign.update({ where: { id: current.id }, data });
+        await auditInTx(tx, { actor: user, action: "CAMPAIGN_STATUS", entityType: "AdvertisingCampaign", entityId: updated.id, before: { status: current.status }, after: { status: updated.status } });
+        return updated;
+      });
       return ok({ campaign: { id: camp.id, status: camp.status } });
     }
 
