@@ -126,6 +126,7 @@ const portalHost = new URL(portal).host;
 const portalName = new URL(portal).hostname;
 // Exact portal host only: never wildcard an entire registrable domain into the walled garden.
 const publicHostIp = (process.env.HFX_PUBLIC_HOST_IP ?? "").trim();
+if (publicHostIp && isIP(publicHostIp) !== 4) throw new Error("HFX_PUBLIC_HOST_IP must be a bare IPv4 address");
 const mobileDnsAndGarden = publicHostIp
   ? `\n/ip dns static add name=${portalName} address=${publicHostIp} comment="MyWorldConnect captive portal" \\
 /ip hotspot walled-garden add dst-host=${portalHost} disabled=no \\
