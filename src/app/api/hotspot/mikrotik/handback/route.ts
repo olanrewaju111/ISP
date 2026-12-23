@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
     // Shared-egress and per-device ceilings are deliberately generous; the
     // tighter voucher counters below record failures only, never pre-block a
     // legitimate holder because another client exhausted a shared-IP bucket.
-    await enforceRateLimitStrict(`mikrotik-chap:device:${nas.toUpperCase()}:${canonicalMac}`, 600, 60_000);
+    await enforceRateLimitStrict(`mikrotik-chap:device:${createHash("sha256").update(`${nas.toUpperCase()}:${canonicalMac}`).digest("hex")}`, 600, 60_000);
 
     // Revalidate voucher, device and registered NAS before trusting the POST
     // destination. The browser cannot nominate an arbitrary router endpoint.
@@ -68,7 +68,7 @@ export async function POST(req: NextRequest) {
     } catch (error) {
       const status = Number((error as { status?: unknown } | null)?.status);
       if (Number.isInteger(status) && status >= 400 && status < 500) {
-        await enforceRateLimitStrict(`mikrotik-chap:voucher-failure:${voucherKey}:device:${nas.toUpperCase()}:${canonicalMac}`, 5, 60_000);
+        await enforceRateLimitStrict(`mikrotik-chap:voucher-failure:${voucherKey}:device:${createHash("sha256").update(`${nas.toUpperCase()}:${canonicalMac}`).digest("hex")}`, 5, 60_000);
         await enforceRateLimitStrict(`mikrotik-chap:voucher-failure:ip:${caller}`, 600, 60_000);
       }
       throw error;
