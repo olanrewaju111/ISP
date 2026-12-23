@@ -805,7 +805,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
           {mode === "campaign" || mode === "edit-campaign" ? (
             <>
               {mode === "edit-campaign" ? (
-                <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Review guard: any change to the name, budget, window, pricing or targeting sends an APPROVED/PAUSED campaign back to PENDING_APPROVAL — a second reviewer must approve it again before it can go live.</p>
+                <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Review guard: changes to an APPROVED/PAUSED campaign revoke its approval; editing a REJECTED campaign resubmits it. Both return to PENDING_APPROVAL and require a second reviewer before going live.</p>
               ) : null}
               {mode === "campaign" ? (
                 <div><Label>Advertiser (must be ACTIVE)</Label>
