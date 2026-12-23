@@ -66,10 +66,11 @@ export type NasRedirect =
 /**
  * Trust gate for CoovaChilli hand-back params. Both uamip and uamport are
  * browser-supplied and therefore untrusted. The only accepted destination is
- * an exact registered private IPv4 address on the selected NAS record, using
- * CoovaChilli's standard UAM HTTP listener port 3990. This prevents voucher
- * credentials in the required /logon query from reaching arbitrary LAN hosts
- * or other services on the NAS itself.
+ * the exact registered private IPv4 hotspot endpoint on the selected NAS
+ * record. A registered address without a port defaults to CoovaChilli's 3990
+ * listener; an explicit registered port must match exactly. This prevents
+ * voucher credentials in the required /logon query from reaching arbitrary
+ * LAN hosts or other services on the NAS itself.
  */
 export function chilliHandbackTrusted(uamip: string | null | undefined, knownNasIps: string[] = [], uamport?: string | null): boolean {
   // uamip/uamport arrive from the visitor's browser and are not proof that the
