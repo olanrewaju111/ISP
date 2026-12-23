@@ -209,7 +209,10 @@ export async function POST(req: NextRequest) {
       const ipAddress = validateNasIpAddress(body.ipAddress);
       const vendor = validateNasVendor(body.vendor);
       const status = validateNasStatus(body.status);
-      validateMikrotikCoaSecret(vendor, body.coaSecret ? String(body.coaSecret) : null);
+      const configuredCoaSecret = body.coaSecret
+        ? String(body.coaSecret)
+        : vendor === "MIKROTIK" ? process.env.NAS_RADIUS_SECRET?.trim() : undefined;
+      validateMikrotikCoaSecret(vendor, configuredCoaSecret);
       const interimIntervalSec = validateNasInterim(body.interimIntervalSec);
       if (vendor === "MIKROTIK" && !body.hotspotAddress) throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
       const [exists, duplicateIp] = await Promise.all([
@@ -235,7 +238,7 @@ export async function POST(req: NextRequest) {
           apiUsername: body.apiUsername ? String(body.apiUsername) : null,
           apiSecret: body.apiSecret ? encryptNasSecret(String(body.apiSecret), `${code}:api`) : null,
           coaPort,
-          coaSecret: body.coaSecret ? encryptNasSecret(String(body.coaSecret), `${code}:coa`) : null,
+          coaSecret: configuredCoaSecret ? encryptNasSecret(configuredCoaSecret, `${code}:coa`) : null,
           capabilitiesJson: JSON.stringify(body.capabilities ?? {}),
         },
       });
@@ -278,12 +281,16 @@ export async function POST(req: NextRequest) {
       }
       const effectiveVendor = String(data.vendor ?? device.vendor);
       if (effectiveVendor === "MIKROTIK") {
+        const existingCoaSecret = decryptNasSecret(device.coaSecret, `${device.code}:coa`);
         const candidateCoaSecret = body.coaSecret
           ? String(body.coaSecret)
           : body.clearCoaSecret
             ? null
-            : decryptNasSecret(device.coaSecret, `${device.code}:coa`);
+            : existingCoaSecret ?? process.env.NAS_RADIUS_SECRET?.trim() ?? null;
         validateMikrotikCoaSecret(effectiveVendor, candidateCoaSecret);
+        if (!body.coaSecret && !body.clearCoaSecret && !existingCoaSecret && candidateCoaSecret) {
+          data.coaSecret = encryptNasSecret(candidateCoaSecret, `${device.code}:coa`);
+        }
       }
       // Credentials: write-only — empty string clears, absent leaves untouched
       if (body.apiBaseUri !== undefined) data.apiBaseUri = body.apiBaseUri ? validateAdapterBaseUri(String(body.apiBaseUri), String(data.ipAddress ?? device.ipAddress)) : null;
