@@ -78,11 +78,11 @@ export function walkSessionDeltas(
     let prevIn = 0;
     let prevOut = 0;
     for (const ev of list) {
-      const dIn = Math.max(0, ev.in - prevIn);
-      const dOut = Math.max(0, ev.out - prevOut);
+      const uploadDelta = Math.max(0, ev.in - prevIn);
+      const downloadDelta = Math.max(0, ev.out - prevOut);
       prevIn = ev.in;
       prevOut = ev.out;
-      credit(ev.reportedAt, dIn, dOut);
+      credit(ev.reportedAt, uploadDelta, downloadDelta);
     }
   }
 }
