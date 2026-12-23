@@ -43,9 +43,11 @@ FreeRADIUS (1812/1813 UDP) + Adminer (tools profile). The app binds to host
 loopback on `${HFX_APP_PORT:-3000}`; use the provided Nginx site example in
 `infra/production/nginx-site.conf` for public HTTPS. Only publish ports 80/443
 through the host firewall; allow RADIUS UDP ports only from authorized NASes.
-Required env: `POSTGRES_PASSWORD`, `RADIUS_REST_SECRET`, `NAS_RADIUS_SECRET` — compose refuses to
-boot without them. The NAS secret is separate from the REST secret and must
-match the MikroTik `/radius` client entry; rotate with `scripts/dev/rotate-radius-secret.sh`.
+Required production env: `POSTGRES_PASSWORD`, `RADIUS_REST_SECRET`, `HFX_NAS_CREDENTIAL_KEY`,
+`HFX_HOTSPOT_RECOVERY_PEPPER`, `HFX_HOTSPOT_CREDENTIAL_KEY` and the enforcement cron secret.
+Each ONLINE NAS must have its own 64-character hexadecimal RADIUS/CoA secret saved in Admin → Network;
+that exact per-device value must match the router's `/radius` entry and incoming CoA configuration.
+The lab Compose profile continues to use `NAS_RADIUS_SECRET` for its isolated fixture.
 Provider keys (Flutterwave, Termii, Resend, Commtunnel)
 are optional and degrade honestly.
 
