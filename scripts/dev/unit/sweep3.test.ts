@@ -95,7 +95,8 @@ describe("chilli hand-back trust gate", () => {
   });
   test("only an exact registered private IPv4 NAS on the UAM listener is trusted", () => {
     expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1"], "3990")).toBe(true);
-    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1:8080"], "3990")).toBe(true);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1:8080"], "8080")).toBe(true);
+    expect(chilliHandbackTrusted("10.10.0.1", ["10.10.0.1:8080"], "3990")).toBe(false);
     expect(chilliHandbackTrusted("10.10.0.2", ["10.10.0.1"], "3990")).toBe(false);
     expect(chilliHandbackTrusted(" 10.10.0.1 ", ["10.10.0.1"], "3990")).toBe(true);
   });
