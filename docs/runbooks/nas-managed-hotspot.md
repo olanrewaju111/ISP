@@ -26,8 +26,8 @@ Every ONLINE NAS must have an encrypted 64-hex RADIUS shared secret in Admin →
 NAS changes are not hot-reloaded while FreeRADIUS is running. After adding, changing, enabling or disabling a NAS in Admin, regenerate and restart the RADIUS service:
 
 ```sh
-docker compose run --rm radius-client-render
-docker compose restart freeradius
+docker compose -f infra/production/docker-compose.yml run --rm radius-client-render
+docker compose -f infra/production/docker-compose.yml restart freeradius
 ```
 
 The renderer validates every ONLINE NAS before atomically replacing the generated file, so a bad row does not replace the last known-good allowlist. Confirm the FreeRADIUS startup log reports successful configuration validation and the expected client count before sending live RADIUS traffic.
