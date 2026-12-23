@@ -124,7 +124,7 @@ console.log(`
 /ip hotspot walled-garden add dst-host=${portalHost} disabled=no
 /ip hotspot walled-garden add dst-host=checkout.flutterwave.com disabled=no
 /ip hotspot walled-garden add dst-host=api.flutterwave.com disabled=no${portalWildcard}${mobileDnsAndGarden}
-/radius add service=hotspot address=${radiusHost} secret=${nasRadiusSecret} timeout=3000ms
+/radius add service=hotspot address=${radiusHost} src-address=${nas.ipAddress} secret=${nasRadiusSecret} timeout=3000ms
 /radius incoming set accept=yes port=${nas.coaPort}  # CoA/Disconnect listener
 /ip firewall filter add chain=input action=accept protocol=udp src-address=${radiusHost} dst-port=${nas.coaPort} comment="myWorldConnect RADIUS CoA" place-before=0
 
