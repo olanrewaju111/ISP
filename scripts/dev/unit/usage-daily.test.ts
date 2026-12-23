@@ -38,8 +38,8 @@ describe("dailyUsageBuckets — delta semantics", () => {
       ["A", "2026-11-24T09:10:00Z", 500, 25],
     ]), { days: 1, now: NOW });
     expect(days).toHaveLength(1);
-    expect(day(days, "2026-11-24").downMb).toBe(500);
-    expect(day(days, "2026-11-24").upMb).toBe(25);
+    expect(day(days, "2026-11-24").downMb).toBe(25);
+    expect(day(days, "2026-11-24").upMb).toBe(500);
   });
 
   test("multi-day session splits at the Lagos boundary (23:30Z → next day)", () => {
@@ -48,8 +48,8 @@ describe("dailyUsageBuckets — delta semantics", () => {
       ["A", "2026-11-22T23:30:00Z", 250, 0],   // Lagos Nov 23 00:30 — delta 150 lands on Nov 23
       ["A", "2026-11-23T10:00:00Z", 300, 0],   // delta 50 lands on Nov 23
     ]), { days: 14, now: NOW });
-    expect(day(days, "2026-11-22").downMb).toBe(100);
-    expect(day(days, "2026-11-23").downMb).toBe(200);
+    expect(day(days, "2026-11-22").upMb).toBe(100);
+    expect(day(days, "2026-11-23").upMb).toBe(200);
     expect(day(days, "2026-11-24").downMb).toBe(0);
   });
 
@@ -58,9 +58,9 @@ describe("dailyUsageBuckets — delta semantics", () => {
       ["A", "2026-11-01T10:00:00Z", 1000, 0],  // long before the 14-day window
       ["A", "2026-11-23T10:00:00Z", 1200, 0],  // delta vs baseline = 200, NOT 1200
     ]), { days: 14, now: NOW });
-    const total = days.reduce((acc, d) => acc + d.downMb, 0);
+    const total = days.reduce((acc, d) => acc + d.upMb, 0);
     expect(total).toBe(200);
-    expect(day(days, "2026-11-23").downMb).toBe(200);
+    expect(day(days, "2026-11-23").upMb).toBe(200);
   });
 
   test("counter reset clamps at zero and resumes from the reset value", () => {
@@ -69,7 +69,7 @@ describe("dailyUsageBuckets — delta semantics", () => {
       ["A", "2026-11-24T08:05:00Z", 300, 0],   // reset — clamped, not negative
       ["A", "2026-11-24T08:10:00Z", 400, 0],   // resumes from 300 → delta 100
     ]), { days: 1, now: NOW });
-    expect(day(days, "2026-11-24").downMb).toBe(600);
+    expect(day(days, "2026-11-24").upMb).toBe(600);
   });
 
   test("future-dated rows are dropped — a fast NAS clock fabricates nothing", () => {
@@ -103,6 +103,6 @@ describe("dailyUsageBuckets — delta semantics", () => {
     const { days } = dailyUsageBuckets(rows([
       ["A", "2026-11-24T09:00:00Z", 16.1625, 0],
     ]), { days: 1, now: NOW });
-    expect(day(days, "2026-11-24").downMb).toBe(16.2);
+    expect(day(days, "2026-11-24").upMb).toBe(16.2);
   });
 });
