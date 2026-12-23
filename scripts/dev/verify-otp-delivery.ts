@@ -20,7 +20,7 @@
 // Usage: bun scripts/dev/verify-otp-delivery.ts
 import { PrismaClient } from "@prisma/client";
 import { randomBytes } from "node:crypto";
-import { registerCustomerIdentity, verifyContactCode, requestPasswordReset, resetPassword, verifyCustomerPassword, otpEchoEnabled } from "../../src/lib/customer-auth";
+import { registerCustomerIdentity, verifyContactCode, requestPasswordReset, resetPassword, verifyCustomerPassword, loginCustomer, customerFromToken, otpEchoEnabled } from "../../src/lib/customer-auth";
 import { dispatchOtp } from "../../src/lib/otp-delivery";
 import { sendNotification } from "../../src/lib/notifications";
 import { resetRateLimiter } from "../../src/lib/rate-limit";
@@ -179,6 +179,26 @@ try {
   const finalPortalUser = await db.customerPortalUser.findUnique({ where: { email: EMAIL } });
   check("only the winning password reset is persisted", !!finalPortalUser && (verifyCustomerPassword("concurrent-reset-one", finalPortalUser.passwordHash) !== verifyCustomerPassword("concurrent-reset-two", finalPortalUser.passwordHash)));
   check("successful password reset consumes the reset OTP", await db.systemSetting.findUnique({ where: { key: resetKey } }) === null);
+  const winnerPassword = verifyCustomerPassword("concurrent-reset-one", finalPortalUser!.passwordHash)
+    ? "concurrent-reset-one"
+    : "concurrent-reset-two";
+  const raceReset = await requestPasswordReset(EMAIL);
+  const loginResetRace = await Promise.allSettled([
+    loginCustomer(EMAIL, winnerPassword, "concurrent-reset-device", "203.0.113.44"),
+    resetPassword(EMAIL, raceReset.code!, "password-reset-race-winner"),
+  ]);
+  const racedLogin = loginResetRace[0].status === "fulfilled" ? loginResetRace[0].value : null;
+  const afterLoginResetRace = await db.customerPortalUser.findUnique({ where: { email: EMAIL } });
+  const racedSessionContext = racedLogin ? await customerFromToken(racedLogin.token) : null;
+  const remainingSessions = afterLoginResetRace
+    ? await db.customerSession.count({ where: { portalUserId: afterLoginResetRace.id, revokedAt: null, expiresAt: { gt: new Date() } } })
+    : -1;
+  check("login racing password reset cannot leave an authenticated session behind",
+    !!afterLoginResetRace && !racedSessionContext && remainingSessions === 0,
+    JSON.stringify(loginResetRace.map((x) => x.status)));
+  check("password reset wins over any stale-password login race",
+    !!afterLoginResetRace && verifyCustomerPassword("password-reset-race-winner", afterLoginResetRace.passwordHash)
+      && !verifyCustomerPassword(winnerPassword, afterLoginResetRace.passwordHash));
 
   banner("7. per-recipient budget — 4th WhatsApp send inside an hour is refused, no provider call");
   resetRateLimiter(); // fresh budget window for this stage
