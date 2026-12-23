@@ -292,18 +292,19 @@ export async function POST(req: NextRequest) {
       }
       const effectiveVendor = String(data.vendor ?? device.vendor);
       const effectiveStatus = String(data.status ?? device.status);
-      if (effectiveVendor === "MIKROTIK") {
-        const existingCoaSecret = decryptNasSecret(device.coaSecret, `${device.code}:coa`);
-        const candidateCoaSecret = body.coaSecret
+      if (body.clearCoaSecret && body.coaSecret) {
+        throw new ApiError("VALIDATION", "Choose either a new RADIUS/CoA shared secret or clear the stored secret, not both");
+      }
+      const existingCoaSecret = decryptNasSecret(device.coaSecret, `${device.code}:coa`);
+      const candidateCoaSecret = body.clearCoaSecret
+        ? null
+        : body.coaSecret
           ? String(body.coaSecret)
-          : body.clearCoaSecret
-            ? null
-            : existingCoaSecret ?? process.env.NAS_RADIUS_SECRET?.trim() ?? null;
-        requireOnlineNasRadiusSecret(effectiveVendor, effectiveStatus, candidateCoaSecret);
-        validateMikrotikCoaSecret(effectiveVendor, candidateCoaSecret);
-        if (!body.coaSecret && !body.clearCoaSecret && !existingCoaSecret && candidateCoaSecret) {
-          data.coaSecret = encryptNasSecret(candidateCoaSecret, `${device.code}:coa`);
-        }
+          : existingCoaSecret ?? (effectiveVendor === "MIKROTIK" ? process.env.NAS_RADIUS_SECRET?.trim() ?? null : null);
+      requireOnlineNasRadiusSecret(effectiveVendor, effectiveStatus, candidateCoaSecret);
+      if (effectiveVendor === "MIKROTIK") validateMikrotikCoaSecret(effectiveVendor, candidateCoaSecret);
+      if (!body.coaSecret && !body.clearCoaSecret && !existingCoaSecret && candidateCoaSecret) {
+        data.coaSecret = encryptNasSecret(candidateCoaSecret, `${device.code}:coa`);
       }
       // Credentials: write-only — empty string clears, absent leaves untouched
       if (body.apiBaseUri !== undefined) data.apiBaseUri = body.apiBaseUri ? validateAdapterBaseUri(String(body.apiBaseUri), String(data.ipAddress ?? device.ipAddress)) : null;
