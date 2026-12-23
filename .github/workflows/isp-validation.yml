@@ -159,3 +159,5 @@ jobs:
           docker run --rm \
             -v "$RUNNER_TEMP/raddb:/etc/raddb" \
             freeradius/freeradius-server:3.2.11 freeradius -XC
+      - name: Build production NAS client renderer image
+        run: docker build --target radius-config -f infra/production/Dockerfile -t myworldconnect-radius-config-ci .
