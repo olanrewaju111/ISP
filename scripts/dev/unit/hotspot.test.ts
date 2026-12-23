@@ -117,16 +117,16 @@ describe("buildNasRedirect", () => {
     expect(r.url).toContain("popup=true");
   });
   test("internal myWorldConnect hostname is accepted with and without an explicit port", () => {
-    const defaultPort = buildNasRedirect({ code, nasIpAddress: "nas-epe-01.int.myworldconnect.com" });
+    const defaultPort = buildNasRedirect({ code, nasIpAddress: "nas-epe-01.int.heedfx.com" });
     expect(defaultPort.adapter).toBe("MIKROTIK");
-    expect(defaultPort.url?.startsWith("http://nas-epe-01.int.myworldconnect.com/login?")).toBe(true);
+    expect(defaultPort.url?.startsWith("http://nas-epe-01.int.heedfx.com/login?")).toBe(true);
 
-    const customPort = buildNasRedirect({ code, nasIpAddress: "nas-epe-01.int.myworldconnect.com:8088" });
+    const customPort = buildNasRedirect({ code, nasIpAddress: "nas-epe-01.int.heedfx.com:8088" });
     expect(customPort.adapter).toBe("MIKROTIK");
-    expect(customPort.url?.startsWith("http://nas-epe-01.int.myworldconnect.com:8088/login?")).toBe(true);
+    expect(customPort.url?.startsWith("http://nas-epe-01.int.heedfx.com:8088/login?")).toBe(true);
   });
   test("external hostnames and malformed internal labels are rejected", () => {
-    for (const host of ["nas.example.com", "nas..int.myworldconnect.com", "-nas.int.myworldconnect.com", "nas.int.myworldconnect.com:99999"]) {
+    for (const host of ["nas.example.com", "nas..int.heedfx.com", "-nas.int.heedfx.com", "nas.int.heedfx.com:99999"]) {
       expect(buildNasRedirect({ code, nasIpAddress: host }).adapter).toBe("NONE");
     }
   });
