@@ -82,7 +82,11 @@ export function chilliHandbackTrusted(uamip: string | null | undefined, knownNas
   // CoovaChilli's standard UAM HTTP listener is 3990. The port is also
   // browser-controlled; allowing arbitrary ports on a trusted NAS could leak
   // voucher credentials to SSH, RouterOS API, or another internal service.
-  if (isIP(ip) !== 4 || !isPrivateIpv4(ip) || String(uamport ?? "") !== "3990") return false;
+  if (isIP(ip) !== 4 || String(uamport ?? "") !== "3990") return false;
+  const [first, second] = ip.split(".").map(Number);
+  const rfc1918 = first === 10 || (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168);
+  if (!rfc1918) return false;
   return knownNasIps.some((registered) => registered.trim() === ip && isIP(registered.trim()) === 4);
 }
 
