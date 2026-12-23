@@ -145,13 +145,16 @@ export async function POST(req: NextRequest) {
         const email = String(body.contactEmail).trim();
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError("VALIDATION", "contactEmail must be a valid email address");
       }
-      const adv = await db.advertiser.create({
-        data: {
-          name, contactEmail: body.contactEmail ? String(body.contactEmail).trim() : null,
-          status: "PROSPECT", notes: body.notes ? sanitizeCreativeText(String(body.notes), 500) : null,
-        },
+      const adv = await db.$transaction(async (tx) => {
+        const created = await tx.advertiser.create({
+          data: {
+            name, contactEmail: body.contactEmail ? String(body.contactEmail).trim() : null,
+            status: "PROSPECT", notes: body.notes ? sanitizeCreativeText(String(body.notes), 500) : null,
+          },
+        });
+        await auditInTx(tx, { actor: user, action: "ADVERTISER_CREATE", entityType: "Advertiser", entityId: created.id, after: { name: created.name, status: created.status } });
+        return created;
       });
-      await audit({ actor: user, action: "ADVERTISER_CREATE", entityType: "Advertiser", entityId: adv.id, after: { name: adv.name, status: adv.status } });
       return ok({ advertiser: { id: adv.id, name: adv.name, status: adv.status } }, 201);
     }
 
@@ -188,8 +191,18 @@ export async function POST(req: NextRequest) {
         data.status = status;
       }
       if (!Object.keys(data).length) throw new ApiError("VALIDATION", "nothing to update");
-      const adv = await db.advertiser.update({ where: { id: existing.id }, data });
-      await audit({ actor: user, action: "ADVERTISER_STATUS", entityType: "Advertiser", entityId: adv.id, before: { status: existing.status }, after: { ...data } });
+      const adv = await db.$transaction(async (tx) => {
+        const locked = await tx.$executeRaw`UPDATE "Advertiser" SET "name" = "name" WHERE "id" = ${existing.id}`;
+        if (locked === 0) throw new ApiError("NOT_FOUND", "Advertiser not found", 404);
+        const current = await tx.advertiser.findUnique({ where: { id: existing.id } });
+        if (!current) throw new ApiError("NOT_FOUND", "Advertiser not found", 404);
+        if (JSON.stringify(current) !== JSON.stringify(existing)) {
+          throw new ApiError("CONFLICT", "Advertiser changed while this edit was being saved. Reload and retry.", 409);
+        }
+        const updated = await tx.advertiser.update({ where: { id: existing.id }, data });
+        await auditInTx(tx, { actor: user, action: "ADVERTISER_STATUS", entityType: "Advertiser", entityId: updated.id, before: { status: existing.status }, after: { ...data } });
+        return updated;
+      });
       return ok({ advertiser: { id: adv.id, status: adv.status, name: adv.name } });
     }
 
