@@ -250,8 +250,8 @@ export async function POST(req: NextRequest) {
             startsAt, endsAt,
             budgetKobo,
             pricingModel,
-            cpmKobo,
-            cpcKobo,
+            cpmKobo: pricingModel === "CPM" ? cpmKobo : null,
+            cpcKobo: pricingModel === "CPC" ? cpcKobo : null,
             targetingJson: Object.keys(targeting.value).length ? JSON.stringify(targeting.value) : null,
             createdBy: user.userId, // four-eyes base: this actor can never approve it
             notes: body.notes ? sanitizeCreativeText(String(body.notes), 500) : null,
@@ -314,8 +314,8 @@ export async function POST(req: NextRequest) {
         if (pricingModel === "CPM" && cpmKobo === null) throw new ApiError("VALIDATION", "CPM campaigns require cpmNaira");
         if (pricingModel === "CPC" && cpcKobo === null) throw new ApiError("VALIDATION", "CPC campaigns require cpcNaira");
         data.pricingModel = pricingModel;
-        data.cpmKobo = cpmKobo;
-        data.cpcKobo = cpcKobo;
+        data.cpmKobo = pricingModel === "CPM" ? cpmKobo : null;
+        data.cpcKobo = pricingModel === "CPC" ? cpcKobo : null;
       }
       if (body.targeting !== undefined) {
         const targeting = validateTargeting(body.targeting);
