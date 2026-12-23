@@ -133,6 +133,13 @@ describe("HMACed OTP recipient budget keys", () => {
     expect(first).toMatch(/^otp:email:[a-f0-9]{64}$/);
   });
 
+  test("WhatsApp presentation formats and 00 international prefix share one recipient budget", () => {
+    const canonical = otpRecipientBudgetKey("wa", "+2348012345678", pepper);
+    expect(otpRecipientBudgetKey("wa", "+234 801-234-5678", pepper)).toBe(canonical);
+    expect(otpRecipientBudgetKey("wa", "00234 (801) 234.5678", pepper)).toBe(canonical);
+    expect(canonical).not.toContain("+2348012345678");
+  });
+
   test("channel and pepper separation prevent cross-channel or cross-deployment collisions", () => {
     const email = otpRecipientBudgetKey("email", "person@example.com", pepper);
     expect(otpRecipientBudgetKey("wa", "+2348012345678", pepper)).not.toBe(email);
