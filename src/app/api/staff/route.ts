@@ -127,7 +127,10 @@ export async function PATCH(req: NextRequest) {
       }
       revokeSessions = true;
     }
-    if (resultingRoleCode === "AGENT") {
+    const validateAgentAssignment =
+      resultingRoleCode === "AGENT" &&
+      (body.roleCode !== undefined || body.agentCode !== undefined);
+    if (validateAgentAssignment) {
       if (!resultingAgentId) {
         throw new ApiError("VALIDATION", "An AGENT user must be linked to an ACTIVE agency");
       }
@@ -165,7 +168,10 @@ export async function PATCH(req: NextRequest) {
       const effectiveAgentId = Object.prototype.hasOwnProperty.call(data, "agentId")
         ? (typeof data.agentId === "string" ? data.agentId : null)
         : currentTarget.agentId;
-      if (effectiveRoleCode === "AGENT") {
+      const agentAssignmentChanged =
+        effectiveRoleCode === "AGENT" &&
+        (data.roleCode === "AGENT" || Object.prototype.hasOwnProperty.call(data, "agentId"));
+      if (agentAssignmentChanged) {
         if (!effectiveAgentId) {
           throw new ApiError("VALIDATION", "An AGENT user must be linked to an ACTIVE agency");
         }
