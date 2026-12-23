@@ -11,6 +11,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { enforceRateLimitStrict, clientIp } from "@/lib/rate-limit";
 import { checkPublicHttpUrl } from "@/lib/url-guard";
 import { getServable, recordClick } from "@/lib/ad-serving";
+import { requireCustomer } from "@/lib/customer-auth";
 
 const PIXEL = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 const pixelResponse = () => new NextResponse(PIXEL, { headers: { "Content-Type": "image/gif", "Cache-Control": "no-store" } });
@@ -36,18 +37,27 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   const servable = await getServable(id, now, "CLICK");
   if (servable) {
     const { placement, campaign } = servable;
-    const revenue = campaign.pricingModel === "CPC" ? campaign.cpcKobo ?? 0 : 0;
+    let consentGranted = false;
+    if (placement.surface === "CUSTOMER_APP") {
+      try {
+        const customer = await requireCustomer(req);
+        consentGranted = customer.account.adConsent === true;
+      } catch {
+        return pixelResponse();
+      }
+      if (!consentGranted) return pixelResponse();
+    }
     if (placement.targetUrl) {
       const target = placement.targetUrl.startsWith("http") ? placement.targetUrl : `https://${placement.targetUrl}`;
       // Dispatch-time re-check of the stored target (open-redirect defence).
       const ok = await checkPublicHttpUrl(target);
       if (ok.allowed) {
-        await recordClick(placement.id, campaign.id, ip, now, revenue);
-        return NextResponse.redirect(target, 302);
+        const recorded = await recordClick(placement.id, campaign.id, ip, now, undefined, consentGranted);
+        if (recorded) return NextResponse.redirect(target, 302);
+        return pixelResponse();
       }
       return pixelResponse(); // stored target no longer public — never redirect
     }
-    await recordClick(placement.id, campaign.id, ip, now, revenue);
   }
   return pixelResponse();
 }
