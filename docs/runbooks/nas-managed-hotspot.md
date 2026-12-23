@@ -60,6 +60,10 @@ The migration is transactional and idempotent. Production refuses legacy plainte
 
 The migration `20261223000000_unique_nas_source_ip` creates a unique index on `NASDevice.ipAddress`. It deliberately aborts if legacy duplicate addresses exist. Resolve duplicate NAS records and confirm each NAS's actual FreeRADIUS-observed source IP before retrying migration.
 
+### RADIUS secret rotation
+
+For the currently supported single-MikroTik-client deployment, rotate `NAS_RADIUS_SECRET` as one coordinated change: update the RouterOS `/radius` entry, the protected app/FreeRADIUS environment, the FreeRADIUS client stanza, and the encrypted NAS `coaSecret` through the Admin API. Validate the FreeRADIUS configuration before reload and keep the previous secret available for rollback until Access-Request, accounting and CoA ACK checks succeed. A partial rotation causes authentication or CoA timeouts.
+
 ### Multi-NAS limitation
 
 This branch still uses a static FreeRADIUS client configuration and a deployment-level `NAS_RADIUS_SECRET`. The observed source-IP check is defense in depth, not a replacement for per-NAS RADIUS client secrets. Do not onboard multiple production NAS devices until per-NAS secret provisioning, config generation/validation, atomic reload and rollback are implemented and tested.
