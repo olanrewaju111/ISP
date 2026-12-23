@@ -143,6 +143,24 @@ services:
         done
     restart: unless-stopped
 
+  # Render the production NAS allowlist from encrypted ONLINE NASDevice rows.
+  # Secrets are written only to a mode-0600 runtime file in the shared raddb mount.
+  radius-client-render:
+    build:
+      context: ../..
+      dockerfile: infra/production/Dockerfile
+      target: radius-config
+    environment:
+      DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+      HFX_NAS_CREDENTIAL_KEY: ${HFX_NAS_CREDENTIAL_KEY:?set HFX_NAS_CREDENTIAL_KEY in .env}
+      NAS_RADIUS_SECRET: ${NAS_RADIUS_SECRET:?set NAS_RADIUS_SECRET in .env}
+    volumes:
+      - ../freeradius/etc:/runtime/raddb
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: "no"
+
   freeradius:
     image: freeradius/freeradius-server:3.2.11
     # The mounted raddb tree uses runtime placeholders for the REST and
@@ -156,28 +174,37 @@ services:
     entrypoint:
       - /bin/sh
       - -c
-      # Literal block scalar: `[^\"]*` inside a plain YAML scalar would parse
-      # as an alias ("]*" adjacency); in a block scalar every char is literal.
-      # Secret swap matches THROUGH the closing quote and restores exactly
-      # one: a replacement that adds a quote after a quote-preserving match
-      # DOUBLES it (`value""`) and a real radiusd refuses to boot on the
-      # stray token — the mirror image of the original Unterminated-string
-      # bug (G2, previously validated only against the lab shim, which never
-      # parses unlang). The second sed repairs already-corrupted quote-less
-      # lines. The URI sed uses | delimiters because the replacement
-      # contains /. All seds are idempotent on re-runs.
       - |
-        printf '%s' "$${RADIUS_REST_SECRET}" | grep -Eq '^[0-9a-fA-F]{48}$' || { echo "Invalid RADIUS_REST_SECRET (expected 48 hex chars)" >&2; exit 1; }
-        printf '%s' "$${NAS_RADIUS_SECRET}" | grep -Eq '^[0-9a-fA-F]{64}$' || { echo "Invalid NAS_RADIUS_SECRET (expected 64 hex chars)" >&2; exit 1; }
-        sed -i -e "s/X-RADIUS-SECRET: [^\"]*\"/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" -e "s/X-RADIUS-SECRET: [^\"]*$/X-RADIUS-SECRET: $${RADIUS_REST_SECRET}\"/" /etc/raddb/sites-enabled/heedfx
-        sed -i "s/__NAS_RADIUS_SECRET__/$${NAS_RADIUS_SECRET}/g" /etc/raddb/clients.conf
-        sed -i "s|connect_uri = \"[^\"]*\"|connect_uri = \"http://app:3000\"|" /etc/raddb/mods-enabled/rest
-        exec freeradius -f
+        set -eu
+        printf '%s' "$${RADIUS_REST_SECRET}" | grep -Eq '^[0-9a-fA-F]{48}$' || { echo "Invalid RADIUS_REST_SECRET" >&2; exit 1; }
+        printf '%s' "$${NAS_RADIUS_SECRET}" | grep -Eq '^[0-9a-fA-F]{64}$' || { echo "Invalid NAS_RADIUS_SECRET" >&2; exit 1; }
+
+        RUNTIME_RADDB=$$$(mktemp -d /tmp/mwc-raddb.XXXXXX)
+        cp -a /etc/raddb/. "$$${RUNTIME_RADDB}/"
+        if [ ! -s "$$${RUNTIME_RADDB}/clients.generated.conf" ]; then
+          echo "Generated production RADIUS client allowlist is missing or empty" >&2
+          exit 1
+        fi
+        NAS_COUNT=$$$(awk '$$$$1 == "client" { n++ } END { print n+0 }' "$$${RUNTIME_RADDB}/clients.generated.conf")
+        if [ "$$${NAS_COUNT}" -lt 1 ]; then
+          echo "No ONLINE NAS clients were rendered; refusing to start FreeRADIUS" >&2
+          exit 1
+        fi
+
+        sed -i "s|__RADIUS_REST_SECRET__|$${RADIUS_REST_SECRET}|g" "$$${RUNTIME_RADDB}/sites-enabled/heedfx"
+        if grep -Eq '__RADIUS_REST_SECRET__|__NAS_RADIUS_SECRET__' "$$${RUNTIME_RADDB}/sites-enabled/heedfx" "$$${RUNTIME_RADDB}/clients.generated.conf"; then
+          echo "Unresolved FreeRADIUS secret placeholder" >&2
+          exit 1
+        fi
+        freeradius -C -d "$$${RUNTIME_RADDB}" || { echo "FreeRADIUS configuration validation failed" >&2; exit 1; }
+        exec freeradius -d "$$${RUNTIME_RADDB}" -f
     volumes:
       - ../freeradius/etc:/etc/raddb
     depends_on:
       app:
         condition: service_healthy
+      radius-client-render:
+        condition: service_completed_successfully
     ports:
       # Bind AAA only to the server's private LAN address, never wildcard interfaces.
       # Host firewall additionally allowlists exact NAS source IPs.
