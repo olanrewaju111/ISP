@@ -237,6 +237,6 @@ describe("voucherDeviceMatches — BR-016 device binding", () => {
   test("DEVICE_MISMATCH explains the one-code-one-device rule", () => {
     const msg = connectMessage("DEVICE_MISMATCH");
     expect(msg).toContain("already active on the device that first used it");
-    expect(msg).toContain("buy a new code from any Heedfx agent");
+    expect(msg).toContain("buy a new code from any myWorldConnect agent");
   });
 });
