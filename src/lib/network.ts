@@ -29,14 +29,6 @@ export function accountingCounterTransition(previousMb: number, reportedMb?: num
 }
 
 export async function processAccountingEvent(opts: {
-  if (
-    (opts.inputOctetsMb !== undefined &&
-      (!Number.isFinite(opts.inputOctetsMb) || opts.inputOctetsMb < 0 || opts.inputOctetsMb > MAX_ACCOUNTING_COUNTER_MB)) ||
-    (opts.outputOctetsMb !== undefined &&
-      (!Number.isFinite(opts.outputOctetsMb) || opts.outputOctetsMb < 0 || opts.outputOctetsMb > MAX_ACCOUNTING_COUNTER_MB))
-  ) {
-    return { processed: false, anomaly: "COUNTER_IMPLAUSIBLE" };
-  }
   sessionKey: string;
   eventType: "START" | "INTERIM" | "STOP";
   inputOctetsMb?: number;
@@ -45,6 +37,14 @@ export async function processAccountingEvent(opts: {
   reportedAt?: Date;
   correlationId?: string;
 }): Promise<{ processed: boolean; anomaly?: string; subscriptionId?: string }> {
+  if (
+    (opts.inputOctetsMb !== undefined &&
+      (!Number.isFinite(opts.inputOctetsMb) || opts.inputOctetsMb < 0 || opts.inputOctetsMb > MAX_ACCOUNTING_COUNTER_MB)) ||
+    (opts.outputOctetsMb !== undefined &&
+      (!Number.isFinite(opts.outputOctetsMb) || opts.outputOctetsMb < 0 || opts.outputOctetsMb > MAX_ACCOUNTING_COUNTER_MB))
+  ) {
+    return { processed: false, anomaly: "COUNTER_IMPLAUSIBLE" };
+  }
   const corr = opts.correlationId ?? newCorrelationId("rad");
   const reportedAt = opts.reportedAt ?? new Date();
   let claim: { subscriptionId: string | null; anomaly?: string; usageChanged?: boolean } | null = null;
