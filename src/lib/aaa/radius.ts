@@ -631,11 +631,23 @@ async function buildAuthorizationAttributes(subscriptionId: string, allowSocialS
 // ---------------------------------------------------------------------------
 
 const GIGA = 4294967296; // 2^32 — counter rollover per FR-RAD-011
-// Plausibility ceiling (adversarial sweep): a secret-holder previously inflated
-// one INTERIM with inputGigawords=2e9 (~8×10¹² MB) — which immediately tripped
-// FUP and fired a REAL CoA disconnect at the subscriber's NAS. A single session's
-// cumulative counter is capped at 5 TB; anything beyond is clamped to the ceiling.
-const MAX_SESSION_COUNTER_MB = 5 * 1024 * 1024;
+// Accept up to 100 TB per RADIUS session. Values beyond this are rejected,
+// never clamped: charging even a clamp value can falsely exhaust a subscriber's
+// allowance and trigger a real FUP/CoA disconnect.
+export const MAX_SESSION_COUNTER_MB = 100 * 1024 * 1024;
+
+export function assembleRadiusCounterMb(
+  octets?: number,
+  gigawords?: number,
+): { value?: number; anomaly?: "COUNTER_INVALID" | "COUNTER_IMPLAUSIBLE" } {
+  if (octets === undefined && gigawords === undefined) return {};
+  const validU32 = (value: number | undefined) =>
+    value === undefined || (Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff);
+  if (!validU32(octets) || !validU32(gigawords)) return { anomaly: "COUNTER_INVALID" };
+  const mb = ((gigawords ?? 0) * GIGA + (octets ?? 0)) / 1048576;
+  if (!Number.isFinite(mb) || mb > MAX_SESSION_COUNTER_MB) return { anomaly: "COUNTER_IMPLAUSIBLE" };
+  return { value: Number(mb.toFixed(3)) };
+}
 
 export type RadiusAccountingPayload = {
   statusType: "START" | "INTERIM" | "STOP" | "ACCOUNTING_ON" | "ACCOUNTING_OFF";
@@ -721,17 +733,15 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   const userName = p.userName.slice(0, 128);
   if (!sessionKey || !userName) return { processed: false, anomaly: "VALIDATION" };
 
-  // Counter assembly incl. gigawords (FR-RAD-011), clamped to the plausibility
-  // ceiling — raw 32-bit counters plus gigawords cannot legitimately exceed it
-  // for a broadband session, so clamping cannot corrupt real traffic.
-  const inMb = p.inputOctets === undefined && p.inputGigawords === undefined
-    ? undefined
-    : Math.min(MAX_SESSION_COUNTER_MB,
-        ((p.inputGigawords ?? 0) * GIGA + Math.max(0, p.inputOctets ?? 0)) / 1048576);
-  const outMb = p.outputOctets === undefined && p.outputGigawords === undefined
-    ? undefined
-    : Math.min(MAX_SESSION_COUNTER_MB,
-        ((p.outputGigawords ?? 0) * GIGA + Math.max(0, p.outputOctets ?? 0)) / 1048576);
+  // Counter assembly incl. 32-bit octets + gigawords (FR-RAD-011). Reject
+  // malformed or implausible totals before creating/updating any session.
+  const inputCounter = assembleRadiusCounterMb(p.inputOctets, p.inputGigawords);
+  const outputCounter = assembleRadiusCounterMb(p.outputOctets, p.outputGigawords);
+  if (inputCounter.anomaly || outputCounter.anomaly) {
+    return { processed: false, anomaly: inputCounter.anomaly ?? outputCounter.anomaly };
+  }
+  const inMb = inputCounter.value;
+  const outMb = outputCounter.value;
 
   // Session owner resolution. Subscriber credentials resolve through the
   // service networkIdentity; voucher-credential sessions (hotspot captive
