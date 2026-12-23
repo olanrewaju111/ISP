@@ -32,7 +32,10 @@ export async function POST(req: NextRequest) {
     // limits per device and per voucher instead of throttling every subscriber
     // behind the same public address.
     await enforceRateLimit(`hotspot-conn:ip:${ip}`, 6000, 60_000);
-    const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+    const parsed = await req.json().catch(() => null);
+    const body = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : {};
     const code = str(body.code, 32) ?? "";
     // A voucher has one global attempt bucket; the digest avoids storing the code in Redis keys.
     const voucherKey = createHash("sha256").update(code).digest("hex");
