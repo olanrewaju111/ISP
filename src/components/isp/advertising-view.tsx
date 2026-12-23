@@ -917,7 +917,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !name || (mode === "campaign" && (!advertiserId || !rate)) || (mode === "placement" && !campaignId)} onClick={submit}>
+          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !name.trim() || ((mode === "campaign" || mode === "edit-campaign") && !rate) || (mode === "campaign" && !advertiserId) || (mode === "placement" && !campaignId)} onClick={submit}>
             {busy ? "Saving..." : mode === "edit-placement" || mode === "edit-advertiser" || mode === "edit-campaign" ? "Save changes" : "Create"}
           </Button>
         </DialogFooter>
