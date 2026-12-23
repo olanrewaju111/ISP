@@ -407,6 +407,35 @@ try {
     { result: timeRegressionResult, before: beforeTimeRegression, after: afterTimeRegression,
       usageBefore: subBeforeTimeRegression?.dataUsedMb, usageAfter: subAfterTimeRegression?.dataUsedMb });
 
+  // Lower octets with an unchanged Acct-Session-Time are ambiguous. Do not
+  // assume a counter epoch reset and charge the lower snapshot a second time.
+  const beforeUnconfirmedReset = await db.radiusSession.findUnique({ where: { id: session!.id } });
+  const subBeforeUnconfirmedReset = session?.subscriptionId
+    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
+    : null;
+  const unconfirmedReset = await ingestAccounting({
+    statusType: "INTERIM",
+    sessionKey: session!.sessionKey,
+    userName: code,
+    nasIdentifier: NAS_CODE,
+    radiusSourceIp: "127.0.0.1",
+    inputOctets: Math.max(0, Math.round(((beforeUnconfirmedReset?.inputOctetsMb ?? 0) - 0.5) * 1048576)),
+    outputOctets: Math.max(0, Math.round(((beforeUnconfirmedReset?.outputOctetsMb ?? 0) - 0.5) * 1048576)),
+    sessionTimeSec: beforeUnconfirmedReset?.sessionTimeSec ?? 0,
+  });
+  const afterUnconfirmedReset = await db.radiusSession.findUnique({ where: { id: session!.id } });
+  const subAfterUnconfirmedReset = session?.subscriptionId
+    ? await db.subscription.findUnique({ where: { id: session.subscriptionId } })
+    : null;
+  check("counter decrease without session-time advance is rejected without double charging",
+    unconfirmedReset.anomaly === "COUNTER_RESET_UNCONFIRMED" &&
+      afterUnconfirmedReset?.inputOctetsMb === beforeUnconfirmedReset?.inputOctetsMb &&
+      afterUnconfirmedReset?.outputOctetsMb === beforeUnconfirmedReset?.outputOctetsMb &&
+      (!subBeforeUnconfirmedReset || (subAfterUnconfirmedReset?.dataUsedMb === subBeforeUnconfirmedReset.dataUsedMb &&
+        subAfterUnconfirmedReset.uploadUsedMb === subBeforeUnconfirmedReset.uploadUsedMb)),
+    { result: unconfirmedReset, before: beforeUnconfirmedReset, after: afterUnconfirmedReset,
+      usageBefore: subBeforeUnconfirmedReset?.dataUsedMb, usageAfter: subAfterUnconfirmedReset?.dataUsedMb });
+
   const portalStatus = await api(`/api/hotspot/status?mac=${CLIENT_MAC}&ip=${encodeURIComponent(CLIENT_IP)}&nas=${encodeURIComponent(NAS_CODE)}`);
   check("device status online for the walk-in visitor card", portalStatus.body.data?.online === true, portalStatus.body);
   check("public captive portal status exposes only minimal online state",
