@@ -731,7 +731,12 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   // applied later by processAccountingEvent without losing its counters.
   if (p.statusType === "ACCOUNTING_ON" || p.statusType === "ACCOUNTING_OFF") {
     await db.radiusSession.updateMany({
-      where: { nasDeviceId: nas.id, status: "ACTIVE" },
+      // A delayed/replayed NAS lifecycle packet must not retire sessions
+      // created or refreshed after the packet's actual event time. Acct-
+      // Delay-Time is already applied to eventReportedAt above. Strictly
+      // older sessions are candidates for stale retirement; equal/newer
+      // timestamps are preserved to avoid a boundary race with fresh Start.
+      where: { nasDeviceId: nas.id, status: "ACTIVE", lastUpdateAt: { lt: eventReportedAt } },
       data: {
         status: "STALE",
         stoppedAt: eventReportedAt,
