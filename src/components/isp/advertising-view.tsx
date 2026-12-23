@@ -35,6 +35,12 @@ type Billing = {
     campaigns: { campaignId: string; campaign: string; status: string; pricingModel: string; rateNaira: number;
       window: { impressions: number; clicks: number; spendNaira: number };
       lifetime: { impressions: number; clicks: number; spendNaira: number; budgetNaira: number | null; budgetRemainingNaira: number | null };
+      reconciliation: {
+        status: "RECONCILED" | "MISMATCH";
+        counterSpendNaira: number; eventSpendNaira: number;
+        counterImpressions: number; eventImpressions: number;
+        counterClicks: number; eventClicks: number;
+      };
     }[];
     lifetimeSpendNaira: number; windowSpendNaira: number;
   }[];
@@ -254,19 +260,27 @@ export function AdvertisingView({ me }: ViewProps) {
           </div>
           {billing && billing.statements.length > 0 ? (
             <Table>
-              <TableHeader><TableRow><TableHead className="h-8 text-xs">Advertiser</TableHead><TableHead className="h-8 text-xs">Campaigns</TableHead><TableHead className="h-8 text-xs">Spend ({billing.windowDays}d)</TableHead><TableHead className="h-8 text-xs">Accrued (lifetime)</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead className="h-8 text-xs">Advertiser</TableHead><TableHead className="h-8 text-xs">Campaigns</TableHead><TableHead className="h-8 text-xs">Ledger check</TableHead><TableHead className="h-8 text-xs">Spend ({billing.windowDays}d)</TableHead><TableHead className="h-8 text-xs">Accrued (lifetime)</TableHead></TableRow></TableHeader>
               <TableBody>
-                {billing.statements.map((s) => (
-                  <TableRow key={s.advertiserId}>
-                    <TableCell className="py-1.5 text-xs"><span className="font-medium">{s.advertiser}</span> <StatusBadge status={s.status} /></TableCell>
-                    <TableCell className="py-1.5 text-xs">{s.campaigns.length}</TableCell>
-                    <TableCell className="py-1.5 text-xs">{naira(s.windowSpendNaira, false)}</TableCell>
-                    <TableCell className="py-1.5 text-xs">{naira(s.lifetimeSpendNaira, false)}</TableCell>
-                  </TableRow>
-                ))}
+                {billing.statements.map((s) => {
+                  const mismatches = s.campaigns.filter((campaign) => campaign.reconciliation.status !== "RECONCILED").length;
+                  return (
+                    <TableRow key={s.advertiserId}>
+                      <TableCell className="py-1.5 text-xs"><span className="font-medium">{s.advertiser}</span> <StatusBadge status={s.status} /></TableCell>
+                      <TableCell className="py-1.5 text-xs">{s.campaigns.length}</TableCell>
+                      <TableCell className="py-1.5 text-xs">
+                        {mismatches ? <StatusBadge status="MISMATCH" /> : <StatusBadge status="RECONCILED" />}
+                        {mismatches ? <span className="ml-1 text-amber-700">{mismatches} campaign(s)</span> : null}
+                      </TableCell>
+                      <TableCell className="py-1.5 text-xs">{naira(s.windowSpendNaira, false)}</TableCell>
+                      <TableCell className="py-1.5 text-xs">{naira(s.lifetimeSpendNaira, false)}</TableCell>
+                    </TableRow>
+                  );
+                })}
                 <TableRow>
                   <TableCell className="py-1.5 text-xs font-medium">Total</TableCell>
                   <TableCell className="py-1.5 text-xs">{billing.statements.reduce((n, s) => n + s.campaigns.length, 0)}</TableCell>
+                  <TableCell className="py-1.5 text-xs">—</TableCell>
                   <TableCell className="py-1.5 text-xs font-medium">{naira(billing.totals.windowSpendNaira, false)}</TableCell>
                   <TableCell className="py-1.5 text-xs font-medium">{naira(billing.totals.lifetimeSpendNaira, false)}</TableCell>
                 </TableRow>
@@ -276,7 +290,10 @@ export function AdvertisingView({ me }: ViewProps) {
             <p className="text-xs text-muted-foreground">No billable campaigns yet.</p>
           )}
         </div>
-        <p className="text-[11px] text-muted-foreground">Figures derive from placement counters and anonymised daily-rotating viewer-hash events only — no customer identifiers.</p>
+        {billing?.statements.some((statement) => statement.campaigns.some((campaign) => campaign.reconciliation.status === "MISMATCH")) ? (
+          <p className="text-xs font-medium text-amber-700">Billing reconciliation mismatch detected. Review the event ledger and placement counters before issuing or settling affected statements.</p>
+        ) : null}
+        <p className="text-[11px] text-muted-foreground">Accrued spend derives from immutable anonymised event rows; placement counters are checked against the ledger. No customer identifiers are included.</p>
       </div>
 
       <div className="flex items-center gap-2">
