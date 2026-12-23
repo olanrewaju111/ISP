@@ -13,11 +13,12 @@
 // (client-supplied names never touch the filesystem). Files land in
 // public/uploads/ads/ and are returned as their same-origin serving path.
 import { NextRequest } from "next/server";
-import { mkdir, writeFile } from "fs/promises";
+import { mkdir, unlink, writeFile } from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
 import { handle, ok, ApiError, requirePermission } from "@/lib/api";
 import { enforceRateLimitStrict } from "@/lib/rate-limit";
+import { audit } from "@/lib/audit";
 import sharp from "sharp";
 
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB — plenty for a 1200x675 banner at WebP quality
@@ -78,13 +79,31 @@ export async function POST(req: NextRequest) {
     const name = `ad-${randomUUID().replace(/-/g, "").slice(0, 16)}.webp`;
     const dir = path.join(process.cwd(), "public", "uploads", "ads");
     await mkdir(dir, { recursive: true });
-    await writeFile(path.join(dir, name), output, { flag: "wx", mode: 0o640 });
-    return ok({
-      url: `/uploads/ads/${name}`,
+    const absolutePath = path.join(dir, name);
+    await writeFile(absolutePath, output, { flag: "wx", mode: 0o640 });
+    const url = `/uploads/ads/${name}`;
+    try {
+      await audit({
+        actor: user,
+        action: "AD_CREATIVE_UPLOAD",
+        entityType: "AdCreative",
+        entityId: name,
+        after: { url, bytes: output.length, contentType: "image/webp", width: outputMetadata.width, height: outputMetadata.height },
+      });
+    } catch (error) {
+      // Compensate for the filesystem write if the audit insert fails.
+      await unlink(absolutePath).catch(() => undefined);
+      throw error;
+    }
+    const response = ok({
+      message: "Banner uploaded and optimized successfully.",
+      url,
       bytes: output.length,
       contentType: "image/webp",
       width: outputMetadata.width,
       height: outputMetadata.height,
     });
+    response.headers.set("Cache-Control", "no-store");
+    return response;
   });
 }
