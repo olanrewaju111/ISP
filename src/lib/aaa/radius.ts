@@ -18,7 +18,7 @@ import { ensureSocialRuleset } from "@/lib/social-enforcement";
 import { SOCIAL_CATEGORY, buildSocialRuleset, parseAppScope, type SocialAppKey } from "@/lib/social-bundles";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { timingSafeEqual } from "node:crypto";
-import { processAccountingEvent } from "@/lib/network";
+import { MAX_ACCOUNTING_COUNTER_MB, processAccountingEvent } from "@/lib/network";
 import { activeRolloverMb, remainingMb } from "@/lib/rollover";
 import { decryptReconnectSecret, reconnectSecretMatches } from "@/lib/hotspot-credentials";
 import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
@@ -634,7 +634,7 @@ const GIGA = 4294967296; // 2^32 — counter rollover per FR-RAD-011
 // Accept up to 100 TB per RADIUS session. Values beyond this are rejected,
 // never clamped: charging even a clamp value can falsely exhaust a subscriber's
 // allowance and trigger a real FUP/CoA disconnect.
-export const MAX_SESSION_COUNTER_MB = 100 * 1024 * 1024;
+
 
 export function assembleRadiusCounterMb(
   octets?: number,
@@ -645,7 +645,7 @@ export function assembleRadiusCounterMb(
     value === undefined || (Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff);
   if (!validU32(octets) || !validU32(gigawords)) return { anomaly: "COUNTER_INVALID" };
   const mb = ((gigawords ?? 0) * GIGA + (octets ?? 0)) / 1048576;
-  if (!Number.isFinite(mb) || mb > MAX_SESSION_COUNTER_MB) return { anomaly: "COUNTER_IMPLAUSIBLE" };
+  if (!Number.isFinite(mb) || mb > MAX_ACCOUNTING_COUNTER_MB) return { anomaly: "COUNTER_IMPLAUSIBLE" };
   return { value: Number(mb.toFixed(3)) };
 }
 
