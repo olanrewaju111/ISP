@@ -618,8 +618,11 @@ export async function POST(req: NextRequest) {
       const user = await requirePermission(req, "advertising.write");
       if (!body.advertiserId) throw new ApiError("VALIDATION", "advertiserId is required");
       const deleted = await db.$transaction(async (tx) => {
+        const advertiserId = String(body.advertiserId);
+        const locked = await tx.$executeRaw`UPDATE "Advertiser" SET "name" = "name" WHERE "id" = ${advertiserId}`;
+        if (locked === 0) throw new ApiError("NOT_FOUND", "Advertiser not found", 404);
         const existing = await tx.advertiser.findUnique({
-          where: { id: String(body.advertiserId) },
+          where: { id: advertiserId },
           include: { campaigns: { select: { id: true } } },
         });
         if (!existing) throw new ApiError("NOT_FOUND", "Advertiser not found", 404);
@@ -636,8 +639,11 @@ export async function POST(req: NextRequest) {
       const user = await requirePermission(req, "advertising.write");
       if (!body.campaignId) throw new ApiError("VALIDATION", "campaignId is required");
       const deleted = await db.$transaction(async (tx) => {
+        const campaignId = String(body.campaignId);
+        const locked = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "name" = "name" WHERE "id" = ${campaignId}`;
+        if (locked === 0) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
         const existing = await tx.advertisingCampaign.findUnique({
-          where: { id: String(body.campaignId) },
+          where: { id: campaignId },
           include: { placements: { select: { id: true } } },
         });
         if (!existing) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
@@ -654,8 +660,15 @@ export async function POST(req: NextRequest) {
       const user = await requirePermission(req, "advertising.write");
       if (!body.placementId) throw new ApiError("VALIDATION", "placementId is required");
       const deleted = await db.$transaction(async (tx) => {
+        const placementId = String(body.placementId);
+        const reference = await tx.advertisementPlacement.findUnique({ where: { id: placementId }, select: { campaignId: true } });
+        if (!reference) throw new ApiError("NOT_FOUND", "Placement not found", 404);
+        const campaignLock = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "name" = "name" WHERE "id" = ${reference.campaignId}`;
+        if (campaignLock === 0) throw new ApiError("NOT_FOUND", "Campaign not found", 404);
+        const placementLock = await tx.$executeRaw`UPDATE "AdvertisementPlacement" SET "name" = "name" WHERE "id" = ${placementId} AND "campaignId" = ${reference.campaignId}`;
+        if (placementLock === 0) throw new ApiError("NOT_FOUND", "Placement not found", 404);
         const existing = await tx.advertisementPlacement.findUnique({
-          where: { id: String(body.placementId) },
+          where: { id: placementId },
           include: { campaign: { select: { id: true, name: true, status: true } } },
         });
         if (!existing) throw new ApiError("NOT_FOUND", "Placement not found", 404);
