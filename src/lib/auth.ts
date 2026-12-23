@@ -27,7 +27,7 @@ export type SessionUser = {
  *  the same tick as the mint so the excess cannot pile up between logins).
  *  `evicted` is surfaced by the login response so the UI can say honestly
  *  which other devices were signed out. */
-export async function createSession(userId: string, userAgent: string | undefined, expectedPasswordHash: string): Promise<{ token: string; expiresAt: Date; evicted: number }> {
+export async function createSession(userId: string, userAgent: string | undefined, expectedPasswordHash: string, expectedRoleCode: string, expectedAgentId: string | null): Promise<{ token: string; expiresAt: Date; evicted: number }> {
   let timeoutMin = DEFAULT_SESSION_MIN;
   try {
     const setting = await db.systemSetting.findUnique({ where: { key: "session_timeout_min" } });
@@ -49,7 +49,7 @@ export async function createSession(userId: string, userAgent: string | undefine
     // A concurrent password reset either commits first (this login fails) or
     // waits for this transaction and then revokes the newly-created session.
     const passwordGuard = await tx.user.updateMany({
-      where: { id: userId, passwordHash: expectedPasswordHash, status: "ACTIVE" },
+      where: { id: userId, passwordHash: expectedPasswordHash, status: "ACTIVE", roleCode: expectedRoleCode, agentId: expectedAgentId },
       data: { lastLoginAt: now },
     });
     if (passwordGuard.count !== 1) {
