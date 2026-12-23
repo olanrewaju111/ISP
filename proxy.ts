@@ -8,7 +8,7 @@ import { buildContentSecurityPolicy } from "@/lib/csp";
  */
 export function proxy(request: NextRequest) {
   const nonce = Buffer.from(randomUUID()).toString("base64");
-  const policy = buildContentSecurityPolicy(nonce);
+  const policy = buildContentSecurityPolicy(nonce, process.env.NODE_ENV !== "production");
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
