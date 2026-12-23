@@ -294,7 +294,12 @@ export async function POST(req: NextRequest) {
       // review, exactly like a placement whose creative changed. Serving stops
       // immediately (serving requires a LIVE campaign).
       const reset = campaignEditReset(existing.status, true);
-      if (reset) data.status = reset;
+      if (reset) {
+        data.status = reset;
+        // The old approval no longer covers the edited campaign payload.
+        data.approvedBy = null;
+        data.approvedAt = null;
+      }
       const camp = await db.advertisingCampaign.update({ where: { id: existing.id }, data });
       await audit({ actor: user, action: "CAMPAIGN_UPDATE", entityType: "AdvertisingCampaign", entityId: camp.id, before: { status: existing.status }, after: { status: camp.status, fields: Object.keys(data) } });
       return ok({ campaign: { id: camp.id, status: camp.status, reReview: reset === "PENDING_APPROVAL" } });
@@ -423,7 +428,13 @@ export async function POST(req: NextRequest) {
       }
       // Any change to what the public sees invalidates a prior approval —
       // reviewed content goes back to PENDING_APPROVAL for a fresh review.
-      if (contentChanged && existing.status !== "PENDING_APPROVAL") data.status = "PENDING_APPROVAL";
+      if (contentChanged && existing.status !== "PENDING_APPROVAL") {
+        data.status = "PENDING_APPROVAL";
+        // Remove stale approval stamps; a second reviewer must approve the
+        // exact new creative before it can return to ACTIVE.
+        data.approvedBy = null;
+        data.approvedAt = null;
+      }
       if (!Object.keys(data).length) throw new ApiError("VALIDATION", "nothing to update");
       const placement = await db.advertisementPlacement.update({ where: { id: existing.id }, data });
       await audit({ actor: user, action: "PLACEMENT_UPDATE", entityType: "AdvertisementPlacement", entityId: placement.id, before: { status: existing.status }, after: { status: placement.status, contentChanged, campaign: existing.campaign.name } });
