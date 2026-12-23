@@ -86,6 +86,14 @@ const pepper = () => {
 const contactDigest = (email: string) => createHmac("sha256", pepper()).update(`hotspot-contact:v1:${email.toLowerCase()}`).digest("hex");
 const ipDigest = (ip: string) => createHmac("sha256", pepper()).update(`hotspot-ip:v1:${ip}`).digest("hex");
 
+export function recoveryFailureConsumesAttempt(requesterIpHash: string | null | undefined, presentedIp: string): boolean {
+  // Legacy rows without a requester hash remain fail-closed. For current
+  // challenges, only the IP that initiated delivery can consume the shared
+  // challenge attempt budget; remote wrong-code probes cannot lock out the
+  // legitimate recipient. A correct code remains valid across network changes.
+  return !requesterIpHash || requesterIpHash === ipDigest(presentedIp);
+}
+
 /**
  * Revoke the authorization record first, then disconnect any live NAS session.
  * If no real adapter/session identifier exists, record a FAILED enforcement
@@ -501,10 +509,12 @@ export async function completeHotspotRecovery(input: {
 
   const matches = recoveryCodeMatches(input.code, challengeRow.codeDigest, pepper());
   if (!matches) {
-    await db.hotspotRecoveryChallenge.updateMany({
-      where: { id: challengeRow.id, consumedAt: null, attempts: { lt: HOTSPOT_RECOVERY_MAX_ATTEMPTS } },
-      data: { attempts: { increment: 1 } },
-    });
+    if (recoveryFailureConsumesAttempt(challengeRow.requesterIpHash, input.ip)) {
+      await db.hotspotRecoveryChallenge.updateMany({
+        where: { id: challengeRow.id, consumedAt: null, attempts: { lt: HOTSPOT_RECOVERY_MAX_ATTEMPTS } },
+        data: { attempts: { increment: 1 } },
+      });
+    }
     throw new ApiError("RECOVERY_INVALID", "Recovery could not be completed. Request a new code and try again.", 400);
   }
 
