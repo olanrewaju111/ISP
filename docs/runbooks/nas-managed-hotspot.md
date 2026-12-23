@@ -9,7 +9,7 @@ After creating/updating a MikroTik NAS in Admin and confirming it is ONLINE with
 ```sh
 bun scripts/dev/render-mikrotik-hotspot-template.ts \
   --code BASE-MWC-CORE-RB5009 \
-  --portal-origin http://hotspot.int.myworldconnect.com \
+  --portal-origin https://hotspot.int.heedfx.com \
   --output /tmp/myworldconnect-login.html
 ```
 
