@@ -1,9 +1,13 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { NextRequest } from "next/server";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 
 const originalNodeEnv = process.env.NODE_ENV;
 const originalPublicBaseUrl = process.env.HFX_PUBLIC_BASE_URL;
+
+beforeEach(() => {
+  delete process.env.HFX_PUBLIC_BASE_URL;
+});
 
 afterEach(() => {
   if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
