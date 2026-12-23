@@ -125,11 +125,11 @@ The migration `20261223000000_unique_nas_source_ip` creates a unique index on `N
 
 ### RADIUS secret rotation
 
-For the currently supported single-MikroTik-client deployment, rotate `NAS_RADIUS_SECRET` as one coordinated change: update the RouterOS `/radius` entry, the protected app/FreeRADIUS environment, the FreeRADIUS client stanza, and the encrypted NAS `coaSecret` through the Admin API. Validate the FreeRADIUS configuration before reload and keep the previous secret available for rollback until Access-Request, accounting and CoA ACK checks succeed. A partial rotation causes authentication or CoA timeouts.
+Rotate `NAS_RADIUS_SECRET` as one coordinated maintenance-window change: update the protected app/renderer environment, update the encrypted NAS `coaSecret` through Admin → Network, regenerate the FreeRADIUS client include, update the RouterOS `/radius` entry, then restart FreeRADIUS. The helper `scripts/dev/rotate-radius-secret.sh` rotates only `RADIUS_REST_SECRET`; it deliberately does not rotate NAS shared secrets. Keep the previous NAS secret available for rollback until Access-Request, accounting and CoA ACK checks succeed. A partial rotation causes authentication or CoA timeouts.
 
 ### Multi-NAS limitation
 
-Production FreeRADIUS now builds its client allowlist from all ONLINE NASDevice rows and their encrypted per-NAS credentials. The observed source-IP check is defense in depth, not a replacement for the per-NAS shared secret. Admin changes are not hot-reloaded: rerun the `radius-client-render` Compose service and restart FreeRADIUS in a controlled window. The renderer validates duplicate addresses, vendor values and secret parity before writing the mode-0600 generated file. Physical multi-NAS rollout still requires hardware acceptance for each vendor.
+Production FreeRADIUS builds its client allowlist from all ONLINE NASDevice rows and their encrypted per-NAS shared-secret records. The observed source-IP check is defense in depth, not a replacement for the per-NAS shared secret. In this release, all ONLINE MikroTik records must match the single `NAS_RADIUS_SECRET` environment value; multiple MikroTik NAS are supported, but independent per-MikroTik secrets require a future per-NAS environment/secret-management change. Other supported vendors can use independent 64-hex shared secrets. changes are not hot-reloaded: rerun the `radius-client-render` Compose service and restart FreeRADIUS in a controlled window. The renderer validates duplicate addresses, vendor values and secret parity before writing the mode-0600 generated file. Physical multi-NAS rollout still requires hardware acceptance for each vendor.
 
 
 ### Scoped Docker egress firewall (opt-in)
