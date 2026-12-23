@@ -1,11 +1,11 @@
 // Network/AAA helpers — FR-GW-001..008, FR-RAD-001..014, BR-020..025
 import { db } from "@/lib/db";
-
-export const MAX_ACCOUNTING_COUNTER_MB = 100 * 1024 * 1024; // 100 TB per RADIUS session
 import { audit, newCorrelationId } from "@/lib/audit";
 import { allocatePromoUsage } from "@/lib/promo-accounting";
 
 export { recordEnforcement } from "@/lib/enforcement";
+
+export const MAX_ACCOUNTING_COUNTER_MB = 100 * 1024 * 1024; // 100 TiB per RADIUS session
 
 /**
  * FR-RAD-004..009: process an accounting event (START/INTERIM/STOP) idempotently
