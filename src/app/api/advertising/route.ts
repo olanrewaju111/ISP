@@ -16,7 +16,7 @@ import { access } from "node:fs/promises";
 import path from "node:path";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
-import { audit, auditInTx } from "@/lib/audit";
+import { auditInTx } from "@/lib/audit";
 import { checkPublicHttpUrl } from "@/lib/url-guard";
 import {
   AD_SURFACES, ADVERTISER_STATUSES, ADVERTISER_TRANSITIONS, CAMPAIGN_TRANSITIONS, isApprovalGradeTransition,
