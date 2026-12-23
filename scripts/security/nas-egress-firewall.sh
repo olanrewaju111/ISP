@@ -109,10 +109,10 @@ if ! iptables -w -S "$CHAIN" >/dev/null 2>&1; then
 fi
 iptables -w -F "$CHAIN"
 
-# Preserve already-established app egress flows during a controlled rollout;
-# new private connections still need an explicit NAS endpoint allow rule below.
-iptables -w -A "$CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-
+# Do not exempt ESTABLISHED,RELATED traffic here. An old conntrack entry
+# must not keep access to a destination that this policy now blocks. Exact
+# DB/cache and NAS endpoints are allowed below regardless of connection state;
+# public destinations fall through to the final RETURN.
 # Permit only exact NAS management endpoints. RETURN hands the packet back to
 # Docker's normal forwarding path; it does not bypass the host's other rules.
 for target in "${DEPENDENCY_TARGETS[@]}" "${TARGETS[@]}"; do
