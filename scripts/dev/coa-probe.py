@@ -3,10 +3,9 @@
 send it to the sim's CoA listener, print the raw attr walk the sim would do."""
 import hashlib, hmac, os, socket, struct, sys
 
-if len(sys.argv) <= 3:
-    raise SystemExit("usage: coa-probe.py <nas-ip> <coa-port> <operator-supplied-coa-secret>")
-
-SECRET = sys.argv[3].encode()
+SECRET = (os.environ.get("NAS_COA_SECRET") or os.environ.get("NAS_RADIUS_SECRET") or "").encode()
+if not SECRET:
+    raise SystemExit("set NAS_COA_SECRET (or NAS_RADIUS_SECRET for MikroTik) in the protected environment; do not pass secrets on the command line")
 
 
 def attr(t: int, v: bytes) -> bytes:
