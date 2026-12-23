@@ -10,6 +10,9 @@
 // Direct lib-level exercise against the live DB (bun resolves @/ aliases).
 // Test fixtures are created under verify-<ts> identities and neutralised at the end.
 import { PrismaClient } from "@prisma/client";
+if (process.env.NODE_ENV === "production") {
+  throw new Error("Implemented-rules verification mutates database fixtures and must never run in production");
+}
 const db = new PrismaClient();
 
 const { debitWallet, creditWallet, WalletError } = await import("../../src/lib/wallet");
