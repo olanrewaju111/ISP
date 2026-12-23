@@ -31,7 +31,7 @@ export function otpRecipientBudgetKey(channel: "wa" | "email", recipient: string
   // separators, or the international 00 prefix. Canonicalise those forms so
   // formatting changes cannot multiply a single recipient's send allowance.
   const normalized = channel === "wa"
-    ? trimmed.replace(/[\\s().-]/g, "").replace(/^00/, "+")
+    ? trimmed.replace(/[\s().-]/g, "").replace(/^00/, "+")
     : trimmed.toLowerCase();
   if (!normalized) throw new Error("OTP budget recipient is required");
   const digest = createHmac("sha256", pepper)
