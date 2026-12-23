@@ -206,9 +206,12 @@ export async function processAccountingEvent(opts: {
         // neither side, rather than advancing counters while losing the charge.
         let usageChanged = false;
         if (session.subscriptionId && (inputCounter.deltaMb > 0 || outputCounter.deltaMb > 0)) {
-          const deltaIn = inputCounter.deltaMb;
-          const deltaOut = outputCounter.deltaMb;
-          const totalDelta = deltaIn + deltaOut;
+          // MikroTik/RADIUS semantics: Acct-Input-Octets are bytes
+          // received FROM the client (subscriber upload); Acct-Output-Octets
+          // are bytes sent TO the client (subscriber download).
+          const uploadDelta = inputCounter.deltaMb;
+          const downloadDelta = outputCounter.deltaMb;
+          const totalDelta = uploadDelta + downloadDelta;
           const now = new Date();
           let committed = false;
 
@@ -228,7 +231,7 @@ export async function processAccountingEvent(opts: {
               entitlements.map((ent) => ({ id: ent.id, grantedMb: ent.dataMbGranted, usedMb: ent.dataMbUsed })),
             );
             const promoDraw = promoAllocation.totalMb;
-            const promoDownloadDraw = totalDelta > 0 ? Number((promoDraw * deltaIn / totalDelta).toFixed(6)) : 0;
+            const promoDownloadDraw = totalDelta > 0 ? Number((promoDraw * downloadDelta / totalDelta).toFixed(6)) : 0;
             const promoUploadDraw = Number((promoDraw - promoDownloadDraw).toFixed(6));
             const rollAvail = current.rolloverExpiresAt && current.rolloverExpiresAt.getTime() > now.getTime()
               ? Math.max(0, current.rolloverMb - current.rolloverUsedMb)
@@ -241,8 +244,8 @@ export async function processAccountingEvent(opts: {
                 rolloverUsedMb: current.rolloverUsedMb,
               },
               data: {
-                downloadUsedMb: { increment: deltaIn },
-                uploadUsedMb: { increment: deltaOut },
+                downloadUsedMb: { increment: downloadDelta },
+                uploadUsedMb: { increment: uploadDelta },
                 dataUsedMb: { increment: totalDelta },
                 ...(promoDraw > 0 ? {
                   promoDataUsedMb: { increment: promoDraw },
