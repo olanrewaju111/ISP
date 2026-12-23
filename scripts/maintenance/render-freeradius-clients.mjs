@@ -35,7 +35,7 @@ if (!/^[0-9a-fA-F]{64}$/.test(mikrotikSecret)) throw new Error("NAS_RADIUS_SECRE
 try {
   const nasRows = await db.nASDevice.findMany({
     where: { status: "ONLINE" },
-    select: { code: true, vendor: true, ipAddress: true, coaSecret: true },
+    select: { code: true, vendor: true, ipAddress: true, coaSecret: true, capabilitiesJson: true },
     orderBy: { code: "asc" },
   });
   if (nasRows.length === 0) throw new Error("No ONLINE NAS records exist; refusing to start production FreeRADIUS without an explicit client allowlist");
@@ -44,6 +44,15 @@ try {
   const clientNames = new Set();
   const blocks = [];
   for (const nas of nasRows) {
+    let capabilities;
+    try {
+      capabilities = JSON.parse(nas.capabilitiesJson || "{}");
+    } catch {
+      throw new Error(`NAS ${nas.code} has malformed capabilitiesJson; refusing to render an ambiguous client record`);
+    }
+    if (capabilities && typeof capabilities === "object" && !Array.isArray(capabilities) && capabilities.benchSim === true) {
+      throw new Error(`Bench/simulator NAS ${nas.code} must be OFFLINE before production FreeRADIUS client rendering`);
+    }
     if (!/^[A-Z0-9][A-Z0-9._-]{1,59}$/.test(nas.code)) throw new Error(`NAS ${nas.code} has an invalid client identifier`);
     if (isIP(nas.ipAddress) !== 4) throw new Error(`NAS ${nas.code} must use a bare IPv4 RADIUS source address`);
     const octets = nas.ipAddress.split(".").map(Number);
