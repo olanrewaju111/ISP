@@ -67,6 +67,7 @@ async function cleanup() {
   await db.auditLog.deleteMany({ where: { actorName: { in: [EMAIL, EMAIL_UNKNOWN] } } });
   await db.systemSetting.deleteMany({ where: { key: { contains: EMAIL } } });
   await db.wallet.deleteMany({ where: { customerAccountId: { in: ids } } });
+  await db.customerSession.deleteMany({ where: { portalUser: { email: EMAIL } } });
   await db.customerPortalUser.deleteMany({ where: { email: EMAIL } });
   await db.customerAccount.deleteMany({ where: { id: { in: ids } } });
   await db.customer.deleteMany({ where: { email: EMAIL } });
