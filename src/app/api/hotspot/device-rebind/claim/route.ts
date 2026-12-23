@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { ensureHotspotPortalCredential } from "@/lib/hotspot-portal";
 import { HOTSPOT_RECONNECT_COOKIE_OPTIONS } from "@/lib/hotspot-credentials";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { rebindClaimCodeFormatValid, rebindClaimUsable } from "@/lib/hotspot-device-rebind";
 
 export const dynamic = "force-dynamic";
@@ -26,7 +26,7 @@ export async function POST(req: NextRequest) {
     return fail("FORBIDDEN", 403);
   }
   try {
-    await enforceRateLimit(`hotspot-device-rebind-claim:${clientIp(req)}`, 10, 60_000);
+    await enforceRateLimitStrict(`hotspot-device-rebind-claim:${clientIp(req)}`, 10, 60_000);
   } catch {
     return fail("RATE_LIMITED", 429);
   }
