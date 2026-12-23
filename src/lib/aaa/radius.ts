@@ -705,7 +705,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   }
   // Session-Time is monotonic within one NAS session. Without it, a delayed
   // snapshot or counter reset cannot be distinguished safely in production.
-  if (process.env.NODE_ENV === "production" && p.sessionTimeSec === undefined) {
+  if (process.env.NODE_ENV === "production" && (p.statusType === "INTERIM" || p.statusType === "STOP") && p.sessionTimeSec === undefined) {
     return { processed: false, anomaly: "SESSION_TIME_REQUIRED" };
   }
   const sessionKey = p.sessionKey.slice(0, 128);
