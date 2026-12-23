@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
       const agency = user.agentId ? await db.agent.findUnique({ where: { id: user.agentId } }) : null;
       if (!agency || agency.status !== "ACTIVE") {
         await recordAuthEvent("LOGIN_BLOCKED", email, false, `Agency ${agency?.status ?? "MISSING"}`);
-        throw new ApiError("AGENT_INACTIVE", `Agency account is ${(agency?.status ?? "unlinked").toLowerCase()} — contact Heedfx support`, 403);
+        throw new ApiError("AGENT_INACTIVE", `Agency account is ${(agency?.status ?? "unlinked").toLowerCase()} — contact myWorldConnect support`, 403);
       }
     }
 
