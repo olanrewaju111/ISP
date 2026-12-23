@@ -6,9 +6,9 @@
 // cumulative_prev), baseline 0 at session start, counter resets clamped at 0 —
 // so these charts can never disagree with the FUP totals by construction.
 //
-// Mapping note: the codebase credits inputOctetsMb to downloadUsedMb and
-// outputOctetsMb to uploadUsedMb (network.ts) — the same mapping is kept here,
-// so "down"/"up" mean what every other customer surface means by down/up.
+// RADIUS direction semantics (RFC 2866 / MikroTik): Acct-Input-Octets are
+// bytes received FROM the client (upload); Acct-Output-Octets are bytes sent
+// TO the client (download). Keep this mapping identical to network.ts.
 //
 // Timezone: Africa/Lagos is a fixed UTC+1 offset year-round (no DST), so day
 // keys are computed by shifting the instant +60min and reading the UTC date
@@ -63,7 +63,7 @@ export function round1(n: number): number {
 export function walkSessionDeltas(
   rows: UsageAccountingRow[],
   opts: { now: Date },
-  credit: (reportedAt: Date, dIn: number, dOut: number) => void,
+  credit: (reportedAt: Date, uploadDelta: number, downloadDelta: number) => void,
 ): void {
   const now = opts.now;
   const bySession = new Map<string, { reportedAt: Date; in: number; out: number }[]>();
@@ -97,12 +97,12 @@ export function dailyUsageBuckets(
   const windowStartKey = lagosDayKey(startOfLagosDay(new Date(now.getTime() - (dayCount - 1) * MS_PER_DAY)));
 
   const buckets = new Map<string, { downMb: number; upMb: number }>();
-  walkSessionDeltas(rows, { now }, (at, dIn, dOut) => {
+  walkSessionDeltas(rows, { now }, (at, uploadDelta, downloadDelta) => {
     const key = lagosDayKey(at);
     if (key < windowStartKey) return;
     const b = buckets.get(key) ?? { downMb: 0, upMb: 0 };
-    b.downMb += dIn;
-    b.upMb += dOut;
+    b.downMb += downloadDelta;
+    b.upMb += uploadDelta;
     buckets.set(key, b);
   });
 
