@@ -9,8 +9,9 @@
 // the client fetches the pixel (/api/ads/[id], rate-limited per IP+placement)
 // only when a slide is actually shown, so ad-blocked viewers produce no
 // billing events. No PII is returned beyond the creative text itself, and
-// image URLs are platform-hosted only; click destinations are revalidated
-// against the public-host guard at dispatch time.
+// every URL the response can carry passes publicHttpUrlOrNull (plain http(s)
+// or a platform-hosted /uploads/ads/ path) so a poisoned creative cannot
+// become a browser-side fetch or an open redirect.
 import { createHmac } from "node:crypto";
 import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
