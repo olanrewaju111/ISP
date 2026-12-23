@@ -24,12 +24,14 @@ try {
     process.exitCode = 0;
   } else {
     // One transaction: either every legacy credential is encrypted or none is.
-    await db.$transaction(
-      pending.map((item) => db.nASDevice.update({
-        where: { id: item.id },
-        data: { [item.field]: encryptNasSecret(item.value, `${item.code}:${item.field === "apiSecret" ? "api" : "coa"}`) },
-      })),
-    );
+    if (pending.length) {
+      await db.$transaction(
+        pending.map((item) => db.nASDevice.update({
+          where: { id: item.id },
+          data: { [item.field]: encryptNasSecret(item.value, `${item.code}:${item.field === "apiSecret" ? "api" : "coa"}`) },
+        })),
+      );
+    }
     const remaining = await db.nASDevice.findMany({ select: { code: true, apiSecret: true, coaSecret: true } });
     const plaintextRemaining = remaining.flatMap((row) => [
       ...(row.apiSecret && !isEncryptedNasSecret(row.apiSecret) ? [`${row.code}:apiSecret`] : []),
