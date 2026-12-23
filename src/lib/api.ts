@@ -40,7 +40,8 @@ const FRIENDLY_MESSAGES: Record<string, string> = {
   UNAUTHENTICATED: "Please sign in again to continue.",
   INVALID_CREDENTIALS: "The email or password you entered is not correct. Please try again.",
   ACCOUNT_INACTIVE: "This account is not currently active. Please contact support for help.",
-  VALIDATION: "Please check the details you entered and try again.",
+  // ApiError validation messages are authored as safe, actionable field/state
+  // guidance. Preserve them so the UI can explain exactly what needs fixing.
   NOT_FOUND: "We could not find the information you requested. Please check it and try again.",
   FORBIDDEN: "You do not have permission to complete this action.",
   RATE_LIMITED: "Too many attempts happened in a short time. Please wait a moment and try again.",
