@@ -180,6 +180,21 @@ d, s = api(admin, "/api/advertising")
 gone = not any(a["id"] == adv_id for a in d["data"]["advertisers"])
 check("GET confirms the QA chain is fully removed", gone)
 
+# Every business mutation and its audit event must commit together. Query the
+# audit API after the full CRUD lifecycle; these rows must survive entity deletes.
+adv_audit, adv_audit_status = api(admin, "/api/audit?q=" + adv_id)
+camp_audit, camp_audit_status = api(admin, "/api/audit?q=" + cid)
+place_audit, place_audit_status = api(admin, "/api/audit?q=" + pid)
+adv_actions = {x.get("action") for x in (adv_audit.get("data") or {}).get("logs", [])}
+camp_actions = {x.get("action") for x in (camp_audit.get("data") or {}).get("logs", [])}
+place_actions = {x.get("action") for x in (place_audit.get("data") or {}).get("logs", [])}
+check("advertiser create, update and delete all have durable audit rows",
+      adv_audit_status == 200 and {"ADVERTISER_CREATE", "ADVERTISER_STATUS", "ADVERTISER_DELETE"}.issubset(adv_actions), adv_actions)
+check("campaign create, update, approval, status and delete all have durable audit rows",
+      camp_audit_status == 200 and {"CAMPAIGN_CREATE", "CAMPAIGN_UPDATE", "CAMPAIGN_STATUS", "CAMPAIGN_DELETE"}.issubset(camp_actions), camp_actions)
+check("placement create, update, approval and delete all have durable audit rows",
+      place_audit_status == 200 and {"PLACEMENT_CREATE", "PLACEMENT_UPDATE", "PLACEMENT_STATUS", "PLACEMENT_DELETE"}.issubset(place_actions), place_actions)
+
 # ---- 5. blocked delete against an existing advertiser (non-destructive) ------
 d, s = api(admin, "/api/advertising")
 withc = next((a for a in d["data"]["advertisers"] if a["campaigns"]), None)
