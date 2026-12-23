@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { db } from "@/lib/db";
 import { ApiError } from "@/lib/api";
 import { dispatchOtp } from "@/lib/otp-delivery";
@@ -429,7 +429,7 @@ export async function requestHotspotRecovery(input: {
   // a challenge eligible for delivery. Requests blocked by an existing active
   // challenge must not burn the recipient's quota.
   try {
-    await enforceRateLimitStrict(`hotspot-recovery-request:email:${email}`, 3, 60 * 60_000);
+    await enforceRateLimitStrict(`hotspot-recovery-request:email:${createHash("sha256").update(email).digest("hex")}`, 3, 60 * 60_000);
   } catch (error) {
     await db.hotspotRecoveryChallenge.updateMany({
       where: { id: challengeRow.id, codeDigest: digest, consumedAt: null },
