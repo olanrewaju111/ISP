@@ -51,13 +51,24 @@ export async function POST(req: NextRequest) {
     }
 
     const voucherKey = createHash("sha256").update(code).digest("hex");
-    // Per-caller voucher throttling prevents a remote client from exhausting a global voucher bucket for the legitimate device.
-    await enforceRateLimit(`mikrotik-chap:voucher:${voucherKey}:ip:${caller}`, 5, 60_000);
-    await enforceRateLimit(`mikrotik-chap:device:${nas.toUpperCase()}:${canonicalMac}`, 20, 60_000);
+    // Shared-egress and per-device ceilings are deliberately generous; the
+    // tighter voucher counters below record failures only, never pre-block a
+    // legitimate holder because another client exhausted a shared-IP bucket.
+    await enforceRateLimit(`mikrotik-chap:device:${nas.toUpperCase()}:${canonicalMac}`, 600, 60_000);
 
     // Revalidate voucher, device and registered NAS before trusting the POST
     // destination. The browser cannot nominate an arbitrary router endpoint.
-    const verified = await connectVoucher({ code, mac: canonicalMac, ip, nas, dst });
+    let verified: Awaited<ReturnType<typeof connectVoucher>>;
+    try {
+      verified = await connectVoucher({ code, mac: canonicalMac, ip, nas, dst });
+    } catch (error) {
+      const status = Number((error as { status?: unknown } | null)?.status);
+      if (Number.isInteger(status) && status >= 400 && status < 500) {
+        await enforceRateLimit(`mikrotik-chap:voucher-failure:${voucherKey}:device:${nas.toUpperCase()}:${canonicalMac}`, 5, 60_000);
+        await enforceRateLimit(`mikrotik-chap:voucher-failure:ip:${caller}`, 600, 60_000);
+      }
+      throw error;
+    }
     if (verified.redirect.adapter !== "MIKROTIK" || !verified.redirect.url) {
       throw new ApiError("MIKROTIK_NAS_NOT_REGISTERED", "Registered MikroTik hotspot was not found", 422);
     }
