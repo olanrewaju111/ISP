@@ -59,8 +59,32 @@ export async function processAccountingEvent(opts: {
           orderBy: { reportedAt: "desc" },
         });
         let anomaly: string | undefined;
-        if (last && reportedAt < last.reportedAt) anomaly = "OUT_OF_ORDER";
-        if (last && opts.inputOctetsMb !== undefined && opts.inputOctetsMb < last.inputOctetsMb) anomaly = anomaly ?? "COUNTER_RESET";
+        if (last && reportedAt < last.reportedAt) {
+          // Persist the stale packet for audit, but never move the session's
+          // cumulative counters backwards or apply usage from an older snapshot.
+          await tx.radiusAccounting.create({
+            data: {
+              sessionId: session.id,
+              eventType: opts.eventType,
+              acctUniqueId: opts.sessionKey,
+              inputOctetsMb: opts.inputOctetsMb ?? session.inputOctetsMb,
+              outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
+              sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec,
+              reportedAt,
+              processed: false,
+              anomaly: "OUT_OF_ORDER",
+            },
+          });
+          return { kind: "stale" as const, subscriptionId: session.subscriptionId };
+        }
+        if (
+          (opts.inputOctetsMb !== undefined && opts.inputOctetsMb < session.inputOctetsMb) ||
+          (opts.outputOctetsMb !== undefined && opts.outputOctetsMb < session.outputOctetsMb)
+        ) anomaly = "COUNTER_RESET";
+
+        const nextInputMb = Math.max(session.inputOctetsMb, opts.inputOctetsMb ?? session.inputOctetsMb);
+        const nextOutputMb = Math.max(session.outputOctetsMb, opts.outputOctetsMb ?? session.outputOctetsMb);
+        const nextSessionTimeSec = Math.max(session.sessionTimeSec, opts.sessionTimeSec ?? session.sessionTimeSec);
 
         await tx.radiusAccounting.create({
           data: {
@@ -81,9 +105,9 @@ export async function processAccountingEvent(opts: {
             where: { id: session.id },
             data: {
               status: "STOPPED", stoppedAt: reportedAt, lastUpdateAt: reportedAt,
-              sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec,
-              inputOctetsMb: opts.inputOctetsMb ?? session.inputOctetsMb,
-              outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
+              sessionTimeSec: nextSessionTimeSec,
+              inputOctetsMb: nextInputMb,
+              outputOctetsMb: nextOutputMb,
             },
           });
         } else {
@@ -91,9 +115,9 @@ export async function processAccountingEvent(opts: {
             where: { id: session.id },
             data: {
               lastUpdateAt: reportedAt,
-              sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec,
-              inputOctetsMb: opts.inputOctetsMb ?? session.inputOctetsMb,
-              outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
+              sessionTimeSec: nextSessionTimeSec,
+              inputOctetsMb: nextInputMb,
+              outputOctetsMb: nextOutputMb,
             },
           });
         }
@@ -101,14 +125,17 @@ export async function processAccountingEvent(opts: {
         return {
           kind: "processed" as const,
           subscriptionId: session.subscriptionId,
-          previousInputMb: last?.inputOctetsMb ?? 0,
-          previousOutputMb: last?.outputOctetsMb ?? 0,
+          // The session row is the committed cumulative-usage baseline.
+          // Using the last-arriving event would double-charge after stale packets.
+          previousInputMb: session.inputOctetsMb,
+          previousOutputMb: session.outputOctetsMb,
           anomaly,
         };
       }, process.env.DATABASE_URL?.startsWith("file:") ? undefined : { isolationLevel: "Serializable" });
 
       if (result.kind === "missing") return { processed: false, anomaly: "SESSION_NOT_FOUND" };
       if (result.kind === "late") return { processed: false, anomaly: "LATE_EVENT_AFTER_STOP", subscriptionId: result.subscriptionId ?? undefined };
+      if (result.kind === "stale") return { processed: false, anomaly: "OUT_OF_ORDER", subscriptionId: result.subscriptionId ?? undefined };
       if (result.kind === "duplicate") return { processed: false, anomaly: "DUPLICATE", subscriptionId: result.subscriptionId ?? undefined };
       claim = result;
     } catch (err) {
