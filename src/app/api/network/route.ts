@@ -4,6 +4,7 @@
 // layer, never returned by GET and never echoed in responses.
 import { NextRequest } from "next/server";
 import { isIP } from "node:net";
+import { timingSafeEqual } from "node:crypto";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
@@ -72,6 +73,16 @@ export function validateAdapterBaseUriShape(raw: string): string {
  * arbitrary private targets: a compromised NAS row cannot turn the app into
  * a general RFC1918/metadata proxy.
  */
+function validateMikrotikCoaSecret(vendor: string, candidate: string | null | undefined): void {
+  if (vendor !== "MIKROTIK" || !candidate) return;
+  const configured = process.env.NAS_RADIUS_SECRET?.trim() ?? "";
+  const left = Buffer.from(candidate, "utf8");
+  const right = Buffer.from(configured, "utf8");
+  if (!configured || left.length !== right.length || !timingSafeEqual(left, right)) {
+    throw new ApiError("VALIDATION", "For MikroTik, CoA must use the same shared secret as the NAS /radius entry (NAS_RADIUS_SECRET)");
+  }
+}
+
 export function validateAdapterBaseUri(raw: string, registeredNasIp: string): string {
   const value = validateAdapterBaseUriShape(raw);
   const url = new URL(value);
@@ -198,6 +209,7 @@ export async function POST(req: NextRequest) {
       const ipAddress = validateNasIpAddress(body.ipAddress);
       const vendor = validateNasVendor(body.vendor);
       const status = validateNasStatus(body.status);
+      validateMikrotikCoaSecret(vendor, body.coaSecret ? String(body.coaSecret) : null);
       const interimIntervalSec = validateNasInterim(body.interimIntervalSec);
       if (vendor === "MIKROTIK" && !body.hotspotAddress) throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
       const [exists, duplicateIp] = await Promise.all([
@@ -263,6 +275,15 @@ export async function POST(req: NextRequest) {
           throw new ApiError("VALIDATION", "coaPort must be an integer between 1 and 65535");
         }
         data.coaPort = port;
+      }
+      const effectiveVendor = String(data.vendor ?? device.vendor);
+      if (effectiveVendor === "MIKROTIK") {
+        const candidateCoaSecret = body.coaSecret
+          ? String(body.coaSecret)
+          : body.clearCoaSecret
+            ? null
+            : decryptNasSecret(device.coaSecret, `${device.code}:coa`);
+        validateMikrotikCoaSecret(effectiveVendor, candidateCoaSecret);
       }
       // Credentials: write-only — empty string clears, absent leaves untouched
       if (body.apiBaseUri !== undefined) data.apiBaseUri = body.apiBaseUri ? validateAdapterBaseUri(String(body.apiBaseUri), String(data.ipAddress ?? device.ipAddress)) : null;
