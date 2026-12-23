@@ -171,8 +171,23 @@ variables from a trusted secret source and use non-demo accounts on staging.
 docker compose -f infra/production/docker-compose.yml up -d postgres redis
 DATABASE_URL="postgresql://heedfx:$POSTGRES_PASSWORD@localhost:5432/heedfx" \
   bunx prisma migrate deploy --schema prisma/schema.postgres.prisma
-docker compose -f infra/production/docker-compose.yml up -d --build
+docker compose -f infra/production/docker-compose.yml up -d --build app
 ```
+
+After the app is healthy, bootstrap the first administrator using the
+documented production bootstrap procedure, then create the first ONLINE NAS
+record in Admin → Network. Set its exact RADIUS source IPv4 and encrypted
+CoA/RADIUS credential. Then render the client allowlist and start AAA:
+
+```bash
+docker compose -f infra/production/docker-compose.yml up -d --build --force-recreate radius-client-render
+docker compose -f infra/production/docker-compose.yml up -d freeradius hotspot-enforcement fup-reconcile
+```
+
+After any NAS create/update/disable/delete, repeat the renderer command and
+restart FreeRADIUS so its in-memory client registry matches the database.
+The renderer is fail-closed: no ONLINE NAS row, plaintext/malformed secret,
+duplicate IP, or MikroTik secret mismatch blocks FreeRADIUS startup.
 
 (`migrate deploy` is the audited path — `prisma/migrations/` now carries the
 generated init migration, one table per model. `prisma db push` is the
