@@ -5,6 +5,7 @@
 import { NextRequest } from "next/server";
 import { isIP } from "node:net";
 import { timingSafeEqual } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
@@ -146,10 +147,23 @@ export function requireOnlineNasNotBench(status: string, capabilities: unknown):
   }
 }
 
-async function requireUniqueNasRadiusSecret(candidate: string | null | undefined, exceptNasId?: string): Promise<void> {
+async function withNasRadiusSecretLock<T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  // Serialize every API write that can introduce or enable a NAS shared secret.
+  // The lock is transaction-scoped and works across app replicas/processes.
+  return db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('myworldconnect:nas-radius-secret-uniqueness:v1')::bigint)`;
+    return work(tx);
+  });
+}
+
+async function requireUniqueNasRadiusSecret(
+  candidate: string | null | undefined,
+  tx: Prisma.TransactionClient,
+  exceptNasId?: string,
+): Promise<void> {
   if (!candidate) return;
   const candidateBytes = Buffer.from(candidate.toLowerCase(), "utf8");
-  const rows = await db.nASDevice.findMany({
+  const rows = await tx.nASDevice.findMany({
     where: exceptNasId ? { id: { not: exceptNasId } } : undefined,
     select: { code: true, coaSecret: true },
   });
@@ -301,7 +315,7 @@ export async function POST(req: NextRequest) {
       // deployment-wide secret when onboarding another MikroTik.
       const configuredCoaSecret = body.coaSecret ? String(body.coaSecret) : undefined;
       requireOnlineNasRadiusSecret(vendor, status, configuredCoaSecret);
-      await requireUniqueNasRadiusSecret(configuredCoaSecret);
+      
       const interimIntervalSec = validateNasInterim(body.interimIntervalSec);
       if (vendor === "MIKROTIK" && !body.hotspotAddress) throw new ApiError("VALIDATION", "hotspotAddress is required for MikroTik external CHAP hand-back");
       const [exists, duplicateIp] = await Promise.all([
@@ -314,7 +328,9 @@ export async function POST(req: NextRequest) {
       if (!Number.isInteger(coaPort) || coaPort < 1 || coaPort > 65535) {
         throw new ApiError("VALIDATION", "coaPort must be an integer between 1 and 65535");
       }
-      const device = await db.nASDevice.create({
+      const device = await withNasRadiusSecretLock(async (tx) => {
+        await requireUniqueNasRadiusSecret(configuredCoaSecret, tx);
+        return tx.nASDevice.create({
         data: {
           code, name,
           vendor,
@@ -330,6 +346,7 @@ export async function POST(req: NextRequest) {
           coaSecret: configuredCoaSecret ? encryptNasSecret(configuredCoaSecret, `${code}:coa`) : null,
           capabilitiesJson: JSON.stringify(body.capabilities ?? {}),
         },
+        });
       });
       await audit({ actor: user, action: "NAS_DEVICE_CREATE", entityType: "NASDevice", entityId: device.id, after: { code: device.code, vendor: device.vendor, adapterConfigured: Boolean(device.apiBaseUri || device.coaSecret) } });
       return ok({ id: device.id, code: device.code }, 201);
@@ -385,9 +402,8 @@ export async function POST(req: NextRequest) {
       try { existingCapabilities = JSON.parse(device.capabilitiesJson || "{}"); }
       catch { throw new ApiError("VALIDATION", "Stored NAS capabilities are malformed; repair the NAS record before enabling it"); }
       requireOnlineNasNotBench(effectiveStatus, existingCapabilities);
-      if (body.coaSecret !== undefined || (body.status !== undefined && effectiveStatus === "ONLINE")) {
-        await requireUniqueNasRadiusSecret(candidateCoaSecret, device.id);
-      }
+      const mustCheckSecretUniqueness = body.coaSecret !== undefined ||
+        (body.status !== undefined && effectiveStatus === "ONLINE");
       if (!body.coaSecret && !body.clearCoaSecret && !existingCoaSecret && candidateCoaSecret) {
         data.coaSecret = encryptNasSecret(candidateCoaSecret, `${device.code}:coa`);
       }
@@ -398,7 +414,14 @@ export async function POST(req: NextRequest) {
       if (body.clearApiSecret) data.apiSecret = null;
       if (body.coaSecret !== undefined && body.coaSecret !== "") data.coaSecret = encryptNasSecret(String(body.coaSecret), `${device.code}:coa`);
       if (body.clearCoaSecret) data.coaSecret = null;
-      await db.nASDevice.update({ where: { id: device.id }, data });
+      if (mustCheckSecretUniqueness) {
+        await withNasRadiusSecretLock(async (tx) => {
+          await requireUniqueNasRadiusSecret(candidateCoaSecret, tx, device.id);
+          await tx.nASDevice.update({ where: { id: device.id }, data });
+        });
+      } else {
+        await db.nASDevice.update({ where: { id: device.id }, data });
+      }
       await audit({ actor: user, action: "NAS_DEVICE_UPDATE", entityType: "NASDevice", entityId: device.id, after: { ...data, apiSecret: data.apiSecret ? "«set»" : undefined, coaSecret: data.coaSecret ? "«set»" : undefined } });
       return ok({ id: device.id });
     }
