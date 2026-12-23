@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 // POST /api/mobile/auth/login — customer app login (UI-UX §6.3)
 // Adversarial hardening: per-account rate limiting + Secure cookie in production.
 import { NextRequest } from "next/server";
 import { handle, ok, ApiError } from "@/lib/api";
 import { loginCustomer, CUSTOMER_COOKIE } from "@/lib/customer-auth";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
@@ -14,9 +15,9 @@ export async function POST(req: NextRequest) {
     // password-spraying attacker rotate targeted addresses at 10/min each,
     // unlimited pairs — one shared IP budget (generous, so NAT offices are not
     // punished) caps the aggregate spray rate.
-    await enforceRateLimit(`login:portal-ip:${clientIp(req)}`, 30, 60_000);
-    await enforceRateLimit(`login:portal:${clientIp(req)}:${email}`, 10);
-    await enforceRateLimit(`login:portal-acct:${email}`, 10); // IP-independent cap (XFF is spoofable)
+    await enforceRateLimitStrict(`login:portal-ip:${clientIp(req)}`, 30, 60_000);
+    await enforceRateLimitStrict(`login:portal:${clientIp(req)}:${createHash("sha256").update(email).digest("hex")}`, 10);
+    await enforceRateLimitStrict(`login:portal-acct:${createHash("sha256").update(email).digest("hex")}`, 10); // IP-independent cap (XFF is spoofable)
     const ip = clientIp(req);
     const session = await loginCustomer(String(body.email), String(body.password), body.deviceLabel ? String(body.deviceLabel) : undefined, ip);
     // BR-045 honesty: the response says which older device sessions the cap
