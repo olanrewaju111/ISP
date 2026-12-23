@@ -60,6 +60,8 @@ export async function POST(req: NextRequest) {
       user.id,
       req.headers.get("user-agent") ?? undefined,
       authenticatedPasswordHash,
+      user.roleCode,
+      user.agentId,
     );
     await recordAuthEvent("LOGIN_SUCCESS", email, true, `Role ${user.roleCode}${evicted ? ` — BR-045 cap evicted ${evicted} older session(s)` : ""}`);
 
