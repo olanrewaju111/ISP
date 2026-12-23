@@ -46,6 +46,10 @@ export async function processAccountingEvent(opts: {
   ) {
     return { processed: false, anomaly: "COUNTER_IMPLAUSIBLE" };
   }
+  if (opts.sessionTimeSec !== undefined &&
+      (!Number.isSafeInteger(opts.sessionTimeSec) || opts.sessionTimeSec < 0 || opts.sessionTimeSec > 2147483647)) {
+    return { processed: false, anomaly: "SESSION_TIME_INVALID" };
+  }
   const corr = opts.correlationId ?? newCorrelationId("rad");
   const reportedAt = opts.reportedAt ?? new Date();
   let claim: { subscriptionId: string | null; anomaly?: string; usageChanged?: boolean } | null = null;
