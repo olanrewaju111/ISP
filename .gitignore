@@ -65,3 +65,8 @@ server.log
 /infra/freeradius/etc/clients.generated.conf.tmp-*
 /infra/freeradius/etc/clients.generated.conf.bak
 /infra/freeradius/etc/clients.generated.conf.bak.tmp-*
+
+# Local backup copies may contain old shared secrets or stale runtime configuration.
+*.bak
+*.bak-*
+*.backup-*
