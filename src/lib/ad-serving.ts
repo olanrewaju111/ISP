@@ -287,7 +287,13 @@ export function publicHttpUrlOrNull(raw: string | null | undefined): string | nu
   if (!raw) return null;
   const value = raw.trim();
   if (!value || value.length > 512) return null;
-  return /^https?:\/\//i.test(value) ? value : null;
+  try {
+    const parsed = new URL(value);
+    if (!/^https?:$/.test(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) return null;
+    return value;
+  } catch {
+    return null;
+  }
 }
 
 export async function pickCaptivePlacement(now: Date): Promise<CaptiveAd | null> {
