@@ -32,6 +32,8 @@ fi
 mapfile -t APP_CONTAINERS < <(docker compose -f "$COMPOSE_FILE" ps -q app)
 [[ "${#APP_CONTAINERS[@]}" -eq 1 ]] || fail "expected exactly one app container; found ${#APP_CONTAINERS[@]} (refusing partial policy coverage)"
 APP_ID="${APP_CONTAINERS[0]}"
+APP_HEALTH="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing-healthcheck{{end}}' "$APP_ID")"
+[[ "$APP_HEALTH" == "healthy" ]] || fail "app container is not healthy ($APP_HEALTH); refusing to change firewall state"
 INSPECT="$(docker inspect "$APP_ID")"
 APP_IPS="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; print(" ".join(n.get("IPAddress","") for n in d["NetworkSettings"]["Networks"].values() if n.get("IPAddress")))' <<<"$INSPECT")"
 APP_IPV6="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; print(" ".join(n.get("GlobalIPv6Address","") for n in d["NetworkSettings"]["Networks"].values() if n.get("GlobalIPv6Address")))' <<<"$INSPECT")"
