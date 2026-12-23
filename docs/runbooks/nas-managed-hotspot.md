@@ -73,9 +73,9 @@ HFX_NAS_EGRESS_ALLOWLIST=10.22.32.1:443/tcp,10.22.32.1:3799/udp \
   bash scripts/security/nas-egress-firewall.sh --dry-run
 
 # Apply only after confirming the displayed app source IPs and NAS endpoints.
-COMPOSE_FILE=infra/production/docker-compose.yml \
-HFX_NAS_EGRESS_ALLOWLIST=10.22.32.1:443/tcp,10.22.32.1:3799/udp \
-  sudo -E bash scripts/security/nas-egress-firewall.sh --apply
+sudo env COMPOSE_FILE=infra/production/docker-compose.yml \
+  HFX_NAS_EGRESS_ALLOWLIST=10.22.32.1:443/tcp,10.22.32.1:3799/udp \
+  bash scripts/security/nas-egress-firewall.sh --apply
 
 # Roll back only this script's dedicated chain and jumps.
 sudo bash scripts/security/nas-egress-firewall.sh --remove
