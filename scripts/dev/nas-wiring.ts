@@ -29,6 +29,9 @@ const nasApiSecret = process.env.NAS_API_SECRET?.trim();
 if (!nasRadiusSecret || !/^[0-9a-fA-F]{64}$/.test(nasRadiusSecret)) {
   throw new Error("NAS_RADIUS_SECRET must be a 64-character hex secret supplied by the operator; no lab default is provided");
 }
+if (arg("api-base") && (!nasApiSecret || !arg("api-user"))) {
+  throw new Error("--api-base requires NAS_API_SECRET and --api-user; provide the secret via environment, never argv");
+}
 
 const code = arg("code");
 const requestedIp = arg("ip");
