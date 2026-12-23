@@ -67,7 +67,7 @@ Re-run the dry-run after container recreation because Docker may assign a new ap
 
 ### Encrypt existing NAS credentials
 
-`apiSecret` and `coaSecret` are stored as AES-256-GCM ciphertext, bound to NAS code and credential purpose. Set a dedicated stable key; do not reuse `RADIUS_REST_SECRET` or `NAS_RADIUS_SECRET`.
+`apiSecret` and `coaSecret` are stored as AES-256-GCM ciphertext, bound to NAS code and credential purpose. Set a dedicated stable key; do not reuse `RADIUS_REST_SECRET` or `NAS_RADIUS_SECRET`. Legacy lab shared-secret literals were present in earlier repository history. Removing them from the current tree does not erase Git history: treat every former lab default as compromised and never reuse it. Generate fresh values for `NAS_RADIUS_SECRET`, `RADIUS_REST_SECRET`, and any RouterOS API credential that may have reused a sample value; rotate the RouterOS `/radius` entry and FreeRADIUS client secret together.
 
 ```sh
 # Generate once and store in the deployment secret manager / protected .env.
