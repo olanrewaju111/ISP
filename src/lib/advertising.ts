@@ -266,6 +266,43 @@ export function hasServingHistory(placements: { impressions: number; clicks: num
   return placements.some((placement) => placement.impressions > 0 || placement.clicks > 0);
 }
 
+export type CampaignSpendReconciliation = {
+  status: "RECONCILED" | "MISMATCH";
+  counterSpendKobo: number;
+  eventSpendKobo: number;
+  counterImpressions: number;
+  eventImpressions: number;
+  counterClicks: number;
+  eventClicks: number;
+};
+
+/** Compare fast placement counters with the immutable billing event ledger. */
+export function reconcileCampaignSpend(
+  campaign: Pick<SpendCampaign, "pricingModel" | "cpmKobo" | "cpcKobo">,
+  placements: { impressions: number; clicks: number }[],
+  eventImpressions: number,
+  eventClicks: number,
+  eventClickRevenueKobo: number,
+): CampaignSpendReconciliation {
+  const counterSpendKobo = derivedSpendKobo(campaign, placements);
+  const eventSpendKobo = campaign.pricingModel === "CPC"
+    ? Math.max(0, eventClickRevenueKobo)
+    : Math.floor((Math.max(0, eventImpressions) * Math.max(0, campaign.cpmKobo ?? 0)) / 1000);
+  const counterImpressions = placements.reduce((sum, placement) => sum + Math.max(0, placement.impressions), 0);
+  const counterClicks = placements.reduce((sum, placement) => sum + Math.max(0, placement.clicks), 0);
+  return {
+    status: counterImpressions === eventImpressions && counterClicks === eventClicks && counterSpendKobo === eventSpendKobo
+      ? "RECONCILED"
+      : "MISMATCH",
+    counterSpendKobo,
+    eventSpendKobo,
+    counterImpressions,
+    eventImpressions,
+    counterClicks,
+    eventClicks,
+  };
+}
+
 export function derivedSpendKobo(
   campaign: Pick<SpendCampaign, "pricingModel" | "cpmKobo" | "cpcKobo">,
   placements: { impressions: number; clicks: number }[],
