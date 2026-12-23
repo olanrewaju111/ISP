@@ -674,7 +674,7 @@ try {
     await db.advertisementPlacement.updateMany({ where: { id: { in: otherSmsFooters.map((p) => p.id) } }, data: { status: "PAUSED" } });
     const smsHealthy = await db.advertisementPlacement.create({ data: { campaignId: camp.id, name: "sms footer healthy", surface: "SMS_FOOTER", status: "ACTIVE", creativeTitle: "Refer a friend", creativeBody: "Get 500MB per signup." } });
     const smsCapped = await db.advertisementPlacement.create({ data: { campaignId: cappedCamp.id, name: "sms footer capped", surface: "SMS_FOOTER", status: "ACTIVE", creativeTitle: "Never serves", creativeBody: "Budget exhausted." } });
-    const picked = await pickSmsFooter(new Date());
+    const picked = await pickSmsFooter(new Date(), true);
     const pickedHealthy = picked?.placementId === smsHealthy.id && picked.text.includes("Refer a friend");
     // provider dispatch with TERMII unconfigured -> sent=false -> zero impressions
     const sentBefore = await db.advertisementPlacement.findUnique({ where: { id: smsHealthy.id } })!;
