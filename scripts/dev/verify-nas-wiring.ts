@@ -299,6 +299,25 @@ try {
   check("RadiusSession ACTIVE on the bench NAS (acct Start) with Interim counters flowing (lab-accelerated 3 s)",
     Boolean(session && session.status === "ACTIVE" && session.inputOctetsMb > 0), session);
 
+  // Forged NAS-IP-Address is metadata only. The packet-source value is
+  // supplied by FreeRADIUS and must match the registered NAS row exactly.
+  const beforeSpoof = session ? await db.radiusSession.findUnique({ where: { id: session.id } }) : null;
+  const spoofAccounting = await api("/api/aaa/radius/accounting", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-RADIUS-SECRET": process.env.RADIUS_REST_SECRET ?? "" },
+    body: JSON.stringify({
+      statusType: "INTERIM", sessionKey: session?.sessionKey, userName: code,
+      nasIdentifier: NAS_CODE, nasIp: "127.0.0.1", radiusSourceIp: "203.0.113.77",
+      inputOctets: 4294967295, outputOctets: 4294967295,
+    }),
+  });
+  const afterSpoof = session ? await db.radiusSession.findUnique({ where: { id: session.id } }) : null;
+  check("forged NAS-IP-Address cannot override mismatched FreeRADIUS packet source",
+    spoofAccounting.status === 200 && spoofAccounting.body.anomaly === "UNKNOWN_NAS" &&
+      beforeSpoof?.inputOctetsMb === afterSpoof?.inputOctetsMb &&
+      beforeSpoof?.outputOctetsMb === afterSpoof?.outputOctetsMb,
+    { status: spoofAccounting.status, body: spoofAccounting.body, before: beforeSpoof, after: afterSpoof });
+
   // Adversarial accounting regression: upload-only Interim snapshots must
   // consume usage atomically even when the download counter is unchanged.
   const uploadSubBefore = session?.subscriptionId
