@@ -65,12 +65,15 @@ async function withBillableCampaignLock<T>(
   return db.$transaction(async (tx) => {
     // Lock in a consistent parent-to-child order. Status changes to campaign,
     // advertiser or placement then serialize against the billable event too.
-    const locked = await tx.$queryRaw<Array<{ id: string; advertiserId: string }>>`SELECT "id", "advertiserId" FROM "AdvertisingCampaign" WHERE "id" = ${campaignId} FOR UPDATE`;
-    if (!locked.length) return null;
-    const advertiserLock = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Advertiser" WHERE "id" = ${locked[0].advertiserId} FOR UPDATE`;
-    if (!advertiserLock.length) return null;
-    const placementLock = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdvertisementPlacement" WHERE "id" = ${placementId} AND "campaignId" = ${campaignId} FOR UPDATE`;
-    if (!placementLock.length) return null;
+    // A no-op UPDATE is a portable write lock: PostgreSQL holds the row lock,
+    // while SQLite serializes writers at database level. The same code path is
+    // exercised by the SQLite CI integration database and PostgreSQL runtime.
+    const campaignLock = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "id" = "id" WHERE "id" = ${campaignId}`;
+    if (campaignLock !== 1) return null;
+    const advertiserLock = await tx.$executeRaw`UPDATE "Advertiser" SET "id" = "id" WHERE "id" = (SELECT "advertiserId" FROM "AdvertisingCampaign" WHERE "id" = ${campaignId})`;
+    if (advertiserLock !== 1) return null;
+    const placementLock = await tx.$executeRaw`UPDATE "AdvertisementPlacement" SET "id" = "id" WHERE "id" = ${placementId} AND "campaignId" = ${campaignId}`;
+    if (placementLock !== 1) return null;
 
     const placement = await tx.advertisementPlacement.findUnique({
       where: { id: placementId },
