@@ -22,7 +22,7 @@ import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 const SLIDER_LIMIT = 6;
 
 export async function GET(req: NextRequest) {
-  return handle(async () => {
+  const response = await handle(async () => {
     // Walk-in visitors sit behind shared NAT, so the bucket is generous —
     // this caps serve-endpoint hammering, not honest portal loads.
     await enforceRateLimitStrict(`ads-captive:${clientIp(req)}`, 20, 60_000);
@@ -41,4 +41,6 @@ export async function GET(req: NextRequest) {
       reason: "OK",
     });
   });
+  response.headers.set("Cache-Control", "no-store, max-age=0");
+  return response;
 }
