@@ -713,7 +713,7 @@ model NASDevice {
   vendor           String // MIKROTIK | OPNSENSE | CISCO | OTHER
   model            String?
   softwareVersion  String?
-  ipAddress        String
+  ipAddress        String   @unique
   hotspotAddress   String? // client-facing RouterOS HotSpot login address, distinct from the RADIUS source IP
   site             String
   status           String   @default("ONLINE") // ONLINE | OFFLINE | MAINTENANCE
