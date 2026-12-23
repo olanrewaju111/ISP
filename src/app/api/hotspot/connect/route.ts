@@ -11,7 +11,7 @@
 //   - lifecycle outcomes are explained messages, never raw 500s.
 import { NextRequest } from "next/server";
 import { createHash } from "node:crypto";
-import { handle, ok } from "@/lib/api";
+import { ApiError, handle, ok } from "@/lib/api";
 import { connectVoucher, normalizeMac } from "@/lib/hotspot";
 import { ensureHotspotPortalCredential, type HotspotPortalCredential } from "@/lib/hotspot-portal";
 import {
