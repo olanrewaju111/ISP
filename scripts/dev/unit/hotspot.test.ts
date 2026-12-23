@@ -83,7 +83,7 @@ describe("chilliHandbackTrusted — browser-supplied controller address", () => 
 describe("buildNasRedirect", () => {
   const code = "HFXV-1234-ABCD-5678";
   test("CoovaChilli: uamip/uamport win — the controller that intercepted the client does the logon", () => {
-    const r = buildNasRedirect({ code, nasIpAddress: "10.10.4.1", uamip: "10.5.50.1", uamport: "3990", dst: "http://example.com/x" });
+    const r = buildNasRedirect({ code, nasIpAddress: "10.5.50.1", uamip: "10.5.50.1", uamport: "3990", dst: "http://example.com/x" });
     expect(r.adapter).toBe("CHILLI");
     expect(r.url).toBe(`http://10.5.50.1:3990/logon?username=${encodeURIComponent(code)}&password=${encodeURIComponent(code)}`);
   });
@@ -94,6 +94,17 @@ describe("buildNasRedirect", () => {
       expect(r.url).not.toContain("username=");
       expect(r.url).not.toContain("password=");
     }
+  });
+  test("CoovaChilli: custom port is accepted only when registered with the same NAS IP", () => {
+    const allowed = buildNasRedirect({ code, nasIpAddress: "10.5.50.1:8080", uamip: "10.5.50.1", uamport: "8080" });
+    expect(allowed.adapter).toBe("CHILLI");
+    expect(allowed.url).toContain("http://10.5.50.1:8080/logon?");
+    const wrongPort = buildNasRedirect({ code, nasIpAddress: "10.5.50.1:8080", uamip: "10.5.50.1", uamport: "3990" });
+    expect(wrongPort.adapter).toBe("MIKROTIK");
+    expect(wrongPort.url).not.toContain("username=");
+    const wrongIp = buildNasRedirect({ code, nasIpAddress: "10.10.4.1", uamip: "10.5.50.1", uamport: "3990" });
+    expect(wrongIp.adapter).toBe("MIKROTIK");
+    expect(wrongIp.url).not.toContain("username=");
   });
   test("MikroTik: trusted login endpoint contains no voucher credentials, dst preserved + popup", () => {
     const r = buildNasRedirect({ code, nasIpAddress: "10.10.4.1", dst: "http://example.com/a b?c=1&d=2" });
