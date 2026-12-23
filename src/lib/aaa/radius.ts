@@ -664,9 +664,9 @@ export function radiusSourceMatches(configured: string, observed: string | undef
   // NASDevice.ipAddress is validated and stored as a bare IP literal (no port,
   // CIDR, hostname or URL). Compare the FreeRADIUS packet-source literal exactly;
   // do not accept NAS-IP-Address or any caller-provided forwarded header here.
-  const expected = configured.trim().replace(/^\[|\]$/g, "").toLowerCase();
-  const actual = observed.trim().replace(/^\[|\]$/g, "").toLowerCase();
-  return isIP(expected) === 4 && isIP(actual) === 4 && expected === actual;
+  // Both values are canonical bare IPv4 literals. Do not normalize whitespace,
+  // brackets, ports or alternate representations into an authorization match.
+  return isIP(configured) === 4 && isIP(observed) === 4 && configured === observed;
 }
 
 /** Resolve only a pre-registered NAS. Accounting must never provision trust. */
