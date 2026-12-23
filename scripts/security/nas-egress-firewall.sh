@@ -7,7 +7,6 @@ COMPOSE_FILE="${COMPOSE_FILE:-infra/production/docker-compose.yml}"
 MODE="${1:---dry-run}"
 CHAIN="MWC-NAS-EGRESS"
 ALLOWLIST="${HFX_NAS_EGRESS_ALLOWLIST:-}"
-RADIUS_SOURCE_ALLOWLIST="${HFX_RADIUS_SOURCE_ALLOWLIST:-}"
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
 [[ "$MODE" == "--dry-run" || "$MODE" == "--apply" || "$MODE" == "--remove" ]] || fail "usage: $0 [--dry-run|--apply|--remove]"
@@ -39,15 +38,6 @@ APP_IPV6="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; prin
 [[ -n "$APP_IPS" ]] || fail "app container has no IPv4 address"
 [[ -z "$APP_IPV6" ]] || fail "app container has IPv6 addresses ($APP_IPV6); configure and verify equivalent ip6tables egress restrictions before applying"
 
-mapfile -t RADIUS_CONTAINERS < <(docker compose -f "$COMPOSE_FILE" ps -q freeradius)
-[[ "${#RADIUS_CONTAINERS[@]}" -eq 1 ]] || fail "expected exactly one FreeRADIUS container; found ${#RADIUS_CONTAINERS[@]} (refusing partial ingress policy coverage)"
-RADIUS_ID="${RADIUS_CONTAINERS[0]}"
-RADIUS_INSPECT="$(docker inspect "$RADIUS_ID")"
-RADIUS_IPS="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; print(" ".join(n.get("IPAddress","") for n in d["NetworkSettings"]["Networks"].values() if n.get("IPAddress")))' <<<"$RADIUS_INSPECT")"
-RADIUS_IPV6="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read())[0]; print(" ".join(n.get("GlobalIPv6Address","") for n in d["NetworkSettings"]["Networks"].values() if n.get("GlobalIPv6Address")))' <<<"$RADIUS_INSPECT")"
-[[ -n "$RADIUS_IPS" ]] || fail "FreeRADIUS container has no IPv4 address"
-[[ -z "$RADIUS_IPV6" ]] || fail "FreeRADIUS container has IPv6 addresses ($RADIUS_IPV6); configure equivalent ingress restrictions before applying"
-
 # Preserve required app-to-DB/cache traffic. These are resolved from the same
 # Compose project, not accepted as operator-supplied arbitrary destinations.
 DEPENDENCY_TARGETS=()
@@ -68,31 +58,12 @@ done
 
 if [[ "$MODE" != "--remove" ]]; then
   [[ -n "$ALLOWLIST" ]] || fail "set HFX_NAS_EGRESS_ALLOWLIST=IPv4:port/tcp[,IPv4:port/udp...] to the exact NAS management endpoints"
-  [[ -n "$RADIUS_SOURCE_ALLOWLIST" ]] || fail "set HFX_RADIUS_SOURCE_ALLOWLIST=IPv4[,IPv4...] to the exact NAS RADIUS packet-source addresses"
 fi
 
 declare -a APP_SOURCES=()
 read -r -a APP_SOURCES <<<"$APP_IPS"
-declare -a RADIUS_DESTINATIONS=()
-read -r -a RADIUS_DESTINATIONS <<<"$RADIUS_IPS"
-declare -a RADIUS_SOURCES=()
 declare -a TARGETS=()
 if [[ "$MODE" != "--remove" ]]; then
-  IFS=',' read -r -a RAW_RADIUS_SOURCES <<<"$RADIUS_SOURCE_ALLOWLIST"
-  for source in "${RAW_RADIUS_SOURCES[@]}"; do
-    python3 - "$source" <<'PY' || exit 1
-import ipaddress, sys
-try:
-    address = ipaddress.IPv4Address(sys.argv[1])
-    if not any(address in ipaddress.ip_network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
-        raise ValueError("RADIUS source must be RFC1918 private")
-except Exception:
-    print(f"Invalid RADIUS source {sys.argv[1]!r}; expected a private IPv4 literal", file=sys.stderr)
-    sys.exit(1)
-PY
-    RADIUS_SOURCES+=("$source")
-  done
-  [[ "${#RADIUS_SOURCES[@]}" -gt 0 ]] || fail "RADIUS source allowlist must contain at least one private IPv4 address"
   IFS=',' read -r -a RAW_TARGETS <<<"$ALLOWLIST"
   for target in "${RAW_TARGETS[@]}"; do
     python3 - "$target" <<'PY' || exit 1
@@ -117,14 +88,12 @@ fi
 echo "Compose: $COMPOSE_FILE"
 echo "App container: $APP_ID"
 echo "App IPv4 source(s): ${APP_SOURCES[*]}"
-echo "FreeRADIUS container IPv4 destination(s): ${RADIUS_DESTINATIONS[*]}"
-echo "Allowed NAS RADIUS source(s): ${RADIUS_SOURCES[*]:-(none)}"
 echo "NAS management endpoint allowlist: ${TARGETS[*]:-(none)}"
 echo "Required Compose dependencies: ${DEPENDENCY_TARGETS[*]}"
 echo "Mode: $MODE"
 
 if [[ "$MODE" == "--dry-run" ]]; then
-  echo "Would allow only listed NAS UDP/1812+1813 sources to FreeRADIUS, allow required Compose DB/cache endpoints plus listed NAS management endpoints, then drop other private/link-local/CGNAT IPv4 app egress."
+  echo "Would allow required Compose DB/cache endpoints plus listed NAS management endpoints, then drop other private/link-local/CGNAT IPv4 egress from the app container."
   echo "No firewall state changed."
   exit 0
 fi
@@ -135,19 +104,6 @@ if ! iptables -w -S "$CHAIN" >/dev/null 2>&1; then
   iptables -w -N "$CHAIN"
 fi
 iptables -w -F "$CHAIN"
-
-# RADIUS ingress is checked before ESTABLISHED so a previously-open session
-# from an unapproved source cannot bypass the exact NAS source allowlist.
-for radius_ip in "${RADIUS_DESTINATIONS[@]}"; do
-  for source in "${RADIUS_SOURCES[@]}"; do
-    for port in 1812 1813; do
-      iptables -w -A "$CHAIN" -s "$source/32" -d "$radius_ip/32" -p udp --dport "$port" -j RETURN
-    done
-  done
-  for port in 1812 1813; do
-    iptables -w -A "$CHAIN" -d "$radius_ip/32" -p udp --dport "$port" -j DROP
-  done
-done
 
 # Preserve already-established app egress flows during a controlled rollout;
 # new private connections still need an explicit NAS endpoint allow rule below.
@@ -181,11 +137,4 @@ for source in "${APP_SOURCES[@]}"; do
   iptables -w -C DOCKER-USER -s "$source/32" -j "$CHAIN" 2>/dev/null ||
     iptables -w -I DOCKER-USER 1 -s "$source/32" -j "$CHAIN"
 done
-for radius_ip in "${RADIUS_DESTINATIONS[@]}"; do
-  for port in 1812 1813; do
-    iptables -w -C DOCKER-USER -d "$radius_ip/32" -p udp --dport "$port" -j "$CHAIN" 2>/dev/null ||
-      iptables -w -I DOCKER-USER 1 -d "$radius_ip/32" -p udp --dport "$port" -j "$CHAIN"
-  done
-done
-
-echo "Applied $CHAIN: app private egress and NAS-only RADIUS ingress. Re-run after container recreation; use --remove to roll back."
+echo "Applied $CHAIN for app IPv4 source(s). Re-run after container recreation; use --remove to roll back."
