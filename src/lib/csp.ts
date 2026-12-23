@@ -46,7 +46,7 @@ export function nasFormActionOrigins(
   if (!privateHost) return [];
 
   const origins = new Set<string>([
-    `http://${host}${explicitPort ? `:${port}` : ""}`,
+    new URL(`http://${host}${explicitPort ? `:${port}` : ""}`).origin,
   ]);
 
   const uamIp = (uamip ?? "").trim();
@@ -57,7 +57,7 @@ export function nasFormActionOrigins(
       /^\d{1,5}$/.test(uamPortText) &&
       Number.isInteger(uamPort) && uamPort >= 1 && uamPort <= 65535 &&
       uamPort === registeredUamPort) {
-    origins.add(`http://${uamIp}:${uamPort}`);
+    origins.add(new URL(`http://${uamIp}:${uamPort}`).origin);
   }
 
   return [...origins];
