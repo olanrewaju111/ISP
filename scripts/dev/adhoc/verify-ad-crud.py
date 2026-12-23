@@ -70,6 +70,21 @@ d, s = api(admin, "/api/advertising", {"action": "CREATE_PLACEMENT", "campaignId
     "creativeTitle": "CRUD probe banner", "creativeBody": "Verify the CRUD round."})
 pid = d["data"]["placement"]["id"]
 check("QA placement created (PENDING_APPROVAL)", s == 201, pid)
+# Four-eyes placement edit round: a second reviewer approves; a creative edit
+# must clear the old approval stamp and return the placement to review.
+d, s = api(reviewer, "/api/advertising", {"action": "SET_PLACEMENT_STATUS", "placementId": pid, "status": "ACTIVE"})
+check("second reviewer approves placement", s == 200 and d["data"]["placement"]["status"] == "ACTIVE", s)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_PLACEMENT", "placementId": pid,
+    "creativeTitle": "CRUD probe banner revised", "creativeBody": "Verify placement edit and re-review."})
+check("placement creative edit returns it to PENDING_APPROVAL", s == 200
+      and d["data"]["placement"]["status"] == "PENDING_APPROVAL" and d["data"]["placement"]["reReview"] is True, d.get("data", {}).get("placement"))
+d, s = api(admin, "/api/advertising")
+p_row = next((p for a in d["data"]["advertisers"] for camp in a["campaigns"] for p in camp["placements"] if p["id"] == pid), None)
+check("placement edit clears stale approvedBy / approvedAt stamps", bool(p_row)
+      and p_row.get("approvedBy") is None and p_row.get("approvedAt") is None)
+d, s = api(reviewer, "/api/advertising", {"action": "SET_PLACEMENT_STATUS", "placementId": pid, "status": "ACTIVE"})
+check("second reviewer can re-approve edited placement", s == 200 and d["data"]["placement"]["status"] == "ACTIVE", s)
+
 d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
     "name": "QA CRUD campaign v2", "budgetNaira": 150})
 check("campaign edit on PENDING_APPROVAL: applied, no re-review needed", s == 200 and d["data"]["campaign"]["reReview"] == False, d["data"]["campaign"])
@@ -83,6 +98,10 @@ check("second reviewer approves the campaign", s == 200 and d["data"]["campaign"
 d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid, "budgetNaira": 200})
 check("material edit on APPROVED campaign resets it to PENDING_APPROVAL (four-eyes)", s == 200
       and d["data"]["campaign"]["status"] == "PENDING_APPROVAL" and d["data"]["campaign"]["reReview"] == True, d["data"]["campaign"])
+d, s = api(admin, "/api/advertising")
+camp_row = next((c for a in d["data"]["advertisers"] for c in a["campaigns"] if c["id"] == cid), None)
+check("campaign edit clears stale approvedBy / approvedAt stamps", bool(camp_row)
+      and camp_row.get("approvedBy") is None and camp_row.get("approvedAt") is None)
 d, s = api(reviewer, "/api/advertising", {"action": "SET_STATUS", "campaignId": cid, "status": "APPROVED"})
 check("re-approved after edit", s == 200, s)
 d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid, "budgetNaira": None})
@@ -102,6 +121,11 @@ check("pause for the pause-then-edit flow", s == 200, s)
 d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid, "name": "QA CRUD campaign v3"})
 check("PAUSED campaign is editable (was a dead end before this round)", s == 200
       and d["data"]["campaign"]["status"] == "PENDING_APPROVAL", d["data"]["campaign"])
+d, s = api(reviewer, "/api/advertising", {"action": "SET_STATUS", "campaignId": cid, "status": "REJECTED"})
+check("reviewer can reject the resubmitted campaign", s == 200 and d["data"]["campaign"]["status"] == "REJECTED", s)
+d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid, "name": "QA CRUD campaign resubmitted"})
+check("editing a REJECTED campaign resubmits it to PENDING_APPROVAL", s == 200
+      and d["data"]["campaign"]["status"] == "PENDING_APPROVAL" and d["data"]["campaign"]["reReview"] is True, d.get("data", {}).get("campaign"))
 
 # ---- 3. blocked deletes against real serving history (non-destructive) ------
 d, s = api(admin, "/api/advertising")

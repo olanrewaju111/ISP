@@ -31,9 +31,10 @@ describe("campaign lifecycle", () => {
     expect(isLegalTransition("ENDED", "LIVE")).toBe(false);
     expect(isLegalTransition("LIVE", "APPROVED")).toBe(false);
   });
-  test("terminal statuses have no outgoing transitions", () => {
+  test("ENDED is terminal; a rejected campaign can only return to review via resubmission", () => {
     expect(isLegalTransition("ENDED", "ENDED")).toBe(false);
-    expect(isLegalTransition("REJECTED", "PENDING_APPROVAL")).toBe(false);
+    expect(isLegalTransition("REJECTED", "PENDING_APPROVAL")).toBe(true);
+    expect(isLegalTransition("REJECTED", "LIVE")).toBe(false);
   });
   test("only APPROVED/LIVE are approval-grade (four-eyes scope)", () => {
     expect(isApprovalGradeTransition("APPROVED")).toBe(true);
@@ -327,7 +328,7 @@ describe("campaign edit + delete guards (CRUD round)", () => {
     expect(campaignEditReset("PAUSED", true)).toBe("PENDING_APPROVAL");
     // PENDING/REJECTED have no approval to invalidate; no reset.
     expect(campaignEditReset("PENDING_APPROVAL", true)).toBe(null);
-    expect(campaignEditReset("REJECTED", true)).toBe(null);
+    expect(campaignEditReset("REJECTED", true)).toBe("PENDING_APPROVAL");
     // A no-op save never invalidates a review.
     expect(campaignEditReset("APPROVED", false)).toBe(null);
   });

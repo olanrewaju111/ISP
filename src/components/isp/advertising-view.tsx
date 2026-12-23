@@ -334,8 +334,9 @@ export function AdvertisingView({ me }: ViewProps) {
                         <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" title="Edit name, contact and notes"
                           onClick={() => setEditAdvertiserFor({ a: adv })}><Pencil className="h-2.5 w-2.5" /> Edit</Button>
                         <Button size="sm" variant="outline" className="h-6 border-red-200 px-2 text-[10px] text-red-600 hover:bg-red-50"
-                          title={adv.campaigns.length ? `Blocked while ${adv.campaigns.length} campaign(s) remain` : "Delete this advertiser"}
-                          onClick={() => setDeleteFor({ kind: "advertiser", id: adv.id, name: adv.name, context: adv.campaigns.length ? `${adv.campaigns.length} campaign(s) attached — the delete will be refused` : "no campaigns attached" })}>
+                          disabled={adv.campaigns.length > 0}
+                          title={adv.campaigns.length ? `Delete the ${adv.campaigns.length} campaign(s) first` : "Delete this advertiser"}
+                          onClick={() => setDeleteFor({ kind: "advertiser", id: adv.id, name: adv.name, context: adv.campaigns.length ? `${adv.campaigns.length} campaign(s) attached — delete them first` : "no campaigns attached" })}>
                           <Trash2 className="h-2.5 w-2.5" /> Delete
                         </Button>
                       </div>
@@ -419,16 +420,16 @@ export function AdvertisingView({ me }: ViewProps) {
                                     {p.status === "PAUSED" ? (
                                       <Button size="sm" variant="outline" className="h-6 border-emerald-200 px-2 text-[10px] text-emerald-700 hover:bg-emerald-50" onClick={() => setPlacementStatus(p.id, "ACTIVE")}>Resume</Button>
                                     ) : null}
-                                    {placementEditable ? (
-                                      <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => setEditFor({ p, campaignName: c.name })}>Edit</Button>
-                                    ) : null}
-                                    {c.status !== "LIVE" ? (
-                                      <Button size="sm" variant="outline" className="h-6 border-red-200 px-2 text-[10px] text-red-600 hover:bg-red-50"
-                                        title={p.impressions || p.clicks ? "Has serving history — deletion is refused (billing trail)" : "Delete this placement"}
-                                        onClick={() => setDeleteFor({ kind: "placement", id: p.id, name: p.name, context: (p.impressions || p.clicks) ? `${p.impressions} impr / ${p.clicks} clicks of history — the delete will be refused` : "no serving history" })}>
-                                        <Trash2 className="h-2.5 w-2.5" /> Delete
-                                      </Button>
-                                    ) : null}
+                                    <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]"
+                                      disabled={!placementEditable}
+                                      title={placementEditable ? "Edit placement creative and settings" : `Pause the campaign before editing (current campaign status: ${c.status})`}
+                                      onClick={() => setEditFor({ p, campaignName: c.name })}>Edit</Button>
+                                    <Button size="sm" variant="outline" className="h-6 border-red-200 px-2 text-[10px] text-red-600 hover:bg-red-50"
+                                      disabled={c.status === "LIVE" || p.impressions > 0 || p.clicks > 0}
+                                      title={c.status === "LIVE" ? "Pause the campaign before deleting a placement" : p.impressions || p.clicks ? "Serving history is retained for billing — pause or reject this placement instead" : "Delete this placement"}
+                                      onClick={() => setDeleteFor({ kind: "placement", id: p.id, name: p.name, context: (p.impressions || p.clicks) ? `${p.impressions} impr / ${p.clicks} clicks of history — billing records must be retained` : "no serving history" })}>
+                                      <Trash2 className="h-2.5 w-2.5" /> Delete
+                                    </Button>
                                   </div>
                                 ) : null}
                               </div>
@@ -473,14 +474,14 @@ export function AdvertisingView({ me }: ViewProps) {
                                       </>
                                     )
                                   ) : null}
-                                  {["PENDING_APPROVAL", "APPROVED", "PAUSED", "REJECTED"].includes(c.status) ? (
-                                    <Button size="sm" variant="outline" className="h-7 px-2"
-                                      title={c.status === "PAUSED" ? "Edit — material changes send it back to PENDING_APPROVAL" : "Edit campaign"}
-                                      onClick={() => setEditCampaignFor({ c, advertiserName: adv.name })}><Pencil className="h-3 w-3" /> Edit</Button>
-                                  ) : null}
+                                  <Button size="sm" variant="outline" className="h-7 px-2"
+                                    disabled={!["PENDING_APPROVAL", "APPROVED", "PAUSED", "REJECTED"].includes(c.status)}
+                                    title={c.status === "LIVE" ? "Pause the campaign before editing" : c.status === "ENDED" ? "Ended campaigns are closed and cannot be edited" : c.status === "PAUSED" ? "Edit — material changes send it back to PENDING_APPROVAL" : "Edit campaign"}
+                                    onClick={() => setEditCampaignFor({ c, advertiserName: adv.name })}><Pencil className="h-3 w-3" /> Edit</Button>
                                   <Button size="sm" variant="outline" className="h-7 border-red-200 px-2 text-red-600 hover:bg-red-50"
-                                    title={c.status === "LIVE" ? "Blocked while LIVE — pause first" : c.placements.length ? "Blocked while placements exist" : "Delete this campaign"}
-                                    onClick={() => setDeleteFor({ kind: "campaign", id: c.id, name: c.name, context: c.status === "LIVE" ? "LIVE — pause it first" : c.placements.length ? `${c.placements.length} placement(s) attached — the delete will be refused` : "no placements attached" })}>
+                                    disabled={c.status === "LIVE" || c.placements.length > 0}
+                                    title={c.status === "LIVE" ? "Pause the campaign before deleting it" : c.placements.length ? "Delete all placements first; placements with serving history must be retained" : "Delete this campaign"}
+                                    onClick={() => setDeleteFor({ kind: "campaign", id: c.id, name: c.name, context: c.status === "LIVE" ? "LIVE — pause it first" : c.placements.length ? `${c.placements.length} placement(s) attached — delete them first; serving history cannot be deleted` : "no placements attached" })}>
                                     <Trash2 className="h-3 w-3" /> Delete
                                   </Button>
                                 </>
@@ -684,7 +685,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
       const res = await fetch("/api/ads/upload", { method: "POST", body: fd });
       const data = await res.json().catch(() => null);
       const url = data?.data?.url as string | undefined;
-      if (!res.ok || !url) throw new Error((data?.message as string) ?? "Upload failed");
+      if (!res.ok || !url) throw new Error((data?.error?.message as string) ?? (data?.message as string) ?? "Banner upload failed");
       setCreativeImageUrl(url);
       toast.success("Banner uploaded to the platform — image path attached");
     } catch (e) {
@@ -698,6 +699,8 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
 
   const campaigns = advertisers.flatMap((a) => a.campaigns.map((c) => ({ id: c.id, label: `${a.name} / ${c.name}` })));
   const open = mode !== null;
+  const campaignRateInvalid = (mode === "campaign" || mode === "edit-campaign")
+    && (!rate.trim() || !Number.isFinite(Number(rate)) || Number(rate) <= 0);
   const toggle = (list: string[], setList: (v: string[]) => void, v: string) =>
     setList(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
@@ -743,7 +746,14 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
         if ((budget ? Number(budget) : null) !== (ec.budgetNaira ?? null)) payload.budgetNaira = budget ? Number(budget) : null;
         if (pricingModel !== ec.pricingModel) payload.pricingModel = pricingModel;
         const existingRate = ec.pricingModel === "CPC" ? ec.cpcNaira : ec.cpmNaira;
-        if ((rate ? Number(rate) : null) !== (existingRate ?? null)) payload[pricingModel === "CPC" ? "cpcNaira" : "cpmNaira"] = rate ? Number(rate) : null;
+        // Switching CPM ↔ CPC must submit the rate for the NEW model even
+        // when the numeric value happens to equal the old model's rate.
+        if (pricingModel !== ec.pricingModel || (rate ? Number(rate) : null) !== (existingRate ?? null)) {
+          payload[pricingModel === "CPC" ? "cpcNaira" : "cpmNaira"] = rate ? Number(rate) : null;
+        }
+        if (pricingModel !== ec.pricingModel) {
+          payload[pricingModel === "CPC" ? "cpmNaira" : "cpcNaira"] = null;
+        }
         if ((startsAt || null) !== (ec.startsAt ? ec.startsAt.slice(0, 10) : null)) payload.startsAt = startsAt || null;
         if ((endsAt || null) !== (ec.endsAt ? ec.endsAt.slice(0, 10) : null)) payload.endsAt = endsAt || null;
         if (JSON.stringify([customerTypes, productCategories]) !== JSON.stringify([ec.targeting.customerTypes ?? [], ec.targeting.productCategories ?? []])) payload.targeting = { customerTypes, productCategories };
@@ -755,13 +765,20 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
         // trigger the re-review reset on the API.
         const payload: Record<string, unknown> = { action: "UPDATE_PLACEMENT", placementId: ep.id };
         if (name !== (ep.name ?? "")) payload.name = name;
+        if (surface !== ep.surface) payload.surface = surface;
         if ((creativeTitle || null) !== (ep.creativeTitle ?? null)) payload.creativeTitle = creativeTitle || null;
         if ((creativeBody || null) !== (ep.creativeBody ?? null)) payload.creativeBody = creativeBody || null;
         if ((creativeImageUrl || null) !== (ep.creativeImageUrl ?? null)) payload.creativeImageUrl = creativeImageUrl || null;
         if ((targetUrl || null) !== (ep.targetUrl ?? null)) payload.targetUrl = targetUrl || null;
         if (Number(weight) !== (ep.weight ?? 1)) payload.weight = Number(weight);
-        await post("/api/advertising", payload);
-        toast.success("Placement updated — content changes go back to PENDING_APPROVAL for review");
+        if (Object.keys(payload).length === 2) {
+          toast.error("No changes to save");
+          return;
+        }
+        const res = await post<{ reReview?: boolean }>("/api/advertising", payload);
+        toast.success(res.reReview
+          ? "Placement updated — creative returned to PENDING_APPROVAL; a second reviewer must approve it again"
+          : "Placement details updated");
       }
       onDone();
     } catch (e) {
@@ -772,7 +789,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
   };
 
   return (
-    <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
+    <Dialog open={open} onOpenChange={(v) => { if (!v && !busy && !uploading) onClose(); }}>
       <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{mode === "advertiser" ? "New advertiser" : mode === "edit-advertiser" ? "Edit advertiser" : mode === "campaign" ? "New campaign (PENDING_APPROVAL)" : mode === "edit-campaign" ? `Edit campaign — ${editCampaign?.advertiserName ?? ""}` : mode === "edit-placement" ? `Edit placement — ${editPlacement?.campaignName ?? ""}` : "New placement with creatives + tracking"}</DialogTitle>
@@ -790,7 +807,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
           {mode === "campaign" || mode === "edit-campaign" ? (
             <>
               {mode === "edit-campaign" ? (
-                <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Review guard: any change to the name, budget, window, pricing or targeting sends an APPROVED/PAUSED campaign back to PENDING_APPROVAL — a second reviewer must approve it again before it can go live.</p>
+                <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Review guard: changes to an APPROVED/PAUSED campaign revoke its approval; editing a REJECTED campaign resubmits it. Both return to PENDING_APPROVAL and require a second reviewer before going live.</p>
               ) : null}
               {mode === "campaign" ? (
                 <div><Label>Advertiser (must be ACTIVE)</Label>
@@ -844,7 +861,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
           {mode === "placement" || mode === "edit-placement" ? (
             <>
               {mode === "edit-placement" ? (
-                <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Review guard: any change to the creative text, image or target URL sends this placement back to PENDING_APPROVAL — a second reviewer must re-approve before it serves again.</p>
+                <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">Review guard: any change to the surface, creative text, image or target URL sends this placement back to PENDING_APPROVAL — a second reviewer must re-approve before it serves again.</p>
               ) : (
                 <div><Label>Campaign</Label>
                   <Select value={campaignId} onValueChange={setCampaignId}>
@@ -855,20 +872,16 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
               )}
               <div><Label>Placement name</Label><Input value={name} onChange={(e) => setName(e.target.value)} /></div>
               <div className="grid grid-cols-2 gap-2">
-                {mode === "edit-placement" ? (
-                  <div><Label>Surface</Label><Input value={surface.replace(/_/g, " ")} disabled /></div>
-                ) : (
-                  <div><Label>Surface</Label>
-                    <Select value={surface} onValueChange={setSurface}>
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="CAPTIVE_PORTAL">Captive portal</SelectItem>
-                        <SelectItem value="CUSTOMER_APP">Customer app (consent-gated)</SelectItem>
-                        <SelectItem value="SMS_FOOTER">SMS footer</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
+                <div><Label>Surface</Label>
+                  <Select value={surface} onValueChange={setSurface}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="CAPTIVE_PORTAL">Captive portal</SelectItem>
+                      <SelectItem value="CUSTOMER_APP">Customer app (consent-gated)</SelectItem>
+                      <SelectItem value="SMS_FOOTER">SMS footer</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
                 <div><Label>Rotation weight 1..100</Label><Input type="number" value={weight} onChange={(e) => setWeight(e.target.value)} /></div>
               </div>
               <div><Label>Creative title</Label><Input value={creativeTitle} onChange={(e) => setCreativeTitle(e.target.value)} maxLength={120} placeholder="Double your weekend speed" /></div>
@@ -876,7 +889,7 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
               <div className="space-y-1.5">
                 <Label>Creative banner image (platform-uploaded)</Label>
                 <div className="flex items-center gap-2">
-                  <Input value={creativeImageUrl} onChange={(e) => setCreativeImageUrl(e.target.value)} placeholder="/uploads/ads/banner.png" className="flex-1 font-mono text-xs" />
+                  <Input value={creativeImageUrl} readOnly placeholder="Upload a PNG, JPEG or WebP banner" className="flex-1 font-mono text-xs" aria-label="Uploaded banner path" />
                   <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => { void uploadCreative(e.target.files?.[0] ?? null); e.target.value = ""; }} />
                   <Button type="button" size="sm" variant="outline" disabled={uploading} onClick={() => fileRef.current?.click()}>
                     {uploading ? "Uploading…" : "Upload"}
@@ -884,7 +897,10 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
                 </div>
                 <p className="text-[11px] text-muted-foreground">PNG / JPEG / WebP up to 2 MB — stored on the platform, never an external URL.</p>
                 {creativeImageUrl ? (
-                  <img src={creativeImageUrl} alt="Creative banner preview" className="h-20 rounded-md border object-cover" />
+                  <div className="flex items-center gap-2">
+                    <img src={creativeImageUrl} alt="Creative banner preview" className="h-20 max-w-[70%] rounded-md border object-cover" />
+                    <Button type="button" size="sm" variant="outline" onClick={() => setCreativeImageUrl("")}>Remove banner</Button>
+                  </div>
                 ) : null}
               </div>
               <div><Label>Click target URL (enables the click tracker)</Label><Input value={targetUrl} onChange={(e) => setTargetUrl(e.target.value)} placeholder="https://advertiser.example/offer" /></div>
@@ -898,8 +914,8 @@ function AdCreateDialog({ mode, onClose, onDone, advertisers, editPlacement, edi
           ) : null}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !name || (mode === "campaign" && (!advertiserId || !rate)) || (mode === "placement" && !campaignId)} onClick={submit}>
+          <Button variant="outline" disabled={busy || uploading} onClick={onClose}>Cancel</Button>
+          <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || uploading || !name.trim() || campaignRateInvalid || (mode === "campaign" && !advertiserId) || (mode === "placement" && !campaignId)} onClick={submit}>
             {busy ? "Saving..." : mode === "edit-placement" || mode === "edit-advertiser" || mode === "edit-campaign" ? "Save changes" : "Create"}
           </Button>
         </DialogFooter>
