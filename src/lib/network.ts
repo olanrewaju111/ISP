@@ -52,6 +52,31 @@ export async function processAccountingEvent(opts: {
           return { kind: "late" as const, subscriptionId: session.subscriptionId };
         }
 
+        if (opts.sessionTimeSec !== undefined && opts.sessionTimeSec < session.sessionTimeSec) {
+          // Acct-Session-Time regressed within the same Acct-Unique-Session-Id.
+          // This is either a delayed pre-reset packet or a NAS counter/session
+          // reset. Do not guess an accounting epoch and risk charging old bytes
+          // twice; persist the anomaly and require a fresh RADIUS session.
+          await tx.radiusAccounting.create({
+            data: {
+              sessionId: session.id,
+              eventType: opts.eventType,
+              acctUniqueId: opts.sessionKey,
+              inputOctetsMb: opts.inputOctetsMb ?? session.inputOctetsMb,
+              outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
+              sessionTimeSec: opts.sessionTimeSec,
+              reportedAt,
+              processed: false,
+              anomaly: "SESSION_TIME_REGRESSION",
+            },
+          });
+          return {
+            kind: "stale" as const,
+            anomaly: "SESSION_TIME_REGRESSION",
+            subscriptionId: session.subscriptionId,
+          };
+        }
+
         const lastSameType = await tx.radiusAccounting.findFirst({
           where: { sessionId: session.id, eventType: opts.eventType },
           orderBy: { reportedAt: "desc" },
@@ -214,7 +239,7 @@ export async function processAccountingEvent(opts: {
 
       if (result.kind === "missing") return { processed: false, anomaly: "SESSION_NOT_FOUND" };
       if (result.kind === "late") return { processed: false, anomaly: "LATE_EVENT_AFTER_STOP", subscriptionId: result.subscriptionId ?? undefined };
-      if (result.kind === "stale") return { processed: false, anomaly: "OUT_OF_ORDER", subscriptionId: result.subscriptionId ?? undefined };
+      if (result.kind === "stale") return { processed: false, anomaly: result.anomaly ?? "OUT_OF_ORDER", subscriptionId: result.subscriptionId ?? undefined };
       if (result.kind === "duplicate") return { processed: false, anomaly: "DUPLICATE", subscriptionId: result.subscriptionId ?? undefined };
       claim = result;
     } catch (err) {
