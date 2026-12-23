@@ -63,7 +63,7 @@ Two different secrets, do not mix them up:
 
 | Secret | Where | Purpose |
 | --- | --- | --- |
-| `NAS_RADIUS_SECRET` (generate independently; never commit) | local/protected `.env`, injected into the lab/production FreeRADIUS client configuration at startup | NAS ↔ FreeRADIUS RADIUS protocol secret |
+| `NAS_RADIUS_SECRET` (generate independently; never commit) | local/protected `.env`, injected into FreeRADIUS and the app runtime | NAS ↔ FreeRADIUS RADIUS protocol secret and MikroTik CoA shared-secret parity |
 | `RADIUS_REST_SECRET` (generate independently; never commit) | platform `.env` + `sites-enabled/heedfx` | FreeRADIUS ↔ platform REST secret (`X-RADIUS-SECRET` header) |
 
 Platform endpoints: `POST /api/aaa/radius/authorize` (returns
