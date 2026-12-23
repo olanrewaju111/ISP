@@ -102,16 +102,51 @@ export class RedisClient {
   private parser = new RespParser();
   private queue: Queued[] = [];
   private connecting: Promise<void> | null = null;
+  private readonly commandTimeoutMs: number;
   readonly url: RedisUrl;
   closed = false;
 
-  constructor(url: string | RedisUrl) {
+  constructor(url: string | RedisUrl, commandTimeoutMs = 5000) {
+    if (!Number.isSafeInteger(commandTimeoutMs) || commandTimeoutMs < 1) {
+      throw new Error("Redis command timeout must be a positive safe integer");
+    }
     this.url = typeof url === "string" ? parseRedisUrl(url) : url;
+    this.commandTimeoutMs = commandTimeoutMs;
+  }
+
+  /**
+   * A timed-out RESP command makes request/response pairing ambiguous: its
+   * reply may still arrive after the caller has moved on. Abort the entire
+   * socket and reject every queued command rather than reusing that stream.
+   */
+  private abortConnection(err: Error, expectedSocket?: Socket): void {
+    // An old socket can emit "close" after a timeout has already started a
+    // replacement connection. Never let that stale event tear down the new
+    // socket, parser, connect promise or its queued commands.
+    if (expectedSocket && this.sock !== expectedSocket) {
+      if (!expectedSocket.destroyed) expectedSocket.destroy();
+      return;
+    }
+    const sock = this.sock;
+    this.sock = null;
+    this.connecting = null;
+    this.parser = new RespParser();
+    const pending = this.queue.splice(0);
+    for (const q of pending) {
+      clearTimeout(q.timer);
+      q.reject(err);
+    }
+    if (sock && !sock.destroyed) sock.destroy();
   }
 
   /** Establish (or reuse) the connection; sends AUTH/SELECT once. */
   private connect(): Promise<void> {
     if (this.sock && !this.sock.destroyed) return Promise.resolve();
+    if (this.sock?.destroyed) {
+      // A request may arrive between socket destruction and its asynchronous
+      // close event. Clear the stale resolved connect promise synchronously.
+      this.abortConnection(new Error("Redis connection is closed"), this.sock);
+    }
     if (this.connecting) return this.connecting;
     this.connecting = new Promise<void>((resolve, reject) => {
       const sock = createConnection({ host: this.url.host, port: this.url.port }, () => {
@@ -130,14 +165,11 @@ export class RedisClient {
           else q.resolve(reply);
         }
       });
+      let failed = false;
       const fail = (err: Error) => {
-        this.sock = null;
-        this.connecting = null;
-        const pending = this.queue.splice(0);
-        for (const q of pending) {
-          clearTimeout(q.timer);
-          q.reject(err);
-        }
+        if (failed) return;
+        failed = true;
+        this.abortConnection(err, sock);
         reject(err);
       };
       sock.on("error", fail);
@@ -153,10 +185,10 @@ export class RedisClient {
       () =>
         new Promise<RedisReply>((resolve, reject) => {
           const q: Queued = { resolve, reject, timer: setTimeout(() => {
-            const idx = this.queue.indexOf(q);
-            if (idx >= 0) this.queue.splice(idx, 1);
-            reject(new Error(`Redis command timed out: ${args[0]}`));
-          }, 5000) };
+            // Do not remove only this queue entry: a late reply would then be
+            // consumed by the next command and silently desynchronise RESP.
+            this.abortConnection(new Error(`Redis command timed out: ${args[0]}`), this.sock ?? undefined);
+          }, this.commandTimeoutMs) };
           this.queue.push(q);
           this.sock!.write(encodeCommand(args));
         }),
@@ -166,8 +198,7 @@ export class RedisClient {
   /** Close the socket (end-of-life for the store). */
   close(): void {
     this.closed = true;
-    try { this.sock?.destroy(); } catch { /* already gone */ }
-    this.sock = null;
+    this.abortConnection(new Error("Redis client closed"), this.sock ?? undefined);
   }
 
   // typed command helpers (throw on -error replies)

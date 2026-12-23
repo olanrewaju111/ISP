@@ -6,7 +6,7 @@ import { getSessionUser, SESSION_COOKIE } from "@/lib/auth";
 import { assertPermission } from "@/lib/rbac";
 import { auditInTx, newCorrelationId } from "@/lib/audit";
 import { remainingMb } from "@/lib/rollover";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { normalizeRebindMac, parseRebindRequest, recentRebindObservationMatches, rebindMacCollisionExists, REBIND_CLAIM_TTL_MS } from "@/lib/hotspot-device-rebind";
 
 export const dynamic = "force-dynamic";
@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
     return fail("FORBIDDEN", 403);
   }
   try {
-    await enforceRateLimit(`hotspot-device-rebind:${actor.userId}:${clientIp(req)}`, 5, 60 * 60_000);
+    await enforceRateLimitStrict(`hotspot-device-rebind:${actor.userId}:${clientIp(req)}`, 5, 60 * 60_000);
   } catch {
     return fail("RATE_LIMITED", 429);
   }

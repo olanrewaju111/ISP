@@ -9,6 +9,7 @@ import {
 } from "../../../src/lib/hotspot-credentials";
 import {
   recoveryChallengeUsable,
+  recoveryDisconnectJobRequeuePatch,
   recoveryDeviceMatches,
   recoveryFailureConsumesAttempt,
   recoveryNasEligible,
@@ -70,6 +71,22 @@ describe("hotspot recovery cryptography and policy", () => {
     expect(recoveryResendCooldownOpen({ createdAt: new Date(now.getTime() - 60_000) }, now)).toBe(true);
     expect(recoveryResendCooldownOpen({ createdAt: new Date(now.getTime() + 1_000) }, now)).toBe(false);
     expect(recoveryResendCooldownOpen({ createdAt: new Date(Number.NaN) }, now)).toBe(false);
+  });
+
+  test("only escalated recovery disconnect jobs are reset for a fresh retry", () => {
+    const now = new Date("2026-12-23T12:00:00.000Z");
+    expect(recoveryDisconnectJobRequeuePatch("CONFIRMED", now)).toBeNull();
+    expect(recoveryDisconnectJobRequeuePatch("PROCESSING", now)).toBeNull();
+    expect(recoveryDisconnectJobRequeuePatch("RETRYING", now)).toBeNull();
+    expect(recoveryDisconnectJobRequeuePatch("ESCALATED", now)).toEqual({
+      status: "PENDING",
+      attempts: 0,
+      maxAttempts: 8,
+      nextAttemptAt: now,
+      lastAttemptAt: null,
+      resolvedAt: null,
+      lastError: null,
+    });
   });
 
   test("remote wrong-code probes do not consume the recipient's OTP attempt budget", () => {

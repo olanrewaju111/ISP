@@ -4,6 +4,7 @@
 // contact code at the portal (the promise the hotspot success panel makes).
 // Usage: bun scripts/dev/verify-register-to-portal.ts
 import { PrismaClient } from "@prisma/client";
+import { disconnectHotspotCredentialSessions } from "../../src/lib/hotspot-recovery";
 if (process.env.NODE_ENV === "production") {
   throw new Error("Register-to-portal integration verification creates test customers and must never run in production");
 }
@@ -485,6 +486,63 @@ if (portalAccountForBuy && portalProduct) {
 } else {
   check("wallet reconnect integration prerequisites exist", false, "customer wallet or product row missing");
 }
+
+banner("9. durable HotSpot disconnect retry queue — idempotency and state recovery");
+const queueNas = await db.nASDevice.create({
+  data: {
+    code: `NAS-Q-${ts.toUpperCase()}`,
+    name: "Disposable recovery queue test NAS",
+    vendor: "MIKROTIK",
+    ipAddress: `10.254.${(Math.floor(Date.now() / 1000) % 253) + 1}.${(Date.now() % 253) + 1}`,
+    site: "CI-RECOVERY-QUEUE",
+    status: "OFFLINE",
+    capabilitiesJson: "{}",
+  },
+});
+const queueUsername = `HFXD-Q-${hexTail.toUpperCase()}`;
+const queueIdempotencyKey = `hotspot-recovery:${queueNas.id}:${queueUsername}`;
+await db.hotspotReconnectCredential.create({
+  data: {
+    username: queueUsername,
+    secretDigest: "0".repeat(64),
+    secretCiphertext: "integration-test-only",
+    subscriptionId: activeSub!.id,
+    serviceId: activeSub!.serviceId,
+    deviceMac: MAC_A,
+    nasDeviceId: queueNas.id,
+    expiresAt: new Date(Date.now() + 60 * 60_000),
+    lastUsedAt: new Date(),
+  },
+});
+const queueCalls = await Promise.allSettled([
+  disconnectHotspotCredentialSessions([queueUsername]),
+  disconnectHotspotCredentialSessions([queueUsername]),
+]);
+check("concurrent disconnect attempts complete without losing queue work", queueCalls.every((x) => x.status === "fulfilled"), JSON.stringify(queueCalls.map((x) => x.status)));
+let queueJob = await db.hotspotDisconnectJob.findUnique({ where: { idempotencyKey: queueIdempotencyKey } });
+check("failed live disconnect is durably queued exactly once", !!queueJob && queueJob.status === "PENDING" && queueJob.attempts === 0);
+check("concurrent retries do not create duplicate idempotency jobs", await db.hotspotDisconnectJob.count({ where: { idempotencyKey: queueIdempotencyKey } }) === 1);
+if (queueJob) {
+  await db.hotspotDisconnectJob.update({
+    where: { id: queueJob.id },
+    data: { status: "ESCALATED", attempts: 8, lastAttemptAt: new Date(), lastError: "integration escalation" },
+  });
+  await disconnectHotspotCredentialSessions([queueUsername]);
+  queueJob = await db.hotspotDisconnectJob.findUnique({ where: { idempotencyKey: queueIdempotencyKey } });
+  check("a new failed recovery requeues an escalated job with a clean retry budget",
+    !!queueJob && queueJob.status === "PENDING" && queueJob.attempts === 0 && queueJob.maxAttempts === 8 && queueJob.lastError === null);
+  await db.hotspotDisconnectJob.update({
+    where: { id: queueJob!.id },
+    data: { status: "CONFIRMED", attempts: 2, resolvedAt: new Date(), lastError: null },
+  });
+  await disconnectHotspotCredentialSessions([queueUsername]);
+  queueJob = await db.hotspotDisconnectJob.findUnique({ where: { idempotencyKey: queueIdempotencyKey } });
+  check("confirmed disconnect jobs are never reopened by duplicate revocation", queueJob?.status === "CONFIRMED" && !!queueJob.resolvedAt);
+}
+await db.hotspotDisconnectJob.deleteMany({ where: { idempotencyKey: queueIdempotencyKey } });
+await db.enforcementLog.deleteMany({ where: { nasDeviceId: queueNas.id } });
+await db.hotspotReconnectCredential.delete({ where: { username: queueUsername } });
+await db.nASDevice.delete({ where: { id: queueNas.id } });
 
 console.log(`\n${failures === 0 ? "JOURNEY COMPLETE — ALL PASS" : `JOURNEY FINISHED WITH ${failures} FAILURES`}`);
 await db.$disconnect();

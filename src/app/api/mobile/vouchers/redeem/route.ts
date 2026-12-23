@@ -5,15 +5,15 @@ import { db } from "@/lib/db";
 import { buildNasRedirect } from "@/lib/hotspot";
 import { redeemVoucher, VoucherError } from "@/lib/voucher";
 import { audit } from "@/lib/audit";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { ensureHotspotPortalCredential, type HotspotPortalCredential } from "@/lib/hotspot-portal";
 import { HOTSPOT_RECONNECT_COOKIE_OPTIONS } from "@/lib/hotspot-credentials";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
     const ctx = await requireCustomer(req);
-    await enforceRateLimit(`voucher-redeem-account:${ctx.account.id}`, 10, 60_000);
-    await enforceRateLimit(`voucher-redeem-ip:${clientIp(req)}`, 30, 60_000);
+    await enforceRateLimitStrict(`voucher-redeem-account:${ctx.account.id}`, 10, 60_000);
+    await enforceRateLimitStrict(`voucher-redeem-ip:${clientIp(req)}`, 30, 60_000);
 
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
     const code = typeof body.code === "string" ? body.code.trim().toUpperCase().slice(0, 32) : "";

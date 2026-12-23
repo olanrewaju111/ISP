@@ -21,11 +21,11 @@
 //     response (delivery summary reports the failure honestly), it never 500s
 //     an account creation that already succeeded.
 import { db } from "@/lib/db";
-import { rateLimitAsync } from "@/lib/rate-limit";
+import { enforceRateLimitStrict } from "@/lib/rate-limit";
 import { commtunnelWhatsApp, commtunnelEmail } from "@/lib/commtunnel";
 import {
   maskEmail, maskPhone, otpEmailSubject, otpLogBody, otpOutboundText, OTP_TTL_MINUTES,
-  type OtpPurpose,
+  type OtpPurpose, otpRecipientBudgetKey,
 } from "@/lib/otp";
 
 export type OtpChannel = "WHATSAPP" | "EMAIL";
@@ -65,18 +65,20 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
   const phone = opts.phone?.trim() || null;
   const purpose = opts.purpose;
   const text = otpOutboundText(purpose, opts.code, opts.ttlMinutes ?? OTP_TTL_MINUTES);
+  const budgetPepper = process.env.HFX_PORTAL_OTP_PEPPER
+    || process.env.AUTH_SECRET
+    || process.env.NEXTAUTH_SECRET
+    || (process.env.NODE_ENV === "production" ? "" : "myworldconnect-local-otp-budget-pepper-2026");
 
   // 1. WhatsApp leg — failure must not prevent the email fallback.
   if (phone) {
     const masked = maskPhone(phone);
     try {
-      const budget = await rateLimitAsync(`otp-wa:${phone}`, WHATSAPP_BUDGET_PER_HOUR, 3_600_000);
-      const result = budget.ok
-        ? await commtunnelWhatsApp(phone, text)
-        : { sent: false, detail: "WhatsApp OTP send budget exhausted for this number — try again later" };
+      await enforceRateLimitStrict(otpRecipientBudgetKey("wa", phone, budgetPepper), WHATSAPP_BUDGET_PER_HOUR, 3_600_000);
+      const result = await commtunnelWhatsApp(phone, text);
       attempts.push({ channel: "WHATSAPP", to: masked, ...result });
     } catch {
-      attempts.push({ channel: "WHATSAPP", to: masked, sent: false, detail: "WhatsApp delivery is temporarily unavailable" });
+      attempts.push({ channel: "WHATSAPP", to: masked, sent: false, detail: "WhatsApp OTP budget or delivery service is temporarily unavailable" });
     }
   }
 
@@ -84,13 +86,11 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
   {
     const masked = maskEmail(email);
     try {
-      const budget = await rateLimitAsync(`otp-email:${email}`, EMAIL_BUDGET_PER_HOUR, 3_600_000);
-      const result = budget.ok
-        ? await commtunnelEmail(email, otpEmailSubject(purpose), `${text}\n\n— MyWorldConnect`)
-        : { sent: false, detail: "Email OTP send budget exhausted for this address — try again later" };
+      await enforceRateLimitStrict(otpRecipientBudgetKey("email", email, budgetPepper), EMAIL_BUDGET_PER_HOUR, 3_600_000);
+      const result = await commtunnelEmail(email, otpEmailSubject(purpose), `${text}\n\n— MyWorldConnect`);
       attempts.push({ channel: "EMAIL", to: masked, ...result });
     } catch {
-      attempts.push({ channel: "EMAIL", to: masked, sent: false, detail: "Email delivery is temporarily unavailable" });
+      attempts.push({ channel: "EMAIL", to: masked, sent: false, detail: "Email OTP budget or delivery service is temporarily unavailable" });
     }
   }
 

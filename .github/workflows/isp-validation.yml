@@ -41,7 +41,9 @@ jobs:
         env:
           DATABASE_URL: file:./ci-hotspot-recovery.db
           HFX_HOTSPOT_RECOVERY_PEPPER: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
           HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
+          ALLOW_DEMO_SEED: "true"
         run: |
           bunx prisma generate --schema prisma/schema.prisma
           bunx prisma db push --schema prisma/schema.prisma --accept-data-loss
@@ -52,6 +54,7 @@ jobs:
           RADIUS_REST_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
           NAS_RADIUS_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           HFX_HOTSPOT_RECOVERY_PEPPER: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
           HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
           HFX_NAS_CREDENTIAL_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
           HFX_EXPOSE_OTP_IN_RESPONSE: "1"
@@ -63,6 +66,8 @@ jobs:
             if [ "$rc" -ne 0 ]; then
               echo "Integration failed; filtered FreeRADIUS diagnostics (credentials redacted):"
               docker logs isp-validation-freeradius 2>&1 | grep -Ei 'unknown client|ignoring request|no reply|failed to connect|connection refused|rlm_rest.*(fail|error)|rest.*(fail|error)|invalid.*authenticator|message-authenticator' | sed -E 's/(X-RADIUS-SECRET: )[A-Fa-f0-9]+/\\1[REDACTED]/Ig' | tail -n 120 || true
+              echo "Next.js server log tail (includes startup/runtime failures):"
+              tail -n 160 /tmp/isp-hotspot-recovery-next.log || true
               echo "Filtered Next.js diagnostics:"
               grep -Ei 'radius|error|exception|unauthorized' /tmp/isp-hotspot-recovery-next.log | tail -n 80 || true
             fi
@@ -76,11 +81,34 @@ jobs:
           APP_PID=$!
           READY=0
           for i in $(seq 1 60); do
-            HTTP_CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/api/payments/config || true)
-            if [ -n "$HTTP_CODE" ] && [ "$HTTP_CODE" != "000" ]; then READY=1; break; fi
+            HTTP_CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/api/payments/config 2>/dev/null || true)
+            case "$HTTP_CODE" in 2??|3??|4??) READY=1; break ;; esac
             sleep 1
           done
           if [ "$READY" != "1" ]; then cat /tmp/isp-hotspot-recovery-next.log; exit 1; fi
+
+          # Verify the live Next.js 16 Proxy emits a fresh nonce, forbids
+          # unsafe-inline scripts, and Next.js applies that nonce to HTML scripts.
+          STATUS1=$(curl -sS -H "Accept: text/html" -D /tmp/portal-csp-headers-1.txt -o /tmp/portal-csp-page-1.html -w "%{http_code}" "http://127.0.0.1:3000/hotspot/__csp_nonce_probe_not_found?nas=NAS-LKK-01&uamip=10.32.0.1&uamport=3990")
+          case "$STATUS1" in 200|404) ;; *) echo "CSP probe returned HTTP $STATUS1"; tail -n 160 /tmp/isp-hotspot-recovery-next.log; exit 1 ;; esac
+          CSP1="$(awk 'tolower($1) == "content-security-policy:" { $1=""; sub(/^ /, ""); print; exit }' /tmp/portal-csp-headers-1.txt)"
+          NONCE1="$(printf '%s' "$CSP1" | sed -n "s/.*'nonce-\\([^']*\\)'.*/\\1/p")"
+          test -n "$NONCE1"
+          case "$CSP1" in *"form-action 'self' http://10.32.0.1 http://10.32.0.1:3990"*) ;; *) echo "CSP did not authorize only the registered NAS hand-back origins: $CSP1"; exit 1 ;; esac
+          grep -Eiq '^cache-control:.*no-store' /tmp/portal-csp-headers-1.txt
+          SCRIPT_SRC1="${CSP1#*script-src }"
+          SCRIPT_SRC1="${SCRIPT_SRC1%%;*}"
+          case "$SCRIPT_SRC1" in *unsafe-inline*) echo "CSP script-src still allows unsafe-inline"; exit 1 ;; esac
+          grep -Fq "nonce=\"$NONCE1\"" /tmp/portal-csp-page-1.html
+
+          STATUS2=$(curl -sS -H "Accept: text/html" -D /tmp/portal-csp-headers-2.txt -o /tmp/portal-csp-page-2.html -w "%{http_code}" "http://127.0.0.1:3000/hotspot/__csp_nonce_probe_not_found?nas=NAS-LKK-01&uamip=10.32.0.1&uamport=3990")
+          case "$STATUS2" in 200|404) ;; *) echo "Second CSP probe returned HTTP $STATUS2"; tail -n 160 /tmp/isp-hotspot-recovery-next.log; exit 1 ;; esac
+          CSP2="$(awk 'tolower($1) == "content-security-policy:" { $1=""; sub(/^ /, ""); print; exit }' /tmp/portal-csp-headers-2.txt)"
+          NONCE2="$(printf '%s' "$CSP2" | sed -n "s/.*'nonce-\\([^']*\\)'.*/\\1/p")"
+          test -n "$NONCE2"
+          case "$CSP2" in *"form-action 'self' http://10.32.0.1 http://10.32.0.1:3990"*) ;; *) echo "Second CSP response omitted registered NAS origins: $CSP2"; exit 1 ;; esac
+          test "$NONCE1" != "$NONCE2"
+          grep -Fq "nonce=\"$NONCE2\"" /tmp/portal-csp-page-2.html
 
           # Start FreeRADIUS only after the app is listening: rlm_rest opens
           # its connection pool during module initialization.
@@ -107,6 +135,7 @@ jobs:
           if [ "$RADIUS_READY" != "1" ]; then docker logs isp-validation-freeradius; exit 1; fi
 
           bun scripts/dev/verify-register-to-portal.ts
+          bun scripts/dev/verify-otp-delivery.ts
           bun scripts/dev/verify-nas-wiring.ts
       - name: Production application build
         run: bun run build
@@ -126,6 +155,7 @@ jobs:
           bash -n scripts/security/install-radius-firewall.sh
           bash -n scripts/security/remove-radius-firewall.sh
           bash -n scripts/dev/rotate-radius-secret.sh
+          bash -n scripts/maintenance/reconcile-freeradius-clients.sh
           python3 -m py_compile scripts/dev/validate-production-stack.py
           node --check scripts/maintenance/render-freeradius-clients.mjs
           python3 -m py_compile scripts/dev/mikrotik-nas-sim.py scripts/dev/freeradius_lab_shim.py scripts/dev/radius_lab_client.py scripts/dev/coa-probe.py
@@ -135,6 +165,7 @@ jobs:
           RADIUS_REST_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
           NAS_RADIUS_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           HFX_HOTSPOT_RECOVERY_PEPPER: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
           HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
           HFX_NAS_CREDENTIAL_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
           HOTSPOT_ENFORCEMENT_CRON_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

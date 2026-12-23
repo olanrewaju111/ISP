@@ -4,8 +4,9 @@
 // the production compose stack; here the protocol codec and verdict contract
 // are locked at unit level.
 import { afterEach, describe, expect, test, beforeEach } from "bun:test";
+import { createServer } from "node:net";
 import { enforceRateLimitStrict, rateLimit, resetRateLimiter } from "@/lib/rate-limit";
-import { encodeCommand, parseRedisUrl, RespParser } from "@/lib/resp";
+import { encodeCommand, parseRedisUrl, RedisClient, RespParser } from "@/lib/resp";
 
 describe("rateLimit (memory store)", () => {
   beforeEach(() => resetRateLimiter());
@@ -66,6 +67,15 @@ describe("strict security-sensitive rate limiting", () => {
     });
   });
 
+  test("fails closed when Redis is configured but unreachable", async () => {
+    process.env.NODE_ENV = "production";
+    process.env.REDIS_URL = "redis://127.0.0.1:1";
+    await expect(enforceRateLimitStrict("strict-prod-redis-down", 5)).rejects.toMatchObject({
+      code: "RATE_LIMIT_UNAVAILABLE",
+      status: 503,
+    });
+  });
+
   test("uses bounded memory limits in local development without Redis", async () => {
     process.env.NODE_ENV = "test";
     await expect(enforceRateLimitStrict("strict-local-memory", 1)).resolves.toBeUndefined();
@@ -107,6 +117,48 @@ describe("RESP codec", () => {
     const p = new RespParser();
     p.push(Buffer.from("*2\r\n$1\r\na\r\n$1\r\nb\r\n"));
     expect(p.drain()).toEqual([[Buffer.from("a"), Buffer.from("b")]]);
+  });
+});
+
+describe("RedisClient connection recovery", () => {
+  test("a command timeout aborts the stream and prevents late replies corrupting later commands", async () => {
+    let connections = 0;
+    const server = createServer((socket) => {
+      connections += 1;
+      const connectionNumber = connections;
+      let delayed = false;
+      socket.on("data", () => {
+        if (connectionNumber === 1) {
+          if (!delayed) {
+            delayed = true;
+            setTimeout(() => {
+              if (!socket.destroyed) socket.write("+LATE\r\n");
+            }, 80);
+          }
+          return;
+        }
+        socket.write("+PONG\r\n");
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Test Redis server did not bind a TCP port");
+    const client = new RedisClient({ host: "127.0.0.1", port: address.port }, 25);
+
+    try {
+      const timedOut = await Promise.allSettled([client.ping(), client.ping()]);
+      expect(timedOut.every((result) => result.status === "rejected")).toBe(true);
+      expect(timedOut.filter((result) => result.status === "rejected")
+        .every((result) => result.status === "rejected" && /timed out/.test(result.reason.message))).toBe(true);
+      await expect(client.ping()).resolves.toBe("PONG");
+      expect(connections).toBe(2);
+    } finally {
+      client.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 

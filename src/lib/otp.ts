@@ -7,7 +7,7 @@
 //     (Notification inbox, audit trail, API responses);
 //   • the log-side message builder physically has no code parameter, so a
 //     plaintext code can never leak into the inbox/audit by accident.
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 
 /** OTP lifetime in minutes — shared by storage TTL and the message copy. */
 export const OTP_TTL_MINUTES = 15;
@@ -17,12 +17,39 @@ export function codeDigest(code: string): string {
   return createHash("sha256").update(code.trim()).digest("hex");
 }
 
+/** Keyed digest for low-entropy OTPs; a database-only leak cannot enumerate codes offline. */
+export function codeDigestHmac(code: string, pepper: string): string {
+  if (pepper.length < 32) throw new Error("OTP pepper must contain at least 32 characters");
+  return createHmac("sha256", pepper).update(`myworldconnect:portal-otp:v2:${code.trim()}`).digest("hex");
+}
+
+/** HMACed recipient budget key: Redis never stores raw email addresses or phone numbers. */
+export function otpRecipientBudgetKey(channel: "wa" | "email", recipient: string, pepper: string): string {
+  if (pepper.length < 32) throw new Error("OTP budget pepper must contain at least 32 characters");
+  const trimmed = recipient.trim();
+  // WhatsApp gateways commonly accept E.164 numbers with presentation
+  // separators, or the international 00 prefix. Canonicalise those forms so
+  // formatting changes cannot multiply a single recipient's send allowance.
+  const normalized = channel === "wa"
+    ? trimmed.replace(/[\s().-]/g, "").replace(/^00/, "+")
+    : trimmed.toLowerCase();
+  if (!normalized) throw new Error("OTP budget recipient is required");
+  const digest = createHmac("sha256", pepper)
+    .update(`myworldconnect:otp-budget:v1:${channel}:${normalized}`)
+    .digest("hex");
+  return `otp:${channel}:${digest}`;
+}
+
 /** At-rest value: `h1:<sha256hex>:<expiryMs>:<failedAttempts>`. */
 export function storedCodeValue(digest: string, expiryMs: number, attempts = 0): string {
   return `h1:${digest}:${expiryMs}:${attempts}`;
 }
 
-export type ParsedStoredCode = { digest: string; attempts: number; expired: boolean };
+export function storedCodeValueHmac(digest: string, expiryMs: number, attempts = 0): string {
+  return `h2:${digest}:${expiryMs}:${attempts}`;
+}
+
+export type ParsedStoredCode = { digest: string; attempts: number; expired: boolean; scheme: "h2" | "h1" | "legacy" };
 
 /**
  * Parse an at-rest verification code value. Two formats exist:
@@ -35,16 +62,24 @@ export type ParsedStoredCode = { digest: string; attempts: number; expired: bool
 export function parseStoredCodeValue(value: string, now = Date.now()): ParsedStoredCode | null {
   // `h1:` rows have FOUR segments (prefix, digest, expiry, attempts); legacy
   // plaintext rows have THREE. The digest itself never contains a colon.
-  if (value.startsWith("h1:")) {
-    const [, digest, exp, attempts] = value.split(":");
+  if (value.startsWith("h2:") || value.startsWith("h1:")) {
+    const parts = value.split(":");
+    if (parts.length !== 4) return null;
+    const [scheme, digest, exp, attempts] = parts;
     const expiryMs = Number(exp);
-    if (!digest || !/^[0-9a-f]{64}$/.test(digest) || exp === undefined || !Number.isFinite(expiryMs)) return null;
-    return { digest, attempts: Number(attempts) || 0, expired: expiryMs < now };
+    if (!digest || !/^[0-9a-f]{64}$/.test(digest) || exp === undefined || !Number.isSafeInteger(expiryMs)) return null;
+    const attemptCount = Number(attempts);
+    if (!Number.isSafeInteger(attemptCount) || attemptCount < 0) return null;
+    return { digest, attempts: attemptCount, expired: expiryMs < now, scheme: scheme as "h1" | "h2" };
   }
-  const [plaintext, exp, attempts] = value.split(":");
+  const parts = value.split(":");
+  if (parts.length !== 3) return null;
+  const [plaintext, exp, attempts] = parts;
   const expiryMs = Number(exp);
-  if (plaintext === undefined || exp === undefined || !Number.isFinite(expiryMs)) return null;
-  return { digest: codeDigest(plaintext), attempts: Number(attempts) || 0, expired: expiryMs < now };
+  if (plaintext === undefined || exp === undefined || !Number.isSafeInteger(expiryMs)) return null;
+  const attemptCount = Number(attempts);
+  if (!Number.isSafeInteger(attemptCount) || attemptCount < 0) return null;
+  return { digest: codeDigest(plaintext), attempts: attemptCount, expired: expiryMs < now, scheme: "legacy" };
 }
 
 // ------------------------------------------------------------------ masking

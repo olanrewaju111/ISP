@@ -9,7 +9,7 @@
 //      email payload carries subject+body to the raw email
 //   3. REDACTION: Notification rows, audit rows and the SystemSetting code row are
 //      all code-free; the code row is hashed at rest (h1: format)
-//   4. hashed-at-rest verification round-trip: wrong code rejected (+attempt bump),
+//   4. HMAC-at-rest verification: wrong code rejected (+attempt bump),
 //      right code verifies and deletes the row; LEGACY plaintext rows still verify
 //   5. anti-enumeration: unknown email → silent { code: null, delivery: [] }
 //   6. password-reset dispatch: WhatsApp leg uses the portal/customer phone on file
@@ -20,17 +20,19 @@
 // Usage: bun scripts/dev/verify-otp-delivery.ts
 import { PrismaClient } from "@prisma/client";
 import { randomBytes } from "node:crypto";
-import { registerCustomerIdentity, verifyContactCode, requestPasswordReset, otpEchoEnabled } from "../../src/lib/customer-auth";
+import { registerCustomerIdentity, verifyContactCode, requestPasswordReset, resetPassword, verifyCustomerPassword, loginCustomer, customerFromToken, otpEchoEnabled } from "../../src/lib/customer-auth";
 import { dispatchOtp } from "../../src/lib/otp-delivery";
 import { sendNotification } from "../../src/lib/notifications";
 import { resetRateLimiter } from "../../src/lib/rate-limit";
-import { codeDigest, maskPhone, maskEmail } from "../../src/lib/otp";
+import { codeDigestHmac, maskPhone, maskEmail } from "../../src/lib/otp";
 
 const db = new PrismaClient();
 const ts = Date.now().toString(36);
 const EMAIL = `otp-live-${ts}@heedfx.ng`;
 const EMAIL_UNKNOWN = `otp-unknown-${ts}@heedfx.ng`;
 const PHONE = "+2348012345678";
+const OTP_PEPPER = process.env.HFX_PORTAL_OTP_PEPPER || "local-otp-integration-pepper-2026-with-32-bytes";
+process.env.HFX_PORTAL_OTP_PEPPER = OTP_PEPPER;
 
 let failures = 0;
 function banner(t: string) { console.log(`\n== ${t}`); }
@@ -63,8 +65,9 @@ async function cleanup() {
   const ids = accounts.map((a) => a.id);
   await db.notification.deleteMany({ where: { customerAccountId: { in: ids } } });
   await db.auditLog.deleteMany({ where: { actorName: { in: [EMAIL, EMAIL_UNKNOWN] } } });
-  await db.systemSetting.deleteMany({ where: { key: { startsWith: `portal_verify:${EMAIL}` } } });
+  await db.systemSetting.deleteMany({ where: { key: { contains: EMAIL } } });
   await db.wallet.deleteMany({ where: { customerAccountId: { in: ids } } });
+  await db.customerSession.deleteMany({ where: { portalUser: { email: EMAIL } } });
   await db.customerPortalUser.deleteMany({ where: { email: EMAIL } });
   await db.customerAccount.deleteMany({ where: { id: { in: ids } } });
   await db.customer.deleteMany({ where: { email: EMAIL } });
@@ -87,6 +90,20 @@ try {
   check("email recipient masked (never raw)", em?.to === maskEmail(EMAIL), em?.to);
   check("delivery summary carries no code anywhere", !JSON.stringify(reg.delivery).includes(reg.verifyCode));
   check("dev echo gate is on in this lab run (issue-time echo contract)", otpEchoEnabled());
+  let duplicateStatus = 0;
+  try {
+    await registerCustomerIdentity({ name: "Duplicate OTP Live Verify", email: EMAIL, password: "anotherpassword123", phone: PHONE, type: "RESIDENTIAL" });
+  } catch (error) {
+    duplicateStatus = Number((error as { status?: number }).status ?? 0);
+  }
+  check("duplicate email registration returns 409", duplicateStatus === 409, String(duplicateStatus));
+  const duplicateCounts = await Promise.all([
+    db.customer.count({ where: { email: EMAIL } }),
+    db.customerAccount.count({ where: { customer: { email: EMAIL } } }),
+    db.customerPortalUser.count({ where: { email: EMAIL } }),
+    db.wallet.count({ where: { account: { customer: { email: EMAIL } } } }),
+  ]);
+  check("duplicate registration creates no partial customer/account/portal/wallet rows", duplicateCounts.every((count) => count === 1), JSON.stringify(duplicateCounts));
 
   banner("2. the wire — stub saw bearer auth + raw recipients + code in the MESSAGE only");
   const waWire = captured.find((c) => c.path.includes("whatsapp"));
@@ -99,8 +116,9 @@ try {
   check("email: body carries the code", String(emWire?.body.text ?? "").includes(reg.verifyCode));
 
   banner("3. redaction — no code, no raw contact, in ANY human-readable row");
-  const codeAtRest = await db.systemSetting.findUnique({ where: { key: `portal_verify:${EMAIL}` } });
-  check("code row stored hashed (h1:<sha256>:...)", !!codeAtRest && codeAtRest.value.startsWith(`h1:${codeDigest(reg.verifyCode)}`), codeAtRest?.value?.slice(0, 20));
+  const registerCodeKey = `portal_verify:register:${EMAIL}`;
+  const codeAtRest = await db.systemSetting.findUnique({ where: { key: registerCodeKey } });
+  check("code row stored as keyed HMAC (h2:<hmac>:...)", !!codeAtRest && codeAtRest.value.startsWith(`h2:${codeDigestHmac(reg.verifyCode, OTP_PEPPER)}`), codeAtRest?.value?.slice(0, 20));
   check("code row contains no plaintext code", !codeAtRest?.value.includes(reg.verifyCode));
   const inbox = await db.notification.findMany({ where: { customerAccountId: reg.accountId } });
   check("one inbox row per leg (WHATSAPP+EMAIL)", inbox.length === 2 && inbox.every((n) => n.channel === "WHATSAPP" || n.channel === "EMAIL"), `${inbox.length} rows`);
@@ -114,21 +132,32 @@ try {
       && (j.includes(maskPhone(PHONE)) || j.includes(maskEmail(EMAIL)));
   }), JSON.stringify(audits.map((a) => a.afterJson)));
 
-  banner("4. hashed-at-rest verification round-trip (+ legacy plaintext compatibility)");
+  banner("4. HMAC-at-rest verification, purpose isolation, atomic one-time use (+ legacy compatibility)");
+  let registrationCodeRejectedForReset = false;
+  try { await resetPassword(EMAIL, reg.verifyCode, "registration-code-must-not-reset"); } catch { registrationCodeRejectedForReset = true; }
+  check("registration OTP cannot reset an account password", registrationCodeRejectedForReset);
+  check("registration OTP remains available after wrong-purpose use", await db.systemSetting.findUnique({ where: { key: registerCodeKey } }) !== null);
   let threw = false;
   try { await verifyContactCode(EMAIL, "000000"); } catch { threw = true; }
   check("wrong code rejected", threw);
-  const afterFail = await db.systemSetting.findUnique({ where: { key: `portal_verify:${EMAIL}` } });
-  check("failed guess bumps the attempt counter, digest intact", !!afterFail && afterFail.value.endsWith(":1") && afterFail.value.startsWith(`h1:${codeDigest(reg.verifyCode)}`), afterFail?.value?.slice(0, 30));
-  await verifyContactCode(EMAIL, reg.verifyCode);
-  const afterOk = await db.systemSetting.findUnique({ where: { key: `portal_verify:${EMAIL}` } });
-  check("right code verifies and deletes the row", afterOk === null);
+  const afterFail = await db.systemSetting.findUnique({ where: { key: registerCodeKey } });
+  check("failed guess bumps the attempt counter, HMAC intact", !!afterFail && afterFail.value.endsWith(":1") && afterFail.value.startsWith(`h2:${codeDigestHmac(reg.verifyCode, OTP_PEPPER)}`), afterFail?.value?.slice(0, 30));
+  const concurrentVerification = await Promise.allSettled([
+    verifyContactCode(EMAIL, reg.verifyCode),
+    verifyContactCode(EMAIL, reg.verifyCode),
+  ]);
+  check("contact-verification OTP succeeds exactly once under concurrency", concurrentVerification.filter((x) => x.status === "fulfilled").length === 1 && concurrentVerification.filter((x) => x.status === "rejected").length === 1, JSON.stringify(concurrentVerification.map((x) => x.status)));
+  const afterOk = await db.systemSetting.findUnique({ where: { key: registerCodeKey } });
+  check("successful contact verification consumes the OTP row", afterOk === null);
   // legacy compatibility against a REAL account: plant a pre-BR-044 plaintext
   // row for the same email (deploy-window rows) and verify through it
   await db.systemSetting.create({ data: { key: `portal_verify:${EMAIL}`, value: `246810:${Date.now() + 600000}:0`, category: "PORTAL", label: "legacy" } });
-  await verifyContactCode(EMAIL, "246810"); // must not throw
+  let ambiguousLegacyResetRejected = false;
+  try { await resetPassword(EMAIL, "246810", "ambiguous-legacy-reset"); } catch { ambiguousLegacyResetRejected = true; }
+  check("ambiguous legacy OTP is never accepted as password-reset proof", ambiguousLegacyResetRejected);
+  await verifyContactCode(EMAIL, "246810"); // legacy registration verification remains supported
   const legacyGone = await db.systemSetting.findUnique({ where: { key: `portal_verify:${EMAIL}` } });
-  check("legacy plaintext row still verifies (normalised on read)", legacyGone === null);
+  check("legacy plaintext row still verifies for contact (normalised on read)", legacyGone === null);
 
   banner("5. anti-enumeration — unknown email stays silent");
   const ghost = await requestPasswordReset(EMAIL_UNKNOWN);
@@ -140,6 +169,40 @@ try {
   check("reset legs: WhatsApp + email both accepted", reset.delivery.every((d) => d.sent));
   const waResetWire = captured.filter((c) => c.path.includes("whatsapp")).at(-1);
   check("reset WhatsApp payload reached the raw phone", waResetWire?.body.to === PHONE);
+  const resetKey = `portal_verify:reset:${EMAIL}`;
+  const resetRow = await db.systemSetting.findUnique({ where: { key: resetKey } });
+  check("password-reset OTP uses a separate HMAC-protected slot", !!resetRow && resetRow.value.startsWith("h2:"));
+  let resetCodeRejectedForContactVerify = false;
+  try { await verifyContactCode(EMAIL, reset.code!); } catch { resetCodeRejectedForContactVerify = true; }
+  check("password-reset OTP cannot be replayed as registration verification", resetCodeRejectedForContactVerify);
+  const concurrent = await Promise.allSettled([
+    resetPassword(EMAIL, reset.code!, "concurrent-reset-one"),
+    resetPassword(EMAIL, reset.code!, "concurrent-reset-two"),
+  ]);
+  check("one-time reset OTP succeeds exactly once under concurrency", concurrent.filter((x) => x.status === "fulfilled").length === 1 && concurrent.filter((x) => x.status === "rejected").length === 1, JSON.stringify(concurrent.map((x) => x.status)));
+  const finalPortalUser = await db.customerPortalUser.findUnique({ where: { email: EMAIL } });
+  check("only the winning password reset is persisted", !!finalPortalUser && (verifyCustomerPassword("concurrent-reset-one", finalPortalUser.passwordHash) !== verifyCustomerPassword("concurrent-reset-two", finalPortalUser.passwordHash)));
+  check("successful password reset consumes the reset OTP", await db.systemSetting.findUnique({ where: { key: resetKey } }) === null);
+  const winnerPassword = verifyCustomerPassword("concurrent-reset-one", finalPortalUser!.passwordHash)
+    ? "concurrent-reset-one"
+    : "concurrent-reset-two";
+  const raceReset = await requestPasswordReset(EMAIL);
+  const loginResetRace = await Promise.allSettled([
+    loginCustomer(EMAIL, winnerPassword, "concurrent-reset-device", "203.0.113.44"),
+    resetPassword(EMAIL, raceReset.code!, "password-reset-race-winner"),
+  ]);
+  const racedLogin = loginResetRace[0].status === "fulfilled" ? loginResetRace[0].value : null;
+  const afterLoginResetRace = await db.customerPortalUser.findUnique({ where: { email: EMAIL } });
+  const racedSessionContext = racedLogin ? await customerFromToken(racedLogin.token) : null;
+  const remainingSessions = afterLoginResetRace
+    ? await db.customerSession.count({ where: { portalUserId: afterLoginResetRace.id, revokedAt: null, expiresAt: { gt: new Date() } } })
+    : -1;
+  check("login racing password reset cannot leave an authenticated session behind",
+    !!afterLoginResetRace && !racedSessionContext && remainingSessions === 0,
+    JSON.stringify(loginResetRace.map((x) => x.status)));
+  check("password reset wins over any stale-password login race",
+    !!afterLoginResetRace && verifyCustomerPassword("password-reset-race-winner", afterLoginResetRace.passwordHash)
+      && !verifyCustomerPassword(winnerPassword, afterLoginResetRace.passwordHash));
 
   banner("7. per-recipient budget — 4th WhatsApp send inside an hour is refused, no provider call");
   resetRateLimiter(); // fresh budget window for this stage
@@ -149,7 +212,7 @@ try {
     const r = await dispatchOtp({ purpose: "CONTACT_VERIFY", email: EMAIL, phone: PHONE, code: `${100000 + i}` });
     if (i === 3) blockedDetail = r.find((d) => d.channel === "WHATSAPP")?.detail ?? "";
   }
-  check("4th WhatsApp leg blocked by budget", blockedDetail.includes("budget exhausted"), blockedDetail);
+  check("4th WhatsApp leg blocked by recipient budget", blockedDetail.includes("temporarily unavailable"), blockedDetail);
   // 3 WhatsApp passes + 4 email passes reach the stub; the blocked 4th WhatsApp leg makes NO call
   check("no provider call was made for the blocked leg", captured.length - before === 7, `${captured.length - before} calls (3 WhatsApp + 4 email legs)`);
 

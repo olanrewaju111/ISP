@@ -15,7 +15,7 @@
 import { NextRequest } from "next/server";
 import { handle, ok } from "@/lib/api";
 import { pickCaptivePlacements } from "@/lib/ad-serving";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 
 // Slider cap: enough variety for the portal carousel without letting one
 // heavy advertiser crowd out the whole board or bloat the public payload.
@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
   return handle(async () => {
     // Walk-in visitors sit behind shared NAT, so the bucket is generous —
     // this caps serve-endpoint hammering, not honest portal loads.
-    await enforceRateLimit(`ads-captive:${clientIp(req)}`, 20, 60_000);
+    await enforceRateLimitStrict(`ads-captive:${clientIp(req)}`, 20, 60_000);
     const picks = await pickCaptivePlacements(new Date(), SLIDER_LIMIT);
     if (!picks.length) return ok({ ads: [], reason: "NO_CAMPAIGN" });
     return ok({

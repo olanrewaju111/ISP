@@ -3,10 +3,10 @@
 // resolves the caller through requireCustomer() and can only ever touch the
 // customer's own account (FR-CUS-010).
 import { db } from "@/lib/db";
-import { randomBytes, createHash, scryptSync, timingSafeEqual, randomInt } from "node:crypto";
+import { randomBytes, createHash, createHmac, scryptSync, timingSafeEqual, randomInt } from "node:crypto";
 import { NextRequest } from "next/server";
 import { ApiError } from "@/lib/api";
-import { codeDigest, OTP_TTL_MINUTES, parseStoredCodeValue, storedCodeValue } from "@/lib/otp";
+import { codeDigest, codeDigestHmac, OTP_TTL_MINUTES, parseStoredCodeValue, storedCodeValueHmac } from "@/lib/otp";
 import { dispatchOtp, type OtpDeliveryAttempt } from "@/lib/otp-delivery";
 import { hashSessionToken, isSessionDigest } from "@/lib/session-token";
 import { CUSTOMER_SESSION_CAP, pickSessionEvictions } from "@/lib/session-policy";
@@ -69,6 +69,13 @@ export function newVerifyCode(): string {
   return String(randomInt(100000, 1000000));
 }
 
+function portalOtpPepper(): string {
+  const configured = process.env.HFX_PORTAL_OTP_PEPPER || process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || "";
+  if (configured.length >= 32) return configured;
+  if (process.env.NODE_ENV !== "production") return "myworldconnect-local-test-otp-pepper-v2";
+  throw new ApiError("CONFIGURATION", "Portal verification is temporarily unavailable", 503);
+}
+
 const VERIFY_MAX_ATTEMPTS = 5;
 const VERIFY_TTL_MS = OTP_TTL_MINUTES * 60000; // single source of truth with the message copy
 
@@ -87,10 +94,9 @@ function verifyKey(email: string, purpose: VerifyPurpose): string {
 
 async function storeVerifyCode(email: string, code: string, purpose: VerifyPurpose): Promise<void> {
   const key = verifyKey(email, purpose);
-  // BR-044: codes are hashed at rest — the row is `h1:<sha256>:<expiryMs>:<attempts>`.
-  // These codes are real credentials now (they reset passwords and prove contact
-  // ownership), so a dump of SystemSetting must not yield usable OTPs.
-  const value = storedCodeValue(codeDigest(code), Date.now() + VERIFY_TTL_MS);
+  // h2 uses a keyed digest: a database-only disclosure cannot brute-force the
+  // one-million-value OTP space without the application secret.
+  const value = storedCodeValueHmac(codeDigestHmac(code, portalOtpPepper()), Date.now() + VERIFY_TTL_MS);
   await db.systemSetting.upsert({
     where: { key },
     create: { key, value, category: "PORTAL", label: "Contact verification code" },
@@ -98,44 +104,67 @@ async function storeVerifyCode(email: string, code: string, purpose: VerifyPurpo
   });
 }
 
-async function readVerifyCode(email: string, purpose: VerifyPurpose): Promise<{ digest: string; attempts: number } | null> {
+type StoredVerifyCode = {
+  digest: string;
+  attempts: number;
+  scheme: "h2" | "h1" | "legacy";
+  storageKey: string;
+  storageValue: string;
+};
+
+async function readVerifyCode(email: string, purpose: VerifyPurpose, allowLegacyFallback = true): Promise<StoredVerifyCode | null> {
   const row = await db.systemSetting.findUnique({ where: { key: verifyKey(email, purpose) } });
   if (row) {
-    const parsed = parseStoredCodeValue(row.value); // handles h1: rows AND legacy plaintext
-    if (parsed && !parsed.expired) return { digest: parsed.digest, attempts: parsed.attempts };
+    const parsed = parseStoredCodeValue(row.value);
+    if (parsed && !parsed.expired) {
+      return { digest: parsed.digest, attempts: parsed.attempts, scheme: parsed.scheme, storageKey: row.key, storageValue: row.value };
+    }
     return null;
   }
-  // Legacy fallback: rows written before purpose-scoping lived at `portal_verify:<email>`
+  // Legacy fallback is allowed only for contact verification. Old shared slots
+  // did not record purpose, so they must never be accepted as password-reset proof.
+  if (!allowLegacyFallback) return null;
   const legacy = await db.systemSetting.findUnique({ where: { key: `portal_verify:${email.toLowerCase()}` } });
   if (!legacy) return null;
   const parsed = parseStoredCodeValue(legacy.value);
   if (!parsed || parsed.expired) return null;
-  return { digest: parsed.digest, attempts: parsed.attempts };
+  return { digest: parsed.digest, attempts: parsed.attempts, scheme: parsed.scheme, storageKey: legacy.key, storageValue: legacy.value };
 }
 
 /** Timing-safe comparison of the presented code against the stored digest. */
-function codeMatches(given: string, storedDigest: string): boolean {
-  const a = createHash("sha256").update(given.trim()).digest();
-  const b = Buffer.from(storedDigest, "hex");
-  return a.length === b.length && timingSafeEqual(a, b);
+function codeMatches(given: string, stored: { digest: string; scheme: "h2" | "h1" | "legacy" }): boolean {
+  const digest = stored.scheme === "h2"
+    ? createHmac("sha256", portalOtpPepper()).update(`myworldconnect:portal-otp:v2:${given.trim()}`).digest()
+    : createHash("sha256").update(given.trim()).digest();
+  const expected = Buffer.from(stored.digest, "hex");
+  return digest.length === expected.length && timingSafeEqual(digest, expected);
 }
 
 /** Record a failed guess; locks the code out once the attempt budget is exhausted. */
-async function recordVerifyFailure(email: string, purpose: VerifyPurpose): Promise<void> {
-  const key = verifyKey(email, purpose);
-  const row = await db.systemSetting.findUnique({ where: { key } });
-  if (!row) return;
-  // The attempts counter is ALWAYS the last segment in both value formats
-  // (`h1:<digest>:<exp>:<n>` and legacy `<code>:<exp>:<n>`); the digest never
-  // contains a colon, so rewriting only the tail is format-safe.
-  const idx = row.value.lastIndexOf(":");
-  if (idx < 0) return;
-  const n = (Number(row.value.slice(idx + 1)) || 0) + 1;
-  if (n >= VERIFY_MAX_ATTEMPTS) {
-    await db.systemSetting.delete({ where: { key } }).catch(() => { });
-    return;
+async function recordVerifyFailure(email: string, purpose: VerifyPurpose, storageKey = verifyKey(email, purpose)): Promise<void> {
+  const key = storageKey;
+  // Compare-and-swap the complete serialized value. Concurrent wrong guesses
+  // cannot overwrite one another's increment or evade the attempt ceiling.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const row = await db.systemSetting.findUnique({ where: { key } });
+    if (!row) return;
+    const parsed = parseStoredCodeValue(row.value);
+    if (!parsed || parsed.expired) return;
+    const nextAttempts = parsed.attempts + 1;
+    if (nextAttempts >= VERIFY_MAX_ATTEMPTS) {
+      const deleted = await db.systemSetting.deleteMany({ where: { key, value: row.value } });
+      if (deleted.count === 1) return;
+      continue;
+    }
+    const idx = row.value.lastIndexOf(":");
+    if (idx < 0) return;
+    const updated = await db.systemSetting.updateMany({
+      where: { key, value: row.value },
+      data: { value: `${row.value.slice(0, idx + 1)}${nextAttempts}` },
+    });
+    if (updated.count === 1) return;
   }
-  await db.systemSetting.update({ where: { key }, data: { value: `${row.value.slice(0, idx + 1)}${n}` } }).catch(() => { });
+  throw new ApiError("CONFLICT", "Verification attempt could not be recorded; retry", 409);
 }
 
 /**
@@ -180,7 +209,7 @@ export async function registerCustomerIdentity(opts: {
   // registration to seq 1 → five collisions → 503), so the scan skips any
   // non-numeric suffix. Customer + account + wallet are created atomically —
   // no half-provisioned identities on a retry.
-  let created: { customer: { id: string }; account: { id: string; accountNumber: string } } | null = null;
+  let created: { customer: { id: string }; account: { id: string; accountNumber: string }; portalUser: CustomerPortalUser } | null = null;
   for (let attempt = 0; attempt < 5 && !created; attempt++) {
     // §43: prefix-scoped scan + maxNumericSuffix — one more non-numeric
     // HFX-C- sibling in the old take-12 window (HFX-C-HOTSPOT is already at
@@ -211,23 +240,29 @@ export async function registerCustomerIdentity(opts: {
           select: { id: true, accountNumber: true },
         });
         await tx.wallet.create({ data: { customerAccountId: account.id } }); // FR-WAL-001 prepaid wallet
-        return { customer, account };
+        const portalUser = await tx.customerPortalUser.create({
+          data: {
+            email,
+            phone: phone ?? null,
+            passwordHash: hashCustomerPassword(opts.password),
+            customerAccountId: account.id,
+          },
+        });
+        return { customer, account, portalUser };
       });
     } catch (err) {
-      if ((err as { code?: string }).code === "P2002") continue; // concurrent registration took the suffix — retry
+      if ((err as { code?: string }).code === "P2002") {
+        // A simultaneous registration may have claimed this email. Distinguish
+        // that case from a customer/account sequence collision so it returns 409.
+        const duplicateEmail = await db.customerPortalUser.findUnique({ where: { email }, select: { id: true } });
+        if (duplicateEmail) throw new ApiError("VALIDATION", "An account with this email already exists", 409);
+        continue;
+      }
       throw err;
     }
   }
   if (!created) throw new ApiError("VALIDATION", "Could not allocate a customer code, please retry", 503);
-  const { customer, account } = created;
-  const portalUser = await db.customerPortalUser.create({
-    data: {
-      email,
-      phone: phone ?? null,
-      passwordHash: hashCustomerPassword(opts.password),
-      customerAccountId: account.id,
-    },
-  });
+  const { customer, account, portalUser } = created;
 
   const verifyCode = newVerifyCode();
   await storeVerifyCode(email, verifyCode, "register");
@@ -263,17 +298,26 @@ export async function loginCustomer(email: string, password: string, deviceLabel
     });
     throw new ApiError("UNAUTHENTICATED", "Invalid credentials", 401);
   }
-  if (isLegacyCustomerHash(portalUser.passwordHash)) {
-    await db.customerPortalUser.update({ where: { id: portalUser.id }, data: { passwordHash: hashCustomerPassword(password) } });
-  }
+  const passwordHash = isLegacyCustomerHash(portalUser.passwordHash)
+    ? hashCustomerPassword(password)
+    : portalUser.passwordHash;
   const token = randomBytes(32).toString("hex");
   // Sweep round 3: hashed at rest (s1: digest) — a DB dump no longer yields
   // usable 14-day customer credentials.
   const expiresAt = new Date(Date.now() + SESSION_MIN * 60000);
-  // BR-045: create + trim atomically — a concurrent login racing the same
-  // account can never see MORE than cap+1 rows even momentarily, and an
-  // eviction that failed to commit cannot strand the excess.
+  const loginAt = new Date();
+  // The password-hash compare-and-swap and session creation share one
+  // transaction. If a password reset commits first, this login cannot create
+  // a session with the old password; if login commits first, reset revokes it.
+  // Session-cap enforcement remains in the same transaction.
   const { evicted } = await db.$transaction(async (tx) => {
+    const passwordGuard = await tx.customerPortalUser.updateMany({
+      where: { id: portalUser.id, status: "ACTIVE", passwordHash: portalUser.passwordHash },
+      data: { passwordHash, lastLoginAt: loginAt },
+    });
+    if (passwordGuard.count !== 1) {
+      throw new ApiError("UNAUTHENTICATED", "Invalid credentials", 401);
+    }
     const created = await tx.customerSession.create({
       data: { token: hashSessionToken(token), portalUserId: portalUser.id, expiresAt, deviceLabel: deviceLabel?.slice(0, 120), ipAddress: ip?.slice(0, 60) },
     });
@@ -291,7 +335,6 @@ export async function loginCustomer(email: string, password: string, deviceLabel
     }
     return { evicted: n };
   });
-  await db.customerPortalUser.update({ where: { id: portalUser.id }, data: { lastLoginAt: new Date() } });
   await db.auditLog.create({
     data: { actorType: "CUSTOMER", actorId: null, actorName: portalUser.email, action: "PORTAL_LOGIN", entityType: "CustomerPortalUser", entityId: portalUser.id, afterJson: JSON.stringify({ evictedSessions: evicted }), source: "customer_app" },
   });
@@ -329,66 +372,88 @@ export async function requireCustomer(req: NextRequest): Promise<CustomerContext
 
 export async function verifyContactCode(email: string, code: string): Promise<void> {
   const key = email.trim().toLowerCase();
-  // The register flow verifies contact ownership with REGISTER-purposed codes;
-  // the reset flow (resetPassword) verifies with RESET-purposed codes before
-  // calling in here. A legacy unscoped row still verifies through the fallback.
-  let stored = await readVerifyCode(key, "register");
-  let purpose: VerifyPurpose = "register";
-  if (!stored) {
-    const resetStored = await readVerifyCode(key, "reset");
-    if (resetStored) {
-      stored = resetStored;
-      purpose = "reset";
-    }
-  }
-  if (!stored) throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
-  if (!codeMatches(code, stored.digest)) {
-    // Brute-force budget: a 6-digit code with 15-min TTL must not survive unlimited
-    // guessing (found by the L5 sweep — the verify endpoint had NO rate limit and
-    // NO attempt counter; mode=password_reset made it a full account-takeover path).
-    await recordVerifyFailure(key, purpose);
+  // Contact verification accepts registration OTPs only. Password-reset OTPs
+  // are purpose-isolated and cannot be replayed to verify a registration.
+  const stored = await readVerifyCode(key, "register");
+  if (!stored || !codeMatches(code, stored)) {
+    if (stored) await recordVerifyFailure(key, "register", stored.storageKey);
     throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
   }
+
   const portalUser = await db.customerPortalUser.findUnique({
     where: { email: key },
-    include: { account: { select: { customerId: true } } }, // needed for the verifiedEmail/verifiedPhone roll-up
+    include: { account: { select: { customerId: true } } },
   });
   if (!portalUser) throw new ApiError("NOT_FOUND", "No portal account for this email", 404);
-  await db.$transaction([
-    db.customerPortalUser.update({ where: { id: portalUser.id }, data: { contactVerified: true } }),
-    db.customer.update({ where: { id: portalUser.account.customerId }, data: { verifiedEmail: true, verifiedPhone: Boolean(portalUser.phone) } }),
-  ]);
-  // Consume whichever purpose held the verified code (scoped key first, then the
-  // legacy unscoped slot).
-  await db.systemSetting.delete({ where: { key: verifyKey(key, purpose) } }).catch(() => { });
-  await db.systemSetting.delete({ where: { key: `portal_verify:${key}` } }).catch(() => { });
+
+  // Compare-and-delete inside the same transaction as the verified-state
+  // updates. Concurrent submissions of one valid OTP cannot both succeed.
+  await db.$transaction(async (tx) => {
+    const consumed = await tx.systemSetting.deleteMany({
+      where: { key: stored.storageKey, value: stored.storageValue },
+    });
+    if (consumed.count !== 1) {
+      throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
+    }
+    await tx.customerPortalUser.update({ where: { id: portalUser.id }, data: { contactVerified: true } });
+    await tx.customer.update({
+      where: { id: portalUser.account.customerId },
+      data: { verifiedEmail: true, verifiedPhone: Boolean(portalUser.phone) },
+    });
+  });
 }
 
 export async function resetPassword(email: string, code: string, newPassword: string): Promise<void> {
   if (newPassword.length < 8) throw new ApiError("VALIDATION", "Password must be at least 8 characters");
   if (newPassword.length > 128) throw new ApiError("VALIDATION", "Password must be at most 128 characters");
-  await verifyContactCode(email, code); // same code channel proves contact ownership
-  const portalUser = await db.customerPortalUser.update({
-    where: { email: email.trim().toLowerCase() },
-    data: { passwordHash: hashCustomerPassword(newPassword) },
+
+  const key = email.trim().toLowerCase();
+  // A reset request must prove possession of a RESET-purpose code. A pending
+  // registration code must never be accepted as a password-reset credential.
+  const stored = await readVerifyCode(key, "reset", false);
+  if (!stored || !codeMatches(code, stored)) {
+    if (stored) await recordVerifyFailure(key, "reset", stored.storageKey);
+    throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
+  }
+
+  const portalUser = await db.customerPortalUser.findUnique({
+    where: { email: key },
+    include: { account: { select: { customerId: true } } },
   });
-  // Credential-change hygiene (adversarial sweep): a stolen/over-the-shoulder
-  // session previously survived the password reset (14-day sessions, logout was
-  // the only revocation path). Every session dies with the old credential.
-  await db.customerSession.updateMany({
-    where: { portalUserId: portalUser.id, revokedAt: null },
-    data: { revokedAt: new Date() },
-  });
-  await db.auditLog.create({
-    data: {
-      actorType: "CUSTOMER", actorId: null, actorName: portalUser.email,
-      action: "PORTAL_PASSWORD_RESET", entityType: "CustomerPortalUser", entityId: portalUser.id,
-      afterJson: JSON.stringify({ sessionsRevoked: true }),
-      source: "customer_app",
-    },
+  if (!portalUser) throw new ApiError("NOT_FOUND", "No portal account for this email", 404);
+  const passwordHash = hashCustomerPassword(newPassword);
+
+  // Consume the OTP, change the password, mark the verified contact and revoke
+  // every existing session atomically. A competing reset loses the CAS delete.
+  await db.$transaction(async (tx) => {
+    const consumed = await tx.systemSetting.deleteMany({
+      where: { key: stored.storageKey, value: stored.storageValue },
+    });
+    if (consumed.count !== 1) {
+      throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
+    }
+    await tx.customerPortalUser.update({
+      where: { id: portalUser.id },
+      data: { contactVerified: true, passwordHash },
+    });
+    await tx.customer.update({
+      where: { id: portalUser.account.customerId },
+      data: { verifiedEmail: true, verifiedPhone: Boolean(portalUser.phone) },
+    });
+    await tx.customerSession.updateMany({
+      where: { portalUserId: portalUser.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    await tx.auditLog.create({
+      data: {
+        actorType: "CUSTOMER", actorId: null, actorName: portalUser.email,
+        action: "PORTAL_PASSWORD_RESET", entityType: "CustomerPortalUser", entityId: portalUser.id,
+        afterJson: JSON.stringify({ sessionsRevoked: true }),
+        source: "customer_app",
+      },
+    });
   });
 }
-
 /**
  * Password reset code request — anti-enumeration: behaves identically for known
  * and unknown emails (silent no-op returns `{ code: null, delivery: [] }`).

@@ -7,9 +7,9 @@
 import { test, expect, describe } from "bun:test";
 import { createHash } from "node:crypto";
 import {
-  codeDigest, storedCodeValue, parseStoredCodeValue,
+  codeDigest, codeDigestHmac, storedCodeValue, storedCodeValueHmac, parseStoredCodeValue,
   maskPhone, maskEmail,
-  otpOutboundText, otpEmailSubject, otpLogBody, OTP_TTL_MINUTES,
+  otpOutboundText, otpEmailSubject, otpLogBody, OTP_TTL_MINUTES, otpRecipientBudgetKey,
 } from "../../../src/lib/otp";
 
 describe("codeDigest — the at-rest representation", () => {
@@ -39,6 +39,18 @@ describe("storedCodeValue / parseStoredCodeValue — the h1: at-rest format", ()
     expect(parsed!.digest).toBe(digest);
     expect(parsed!.attempts).toBe(0);
     expect(parsed!.expired).toBe(false);
+  });
+
+  test("h2 uses a keyed digest and cannot be checked without the pepper", () => {
+    const pepper = "test-only-portal-otp-pepper-with-at-least-32-bytes";
+    const digest = codeDigestHmac("482915", pepper);
+    const row = storedCodeValueHmac(digest, exp, 0);
+    expect(row).toMatch(/^h2:[0-9a-f]{64}:\d+:\d+$/);
+    const parsed = parseStoredCodeValue(row);
+    expect(parsed?.scheme).toBe("h2");
+    expect(parsed?.digest).toBe(digest);
+    expect(digest).not.toBe(codeDigest("482915"));
+    expect(codeDigestHmac("482915", "a-different-32-byte-pepper-value")).not.toBe(digest);
   });
 
   test("a plaintext code in storage NEVER yields its plaintext on read — digest only", () => {
@@ -78,6 +90,8 @@ describe("storedCodeValue / parseStoredCodeValue — the h1: at-rest format", ()
     expect(parseStoredCodeValue("h1:notahexdigest:9999999999999:0")).toBeNull();
     expect(parseStoredCodeValue("h1:8d969eef:notanumber:0")).toBeNull();
     expect(parseStoredCodeValue("a:b:c:d")).toBeNull();
+    expect(parseStoredCodeValue("h2:" + "a".repeat(64) + ":123456789:0:extra")).toBeNull();
+    expect(parseStoredCodeValue("123456:123456789:0:extra")).toBeNull();
   });
 
   test("TTL constant feeds both storage and message copy", () => {
@@ -106,6 +120,35 @@ describe("maskPhone / maskEmail — recipients are masked before any human-reada
     expect(maskEmail("@domain")).toBe("•••");
     expect(maskEmail("nodomain")).toBe("•••");
     expect(maskEmail("")).toBe("•••");
+  });
+});
+
+describe("HMACed OTP recipient budget keys", () => {
+  const pepper = "test-recipient-budget-pepper-with-32-bytes-minimum";
+
+  test("same normalized recipient maps to a stable opaque key", () => {
+    const first = otpRecipientBudgetKey("email", " Person@Example.com ", pepper);
+    expect(first).toBe(otpRecipientBudgetKey("email", "person@example.com", pepper));
+    expect(first).not.toContain("person@example.com");
+    expect(first).toMatch(/^otp:email:[a-f0-9]{64}$/);
+  });
+
+  test("WhatsApp presentation formats and 00 international prefix share one recipient budget", () => {
+    const canonical = otpRecipientBudgetKey("wa", "+2348012345678", pepper);
+    expect(otpRecipientBudgetKey("wa", "+234 801-234-5678", pepper)).toBe(canonical);
+    expect(otpRecipientBudgetKey("wa", "00234 (801) 234.5678", pepper)).toBe(canonical);
+    expect(canonical).not.toContain("+2348012345678");
+  });
+
+  test("channel and pepper separation prevent cross-channel or cross-deployment collisions", () => {
+    const email = otpRecipientBudgetKey("email", "person@example.com", pepper);
+    expect(otpRecipientBudgetKey("wa", "+2348012345678", pepper)).not.toBe(email);
+    expect(otpRecipientBudgetKey("email", "person@example.com", "another-recipient-budget-pepper-with-32-bytes")).not.toBe(email);
+  });
+
+  test("rejects weak peppers and empty recipients", () => {
+    expect(() => otpRecipientBudgetKey("email", "person@example.com", "weak")).toThrow();
+    expect(() => otpRecipientBudgetKey("email", "  ", pepper)).toThrow();
   });
 });
 

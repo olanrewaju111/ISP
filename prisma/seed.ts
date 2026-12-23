@@ -41,6 +41,12 @@ const tktRef = () => `TKT-${String(++tktSeq).padStart(4, "0")}`;
 const ledRef = () => `WLT-${String(++ledSeq).padStart(6, "0")}`;
 
 async function main() {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("Demo seed is disabled in production. Use the dedicated production admin bootstrap.");
+  }
+  if (process.env.ALLOW_DEMO_SEED !== "true") {
+    throw new Error("Demo seed is disabled by default. Set ALLOW_DEMO_SEED=true only for an isolated demo/test database.");
+  }
   console.log("Seeding Heedfx ISP platform...");
 
   // ---------- System settings ----------
