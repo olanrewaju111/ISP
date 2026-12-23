@@ -325,7 +325,6 @@ export async function loginCustomer(email: string, password: string, deviceLabel
       where: { portalUserId: portalUser.id, revokedAt: null, expiresAt: { gt: new Date() } },
       select: { id: true, createdAt: true, revokedAt: true, expiresAt: true },
       orderBy: { createdAt: "desc" },
-      take: 64,
     });
     const plan = pickSessionEvictions(active, CUSTOMER_SESSION_CAP, new Date(), created.id);
     let n = 0;
