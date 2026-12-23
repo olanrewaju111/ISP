@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { requireOnlineNasRadiusSecret, validateAdapterBaseUri, validateMikrotikCoaSecret } from "@/app/api/network/route";
+import { requireOnlineNasRadiusSecret, validateAdapterBaseUri } from "@/app/api/network/route";
 
 const originalNodeEnv = process.env.NODE_ENV;
 const originalLoopback = process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS;
@@ -78,20 +78,16 @@ describe("online NAS shared-secret requirement", () => {
   });
 });
 
-describe("MikroTik CoA shared-secret parity", () => {
-  test("accepts only the exact protected NAS RADIUS secret", () => {
+describe("per-NAS RADIUS shared secrets", () => {
+  test("accepts distinct valid per-device secrets without coupling them to a global environment secret", () => {
     process.env.NAS_RADIUS_SECRET = "ab".repeat(32);
-    expect(() => validateMikrotikCoaSecret("MIKROTIK", "ab".repeat(32))).not.toThrow();
-    expect(() => validateMikrotikCoaSecret("MIKROTIK", "cd".repeat(32))).toThrow(/same shared secret/);
+    expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", "cd".repeat(32))).not.toThrow();
+    expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", "ef".repeat(32))).not.toThrow();
   });
 
-  test("fails closed when the protected RADIUS secret is not configured", () => {
+  test("still requires a strong secret for every ONLINE NAS vendor", () => {
     delete process.env.NAS_RADIUS_SECRET;
-    expect(() => validateMikrotikCoaSecret("MIKROTIK", "ab".repeat(32))).toThrow(/same shared secret/);
-  });
-
-  test("does not impose MikroTik's single-secret rule on other vendors", () => {
-    delete process.env.NAS_RADIUS_SECRET;
-    expect(() => validateMikrotikCoaSecret("OPNSENSE", "vendor-specific-secret")).not.toThrow();
+    expect(() => requireOnlineNasRadiusSecret("MIKROTIK", "ONLINE", "short")).toThrow(/64 hexadecimal characters/);
+    expect(() => requireOnlineNasRadiusSecret("OPNSENSE", "ONLINE", "vendor-secret")).toThrow(/64 hexadecimal characters/);
   });
 });
