@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // POST /api/hotspot/register — PUBLIC walk-in self-registration on the captive
 // portal (Runbook §25). The hotspot plane is account-less by design — the
 // device MAC is the identity — but a walk-in who wants her usage, codes and
@@ -19,11 +20,12 @@
 //   - device linking is MAC-backed only (NAS redirects always carry ?mac= —
 //     IP/PORTAL fallback identities are lab-only and never link).
 import { NextRequest } from "next/server";
-import { handle, ok } from "@/lib/api";
+import { handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { otpEchoEnabled, registerCustomerIdentity } from "@/lib/customer-auth";
 import { normalizeMac, ensureWalkinProvision } from "@/lib/hotspot";
-import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
+import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 
 function str(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
@@ -33,11 +35,14 @@ function str(v: unknown, max: number): string | null {
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
+    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     const ip = clientIp(req);
-    await enforceRateLimit(`hotspot-register:${ip}`, 5, 60_000);
+    await enforceRateLimitStrict(`hotspot-register:${ip}`, 5, 60_000);
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
     const email = str(body.email, 200)?.toLowerCase() ?? "";
-    if (email) await enforceRateLimit(`hotspot-register-email:${email}`, 4, 60_000);
+    if (email) await enforceRateLimitStrict(`hotspot-register-email:${createHash("sha256").update(email).digest("hex")}`, 4, 60_000);
 
     const result = await registerCustomerIdentity({
       name: String(body.name ?? ""),
