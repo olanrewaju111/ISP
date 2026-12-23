@@ -32,6 +32,7 @@ CMD ["node", "scripts/production/bootstrap-super-admin.mjs"]
 # runtime-only clients file into the shared raddb bind mount.
 FROM deps AS radius-config
 WORKDIR /app
+ENV DATABASE_URL="postgresql://build:build@localhost:5432/build"
 COPY prisma ./prisma
 COPY scripts/maintenance/render-freeradius-clients.mjs ./scripts/maintenance/
 RUN npx prisma generate --schema prisma/schema.postgres.prisma
