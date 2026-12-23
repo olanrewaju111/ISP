@@ -6,7 +6,7 @@
 import { NextRequest } from "next/server";
 import { requirePermission, handle, ok } from "@/lib/api";
 import { db } from "@/lib/db";
-import { derivedSpendKobo } from "@/lib/advertising";
+import { reconcileCampaignSpend } from "@/lib/advertising";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -25,17 +25,10 @@ export async function GET(req: NextRequest) {
         db.adClickEvent.aggregate({ where: { campaignId: c.id }, _sum: { revenueKobo: true }, _count: true }),
       ]);
       const windowSpendKobo = await db.adClickEvent.aggregate({ where: { campaignId: c.id, createdAt: { gte: since } }, _sum: { revenueKobo: true } });
-      const counterSpendKobo = derivedSpendKobo(c, c.placements);
-      const eventSpendKobo = c.pricingModel === "CPC"
-        ? (lifetimeClickAgg._sum.revenueKobo ?? 0)
-        : Math.floor((lifetimeImp * Math.max(0, c.cpmKobo ?? 0)) / 1000);
-      const counterImpressions = c.placements.reduce((sum, p) => sum + p.impressions, 0);
-      const counterClicks = c.placements.reduce((sum, p) => sum + p.clicks, 0);
-      const reconciliationStatus = counterImpressions === lifetimeImp
-        && counterClicks === lifetimeClickAgg._count
-        && counterSpendKobo === eventSpendKobo
-        ? "RECONCILED"
-        : "MISMATCH";
+      const reconciliation = reconcileCampaignSpend(
+        c, c.placements, lifetimeImp, lifetimeClickAgg._count, lifetimeClickAgg._sum.revenueKobo ?? 0,
+      );
+      const eventSpendKobo = reconciliation.eventSpendKobo;
       const cpcWindowKobo = windowSpendKobo._sum.revenueKobo ?? 0;
       const cpmWindowKobo = Math.floor((imp * Math.max(0, c.cpmKobo ?? 0)) / 1000);
       return {
@@ -49,10 +42,10 @@ export async function GET(req: NextRequest) {
           budgetKobo: c.budgetKobo,
           budgetRemainingKobo: c.budgetKobo !== null ? Math.max(0, c.budgetKobo - eventSpendKobo) : null,
           exhausted: c.budgetKobo !== null && eventSpendKobo >= c.budgetKobo,
-          reconciliationStatus,
-          counterSpendKobo,
-          counterImpressions,
-          counterClicks,
+          reconciliationStatus: reconciliation.status,
+          counterSpendKobo: reconciliation.counterSpendKobo,
+          counterImpressions: reconciliation.counterImpressions,
+          counterClicks: reconciliation.counterClicks,
         },
       };
     }));
