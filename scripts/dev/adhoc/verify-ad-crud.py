@@ -26,9 +26,9 @@ def api(op, path, body=None):
 
 def upload(op, payload, filename="probe.png", content_type="image/png"):
     boundary = "----MWCAdProbe" + uuid.uuid4().hex
-    body = (f"--{boundary}\\r\\n"
-            f'Content-Disposition: form-data; name="file"; filename="{filename}"\\r\\n'
-            f"Content-Type: {content_type}\\r\\n\\r\\n").encode() + payload + f"\\r\\n--{boundary}--\\r\\n".encode()
+    body = (f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n").encode() + payload + f"\r\n--{boundary}--\r\n".encode()
     req = urllib.request.Request(BASE + "/api/ads/upload", data=body,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
     try:
