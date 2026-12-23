@@ -4,12 +4,14 @@ import { handle, ok, ApiError } from "@/lib/api";
 import { completeHotspotRecovery } from "@/lib/hotspot-recovery";
 import { HOTSPOT_RECONNECT_TTL_MS } from "@/lib/hotspot-credentials";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
     const origin = req.headers.get("origin");
     if (origin && origin !== req.nextUrl.origin) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
     if (req.headers.get("sec-fetch-site") === "cross-site") throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
     const ip = clientIp(req);
     await enforceRateLimitStrict(`hotspot-recovery-verify:ip:${ip}`, 10, 60_000);
     const parsed = await req.json().catch(() => null);
