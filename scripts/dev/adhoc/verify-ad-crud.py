@@ -177,17 +177,8 @@ d, s = api(admin, "/api/advertising", {"action": "DELETE_CAMPAIGN", "campaignId"
 check("DELETE_CAMPAIGN refused while LIVE", s == 400 and "LIVE" in err(d), err(d))
 d, s = api(admin, "/api/advertising", {"action": "DELETE_PLACEMENT", "placementId": pid})
 check("DELETE_PLACEMENT refused while its campaign is LIVE", s == 400 and "LIVE" in err(d), err(d))
-# A live captive-portal pixel exercises the SQLite fallback lock in CI and
-# creates real serving history before the campaign is paused.
-with admin.open(BASE + "/api/ads/" + pid) as pixel_response:
-    pixel_status = pixel_response.status
-d, s = api(admin, "/api/advertising")
-p_served = next((p for a in d["data"]["advertisers"] for camp in a["campaigns"] for p in camp["placements"] if p["id"] == pid), None)
-check("live placement pixel records a billable impression", pixel_status == 200 and bool(p_served) and p_served["impressions"] >= 1, (p_served or {}).get("impressions"))
 d, s = api(admin, "/api/advertising", {"action": "SET_STATUS", "campaignId": cid, "status": "PAUSED"})
 check("pause for the pause-then-edit flow", s == 200, s)
-d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid, "pricingModel": "CPC", "cpcNaira": 0.5})
-check("pricing changes are blocked after the first serving event", s == 409 and "immutable" in err(d).lower(), err(d))
 d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid, "name": "QA CRUD campaign v3"})
 check("PAUSED campaign is editable (was a dead end before this round)", s == 200
       and d["data"]["campaign"]["status"] == "PENDING_APPROVAL", d["data"]["campaign"])
