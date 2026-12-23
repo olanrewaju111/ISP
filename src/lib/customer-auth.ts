@@ -3,10 +3,10 @@
 // resolves the caller through requireCustomer() and can only ever touch the
 // customer's own account (FR-CUS-010).
 import { db } from "@/lib/db";
-import { randomBytes, createHash, scryptSync, timingSafeEqual, randomInt } from "node:crypto";
+import { randomBytes, createHash, createHmac, scryptSync, timingSafeEqual, randomInt } from "node:crypto";
 import { NextRequest } from "next/server";
 import { ApiError } from "@/lib/api";
-import { codeDigest, OTP_TTL_MINUTES, parseStoredCodeValue, storedCodeValue } from "@/lib/otp";
+import { codeDigest, codeDigestHmac, OTP_TTL_MINUTES, parseStoredCodeValue, storedCodeValueHmac } from "@/lib/otp";
 import { dispatchOtp, type OtpDeliveryAttempt } from "@/lib/otp-delivery";
 import { hashSessionToken, isSessionDigest } from "@/lib/session-token";
 import { CUSTOMER_SESSION_CAP, pickSessionEvictions } from "@/lib/session-policy";
@@ -69,6 +69,13 @@ export function newVerifyCode(): string {
   return String(randomInt(100000, 1000000));
 }
 
+function portalOtpPepper(): string {
+  const configured = process.env.HFX_PORTAL_OTP_PEPPER || process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || "";
+  if (configured.length >= 32) return configured;
+  if (process.env.NODE_ENV !== "production") return "myworldconnect-local-test-otp-pepper-v2";
+  throw new ApiError("CONFIGURATION", "Portal verification is temporarily unavailable", 503);
+}
+
 const VERIFY_MAX_ATTEMPTS = 5;
 const VERIFY_TTL_MS = OTP_TTL_MINUTES * 60000; // single source of truth with the message copy
 
@@ -87,10 +94,9 @@ function verifyKey(email: string, purpose: VerifyPurpose): string {
 
 async function storeVerifyCode(email: string, code: string, purpose: VerifyPurpose): Promise<void> {
   const key = verifyKey(email, purpose);
-  // BR-044: codes are hashed at rest — the row is `h1:<sha256>:<expiryMs>:<attempts>`.
-  // These codes are real credentials now (they reset passwords and prove contact
-  // ownership), so a dump of SystemSetting must not yield usable OTPs.
-  const value = storedCodeValue(codeDigest(code), Date.now() + VERIFY_TTL_MS);
+  // h2 uses a keyed digest: a database-only disclosure cannot brute-force the
+  // one-million-value OTP space without the application secret.
+  const value = storedCodeValueHmac(codeDigestHmac(code, portalOtpPepper()), Date.now() + VERIFY_TTL_MS);
   await db.systemSetting.upsert({
     where: { key },
     create: { key, value, category: "PORTAL", label: "Contact verification code" },
@@ -98,11 +104,11 @@ async function storeVerifyCode(email: string, code: string, purpose: VerifyPurpo
   });
 }
 
-async function readVerifyCode(email: string, purpose: VerifyPurpose): Promise<{ digest: string; attempts: number } | null> {
+async function readVerifyCode(email: string, purpose: VerifyPurpose): Promise<{ digest: string; attempts: number; scheme: "h2" | "h1" | "legacy" } | null> {
   const row = await db.systemSetting.findUnique({ where: { key: verifyKey(email, purpose) } });
   if (row) {
     const parsed = parseStoredCodeValue(row.value); // handles h1: rows AND legacy plaintext
-    if (parsed && !parsed.expired) return { digest: parsed.digest, attempts: parsed.attempts };
+    if (parsed && !parsed.expired) return { digest: parsed.digest, attempts: parsed.attempts, scheme: parsed.scheme };
     return null;
   }
   // Legacy fallback: rows written before purpose-scoping lived at `portal_verify:<email>`
@@ -114,28 +120,39 @@ async function readVerifyCode(email: string, purpose: VerifyPurpose): Promise<{ 
 }
 
 /** Timing-safe comparison of the presented code against the stored digest. */
-function codeMatches(given: string, storedDigest: string): boolean {
-  const a = createHash("sha256").update(given.trim()).digest();
-  const b = Buffer.from(storedDigest, "hex");
-  return a.length === b.length && timingSafeEqual(a, b);
+function codeMatches(given: string, stored: { digest: string; scheme: "h2" | "h1" | "legacy" }): boolean {
+  const digest = stored.scheme === "h2"
+    ? createHmac("sha256", portalOtpPepper()).update(`myworldconnect:portal-otp:v2:${given.trim()}`).digest()
+    : createHash("sha256").update(given.trim()).digest();
+  const expected = Buffer.from(stored.digest, "hex");
+  return digest.length === expected.length && timingSafeEqual(digest, expected);
 }
 
 /** Record a failed guess; locks the code out once the attempt budget is exhausted. */
 async function recordVerifyFailure(email: string, purpose: VerifyPurpose): Promise<void> {
   const key = verifyKey(email, purpose);
-  const row = await db.systemSetting.findUnique({ where: { key } });
-  if (!row) return;
-  // The attempts counter is ALWAYS the last segment in both value formats
-  // (`h1:<digest>:<exp>:<n>` and legacy `<code>:<exp>:<n>`); the digest never
-  // contains a colon, so rewriting only the tail is format-safe.
-  const idx = row.value.lastIndexOf(":");
-  if (idx < 0) return;
-  const n = (Number(row.value.slice(idx + 1)) || 0) + 1;
-  if (n >= VERIFY_MAX_ATTEMPTS) {
-    await db.systemSetting.delete({ where: { key } }).catch(() => { });
-    return;
+  // Compare-and-swap the complete serialized value. Concurrent wrong guesses
+  // cannot overwrite one another's increment or evade the attempt ceiling.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const row = await db.systemSetting.findUnique({ where: { key } });
+    if (!row) return;
+    const parsed = parseStoredCodeValue(row.value);
+    if (!parsed || parsed.expired) return;
+    const nextAttempts = parsed.attempts + 1;
+    if (nextAttempts >= VERIFY_MAX_ATTEMPTS) {
+      const deleted = await db.systemSetting.deleteMany({ where: { key, value: row.value } });
+      if (deleted.count === 1) return;
+      continue;
+    }
+    const idx = row.value.lastIndexOf(":");
+    if (idx < 0) return;
+    const updated = await db.systemSetting.updateMany({
+      where: { key, value: row.value },
+      data: { value: `${row.value.slice(0, idx + 1)}${nextAttempts}` },
+    });
+    if (updated.count === 1) return;
   }
-  await db.systemSetting.update({ where: { key }, data: { value: `${row.value.slice(0, idx + 1)}${n}` } }).catch(() => { });
+  throw new ApiError("CONFLICT", "Verification attempt could not be recorded; retry", 409);
 }
 
 /**
@@ -342,7 +359,7 @@ export async function verifyContactCode(email: string, code: string): Promise<vo
     }
   }
   if (!stored) throw new ApiError("VALIDATION", "Invalid or expired verification code", 400);
-  if (!codeMatches(code, stored.digest)) {
+  if (!codeMatches(code, stored)) {
     // Brute-force budget: a 6-digit code with 15-min TTL must not survive unlimited
     // guessing (found by the L5 sweep — the verify endpoint had NO rate limit and
     // NO attempt counter; mode=password_reset made it a full account-takeover path).
