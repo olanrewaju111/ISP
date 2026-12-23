@@ -723,6 +723,13 @@ export async function POST(req: NextRequest) {
           include: { campaign: { select: { id: true, name: true, status: true } } },
         });
         if (!existing) throw new ApiError("NOT_FOUND", "Placement not found", 404);
+        const [impressionEvents, clickEvents] = await Promise.all([
+          tx.adImpression.count({ where: { placementId: existing.id } }),
+          tx.adClickEvent.count({ where: { placementId: existing.id } }),
+        ]);
+        if (impressionEvents > 0 || clickEvents > 0) {
+          throw new ApiError("CONFLICT", `placement carries immutable serving history (${impressionEvents} impression event(s), ${clickEvents} click event(s))`, 409);
+        }
         const blockers = placementDeleteBlockers(existing.status, existing.campaign.status, existing.impressions, existing.clicks);
         if (blockers.length) throw new ApiError("VALIDATION", blockers.join("; "));
         await tx.advertisementPlacement.delete({ where: { id: existing.id } });
