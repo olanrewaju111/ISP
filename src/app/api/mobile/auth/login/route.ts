@@ -8,6 +8,8 @@ import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
+    const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     const body = await req.json();
     if (!body.email || !body.password) throw new ApiError("VALIDATION", "email and password are required");
     const email = String(body.email).trim().toLowerCase();
