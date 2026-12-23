@@ -78,7 +78,7 @@ HFX_RADIUS_SOURCE_ALLOWLIST="10.22.32.1" \
 sudo bash scripts/security/nas-egress-firewall.sh --remove
 ```
 
-Re-run the dry-run after container recreation because Docker may assign a new app-container IP. The policy intentionally refuses dual-stack app/dependency networks until equivalent IPv6 egress restrictions are designed and verified. For the physical RB5009, use TCP 443 only if RouterOS REST is configured with a trusted certificate; do not weaken TLS to make the API check pass.
+Keep `HFX_RADIUS_SOURCE_ALLOWLIST` identical to the IPv4 source addresses of every ONLINE NAS in Admin → Network; update it whenever a NAS source IP or online state changes, then re-run dry-run and apply. Re-run the dry-run after container recreation because Docker may assign new app/FreeRADIUS container IPs. The policy intentionally refuses dual-stack app/dependency networks until equivalent IPv6 egress restrictions are designed and verified. For the physical RB5009, use TCP 443 only if RouterOS REST is configured with a trusted certificate; do not weaken TLS to make the API check pass.
 
 ### Encrypt existing NAS credentials
 
