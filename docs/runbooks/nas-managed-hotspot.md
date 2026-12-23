@@ -19,9 +19,18 @@ The generator is read-only against the database. It refuses missing, offline, no
 
 ## FreeRADIUS client trust boundary
 
-Production clients.conf contains only the explicitly configured physical NAS client. The broad 10.10.0.0/16 lab client is isolated in clients.lab.conf and mounted only by the lab Compose stack. Never mount the lab client file in production.
+Production `clients.conf` includes a runtime-generated `clients.generated.conf`. The `radius-client-render` Compose service reads ONLINE NASDevice rows from PostgreSQL, decrypts each NAS's field-bound AES-256-GCM `coaSecret`, validates the registered IPv4 source and secret shape, and writes the allowlist atomically with mode 0600. FreeRADIUS refuses to start if the generated file is missing, empty, contains no clients, or has unresolved placeholders. The generated file is gitignored and must never be copied into source control or support bundles. The broad lab clients remain isolated in `clients.lab.conf` and are mounted only by the lab Compose stack.
 
-**Remaining integration gap:** production FreeRADIUS client trust is still provisioned from the production Compose environment/static client entry, not automatically synchronized from every Admin NAS record. Adding or changing a NAS in Admin alone does not yet update FreeRADIUS clients.conf. Do not treat an Admin NAS record as proof that RADIUS trusts the NAS. This needs a separately tested, atomic DB-to-FreeRADIUS client synchronization mechanism with unique per-NAS RADIUS secrets and validated reload/rollback before multi-NAS production use.
+Every ONLINE NAS must have an encrypted 64-hex RADIUS shared secret in Admin → Network. For MikroTik, that secret must match `NAS_RADIUS_SECRET`, because the RouterOS RADIUS and incoming CoA configuration share the same secret in this deployment. Offline/maintenance NAS rows are not rendered. A NAS secret mismatch or missing secret fails the render and prevents FreeRADIUS from starting with a partial allowlist.
+
+NAS changes are not hot-reloaded while FreeRADIUS is running. After adding, changing, enabling or disabling a NAS in Admin, regenerate and restart the RADIUS service:
+
+```sh
+docker compose run --rm radius-client-render
+docker compose restart freeradius
+```
+
+The renderer validates every ONLINE NAS before atomically replacing the generated file, so a bad row does not replace the last known-good allowlist. Confirm the FreeRADIUS startup log reports successful configuration validation and the expected client count before sending live RADIUS traffic.
 
 
 ## NAS source binding, private management and credential encryption
