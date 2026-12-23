@@ -63,21 +63,35 @@ async function withBillableCampaignLock<T>(
   write: (tx: Prisma.TransactionClient, placement: BillablePlacement, campaign: BillableCampaign) => Promise<T>,
 ): Promise<T | null> {
   return db.$transaction(async (tx) => {
-    // The first statement is a no-op UPDATE on the campaign row. Unlike
-    // SELECT ... FOR UPDATE, this is supported by both PostgreSQL and SQLite:
-    // PostgreSQL takes a row lock; SQLite obtains its write reservation before
-    // reading counters. Every billable writer uses the same lock order.
-    const campaignLock = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "name" = "name" WHERE "id" = ${campaignId}`;
-    if (campaignLock === 0) return null;
-    const campaignRef = await tx.advertisingCampaign.findUnique({
-      where: { id: campaignId },
-      select: { advertiserId: true },
-    });
-    if (!campaignRef) return null;
-    const advertiserLock = await tx.$executeRaw`UPDATE "Advertiser" SET "name" = "name" WHERE "id" = ${campaignRef.advertiserId}`;
-    if (advertiserLock === 0) return null;
-    const placementLock = await tx.$executeRaw`UPDATE "AdvertisementPlacement" SET "name" = "name" WHERE "id" = ${placementId} AND "campaignId" = ${campaignId}`;
-    if (placementLock === 0) return null;
+    const databaseUrl = process.env.DATABASE_URL ?? "";
+    if (/^postgres(?:ql)?:/i.test(databaseUrl)) {
+      // Serialize billable events per campaign, but use shared locks for
+      // advertiser and placement state so unrelated campaigns/placements do
+      // not become a single throughput bottleneck. Lifecycle UPDATEs wait for
+      // these shared locks; concurrent event writers can hold them together.
+      const campaignLock = await tx.$queryRaw<Array<{ id: string; advertiserId: string }>>`SELECT "id", "advertiserId" FROM "AdvertisingCampaign" WHERE "id" = ${campaignId} FOR UPDATE`;
+      if (!campaignLock.length) return null;
+      const advertiserLock = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Advertiser" WHERE "id" = ${campaignLock[0].advertiserId} FOR SHARE`;
+      if (!advertiserLock.length) return null;
+      const placementLock = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdvertisementPlacement" WHERE "id" = ${placementId} AND "campaignId" = ${campaignId} FOR SHARE`;
+      if (!placementLock.length) return null;
+    } else {
+      // Development SQLite has no SELECT ... FOR UPDATE. A no-op write is
+      // deliberately the first statement so SQLite obtains its write lock
+      // before any transaction reads counters. This is a dev/test fallback;
+      // production uses the PostgreSQL row-lock path above.
+      const campaignLock = await tx.$executeRaw`UPDATE "AdvertisingCampaign" SET "name" = "name" WHERE "id" = ${campaignId}`;
+      if (campaignLock === 0) return null;
+      const campaignRef = await tx.advertisingCampaign.findUnique({
+        where: { id: campaignId },
+        select: { advertiserId: true },
+      });
+      if (!campaignRef) return null;
+      const advertiserLock = await tx.$executeRaw`UPDATE "Advertiser" SET "name" = "name" WHERE "id" = ${campaignRef.advertiserId}`;
+      if (advertiserLock === 0) return null;
+      const placementLock = await tx.$executeRaw`UPDATE "AdvertisementPlacement" SET "name" = "name" WHERE "id" = ${placementId} AND "campaignId" = ${campaignId}`;
+      if (placementLock === 0) return null;
+    }
 
     const placement = await tx.advertisementPlacement.findUnique({
       where: { id: placementId },
