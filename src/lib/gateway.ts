@@ -9,7 +9,7 @@
 // the NAS enforced anything; lab verification must configure a real simulator.
 import { db } from "@/lib/db";
 import { buildSocialRuleset, socialRuleComment } from "@/lib/social-bundles";
-import { fetchPinnedPublicHttp } from "@/lib/pinned-http";
+import { fetchPinnedNasHttp } from "@/lib/pinned-http";
 
 export type RouterOsDisconnectTarget =
   | { kind: "PPPOE_USERNAME"; value: string }
@@ -175,7 +175,7 @@ function routerOsRecordId(record: MikrotikRecord): string {
 }
 
 async function mikrotikFetch(
-  device: { apiBaseUri: string | null; apiUsername: string | null; apiSecret: string | null },
+  device: { apiBaseUri: string | null; apiUsername: string | null; apiSecret: string | null; ipAddress: string },
   path: string,
   init?: RequestInit,
 ): Promise<{ ok: boolean; status: number; body: unknown }> {
@@ -195,7 +195,8 @@ async function mikrotikFetch(
     process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS === "1" &&
     base.protocol === "http:" && base.hostname === "127.0.0.1";
   if ((base.protocol !== "https:" && !testLoopbackHttp) || base.username || base.password ||
-      base.pathname !== "/" || base.search || base.hash) {
+      base.pathname !== "/" || base.search || base.hash || isIP(base.hostname) !== 4 ||
+      base.hostname !== device.ipAddress) {
     throw new Error("MikroTik API base URI must be an HTTPS origin without credentials, path, query or fragment (HTTP is permitted only for the explicit local simulator)");
   }
   if (!path.startsWith("/") || path.startsWith("//")) {
@@ -223,11 +224,10 @@ async function mikrotikFetch(
       };
       // The explicit loopback simulator is not a public NAS target. Use the
       // runtime fetch implementation for that isolated HTTP test endpoint;
-      // production and every non-loopback target continue through DNS-pinned
-      // transport with public-address validation.
-      const res = testLoopbackHttp
-        ? await fetch(url, requestInit)
-        : await fetchPinnedPublicHttp(url, requestInit);
+      // NAS transport pins the socket to the exact IP registered on the NAS
+      // row. Private RFC1918 addresses are allowed only for that exact literal;
+      // no DNS, redirects or alternate internal targets are accepted.
+      const res = await fetchPinnedNasHttp(url, device.ipAddress, requestInit);
 
       let body: unknown = null;
       const raw = await res.text();
