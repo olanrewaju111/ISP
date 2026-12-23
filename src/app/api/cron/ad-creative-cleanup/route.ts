@@ -13,10 +13,12 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest) {
   const secret = process.env.HOTSPOT_ENFORCEMENT_CRON_SECRET ?? "";
   const supplied = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
+  const suppliedBytes = Buffer.from(supplied, "utf8");
+  const secretBytes = Buffer.from(secret, "utf8");
   if (
-    secret.length < 32
-    || supplied.length !== secret.length
-    || !timingSafeEqual(Buffer.from(supplied), Buffer.from(secret))
+    secretBytes.length < 32
+    || suppliedBytes.length !== secretBytes.length
+    || !timingSafeEqual(suppliedBytes, secretBytes)
   ) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
