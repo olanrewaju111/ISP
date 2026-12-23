@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
       ? parsed as Record<string, unknown>
       : {};
     const code = str(body.code, 32) ?? "";
-    // A voucher has one global attempt bucket; the digest avoids storing the code in Redis keys.
+    // Scope voucher attempts to this caller IP so a third party cannot lock out the legitimate holder by exhausting a global code bucket. The digest avoids storing the code in Redis keys.
     const voucherKey = createHash("sha256").update(code).digest("hex");
     await enforceRateLimit(`hotspot-conn:voucher:${voucherKey}:ip:${ip}`, 5, 60_000);
     const mac = str(body.mac, 40) ?? "";
