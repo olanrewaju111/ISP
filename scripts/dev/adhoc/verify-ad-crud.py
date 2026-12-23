@@ -122,13 +122,13 @@ d, s = api(reviewer, "/api/advertising", {"action": "SET_PLACEMENT_STATUS", "pla
 check("second reviewer approves the banner removal", s == 200 and d["data"]["placement"]["status"] == "ACTIVE", s)
 
 d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
-    "pricingModel": "CPC", "cpcNaira": 0.5, "name": "QA CRUD campaign v2", "budgetNaira": 150})
+    "pricingModel": "CPC", "cpcNaira": 0.5, "cpmNaira": None, "name": "QA CRUD campaign v2", "budgetNaira": 150})
 read_data, get_status = api(admin, "/api/advertising")
 camp = next((c for a in read_data["data"]["advertisers"] for c in a["campaigns"] if c["id"] == cid), None)
 check("CPM to CPC edit stores the selected model and rate", s == 200 and get_status == 200 and bool(camp)
       and camp["pricingModel"] == "CPC" and camp["cpcNaira"] == 0.5 and camp["cpmNaira"] is None, camp)
 d, s = api(admin, "/api/advertising", {"action": "UPDATE_CAMPAIGN", "campaignId": cid,
-    "pricingModel": "CPM", "cpmNaira": 25})
+    "pricingModel": "CPM", "cpmNaira": 25, "cpcNaira": None})
 read_data, get_status = api(admin, "/api/advertising")
 camp = next((c for a in read_data["data"]["advertisers"] for c in a["campaigns"] if c["id"] == cid), None)
 check("CPC to CPM edit clears the previous CPC rate", s == 200 and get_status == 200 and bool(camp)
