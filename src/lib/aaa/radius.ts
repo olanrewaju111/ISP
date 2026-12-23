@@ -682,6 +682,9 @@ async function resolveNas(identifier: string, sourceIp?: string) {
 }
 export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ processed: boolean; anomaly?: string; sessionId?: string }> {
   const corr = newCorrelationId("rad");
+  const eventReportedAt = p.reportedAt ?? new Date(
+    Date.now() - Math.max(0, Math.min(86400, p.acctDelayTimeSec ?? 0)) * 1000,
+  );
   // Defensive length caps — rlm_rest payloads are attacker-shapeable once the
   // secret leaks; unbounded strings poison rows and logs (adversarial sweep).
   if (!p.statusType || !p.nasIdentifier) return { processed: false, anomaly: "VALIDATION" };
@@ -771,7 +774,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
           framedIp: p.framedIp?.slice(0, 45) ?? null,
           callingStationId: p.callingStationId?.slice(0, 64) ?? null,
           status: p.statusType === "STOP" ? "STOPPED" : "ACTIVE",
-          startedAt: p.reportedAt ?? new Date(),
+          startedAt: eventReportedAt,
         },
       });
     } catch (err) {
@@ -814,7 +817,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
     inputOctetsMb: inMb === undefined ? undefined : Number(inMb.toFixed(3)),
     outputOctetsMb: outMb === undefined ? undefined : Number(outMb.toFixed(3)),
     sessionTimeSec: p.sessionTimeSec,
-    reportedAt: p.reportedAt ?? new Date(Date.now() - Math.max(0, Math.min(86400, p.acctDelayTimeSec ?? 0)) * 1000),
+    reportedAt: eventReportedAt,
     correlationId: corr,
   });
 }
