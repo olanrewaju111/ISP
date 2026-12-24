@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { buildContentSecurityPolicy, nasFormActionOrigins } from "@/lib/csp";
+import { getApplicationRootRoute } from "@/lib/host-routing";
 import { db } from "@/lib/db";
 
 /**
@@ -12,10 +13,22 @@ export async function proxy(request: NextRequest) {
   const isDevelopment = process.env.NODE_ENV !== "production";
   let formActionOrigins: string[] = [];
 
+  // Give each first-party application hostname its own clean root URL. This is
+  // an internal rewrite (not a redirect), so the browser URL and query string
+  // remain unchanged. Only GET/HEAD requests for the exact root are routed.
+  const rootRoute = (request.method === "GET" || request.method === "HEAD")
+    ? getApplicationRootRoute(request.nextUrl.hostname, request.nextUrl.pathname)
+    : null;
+  const routedUrl = rootRoute ? request.nextUrl.clone() : null;
+  if (routedUrl && rootRoute) routedUrl.pathname = rootRoute;
+
   // The captive portal hands the browser back to the exact registered NAS
   // endpoint. Resolve only the selected NAS from the DB; never trust a
   // browser-supplied destination or permit a broad http: form-action source.
-  if ((request.nextUrl.pathname === "/hotspot" || request.nextUrl.pathname.startsWith("/hotspot/")) && request.method === "GET") {
+  // Use the effective path so hotspot root requests receive the same
+  // registered-NAS CSP validation as requests made directly to /hotspot.
+  const effectivePathname = rootRoute ?? request.nextUrl.pathname;
+  if ((effectivePathname === "/hotspot" || effectivePathname.startsWith("/hotspot/")) && request.method === "GET") {
     const nasReference = request.nextUrl.searchParams.get("nas")?.trim() ?? "";
     if (nasReference.length > 0 && nasReference.length <= 60) {
       try {
@@ -47,9 +60,9 @@ export async function proxy(request: NextRequest) {
   requestHeaders.set("x-nonce", nonce);
   requestHeaders.set("Content-Security-Policy", policy);
 
-  const response = NextResponse.next({
-    request: { headers: requestHeaders },
-  });
+  const response = routedUrl
+    ? NextResponse.rewrite(routedUrl, { request: { headers: requestHeaders } })
+    : NextResponse.next({ request: { headers: requestHeaders } });
   response.headers.set("Content-Security-Policy", policy);
   // Never let an intermediary replay nonce-bearing HTML to another request.
   if (request.method === "GET" && request.headers.get("accept")?.toLowerCase().includes("text/html")) {
