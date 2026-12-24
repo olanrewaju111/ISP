@@ -19,6 +19,7 @@ import {
 } from "@/lib/hotspot-credentials";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
+import { audit, newCorrelationId } from "@/lib/audit";
 
 function str(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
@@ -27,10 +28,31 @@ function str(v: unknown, max: number): string | null {
 }
 
 export async function POST(req: NextRequest) {
+  const suppliedTraceId = req.headers.get("x-mwc-trace-id");
+  const correlationId = suppliedTraceId && /^[a-zA-Z0-9-]{8,80}$/.test(suppliedTraceId)
+    ? suppliedTraceId : newCorrelationId("mwc-connect");
+  const trace = async (stage: string, outcome: "STARTED" | "PASS" | "FAIL", detail: Record<string, unknown> = {}) => {
+    await audit({
+      actor: null, action: "HOTSPOT_CONNECT_TRACE", entityType: "HotspotConnect",
+      entityId: correlationId,
+      after: { correlationId, stage, outcome, at: new Date().toISOString(), ...detail },
+      source: "captive_portal", correlationId,
+    }).catch((error) => console.error("[mwc-hotspot-connect-trace] audit write failed", {
+      correlationId, stage, error: error instanceof Error ? error.name : "unknown",
+    }));
+  };
+  const maskedCode = (value: string) => value ? value.slice(0, 9) + "••••••••" : null;
+  await trace("REQUEST_RECEIVED", "STARTED", {
+    method: req.method, path: req.nextUrl.pathname,
+    origin: req.headers.get("origin"),
+    contentType: req.headers.get("content-type")?.split(";")[0] ?? null,
+    userAgent: (req.headers.get("user-agent") ?? "").slice(0, 240),
+  });
   return handle(async () => {
-    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    if (!isTrustedHotspotOrigin(req)) { await trace("ORIGIN_VALIDATION", "FAIL"); throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403); }
+    await trace("ORIGIN_VALIDATION", "PASS");
     const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
+    if (contentType !== "application/json") { await trace("CONTENT_TYPE", "FAIL", { contentType }); throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415); }
     const ip = clientIp(req);
     // The public source IP is often a shared Starlink/NAT egress for an entire
     // hotspot cell. Keep a broad IP safety ceiling and enforce the tighter
@@ -42,6 +64,7 @@ export async function POST(req: NextRequest) {
       ? parsed as Record<string, unknown>
       : {};
     const code = (str(body.code, 32) ?? "").toUpperCase();
+    await trace("REQUEST_PARAMETERS", "PASS", { parameterNames: Object.keys(body).sort(), voucherPresent: Boolean(code), voucherMasked: maskedCode(code), macPresent: Boolean(body.mac), nas: str(body.nas, 60), clientIpPresent: Boolean(body.ip), dstPresent: Boolean(body.dst), dstLength: typeof body.dst === "string" ? body.dst.length : 0, chapIdPresent: Boolean(body.chapIdHex), chapChallengePresent: Boolean(body.chapChallengeHex) });
     const voucherKey = createHash("sha256").update(code).digest("hex");
     const mac = str(body.mac, 40) ?? "";
     const nas = str(body.nas, 60);
@@ -65,6 +88,7 @@ export async function POST(req: NextRequest) {
         uamip: str(body.uamip, 45),
         uamport: str(body.uamport, 5),
       });
+      await trace("VOUCHER_AND_NAS_VALIDATION", "PASS", { outcome: result.outcome, reconnected: result.reconnected, subscriptionReference: result.subscriptionReference, redirectAdapter: result.redirect.adapter, redirectUrlPresent: Boolean(result.redirect.url) });
     } catch (error) {
       // Count only failed voucher attempts. Never pre-block a valid redemption
       // because someone else exhausted a shared-IP/code bucket; a legitimate
@@ -74,6 +98,7 @@ export async function POST(req: NextRequest) {
         await enforceRateLimitStrict(`hotspot-conn:voucher-failure:${voucherKey}:device:${deviceScope}`, 5, 60_000);
         await enforceRateLimitStrict(`hotspot-conn:voucher-failure:${voucherKey}:ip:${ip}`, 300, 60_000);
       }
+      await trace("VOUCHER_AND_NAS_VALIDATION", "FAIL", { errorCode: String((error as { code?: unknown } | null)?.code ?? "UNKNOWN").slice(0, 80), httpStatus: Number.isInteger(status) ? status : null, errorName: error instanceof Error ? error.name : "unknown" });
       throw error;
     }
 
@@ -100,6 +125,8 @@ export async function POST(req: NextRequest) {
       "Cache-Control": "no-store, private",
       "Pragma": "no-cache",
     });
+    response.headers.set("X-MWC-Trace-Id", correlationId);
+    await trace("RESPONSE_READY", "PASS", { status: 200, outcome: result.outcome, redirectAdapter: result.redirect.adapter, redirectUrlPresent: Boolean(result.redirect.url), portalAccessAvailable: Boolean(portalCredential), responseFields: ["result", "portalAccessAvailable"], cacheControl: "no-store, private" });
     if (portalCredential) {
       response.cookies.set(portalCredential.cookieName, portalCredential.cookieValue, {
         ...HOTSPOT_RECONNECT_COOKIE_OPTIONS,
