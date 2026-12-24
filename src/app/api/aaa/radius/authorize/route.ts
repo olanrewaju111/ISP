@@ -3,6 +3,7 @@
 // 200 -> Access-Accept: JSON with control/reply attributes for rlm_rest to copy.
 // 401 -> Access-Reject with machine-readable reason.
 import { NextRequest, NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { authorizeRadius, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure } from "@/lib/aaa/radius";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { clientIp } from "@/lib/rate-limit";
@@ -43,7 +44,7 @@ export async function POST(req: NextRequest) {
     return v ? (v.length > 8 ? v.slice(0, 8) + ":••:••:••" : "present") : null;
   };
   const usernameFingerprint = rawUserName
-    ? (await import("node:crypto")).createHash("sha256").update(rawUserName).digest("hex").slice(0, 16)
+    ? createHash("sha256").update(rawUserName).digest("hex").slice(0, 16)
     : null;
   await audit({
     actor: null, action: "RADIUS_AUTH_REQUEST", entityType: "Radius",
