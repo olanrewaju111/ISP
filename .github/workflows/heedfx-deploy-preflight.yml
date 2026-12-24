@@ -125,4 +125,23 @@ jobs:
             echo "PRIVATE_PROXY_CONTAINER_MISSING"
           fi
           echo
+          echo "=== Private proxy mounts and effective virtual-host policy (sanitized) ==="
+          if docker inspect mwc-private-proxy >/dev/null 2>&1; then
+            docker inspect --format 'mounts={{range .Mounts}}{{.Source}} -> {{.Destination}}; {{end}}' mwc-private-proxy
+            echo "--- Nginx config file names ---"
+            docker exec mwc-private-proxy sh -c 'find /etc/nginx -maxdepth 3 -type f \\( -path "*/conf.d/*" -o -path "*/sites-enabled/*" -o -path "*/sites-available/*" \\) -printf "%p\\n" 2>/dev/null | sort' || true
+            echo "--- Effective routing and access directives only (no secrets or key paths) ---"
+            docker exec mwc-private-proxy nginx -T 2>&1 | awk '
+              /^# configuration file / { file=$0 }
+              /^[[:space:]]*(listen|server_name|location|proxy_pass|allow|deny|ssl_certificate)[[:space:]]/ {
+                print file
+                print $0
+              }
+            ' | grep -E 'configuration file|listen|server_name|location|proxy_pass|allow|deny|ssl_certificate' | head -n 240
+            echo "--- Hostname coverage ---"
+            docker exec mwc-private-proxy nginx -T 2>&1 | grep -E 'server_name.*(hotspot|portal|agent|admin|dns|gateway)\\.int\\.heedfx\\.com' || true
+          else
+            echo "PRIVATE_PROXY_CONTAINER_MISSING"
+          fi
+          echo
           echo "PREFLIGHT_RESULT=COMPLETE"
