@@ -2,13 +2,17 @@ import { describe, expect, test } from "bun:test";
 import { getApplicationRootRoute } from "../../../src/lib/host-routing";
 
 describe("first-party application root routing", () => {
-  test.each([
-    ["admin.int.heedfx.com", "/"],
-    ["portal.int.heedfx.com", "/portal"],
-    ["agent.int.heedfx.com", "/agent"],
-    ["hotspot.int.heedfx.com", "/hotspot"],
-  ])("maps %s root to %s", (hostname, expected) => {
-    expect(getApplicationRootRoute(hostname, "/")).toBe(expected);
+  test("maps each exact application hostname to its own root route", () => {
+    const cases: Array<[string, string]> = [
+      ["admin.int.heedfx.com", "/"],
+      ["portal.int.heedfx.com", "/portal"],
+      ["agent.int.heedfx.com", "/agent"],
+      ["hotspot.int.heedfx.com", "/hotspot"],
+    ];
+
+    for (const [hostname, expected] of cases) {
+      expect(getApplicationRootRoute(hostname, "/")).toBe(expected);
+    }
   });
 
   test("normalizes hostname casing and a trailing DNS dot", () => {
