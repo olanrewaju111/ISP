@@ -14,7 +14,9 @@ import { audit, newCorrelationId } from "@/lib/audit";
  * without recording voucher/CHAP response secrets or cookies.
  */
 export async function POST(req: NextRequest) {
-  const correlationId = newCorrelationId("mwc-handback");
+  const suppliedTraceId = req.headers.get("x-mwc-trace-id");
+  const correlationId = suppliedTraceId && /^[a-zA-Z0-9-]{8,80}$/.test(suppliedTraceId)
+    ? suppliedTraceId : newCorrelationId("mwc-handback");
   const trace = async (stage: string, outcome: "STARTED" | "PASS" | "FAIL", detail: Record<string, unknown> = {}) => {
     await audit({
       actor: null,
@@ -35,6 +37,25 @@ export async function POST(req: NextRequest) {
     value === null ? null : value.slice(0, max).replace(/[\u0000-\u001f\u007f]/g, (c) =>
       `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
   const maskMac = (value: string | null) => value ? value.slice(0, 8) + ":••:••:••" : null;
+  const describeUrl = (raw: string | null) => {
+    if (!raw) return null;
+    try {
+      const u = new URL(raw);
+      return {
+        origin: u.origin,
+        pathname: safeText(u.pathname, 256),
+        queryParameterNames: [...new Set([...u.searchParams.keys()])].slice(0, 40),
+        queryParameterCount: [...u.searchParams.keys()].length,
+        hashPresent: Boolean(u.hash),
+        length: raw.length,
+        fingerprint: createHash("sha256").update(raw).digest("hex").slice(0, 16),
+        encodedNewlinePresent: /%0[ad]/i.test(raw),
+        doubleEncodingMarkerCount: (raw.match(/%25/gi) ?? []).length,
+      };
+    } catch {
+      return { parseable: false, length: raw.length, fingerprint: createHash("sha256").update(raw).digest("hex").slice(0, 16), encodedNewlinePresent: /%0[ad]/i.test(raw) };
+    }
+  };
   const urlParts = (raw: string | null) => {
     if (!raw) return null;
     try {
@@ -119,10 +140,10 @@ export async function POST(req: NextRequest) {
       chapChallengeLength: chapChallengeHex.length,
       chapChallengeFormatValid: /^[0-9a-fA-F]{32}$/.test(chapChallengeHex),
       chapChallengeFingerprint: chapChallengeHex ? createHash("sha256").update(chapChallengeHex).digest("hex").slice(0, 16) : null,
-      dstRaw: safeText(rawDst, 512),
+      dstRaw: describeUrl(rawDst),
       dstAccepted: Boolean(dst),
-      dstRawUrl: urlParts(rawDst),
-      dstAcceptedUrl: urlParts(dst),
+      dstRawUrl: describeUrl(rawDst),
+      dstAcceptedUrl: describeUrl(dst),
       dstEncoding: rawDst ? {
         percent25Count: (rawDst.match(/%25/gi) ?? []).length,
         encodedAmpersandCount: (rawDst.match(/%26/gi) ?? []).length,
@@ -190,7 +211,7 @@ export async function POST(req: NextRequest) {
       method: "POST",
       formParameters: ["username", "password", "dst", "popup", "login"],
       popupValue: "true",
-      dstFormValue: safeText(dst, 512),
+      dstFormValue: describeUrl(dst),
       usernameIsVoucher: true,
       passwordIsChapResponse: true,
     });
@@ -210,7 +231,7 @@ export async function POST(req: NextRequest) {
       usernameMasked: code.slice(0, 9) + "••••••••",
       passwordReturned: true,
       passwordLogged: false,
-      dst: safeText(dst, 512),
+      dst: describeUrl(dst),
       popup: "true",
       cacheControl: "no-store, private",
     });
