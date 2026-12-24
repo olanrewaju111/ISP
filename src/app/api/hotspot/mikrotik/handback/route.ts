@@ -179,7 +179,7 @@ export async function POST(req: NextRequest) {
         reconnected: verified.reconnected,
         subscriptionReference: verified.subscriptionReference,
         redirectAdapter: verified.redirect.adapter,
-        redirectUrl: safeText(verified.redirect.url ?? null, 1024),
+        redirectUrl: describeUrl(verified.redirect.url ?? null),
       });
     } catch (error) {
       const status = Number((error as { status?: unknown } | null)?.status);
