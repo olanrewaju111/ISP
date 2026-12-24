@@ -37,6 +37,16 @@ export function normalizeMac(raw: string | null | undefined): string | null {
   return hex.toUpperCase().match(/.{2}/g)!.join(":");
 }
 
+/** Return all supported persisted spellings for a MAC so legacy rows cannot evade identity-conflict checks. */
+export function macIdentityVariants(raw: string | null | undefined): string[] {
+  const canonical = normalizeMac(raw);
+  if (!canonical) return [];
+  const compact = canonical.replace(/:/g, "");
+  const hyphenated = canonical.replace(/:/g, "-");
+  const dotted = canonical.replace(/:/g, ".");
+  return [...new Set([canonical, canonical.toLowerCase(), compact, compact.toLowerCase(), hyphenated, hyphenated.toLowerCase(), dotted, dotted.toLowerCase()])];
+}
+
 /**
  * Device identity for the walk-in HOTSPOT service (Service.networkIdentity,
  * unique). MAC when the NAS provided one, else the client IP, else a random
@@ -320,7 +330,12 @@ export async function ensureWalkinProvision(
       })
     : null;
   if (nasCode && (!registeredNas || registeredNas.status !== "ONLINE")) throw Object.assign(new Error("The requested hotspot NAS is not registered and online."), { code: "NAS_NOT_AVAILABLE", status: 422 });
-  const existing = await db.service.findUnique({ where: { networkIdentity: identity } });
+  const identityVariants = macIdentityVariants(identity);
+  const existingMatches = identityVariants.length
+    ? await db.service.findMany({ where: { networkIdentity: { in: identityVariants } } })
+    : await db.service.findMany({ where: { networkIdentity: identity } });
+  if (existingMatches.length > 1) throw Object.assign(new Error("This device identity matches multiple existing services and needs administrator review."), { code: "DEVICE_IDENTITY_AMBIGUOUS", status: 409 });
+  const existing = existingMatches[0] ?? null;
   if (existing) {
     if (existing.type !== "HOTSPOT" || existing.status !== "ACTIVE") throw Object.assign(new Error("This device is already registered to an incompatible or inactive service."), { code: "DEVICE_SERVICE_CONFLICT", status: 422 });
     if (registeredNas) {
@@ -433,7 +448,11 @@ export async function ensureWalkinProvision(
       return { serviceId: svc.id, provisioned: true, claimed: false };
     } catch (err) {
       if ((err as { code?: string })?.code !== "P2002") throw err;
-      const raced = await db.service.findUnique({ where: { networkIdentity: identity } });
+      const racedMatches = identityVariants.length
+        ? await db.service.findMany({ where: { networkIdentity: { in: identityVariants } } })
+        : await db.service.findMany({ where: { networkIdentity: identity } });
+      if (racedMatches.length > 1) throw Object.assign(new Error("Concurrent device identity matches multiple services."), { code: "DEVICE_IDENTITY_AMBIGUOUS", status: 409 });
+      const raced = racedMatches[0] ?? null;
       if (raced) {
         // A concurrent first visit may have won on another NAS. Never return
         // that service to this request: doing so can consume a voucher against
@@ -575,11 +594,12 @@ async function autoRepairVoucherNasBinding(input: {
       const saleTransaction = voucher.transaction.find((event) => event.type === "SOLD_TO_CUSTOMER")!;
       const redemptionTransaction = voucher.transaction.find((event) => event.type === "REDEEMED")!;
 
-      const duplicateIdentity = await tx.service.findFirst({
-        where: { id: { not: sub.serviceId }, type: "HOTSPOT", networkIdentity: input.mac },
+      const duplicateIdentities = await tx.service.findMany({
+        where: { id: { not: sub.serviceId }, type: "HOTSPOT", networkIdentity: { in: macIdentityVariants(input.mac) } },
         select: { id: true },
+        take: 2,
       });
-      if (duplicateIdentity) return false;
+      if (duplicateIdentities.length > 0) return false;
 
       const changed = await tx.service.updateMany({
         where: {
