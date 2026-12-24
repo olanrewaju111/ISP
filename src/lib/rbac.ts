@@ -39,7 +39,7 @@ const ROLE_PERMISSIONS: Record<RoleCode, string[]> = {
   FINANCE_MANAGER: ["dashboard.view", "customers.read", "subscriptions.read", "finance.read", "finance.fund", "finance.confirm", "finance.refund", "finance.invoice", "reports.view", "audit.view"],
   NETWORK_ADMIN: ["dashboard.view", "customers.read", "subscriptions.read", "network.read", "network.write", "reports.view", "fup.write", "hotspot.service_bind"],
   MARKETING_MANAGER: ["dashboard.view", "customers.read", "products.read", "products.write", "promotions.read", "promotions.write", "advertising.read", "advertising.write", "reports.view"],
-  SUPPORT_MANAGER: ["dashboard.view", "customers.read", "customers.write", "subscriptions.read", "support.read", "support.write", "support.assign", "reports.view", "hotspot.device_rebind"],
+  SUPPORT_MANAGER: ["dashboard.view", "customers.read", "customers.write", "subscriptions.read", "support.read", "support.write", "support.assign", "reports.view", "hotspot.device_rebind", "hotspot.service_bind"],
   SUPPORT_AGENT: ["customers.read", "subscriptions.read", "support.read", "support.write"],
   AGENT_MANAGER: ["dashboard.view", "agents.read", "agents.write", "vouchers.read", "vouchers.generate", "reports.view"],
   AGENT: ["agent.portal"],
