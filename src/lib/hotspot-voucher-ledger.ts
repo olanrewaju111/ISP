@@ -28,6 +28,8 @@ export function hasUnambiguousVoucherLedgerForNasRepair(
 
   const sold = sales[0];
   const redeemed = redemptions[0];
+  const timestamps = [voucher.createdAt, voucher.soldAt, voucher.redeemedAt, sold.createdAt, redeemed.createdAt];
+  if (timestamps.some((timestamp) => !(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime()))) return false;
   const terminalEvents = history.some((event) =>
     event.type === "RETURNED" || event.type === "REVOKED" || event.type === "EXPIRED"
   );
