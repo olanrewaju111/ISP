@@ -18,6 +18,7 @@ export function getApplicationRootRoute(hostHeader: string, pathname: string): s
       return "/portal";
     case "agent.int.heedfx.com":
       return "/agent";
+    case "gateway.int.heedfx.com":
     case "hotspot.int.heedfx.com":
       return "/hotspot";
     default:
