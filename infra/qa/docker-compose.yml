@@ -1,0 +1,96 @@
+# Isolated QA environment. Never merge this into the production Compose project.
+# Run with: docker compose --env-file .env.qa -p mwc-qa -f infra/qa/docker-compose.yml up -d --build
+name: mwc-qa
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: mwcqa
+      POSTGRES_PASSWORD: ${QA_POSTGRES_PASSWORD:?set QA_POSTGRES_PASSWORD}
+      POSTGRES_DB: mwc_qa
+    volumes:
+      - qa_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mwcqa -d mwc_qa"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${QA_POSTGRES_PORT:-15432}:5432"
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - qa_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+  migrate:
+    build:
+      context: ../..
+      dockerfile: infra/production/Dockerfile
+      target: migrate
+    environment:
+      DATABASE_URL: postgresql://mwcqa:${QA_POSTGRES_PASSWORD}@postgres:5432/mwc_qa
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+  app:
+    build:
+      context: ../..
+      dockerfile: infra/production/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://mwcqa:${QA_POSTGRES_PASSWORD}@postgres:5432/mwc_qa
+      REDIS_URL: redis://redis:6379
+      NODE_ENV: production
+      AUTH_COOKIE_SECURE: "true"
+      HFX_EXPOSE_OTP_IN_RESPONSE: ""
+      RADIUS_REST_SECRET: ${QA_RADIUS_REST_SECRET:?set QA_RADIUS_REST_SECRET}
+      HFX_NAS_CREDENTIAL_KEY: ${QA_NAS_CREDENTIAL_KEY:?set QA_NAS_CREDENTIAL_KEY}
+      HFX_HOTSPOT_RECOVERY_PEPPER: ${QA_HOTSPOT_RECOVERY_PEPPER:?set QA_HOTSPOT_RECOVERY_PEPPER}
+      HFX_PORTAL_OTP_PEPPER: ${QA_PORTAL_OTP_PEPPER:?set QA_PORTAL_OTP_PEPPER}
+      HFX_HOTSPOT_CREDENTIAL_KEY: ${QA_HOTSPOT_CREDENTIAL_KEY:?set QA_HOTSPOT_CREDENTIAL_KEY}
+      HOTSPOT_ENFORCEMENT_CRON_SECRET: ${QA_CRON_SECRET:?set QA_CRON_SECRET}
+      AD_VIEWER_SALT: ${QA_AD_VIEWER_SALT:-}
+      FLUTTERWAVE_SECRET_KEY: ""
+      FLUTTERWAVE_SECRET_HASH: ""
+      TERMII_API_KEY: ""
+      TERMII_SENDER_ID: ""
+      RESEND_API_KEY: ""
+      NOTIFICATIONS_FROM_EMAIL: ""
+      COMMTUNNEL_API_KEY: ""
+      COMMTUNNEL_API_BASE: ""
+      COMMTUNNEL_WHATSAPP_SENDER: ""
+      OPAY_MERCHANT_ID: ""
+      OPAY_PUBLIC_KEY: ""
+      OPAY_PRIVATE_KEY: ""
+      OPAY_BASE_URL: ""
+      OPAY_COUNTRY: ""
+      OPAY_PAY_METHOD: ""
+      OPAY_EVOKE_APP: ""
+      HFX_PUBLIC_BASE_URL: ${QA_PUBLIC_BASE_URL:-http://127.0.0.1:13000}
+      HFX_PUBLIC_HOST_IP: ""
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${QA_APP_PORT:-13000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:3000/api/health >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+volumes:
+  qa_pgdata:
+  qa_redisdata:
