@@ -66,6 +66,26 @@ jobs:
           curl --resolve dns.int.heedfx.com:8443:10.22.32.10 --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' https://dns.int.heedfx.com:8443/ || echo "UNREACHABLE"
           printf 'WireGuard proxy health -> '
           curl --resolve hotspot.int.heedfx.com:8443:10.255.240.2 --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' https://hotspot.int.heedfx.com:8443/api/health || echo "UNREACHABLE"
+          echo
+          echo "=== Private gateway hostname checks (read-only) ==="
+          for path in / /hotspot /api/health; do
+            printf 'LAN gateway %-12s -> ' "$path"
+            curl --resolve gateway.int.heedfx.com:8443:10.22.32.10 --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' "https://gateway.int.heedfx.com:8443$path" || echo "UNREACHABLE"
+          done
+          printf 'WireGuard gateway health -> '
+          curl --resolve gateway.int.heedfx.com:8443:10.255.240.2 --connect-timeout 3 --max-time 8 -sS -o /dev/null -w '%{http_code}\n' https://gateway.int.heedfx.com:8443/api/health || echo "UNREACHABLE"
+          printf 'Gateway TLS certificate -> '
+          timeout 5 openssl s_client -connect 10.22.32.10:8443 -servername gateway.int.heedfx.com </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -dates || echo "CERTIFICATE_UNAVAILABLE"
+          if command -v dig >/dev/null 2>&1; then
+            printf 'Technitium gateway DNS -> '; dig +short @10.22.32.10 gateway.int.heedfx.com A
+            printf 'Public gateway DNS -> '; dig +short @1.1.1.1 gateway.int.heedfx.com A
+          fi
+          printf 'Public edge gateway status -> '
+          gateway_public_status="$(curl --resolve gateway.int.heedfx.com:443:187.77.102.3 --connect-timeout 5 --max-time 10 -sS -o /dev/null -w '%{http_code}' https://gateway.int.heedfx.com/ || true)"
+          printf '%s\n' "${gateway_public_status:-UNREACHABLE}"
+          case "$gateway_public_status" in
+            2*|3*) echo "PUBLIC_EXPOSURE_RISK=gateway hostname is served by the public edge"; exit 1 ;;
+          esac
           printf 'Public edge (expected 503 until upstream cutover) -> '
           curl --resolve hotspot.int.heedfx.com:443:187.77.102.3 --connect-timeout 5 --max-time 10 -sS -o /dev/null -w '%{http_code}\n' https://hotspot.int.heedfx.com/ || echo "UNREACHABLE"
           if command -v dig >/dev/null 2>&1; then
