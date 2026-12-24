@@ -37,6 +37,24 @@ export async function POST(req: NextRequest) {
     value === null ? null : value.slice(0, max).replace(/[\u0000-\u001f\u007f]/g, (c) =>
       `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
   const maskMac = (value: string | null) => value ? value.slice(0, 8) + ":••:••:••" : null;
+  const isSensitiveQueryKey = (key: string) =>
+    /(password|passwd|secret|token|authorization|cookie|voucher|(^|[_-])code($|[_-])|chap|credential|api.?key|session)/i.test(key);
+  const queryDetails = (u: URL) => {
+    const entries = [...u.searchParams.entries()];
+    return {
+      queryParameterNames: [...new Set(entries.map(([key]) => key))].slice(0, 40),
+      queryParameterCount: entries.length,
+      queryParameters: entries.slice(0, 80).map(([key, value]) => ({
+        key: safeText(key, 128),
+        value: isSensitiveQueryKey(key) ? "[REDACTED]" : safeText(value, 1024),
+        valueLength: value.length,
+        valueContainsControlChars: /[\\u0000-\\u001f\\u007f]/.test(value),
+        valueContainsEncodedNewline: /%0[ad]/i.test(value),
+        valueDoubleEncodingMarkerCount: (value.match(/%25/gi) ?? []).length,
+      })),
+      queryEntriesTruncated: entries.length > 80,
+    };
+  };
   const describeUrl = (raw: string | null) => {
     if (!raw) return null;
     try {
@@ -44,8 +62,7 @@ export async function POST(req: NextRequest) {
       return {
         origin: u.origin,
         pathname: safeText(u.pathname, 256),
-        queryParameterNames: [...new Set([...u.searchParams.keys()])].slice(0, 40),
-        queryParameterCount: [...u.searchParams.keys()].length,
+        ...queryDetails(u),
         hashPresent: Boolean(u.hash),
         length: raw.length,
         fingerprint: createHash("sha256").update(raw).digest("hex").slice(0, 16),
@@ -64,7 +81,7 @@ export async function POST(req: NextRequest) {
         href: safeText(u.toString(), 1024),
         origin: u.origin,
         pathname: safeText(u.pathname, 256),
-        search: safeText(u.search, 512),
+        ...queryDetails(u),
         hashPresent: Boolean(u.hash),
         hasControlChars: /[\u0000-\u001f\u007f]/.test(raw),
         encodedNewlinePresent: /%0[ad]/i.test(raw),
@@ -76,7 +93,7 @@ export async function POST(req: NextRequest) {
 
   await trace("REQUEST_RECEIVED", "STARTED", {
     method: req.method,
-    requestUrl: safeText(req.nextUrl.toString(), 1024),
+    requestUrl: describeUrl(req.nextUrl.toString()),
     requestPath: req.nextUrl.pathname,
     origin: safeText(req.headers.get("origin"), 256),
     referer: (() => {
