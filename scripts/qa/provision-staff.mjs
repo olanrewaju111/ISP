@@ -10,7 +10,7 @@ import { hashPassword } from "../../src/lib/password-hash.mjs";
 
 const databaseUrl = process.env.DATABASE_URL ?? "";
 const parsed = (() => { try { return new URL(databaseUrl); } catch { return null; } })();
-if (process.env.NODE_ENV === "production" && process.env.QA_PROVISION_ALLOW_PRODUCTION !== "true") {
+if (process.env.NODE_ENV === "production") {
   throw new Error("Refusing to run with NODE_ENV=production. Explicit QA override is not set.");
 }
 const databaseName = parsed?.pathname.replace("/", "");
