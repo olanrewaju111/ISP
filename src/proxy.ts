@@ -13,11 +13,13 @@ export async function proxy(request: NextRequest) {
   const isDevelopment = process.env.NODE_ENV !== "production";
   let formActionOrigins: string[] = [];
 
-  // Give each first-party application hostname its own clean root URL. This is
-  // an internal rewrite (not a redirect), so the browser URL and query string
-  // remain unchanged. Only GET/HEAD requests for the exact root are routed.
+  // Use the incoming Host header for virtual-host routing. In some deployment
+  // topologies NextRequest.nextUrl is built from an internal upstream URL and
+  // its hostname is not the browser-facing virtual host. Exact allowlisting in
+  // getApplicationRootRoute keeps this header from enabling arbitrary rewrites.
+  const requestHost = request.headers.get("host") ?? "";
   const rootRoute = (request.method === "GET" || request.method === "HEAD")
-    ? getApplicationRootRoute(request.nextUrl.hostname, request.nextUrl.pathname)
+    ? getApplicationRootRoute(requestHost, request.nextUrl.pathname)
     : null;
   const routedUrl = rootRoute ? request.nextUrl.clone() : null;
   if (routedUrl && rootRoute) routedUrl.pathname = rootRoute;
