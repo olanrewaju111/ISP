@@ -575,12 +575,17 @@ async function autoRepairVoucherNasBinding(input: {
       if (sales.length !== 1 || redemptions.length !== 1) return false;
       const sold = sales[0];
       const redeemed = redemptions[0];
-      if (sold.createdAt > redeemed.createdAt ||
-          sold.createdAt > voucher.soldAt ||
-          redeemed.createdAt < voucher.soldAt ||
-          redeemed.createdAt < voucher.createdAt ||
-          voucher.redeemedAt < voucher.soldAt ||
-          redeemed.createdAt > voucher.redeemedAt) return false;
+      const timestampToleranceMs = 60_000;
+      const terminalEvents = history.filter((event) =>
+        event.type === "RETURNED" || event.type === "REVOKED" || event.type === "EXPIRED"
+      );
+      if (terminalEvents.length > 0 ||
+          sold.createdAt > redeemed.createdAt ||
+          sold.createdAt.getTime() > voucher.soldAt.getTime() + timestampToleranceMs ||
+          redeemed.createdAt.getTime() < voucher.soldAt.getTime() - timestampToleranceMs ||
+          redeemed.createdAt.getTime() < voucher.createdAt.getTime() - timestampToleranceMs ||
+          voucher.redeemedAt.getTime() < voucher.soldAt.getTime() - timestampToleranceMs ||
+          redeemed.createdAt.getTime() > voucher.redeemedAt.getTime() + timestampToleranceMs) return false;
 
       const duplicateIdentity = await tx.service.findFirst({
         where: { id: { not: sub.serviceId }, type: "HOTSPOT", networkIdentity: input.mac },
