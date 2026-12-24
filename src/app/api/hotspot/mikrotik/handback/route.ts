@@ -7,23 +7,81 @@ import { routerOsChapResponse } from "@/lib/hotspot-chap";
 import { safeBrowsingTarget } from "@/lib/portal-url";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
+import { audit, newCorrelationId } from "@/lib/audit";
 
 /**
- * Public RouterOS hand-back endpoint. It revalidates the voucher/device/NAS
- * through connectVoucher, then returns a one-challenge CHAP response for the
- * browser to POST to the trusted NAS login endpoint. Cleartext credentials
- * are never put in a redirect URL.
- *
- * IMPORTANT: successful and failed responses use the same { ok, data/error }
- * envelope as the shared client-side API helper expects.
+ * Public RouterOS hand-back endpoint. Trace URL composition and request context
+ * without recording voucher/CHAP response secrets or cookies.
  */
 export async function POST(req: NextRequest) {
+  const correlationId = newCorrelationId("mwc-handback");
+  const trace = async (stage: string, outcome: "STARTED" | "PASS" | "FAIL", detail: Record<string, unknown> = {}) => {
+    await audit({
+      actor: null,
+      action: "HOTSPOT_MIKROTIK_HANDBACK_TRACE",
+      entityType: "HotspotHandback",
+      entityId: correlationId,
+      after: { correlationId, stage, outcome, at: new Date().toISOString(), ...detail },
+      source: "captive_portal",
+      correlationId,
+    }).catch((error) => {
+      console.error("[mwc-hotspot-handback-trace] audit write failed", {
+        correlationId, stage, error: error instanceof Error ? error.name : "unknown",
+      });
+    });
+  };
+
+  const safeText = (value: string | null, max = 512) =>
+    value === null ? null : value.slice(0, max).replace(/[\\u0000-\\u001f\\u007f]/g, (c) =>
+      `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+  const maskMac = (value: string | null) => value ? value.slice(0, 8) + ":••:••:••" : null;
+  const urlParts = (raw: string | null) => {
+    if (!raw) return null;
+    try {
+      const u = new URL(raw);
+      return {
+        href: safeText(u.toString(), 1024),
+        origin: u.origin,
+        pathname: safeText(u.pathname, 256),
+        search: safeText(u.search, 512),
+        hashPresent: Boolean(u.hash),
+        hasControlChars: /[\\u0000-\\u001f\\u007f]/.test(raw),
+        encodedNewlinePresent: /%0[ad]/i.test(raw),
+      };
+    } catch {
+      return { raw: safeText(raw), parseable: false, hasControlChars: /[\\u0000-\\u001f\\u007f]/.test(raw), encodedNewlinePresent: /%0[ad]/i.test(raw) };
+    }
+  };
+
+  await trace("REQUEST_RECEIVED", "STARTED", {
+    method: req.method,
+    requestUrl: safeText(req.nextUrl.toString(), 1024),
+    requestPath: req.nextUrl.pathname,
+    origin: safeText(req.headers.get("origin"), 256),
+    referer: (() => {
+      const value = req.headers.get("referer");
+      try { const u = value ? new URL(value) : null; return u ? { origin: u.origin, pathname: u.pathname } : null; }
+      catch { return { present: Boolean(value), parseable: false }; }
+    })(),
+    secFetchSite: req.headers.get("sec-fetch-site"),
+    contentType: req.headers.get("content-type"),
+    userAgent: safeText(req.headers.get("user-agent"), 300),
+    forwardedForPresent: Boolean(req.headers.get("x-forwarded-for")),
+  });
+
   return handle(async () => {
-    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    if (!isTrustedHotspotOrigin(req)) {
+      await trace("ORIGIN_VALIDATION", "FAIL", { origin: req.headers.get("origin") ?? null, secFetchSite: req.headers.get("sec-fetch-site") ?? null });
+      throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    }
+    await trace("ORIGIN_VALIDATION", "PASS");
     const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-    if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
+    if (contentType !== "application/json") {
+      await trace("CONTENT_TYPE", "FAIL", { contentType });
+      throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
+    }
     const caller = clientIp(req);
-    // Shared Starlink egress: broad IP ceiling plus isolated device/NAS buckets.
+    await trace("CLIENT_CONTEXT", "PASS", { callerIp: caller });
     await enforceRateLimitStrict(`mikrotik-chap:ip:${caller}`, 6000, 60_000);
 
     let body: Record<string, unknown>;
@@ -32,6 +90,7 @@ export async function POST(req: NextRequest) {
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
       body = parsed as Record<string, unknown>;
     } catch {
+      await trace("JSON_BODY", "FAIL", { reason: "invalid_json_or_non_object" });
       throw new ApiError("BAD_JSON", "Request body must be a JSON object", 400);
     }
 
@@ -41,39 +100,81 @@ export async function POST(req: NextRequest) {
     const nas = typeof body.nas === "string" ? body.nas.trim().slice(0, 60) : "";
     const chapIdHex = typeof body.chapIdHex === "string" ? body.chapIdHex.trim() : "";
     const chapChallengeHex = typeof body.chapChallengeHex === "string" ? body.chapChallengeHex.trim() : "";
-    const dst = typeof body.dst === "string" ? safeBrowsingTarget(body.dst) : null;
+    const rawDst = typeof body.dst === "string" ? body.dst : null;
+    const dst = rawDst === null ? null : safeBrowsingTarget(rawDst);
+
+    await trace("REQUEST_PARAMETERS", "PASS", {
+      parameterNames: Object.keys(body).sort(),
+      voucherPresent: Boolean(code),
+      voucherMasked: code ? code.slice(0, 9) + "••••••••" : null,
+      mac: maskMac(mac || null),
+      macValid: Boolean(normalizeMac(mac)),
+      clientIp: safeText(ip, 45),
+      clientIpValid: isIP(ip) !== 0,
+      nas: safeText(nas || null, 60),
+      chapIdPresent: Boolean(chapIdHex),
+      chapIdLength: chapIdHex.length,
+      chapIdFormatValid: /^[0-9a-fA-F]{2}$/.test(chapIdHex),
+      chapChallengePresent: Boolean(chapChallengeHex),
+      chapChallengeLength: chapChallengeHex.length,
+      chapChallengeFormatValid: /^[0-9a-fA-F]{32}$/.test(chapChallengeHex),
+      chapChallengeFingerprint: chapChallengeHex ? createHash("sha256").update(chapChallengeHex).digest("hex").slice(0, 16) : null,
+      dstRaw: safeText(rawDst, 512),
+      dstAccepted: Boolean(dst),
+      dstRawUrl: urlParts(rawDst),
+      dstAcceptedUrl: urlParts(dst),
+      dstEncoding: rawDst ? {
+        percent25Count: (rawDst.match(/%25/gi) ?? []).length,
+        encodedAmpersandCount: (rawDst.match(/%26/gi) ?? []).length,
+        encodedQuestionCount: (rawDst.match(/%3f/gi) ?? []).length,
+        encodedNewlinePresent: /%0[ad]/i.test(rawDst),
+        literalControlCharsPresent: /[\\u0000-\\u001f\\u007f]/.test(rawDst),
+      } : null,
+    });
 
     if (!/^HFXV-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/.test(code)) {
+      await trace("INPUT_VALIDATION", "FAIL", { field: "code", reason: "invalid_voucher_format" });
       throw new ApiError("INVALID_CODE", "Voucher code is invalid", 422);
     }
     const canonicalMac = normalizeMac(mac);
     if (!canonicalMac || isIP(ip) === 0 || !nas) {
+      await trace("INPUT_VALIDATION", "FAIL", { field: "nas_context", macValid: Boolean(canonicalMac), ipValid: isIP(ip) !== 0, nasPresent: Boolean(nas) });
       throw new ApiError("MISSING_NAS_CONTEXT", "MikroTik device context is incomplete", 422);
     }
     if (!/^[0-9a-fA-F]{2}$/.test(chapIdHex) || !/^[0-9a-fA-F]{32}$/.test(chapChallengeHex)) {
+      await trace("INPUT_VALIDATION", "FAIL", { field: "chap", chapIdLength: chapIdHex.length, challengeLength: chapChallengeHex.length });
       throw new ApiError("INVALID_CHAP_CHALLENGE", "RouterOS CHAP challenge is invalid", 422);
     }
 
     const voucherKey = createHash("sha256").update(code).digest("hex");
-    // Shared-egress and per-device ceilings are deliberately generous; the
-    // tighter voucher counters below record failures only, never pre-block a
-    // legitimate holder because another client exhausted a shared-IP bucket.
-    await enforceRateLimitStrict(`mikrotik-chap:device:${createHash("sha256").update(`${nas.toUpperCase()}:${canonicalMac}`).digest("hex")}`, 600, 60_000);
+    const deviceKey = createHash("sha256").update(`${nas.toUpperCase()}:${canonicalMac}`).digest("hex");
+    await enforceRateLimitStrict(`mikrotik-chap:device:${deviceKey}`, 600, 60_000);
 
-    // Revalidate voucher, device and registered NAS before trusting the POST
-    // destination. The browser cannot nominate an arbitrary router endpoint.
     let verified: Awaited<ReturnType<typeof connectVoucher>>;
     try {
       verified = await connectVoucher({ code, mac: canonicalMac, ip, nas, dst });
+      await trace("VOUCHER_AND_NAS_REVALIDATION", "PASS", {
+        outcome: verified.outcome,
+        reconnected: verified.reconnected,
+        subscriptionReference: verified.subscriptionReference,
+        redirectAdapter: verified.redirect.adapter,
+        redirectUrl: safeText(verified.redirect.url ?? null, 1024),
+      });
     } catch (error) {
       const status = Number((error as { status?: unknown } | null)?.status);
+      await trace("VOUCHER_AND_NAS_REVALIDATION", "FAIL", {
+        errorCode: safeText(String((error as { code?: unknown } | null)?.code ?? "UNKNOWN"), 80),
+        httpStatus: Number.isInteger(status) ? status : null,
+        errorName: error instanceof Error ? error.name : "unknown",
+      });
       if (Number.isInteger(status) && status >= 400 && status < 500) {
-        await enforceRateLimitStrict(`mikrotik-chap:voucher-failure:${voucherKey}:device:${createHash("sha256").update(`${nas.toUpperCase()}:${canonicalMac}`).digest("hex")}`, 5, 60_000);
+        await enforceRateLimitStrict(`mikrotik-chap:voucher-failure:${voucherKey}:device:${deviceKey}`, 5, 60_000);
         await enforceRateLimitStrict(`mikrotik-chap:voucher-failure:ip:${caller}`, 600, 60_000);
       }
       throw error;
     }
     if (verified.redirect.adapter !== "MIKROTIK" || !verified.redirect.url) {
+      await trace("NAS_REDIRECT_VALIDATION", "FAIL", { adapter: verified.redirect.adapter, urlPresent: Boolean(verified.redirect.url) });
       throw new ApiError("MIKROTIK_NAS_NOT_REGISTERED", "Registered MikroTik hotspot was not found", 422);
     }
 
@@ -81,15 +182,39 @@ export async function POST(req: NextRequest) {
     trustedLogin.pathname = "/login";
     trustedLogin.search = "";
     trustedLogin.hash = "";
+    const actionUrl = trustedLogin.toString();
+    await trace("ACTION_URL_COMPOSED", "PASS", {
+      registeredRedirectUrl: safeText(verified.redirect.url, 1024),
+      actionUrl,
+      actionUrlParts: urlParts(actionUrl),
+      method: "POST",
+      formParameters: ["username", "password", "dst", "popup", "login"],
+      popupValue: "true",
+      dstFormValue: safeText(dst, 512),
+      usernameIsVoucher: true,
+      passwordIsChapResponse: true,
+    });
 
     const password = routerOsChapResponse({ password: code, chapIdHex, chapChallengeHex });
-    return ok({
-      actionUrl: trustedLogin.toString(),
+    const responseData = {
+      actionUrl,
       username: code,
       password,
       dst: dst ?? "",
       popup: "true",
-    }, 200, {
+    };
+    await trace("RESPONSE_READY", "PASS", {
+      status: 200,
+      responseFields: Object.keys(responseData),
+      actionUrl,
+      usernameMasked: code.slice(0, 9) + "••••••••",
+      passwordReturned: true,
+      passwordLogged: false,
+      dst: safeText(dst, 512),
+      popup: "true",
+      cacheControl: "no-store, private",
+    });
+    return ok(responseData, 200, {
       "Cache-Control": "no-store, private",
       "Pragma": "no-cache",
     });
