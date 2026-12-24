@@ -32,7 +32,7 @@ export async function POST(req: NextRequest) {
   };
 
   const safeText = (value: string | null, max = 512) =>
-    value === null ? null : value.slice(0, max).replace(/[\\u0000-\\u001f\\u007f]/g, (c) =>
+    value === null ? null : value.slice(0, max).replace(/[\u0000-\u001f\u007f]/g, (c) =>
       `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
   const maskMac = (value: string | null) => value ? value.slice(0, 8) + ":••:••:••" : null;
   const urlParts = (raw: string | null) => {
@@ -45,11 +45,11 @@ export async function POST(req: NextRequest) {
         pathname: safeText(u.pathname, 256),
         search: safeText(u.search, 512),
         hashPresent: Boolean(u.hash),
-        hasControlChars: /[\\u0000-\\u001f\\u007f]/.test(raw),
+        hasControlChars: /[\u0000-\u001f\u007f]/.test(raw),
         encodedNewlinePresent: /%0[ad]/i.test(raw),
       };
     } catch {
-      return { raw: safeText(raw), parseable: false, hasControlChars: /[\\u0000-\\u001f\\u007f]/.test(raw), encodedNewlinePresent: /%0[ad]/i.test(raw) };
+      return { raw: safeText(raw), parseable: false, hasControlChars: /[\u0000-\u001f\u007f]/.test(raw), encodedNewlinePresent: /%0[ad]/i.test(raw) };
     }
   };
 
@@ -128,7 +128,7 @@ export async function POST(req: NextRequest) {
         encodedAmpersandCount: (rawDst.match(/%26/gi) ?? []).length,
         encodedQuestionCount: (rawDst.match(/%3f/gi) ?? []).length,
         encodedNewlinePresent: /%0[ad]/i.test(rawDst),
-        literalControlCharsPresent: /[\\u0000-\\u001f\\u007f]/.test(rawDst),
+        literalControlCharsPresent: /[\u0000-\u001f\u007f]/.test(rawDst),
       } : null,
     });
 
