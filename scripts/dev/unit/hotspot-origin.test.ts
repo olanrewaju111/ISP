@@ -27,6 +27,7 @@ describe("captive portal origin policy", () => {
   test("accepts the deployed portal hosts only on their default ports", () => {
     process.env.NODE_ENV = "production";
     expect(isTrustedHotspotOrigin(request("https://hotspot.int.heedfx.com"))).toBe(true);
+    expect(isTrustedHotspotOrigin(request("https://gateway.int.heedfx.com"))).toBe(true);
     expect(isTrustedHotspotOrigin(request("https://portal.int.heedfx.com"))).toBe(true);
     expect(isTrustedHotspotOrigin(request("https://agent.int.heedfx.com"))).toBe(false);
     expect(isTrustedHotspotOrigin(request("https://admin.int.heedfx.com"))).toBe(false);
