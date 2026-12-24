@@ -9,6 +9,7 @@ describe("first-party application root routing", () => {
       ["portal.int.heedfx.com", "/portal"],
       ["agent.int.heedfx.com", "/agent"],
       ["hotspot.int.heedfx.com", "/hotspot"],
+      ["gateway.int.heedfx.com", "/hotspot"],
     ];
 
     for (const [hostname, expected] of cases) {
@@ -27,6 +28,7 @@ describe("first-party application root routing", () => {
       "portal.int.heedfx.com",
       "agent.int.heedfx.com",
       "hotspot.int.heedfx.com",
+      "gateway.int.heedfx.com",
     ]) {
       expect(getApplicationRootRoute(hostname, "/api/auth/me")).toBeNull();
       expect(getApplicationRootRoute(hostname, "/_next/static/chunk.js")).toBeNull();
