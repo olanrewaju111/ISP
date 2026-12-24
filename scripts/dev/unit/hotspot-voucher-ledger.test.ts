@@ -52,6 +52,15 @@ describe("hasUnambiguousVoucherLedgerForNasRepair", () => {
     ], voucher)).toBe(false);
   });
 
+  test("rejects invalid dates instead of allowing NaN comparisons to pass", () => {
+    expect(hasUnambiguousVoucherLedgerForNasRepair(history, {
+      ...voucher, createdAt: new Date("invalid"),
+    })).toBe(false);
+    expect(hasUnambiguousVoucherLedgerForNasRepair([
+      { ...history[0], createdAt: new Date("invalid") }, history[1],
+    ], voucher)).toBe(false);
+  });
+
   test("rejects negative or non-finite tolerance values", () => {
     expect(hasUnambiguousVoucherLedgerForNasRepair(history, voucher, -1)).toBe(false);
     expect(hasUnambiguousVoucherLedgerForNasRepair(history, voucher, Number.NaN)).toBe(false);
