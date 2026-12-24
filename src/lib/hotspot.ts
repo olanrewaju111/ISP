@@ -25,6 +25,7 @@ import { redeemVoucher } from "@/lib/voucher";
 import { maxNumericSuffix } from "@/lib/sequence";
 import { SOCIAL_APPS, parseAppScope } from "@/lib/social-bundles";
 import { remainingMb } from "@/lib/rollover";
+import { hasUnambiguousVoucherLedgerForNasRepair } from "@/lib/hotspot-voucher-ledger";
 
 // --------------------------------------------------------------- pure helpers
 
@@ -566,26 +567,11 @@ async function autoRepairVoucherNasBinding(input: {
           nas.status !== "ONLINE" || nas.vendor !== "MIKROTIK" ||
           !nas.hotspotAddress || nas.code !== input.nasCode) return false;
 
-      const history = voucher.transaction;
-      // Ambiguous or duplicated lifecycle history is not safe to repair
-      // automatically. Require one sale and one redemption, in that order,
-      // with the persisted voucher timestamps agreeing with the ledger.
-      const sales = history.filter((event) => event.type === "SOLD_TO_CUSTOMER");
-      const redemptions = history.filter((event) => event.type === "REDEEMED");
-      if (sales.length !== 1 || redemptions.length !== 1) return false;
-      const sold = sales[0];
-      const redeemed = redemptions[0];
-      const timestampToleranceMs = 60_000;
-      const terminalEvents = history.filter((event) =>
-        event.type === "RETURNED" || event.type === "REVOKED" || event.type === "EXPIRED"
-      );
-      if (terminalEvents.length > 0 ||
-          sold.createdAt > redeemed.createdAt ||
-          sold.createdAt.getTime() > voucher.soldAt.getTime() + timestampToleranceMs ||
-          redeemed.createdAt.getTime() < voucher.soldAt.getTime() - timestampToleranceMs ||
-          redeemed.createdAt.getTime() < voucher.createdAt.getTime() - timestampToleranceMs ||
-          voucher.redeemedAt.getTime() < voucher.soldAt.getTime() - timestampToleranceMs ||
-          redeemed.createdAt.getTime() > voucher.redeemedAt.getTime() + timestampToleranceMs) return false;
+      if (!hasUnambiguousVoucherLedgerForNasRepair(voucher.transaction, {
+        createdAt: voucher.createdAt,
+        soldAt: voucher.soldAt,
+        redeemedAt: voucher.redeemedAt,
+      })) return false;
 
       const duplicateIdentity = await tx.service.findFirst({
         where: { id: { not: sub.serviceId }, type: "HOTSPOT", networkIdentity: input.mac },
