@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { getApplicationRootRoute } from "../../../src/lib/host-routing";
 
 describe("first-party application root routing", () => {
-  test("maps each exact application hostname to its own root route", () => {
+  test("keeps the admin root unchanged and maps other application roots", () => {
+    expect(getApplicationRootRoute("admin.int.heedfx.com", "/")).toBeNull();
+
     const cases: Array<[string, string]> = [
-      ["admin.int.heedfx.com", "/"],
       ["portal.int.heedfx.com", "/portal"],
       ["agent.int.heedfx.com", "/agent"],
       ["hotspot.int.heedfx.com", "/hotspot"],
