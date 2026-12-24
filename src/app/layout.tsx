@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Toaster } from "sonner";
@@ -15,7 +16,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "MyWorldConnect",
+    default: "Administration",
     template: "%s · MyWorldConnect",
   },
   description: "MyWorldConnect — Connect. Access. Thrive. Reliable hotspot, residential and business internet services with secure self-service and network management.",
@@ -39,11 +40,15 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Force request-time rendering so Next.js can read the per-request CSP
+  // nonce forwarded by src/proxy.ts and attach it to framework scripts.
+  await headers();
+
   return (
     <html lang="en" suppressHydrationWarning>
       <body
