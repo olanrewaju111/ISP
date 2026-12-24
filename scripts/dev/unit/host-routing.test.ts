@@ -16,8 +16,9 @@ describe("first-party application root routing", () => {
     }
   });
 
-  test("normalizes hostname casing and a trailing DNS dot", () => {
-    expect(getApplicationRootRoute("PORTAL.INT.HEEDFX.COM.", "/")).toBe("/portal");
+  test("normalizes host casing, numeric ports, and a trailing DNS dot", () => {
+    expect(getApplicationRootRoute("PORTAL.INT.HEEDFX.COM.:3000", "/")).toBe("/portal");
+    expect(getApplicationRootRoute("AGENT.INT.HEEDFX.COM:443", "/")).toBe("/agent");
   });
 
   test("does not rewrite non-root application paths", () => {
@@ -40,6 +41,7 @@ describe("first-party application root routing", () => {
       "portal.int.heedfx.com.attacker.test",
       "attacker-portal.int.heedfx.com",
       "portal.example.com",
+      "portal.int.heedfx.com:443.attacker.test",
       "",
     ]) {
       expect(getApplicationRootRoute(hostname, "/")).toBeNull();
