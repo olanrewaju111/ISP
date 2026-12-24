@@ -16,8 +16,8 @@ try {
   const output = arg("output");
   if (!code || !raw || !output) throw new Error("Required: --code, --portal-origin and --output");
   const origin = new URL(raw);
-  if (!["http:", "https:"].includes(origin.protocol) || origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash) {
-    throw new Error("portal-origin must be a bare HTTP(S) origin without credentials, path, query or fragment");
+  if (origin.protocol !== "https:" || origin.hostname.toLowerCase() !== "hotspot.int.heedfx.com" || origin.port !== "" || origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash) {
+    throw new Error("portal-origin must be exactly https://hotspot.int.heedfx.com with no port, credentials, path, query or fragment");
   }
   const nas = await db.nASDevice.findUnique({ where: { code } });
   if (!nas || nas.vendor !== "MIKROTIK" || nas.status !== "ONLINE" || !nas.hotspotAddress) {

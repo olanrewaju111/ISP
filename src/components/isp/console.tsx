@@ -12,6 +12,7 @@ import {
   AdvertisingView, ReportsView, AuditView, SettingsView, AgentPortalView,
 } from "@/components/isp/views";
 import { HotspotDeviceRecoveryView } from "@/components/isp/hotspot-device-recovery-view";
+import { HotspotServiceRemediationView } from "@/components/isp/hotspot-service-remediation-view";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -33,6 +34,7 @@ const VIEW_TITLES: Record<string, string> = {
   network: "Network & AAA", support: "Customer Support", advertising: "Advertising",
   reports: "Reports", audit: "Audit Logs", settings: "Settings", "agent-portal": "Agent Portal",
   "hotspot-device-recovery": "Hotspot Device Recovery",
+  "hotspot-service-remediation": "Hotspot Service Remediation",
 };
 
 export function Console({ me, onLogout, onRefresh }: { me: Me; onLogout: () => void; onRefresh: () => void }) {
@@ -106,6 +108,9 @@ export function Console({ me, onLogout, onRefresh }: { me: Me; onLogout: () => v
       ...me.modules.map((m) => ({ key: m, title: VIEW_TITLES[m] ?? m })),
       ...(me.permissions.includes("*") || me.permissions.includes("hotspot.device_rebind")
         ? [{ key: "hotspot-device-recovery", title: VIEW_TITLES["hotspot-device-recovery"] }]
+        : []),
+      ...(me.permissions.includes("*") || me.permissions.includes("hotspot.service_bind")
+        ? [{ key: "hotspot-service-remediation", title: VIEW_TITLES["hotspot-service-remediation"] }]
         : []),
     ],
     [me.modules, me.permissions],
@@ -241,6 +246,7 @@ export function Console({ me, onLogout, onRefresh }: { me: Me; onLogout: () => v
             {view === "settings" ? <SettingsView {...viewProps} /> : null}
             {view === "agent-portal" ? <AgentPortalView {...viewProps} /> : null}
             {view === "hotspot-device-recovery" ? <HotspotDeviceRecoveryView me={me} /> : null}
+            {view === "hotspot-service-remediation" ? <HotspotServiceRemediationView me={me} /> : null}
           </div>
         </main>
       </div>

@@ -9,13 +9,13 @@ After confirming the NAS exists in Admin → Network, is ONLINE, is a MikroTik, 
 ```sh
 bun scripts/dev/render-mikrotik-hotspot-template.ts \
   --code BASE-MWC-CORE-RB5009 \
-  --portal-origin https://gateway.int.heedfx.com \
+  --portal-origin https://hotspot.int.heedfx.com \
   --output /tmp/myworldconnect-login.html
 ```
 
 Use the actual NAS code and portal origin for the target environment. The generator reads the DB row, substitutes `__MWC_NAS_CODE__` and `__MWC_PORTAL_ORIGIN__`, writes mode 0600, and refuses incomplete/offline/non-MikroTik records. It does not alter the database or RouterOS. Review the generated artifact, then upload it to the configured HotSpot html-directory. Re-render after changing the NAS code or portal origin.
 
-HTTP is supported only for the current HTTP-only staging arrangement; it is not secure transport. Use HTTPS before public production exposure.
+The captive portal must use the canonical HTTPS hostname `https://hotspot.int.heedfx.com`. Do not render an `int.myworldconnect.com` or `gateway.int.heedfx.com` URL for the production captive page.
 
 ## Authentication flow
 
