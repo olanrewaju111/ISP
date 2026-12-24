@@ -567,10 +567,20 @@ async function autoRepairVoucherNasBinding(input: {
           !nas.hotspotAddress || nas.code !== input.nasCode) return false;
 
       const history = voucher.transaction;
-      const sold = history.find((event) => event.type === "SOLD_TO_CUSTOMER");
-      const redeemed = history.find((event) => event.type === "REDEEMED");
-      if (!sold || !redeemed || sold.createdAt > redeemed.createdAt ||
-          redeemed.createdAt < voucher.soldAt || redeemed.createdAt < voucher.createdAt) return false;
+      // Ambiguous or duplicated lifecycle history is not safe to repair
+      // automatically. Require one sale and one redemption, in that order,
+      // with the persisted voucher timestamps agreeing with the ledger.
+      const sales = history.filter((event) => event.type === "SOLD_TO_CUSTOMER");
+      const redemptions = history.filter((event) => event.type === "REDEEMED");
+      if (sales.length !== 1 || redemptions.length !== 1) return false;
+      const sold = sales[0];
+      const redeemed = redemptions[0];
+      if (sold.createdAt > redeemed.createdAt ||
+          sold.createdAt > voucher.soldAt ||
+          redeemed.createdAt < voucher.soldAt ||
+          redeemed.createdAt < voucher.createdAt ||
+          voucher.redeemedAt < voucher.soldAt ||
+          redeemed.createdAt > voucher.redeemedAt) return false;
 
       const duplicateIdentity = await tx.service.findFirst({
         where: { id: { not: sub.serviceId }, type: "HOTSPOT", networkIdentity: input.mac },
