@@ -35,11 +35,36 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "BAD_JSON", message: "Body must be a JSON object" }, { status: 400 });
   }
 
+  const correlationId = newCorrelationId("mwc-radius-auth");
+  const rawUserName = String(body.userName ?? body["User-Name"] ?? body["user-name"] ?? "").trim().slice(0, 128);
+  const nasIdentifier = String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60);
+  const maskStation = (value: unknown) => {
+    const v = typeof value === "string" ? value.slice(0, 64) : "";
+    return v ? (v.length > 8 ? v.slice(0, 8) + ":••:••:••" : "present") : null;
+  };
+  const usernameFingerprint = rawUserName
+    ? (await import("node:crypto")).createHash("sha256").update(rawUserName).digest("hex").slice(0, 16)
+    : null;
+  await audit({
+    actor: null, action: "RADIUS_AUTH_REQUEST", entityType: "Radius",
+    entityId: correlationId,
+    after: {
+      correlationId, callerIp: ip, nas: nasIdentifier,
+      radiusSourceIp: String(body.radiusSourceIp ?? "").slice(0, 45) || null,
+      authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
+      usernamePresent: Boolean(rawUserName), usernameFingerprint,
+      callingStationId: maskStation(body.callingStationId ?? body["Calling-Station-Id"]),
+      calledStationIdPresent: Boolean(body.calledStationId ?? body["Called-Station-Id"]),
+      passwordPresent: Boolean(body.password ?? body["Cleartext-Password"] ?? body["Password"]),
+    },
+    source: "radius_rest", correlationId,
+  }).catch(() => undefined);
+
   const decision = await authorizeRadius({
-    userName: String(body.userName ?? body["User-Name"] ?? body["user-name"] ?? "").trim().slice(0, 128),
+    userName: rawUserName,
     password: String(body.password ?? body["Cleartext-Password"] ?? body["Password"] ?? "").slice(0, 128),
     authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
-    nasIdentifier: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60),
+    nasIdentifier,
     radiusSourceIp: body.radiusSourceIp ? String(body.radiusSourceIp).slice(0, 45) : undefined,
     calledStationId: body.calledStationId ? String(body.calledStationId).slice(0, 64) : undefined,
     callingStationId: body.callingStationId ? String(body.callingStationId).slice(0, 64) : undefined,
@@ -57,7 +82,7 @@ export async function POST(req: NextRequest) {
       entityId: decision.serviceId ?? decision.subscriptionId ?? "-",
       after: { reason: decision.reason ?? "REJECT", nas: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60), radiusSourceIp: String(body.radiusSourceIp ?? "").slice(0, 45) },
       source: "radius_rest",
-      correlationId: newCorrelationId("rad"),
+      correlationId,
     });
     return NextResponse.json({ error: "REJECT", message: "Access denied" }, { status: 401 });
   }
@@ -77,7 +102,7 @@ export async function POST(req: NextRequest) {
       sessionTimeout: decision.reply?.["Session-Timeout"] ?? null,
     },
     source: "radius_rest",
-    correlationId: newCorrelationId("rad-accept"),
+    correlationId,
   }).catch(() => undefined);
   const flat: Record<string, string | number> = {};
   for (const [k, v] of Object.entries(decision.control ?? {})) flat[`control:${k}`] = v;
