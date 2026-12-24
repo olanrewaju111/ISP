@@ -572,6 +572,8 @@ async function autoRepairVoucherNasBinding(input: {
         soldAt: voucher.soldAt,
         redeemedAt: voucher.redeemedAt,
       })) return false;
+      const saleTransaction = voucher.transaction.find((event) => event.type === "SOLD_TO_CUSTOMER")!;
+      const redemptionTransaction = voucher.transaction.find((event) => event.type === "REDEEMED")!;
 
       const duplicateIdentity = await tx.service.findFirst({
         where: { id: { not: sub.serviceId }, type: "HOTSPOT", networkIdentity: input.mac },
@@ -597,7 +599,7 @@ async function autoRepairVoucherNasBinding(input: {
         after: {
           nasDeviceId: nas.id, nasCode: nas.code, subscriptionReference: sub.reference,
           voucherId: voucher.id, voucherStatus: voucher.status,
-          saleTransactionId: sold.id, redemptionTransactionId: redeemed.id,
+          saleTransactionId: saleTransaction.id, redemptionTransactionId: redemptionTransaction.id,
           deviceMac: input.mac, correlationId: input.correlationId,
         },
         source: "captive_portal_auto_remediation",
