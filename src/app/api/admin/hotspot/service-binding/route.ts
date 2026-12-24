@@ -5,7 +5,7 @@ import { getSessionUser, SESSION_COOKIE } from "@/lib/auth";
 import { assertPermission } from "@/lib/rbac";
 import { auditInTx, newCorrelationId } from "@/lib/audit";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
-import { normalizeMac } from "@/lib/hotspot";
+import { macIdentityVariants, normalizeMac } from "@/lib/hotspot";
 
 export const dynamic = "force-dynamic";
 const fail = (error: string, status: number) => NextResponse.json(
@@ -72,11 +72,12 @@ export async function POST(req: NextRequest) {
           fresh.service.type !== "HOTSPOT" || fresh.service.status !== "ACTIVE" ||
           !normalizeMac(fresh.service.networkIdentity) || fresh.service.nasDeviceId) throw new Error("STATE_CHANGED");
 
-      const conflict = await tx.service.findFirst({
-        where: { id: { not: fresh.serviceId }, type: "HOTSPOT", networkIdentity: fresh.service.networkIdentity },
+      const conflicts = await tx.service.findMany({
+        where: { id: { not: fresh.serviceId }, type: "HOTSPOT", networkIdentity: { in: macIdentityVariants(fresh.service.networkIdentity) } },
         select: { id: true },
+        take: 2,
       });
-      if (conflict) throw new Error("IDENTITY_CONFLICT");
+      if (conflicts.length > 0) throw new Error("IDENTITY_CONFLICT");
 
       const changed = await tx.service.updateMany({
         where: { id: fresh.serviceId, type: "HOTSPOT", status: "ACTIVE", nasDeviceId: null, customerAccountId: fresh.customerAccountId },
