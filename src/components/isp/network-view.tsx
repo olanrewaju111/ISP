@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/table";
 import { Card, CardContent } from "@/components/ui/card";
 import { toast } from "sonner";
+import { isValidCoaPort } from "@/lib/nas-validation";
 import { RefreshCcw, Server, Activity, Wifi, ShieldCheck, Signal, Plus } from "lucide-react";
 
 type Data = {
@@ -429,7 +430,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeviceOpen(false)}>Cancel</Button>
-            <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !deviceForm.code || !deviceForm.name || !deviceForm.ipAddress || !deviceForm.site || (deviceForm.vendor === "MIKROTIK" && !deviceForm.hotspotAddress) || !/^\\d+$/.test(deviceForm.coaPort) || Number(deviceForm.coaPort) < 1 || Number(deviceForm.coaPort) > 65535} onClick={deviceEditId ? updateDevice : createDevice}>{deviceEditId ? "Save changes" : "Register"}</Button>
+            <Button className="bg-emerald-600 hover:bg-emerald-700" disabled={busy || !deviceForm.code || !deviceForm.name || !deviceForm.ipAddress || !deviceForm.site || (deviceForm.vendor === "MIKROTIK" && !deviceForm.hotspotAddress) || !isValidCoaPort(deviceForm.coaPort)} onClick={deviceEditId ? updateDevice : createDevice}>{deviceEditId ? "Save changes" : "Register"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
