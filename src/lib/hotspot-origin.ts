@@ -32,6 +32,7 @@ export function isTrustedHotspotOrigin(req: NextRequest): boolean {
   if (process.env.NODE_ENV !== "production" && origin.origin === req.nextUrl.origin) return true;
 
   const deployedHosts = new Set([
+    "gateway.int.heedfx.com",
     "hotspot.int.heedfx.com",
     "portal.int.heedfx.com",
   ]);
