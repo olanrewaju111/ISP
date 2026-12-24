@@ -205,7 +205,7 @@ export async function POST(req: NextRequest) {
     trustedLogin.hash = "";
     const actionUrl = trustedLogin.toString();
     await trace("ACTION_URL_COMPOSED", "PASS", {
-      registeredRedirectUrl: safeText(verified.redirect.url, 1024),
+      registeredRedirectUrl: describeUrl(verified.redirect.url),
       actionUrl,
       actionUrlParts: urlParts(actionUrl),
       method: "POST",
