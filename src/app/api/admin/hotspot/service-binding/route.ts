@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
     include: { service: true, account: { include: { customer: true } }, voucher: { select: { id: true, status: true } } },
   });
   const now = new Date();
-  if (!sub || sub.service.customerAccountId !== sub.customerAccountId || sub.status !== "ACTIVE" || (sub.expiryTime && sub.expiryTime <= now) || sub.source !== "VOUCHER" ||
+  if (!sub || sub.service.customerAccountId !== sub.customerAccountId || sub.status !== "ACTIVE" || (!sub.expiryTime || sub.expiryTime <= now) || sub.source !== "VOUCHER" ||
       !sub.voucherId || sub.voucher?.status !== "REDEEMED" || sub.account.status !== "ACTIVE" ||
       sub.account.customer.status !== "ACTIVE" || sub.service.type !== "HOTSPOT" || sub.service.status !== "ACTIVE") {
     return fail("SUBSCRIPTION_NOT_ELIGIBLE", 409);
@@ -57,11 +57,16 @@ export async function POST(req: NextRequest) {
   const correlationId = newCorrelationId("nasbind");
   try {
     await db.$transaction(async (tx) => {
-      const fresh = await tx.subscription.findUnique({
-        where: { id: sub.id },
-        include: { service: true, account: { include: { customer: true } }, voucher: { select: { status: true } } },
-      });
-      if (!fresh || fresh.status !== "ACTIVE" || (fresh.expiryTime && fresh.expiryTime <= new Date()) ||
+      const [fresh, freshNas] = await Promise.all([
+        tx.subscription.findUnique({
+          where: { id: sub.id },
+          include: { service: true, account: { include: { customer: true } }, voucher: { select: { status: true } } },
+        }),
+        tx.nASDevice.findUnique({ where: { id: nas.id }, select: { id: true, code: true, vendor: true, status: true, hotspotAddress: true } }),
+      ]);
+      if (!fresh || !freshNas || freshNas.code !== nas.code || freshNas.status !== "ONLINE" ||
+          freshNas.vendor !== "MIKROTIK" || !freshNas.hotspotAddress ||
+          fresh.status !== "ACTIVE" || !fresh.expiryTime || fresh.expiryTime <= new Date() ||
           fresh.source !== "VOUCHER" || !fresh.voucherId || fresh.voucher?.status !== "REDEEMED" ||
           fresh.service.customerAccountId !== fresh.customerAccountId || fresh.account.status !== "ACTIVE" || fresh.account.customer.status !== "ACTIVE" ||
           fresh.service.type !== "HOTSPOT" || fresh.service.status !== "ACTIVE" ||
