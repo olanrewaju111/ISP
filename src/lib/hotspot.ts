@@ -18,7 +18,7 @@
 //      voucher accept with Session-Timeout / bandwidth VSAs (TAD §10.3).
 //   5. Accounting flows through the existing RADIUS path (FR-RAD-004..012).
 import { db } from "@/lib/db";
-import { audit, newCorrelationId } from "@/lib/audit";
+import { audit, auditInTx, newCorrelationId } from "@/lib/audit";
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { redeemVoucher } from "@/lib/voucher";
@@ -525,6 +525,94 @@ function maskCode(code: string): string {
  * classifyVoucher so the UI can explain it (an expired code is a message,
  * not a 500).
  */
+
+/**
+ * Narrow automatic repair for a previously redeemed voucher whose active
+ * customer-owned hotspot service was left without a NAS binding. This is
+ * reconnect-only: it never redeems a voucher or creates a subscription.
+ */
+async function autoRepairVoucherNasBinding(input: {
+  voucherId: string;
+  subscriptionId: string;
+  serviceId: string;
+  mac: string;
+  nasId: string;
+  nasCode: string;
+  correlationId: string;
+}): Promise<boolean> {
+  const now = new Date();
+  try {
+    return await db.$transaction(async (tx) => {
+      const voucher = await tx.voucher.findUnique({
+        where: { id: input.voucherId },
+        include: { transaction: true, product: true },
+      });
+      const sub = await tx.subscription.findUnique({
+        where: { id: input.subscriptionId },
+        include: { account: { include: { customer: true } }, service: true },
+      });
+      const nas = await tx.nASDevice.findUnique({ where: { id: input.nasId } });
+      if (!voucher || !sub || !nas ||
+          voucher.status !== "REDEEMED" || !voucher.redeemedAt ||
+          !voucher.soldAt || voucher.product.status !== "ACTIVE" ||
+          sub.voucherId !== voucher.id || sub.source !== "VOUCHER" ||
+          sub.status !== "ACTIVE" || !sub.expiryTime || sub.expiryTime <= now ||
+          sub.serviceId !== input.serviceId ||
+          sub.account.status !== "ACTIVE" || sub.account.customer.status !== "ACTIVE" ||
+          sub.customerAccountId !== sub.service.customerAccountId ||
+          sub.service.type !== "HOTSPOT" || sub.service.status !== "ACTIVE" ||
+          normalizeMac(sub.service.networkIdentity) !== input.mac ||
+          sub.service.nasDeviceId !== null ||
+          nas.status !== "ONLINE" || nas.vendor !== "MIKROTIK" ||
+          !nas.hotspotAddress || nas.code !== input.nasCode) return false;
+
+      const history = voucher.transaction;
+      const sold = history.find((event) => event.type === "SOLD_TO_CUSTOMER");
+      const redeemed = history.find((event) => event.type === "REDEEMED");
+      if (!sold || !redeemed || sold.createdAt > redeemed.createdAt ||
+          redeemed.createdAt < voucher.soldAt || redeemed.createdAt < voucher.createdAt) return false;
+
+      const duplicateIdentity = await tx.service.findFirst({
+        where: { id: { not: sub.serviceId }, type: "HOTSPOT", networkIdentity: input.mac },
+        select: { id: true },
+      });
+      if (duplicateIdentity) return false;
+
+      const changed = await tx.service.updateMany({
+        where: {
+          id: sub.serviceId, customerAccountId: sub.customerAccountId,
+          type: "HOTSPOT", status: "ACTIVE", networkIdentity: input.mac, nasDeviceId: null,
+        },
+        data: { nasDeviceId: nas.id },
+      });
+      if (changed.count !== 1) return false;
+
+      await auditInTx(tx, {
+        actor: null,
+        action: "HOTSPOT_SERVICE_NAS_AUTO_REPAIRED",
+        entityType: "Service",
+        entityId: sub.serviceId,
+        before: { nasDeviceId: null },
+        after: {
+          nasDeviceId: nas.id, nasCode: nas.code, subscriptionReference: sub.reference,
+          voucherId: voucher.id, voucherStatus: voucher.status,
+          saleTransactionId: sold.id, redemptionTransactionId: redeemed.id,
+          deviceMac: input.mac, correlationId: input.correlationId,
+        },
+        source: "captive_portal_auto_remediation",
+        correlationId: input.correlationId,
+      });
+      return true;
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    // A concurrent connect or an ambiguous record must not interrupt normal
+    // access for other customers or be converted into a second redemption.
+    console.error("[hotspot-auto-remediation] safe binding repair not applied",
+      error instanceof Error ? error.name : "unknown");
+    return false;
+  }
+}
+
 export async function connectVoucher(opts: HotspotConnectRequest): Promise<HotspotConnectResult> {
   const correlation = newCorrelationId("hs");
   const code = opts.code.trim().toUpperCase();
@@ -540,7 +628,7 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
 
   const voucher = await db.voucher.findUnique({
     where: { code },
-    include: { subscription: true },
+    include: { subscription: true, transaction: true, product: true },
   });
   if (!voucher) {
     throw Object.assign(new Error("Code not recognised — check it against the receipt from your agent and try again."), { code: "INVALID_CODE", status: 404 });
@@ -605,20 +693,28 @@ export async function connectVoucher(opts: HotspotConnectRequest): Promise<Hotsp
       });
       throw Object.assign(new Error(connectMessage("DEVICE_MISMATCH")), { code: "DEVICE_MISMATCH", status: 422 });
     }
-    if (!bound.nasDeviceId || !nas || bound.nasDeviceId !== nas.id ||
-        !bound.nasDevice || bound.nasDevice.status !== "ONLINE") {
+    if (bound.nasDeviceId && bound.nasDeviceId !== nas.id) {
       await audit({
-        actor: null,
-        action: "HOTSPOT_NAS_MISMATCH",
-        entityType: "Service",
-        entityId: bound.id,
-        after: {
-          expectedNas: bound.nasDevice?.code ?? null,
-          attemptedNas: nas?.code ?? null,
-          correlationId: correlation,
-        },
+        actor: null, action: "HOTSPOT_NAS_MISMATCH", entityType: "Service", entityId: bound.id,
+        after: { expectedNas: bound.nasDevice?.code ?? null, attemptedNas: nas.code, correlationId: correlation },
         source: "captive_portal",
       });
+      throw Object.assign(new Error("This voucher is bound to a different or unavailable hotspot."), { code: "NAS_MISMATCH", status: 422 });
+    }
+    if (!bound.nasDeviceId) {
+      const repaired = await autoRepairVoucherNasBinding({
+        voucherId: voucher.id, subscriptionId: voucher.subscription!.id, serviceId: bound.id,
+        mac: identity, nasId: nas.id, nasCode: nas.code, correlationId: correlation,
+      });
+      if (!repaired) {
+        await audit({
+          actor: null, action: "HOTSPOT_NAS_MISMATCH", entityType: "Service", entityId: bound.id,
+          after: { expectedNas: null, attemptedNas: nas.code, correlationId: correlation, autoRepair: "NOT_ELIGIBLE" },
+          source: "captive_portal",
+        });
+        throw Object.assign(new Error("This voucher needs administrator verification before it can reconnect."), { code: "NAS_BINDING_REQUIRED", status: 422 });
+      }
+    } else if (!bound.nasDevice || bound.nasDevice.status !== "ONLINE") {
       throw Object.assign(new Error("This voucher is bound to a different or unavailable hotspot."), { code: "NAS_MISMATCH", status: 422 });
     }
     reconnected = true; // RECONNECT — no state change, BR-015 already consumed the code once
