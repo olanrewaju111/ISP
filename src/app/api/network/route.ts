@@ -151,7 +151,13 @@ async function withNasRadiusSecretLock<T>(work: (tx: Prisma.TransactionClient) =
   // Serialize every API write that can introduce or enable a NAS shared secret.
   // The lock is transaction-scoped and works across app replicas/processes.
   return db.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('myworldconnect:nas-radius-secret-uniqueness:v1')::bigint)`;
+    // Prisma cannot deserialize PostgreSQL's `void` return type. Keep the
+    // transaction-scoped advisory lock, but expose only a supported integer
+    // result to Prisma. MATERIALIZED guarantees the lock CTE is evaluated.
+    await tx.$queryRaw<Array<{ acquired: number }>>`WITH lock_result AS MATERIALIZED (
+      SELECT pg_advisory_xact_lock(hashtext('myworldconnect:nas-radius-secret-uniqueness:v1')::bigint)
+    )
+    SELECT 1::int AS acquired FROM lock_result`;
     return work(tx);
   });
 }
