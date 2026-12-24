@@ -20,7 +20,10 @@ export async function POST(req: NextRequest) {
   const origin = req.headers.get("origin");
   if ((origin && origin !== req.nextUrl.origin) || req.headers.get("sec-fetch-site") === "cross-site") return fail("FORBIDDEN", 403);
   try { await enforceRateLimitStrict(`hotspot-service-bind:${actor.userId}:${clientIp(req)}`, 5, 60 * 60_000); }
-  catch { return fail("RATE_LIMITED", 429); }
+  catch (error) {
+    const code = (error as { code?: string })?.code;
+    return fail(code === "RATE_LIMIT_UNAVAILABLE" ? "RATE_LIMIT_UNAVAILABLE" : "RATE_LIMITED", code === "RATE_LIMIT_UNAVAILABLE" ? 503 : 429);
+  }
 
   const body = await req.json().catch(() => null) as Record<string, unknown> | null;
   const reference = typeof body?.subscriptionReference === "string" ? body.subscriptionReference.trim().toUpperCase() : "";
@@ -42,7 +45,7 @@ export async function POST(req: NextRequest) {
     include: { service: true, account: { include: { customer: true } }, voucher: { select: { id: true, status: true } } },
   });
   const now = new Date();
-  if (!sub || sub.status !== "ACTIVE" || (sub.expiryTime && sub.expiryTime <= now) || sub.source !== "VOUCHER" ||
+  if (!sub || sub.service.customerAccountId !== sub.customerAccountId || sub.status !== "ACTIVE" || (sub.expiryTime && sub.expiryTime <= now) || sub.source !== "VOUCHER" ||
       !sub.voucherId || sub.voucher?.status !== "REDEEMED" || sub.account.status !== "ACTIVE" ||
       sub.account.customer.status !== "ACTIVE" || sub.service.type !== "HOTSPOT" || sub.service.status !== "ACTIVE") {
     return fail("SUBSCRIPTION_NOT_ELIGIBLE", 409);
@@ -60,7 +63,7 @@ export async function POST(req: NextRequest) {
       });
       if (!fresh || fresh.status !== "ACTIVE" || (fresh.expiryTime && fresh.expiryTime <= new Date()) ||
           fresh.source !== "VOUCHER" || !fresh.voucherId || fresh.voucher?.status !== "REDEEMED" ||
-          fresh.account.status !== "ACTIVE" || fresh.account.customer.status !== "ACTIVE" ||
+          fresh.service.customerAccountId !== fresh.customerAccountId || fresh.account.status !== "ACTIVE" || fresh.account.customer.status !== "ACTIVE" ||
           fresh.service.type !== "HOTSPOT" || fresh.service.status !== "ACTIVE" ||
           !normalizeMac(fresh.service.networkIdentity) || fresh.service.nasDeviceId) throw new Error("STATE_CHANGED");
 
