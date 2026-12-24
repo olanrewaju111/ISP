@@ -48,7 +48,7 @@ export async function POST(req: NextRequest) {
         key: safeText(key, 128),
         value: isSensitiveQueryKey(key) ? "[REDACTED]" : safeText(value, 1024),
         valueLength: value.length,
-        valueContainsControlChars: /[\\u0000-\\u001f\\u007f]/.test(value),
+        valueContainsControlChars: /[\u0000-\u001f\u007f]/.test(value),
         valueContainsEncodedNewline: /%0[ad]/i.test(value),
         valueDoubleEncodingMarkerCount: (value.match(/%25/gi) ?? []).length,
       })),
@@ -78,7 +78,6 @@ export async function POST(req: NextRequest) {
     try {
       const u = new URL(raw);
       return {
-        href: safeText(u.toString(), 1024),
         origin: u.origin,
         pathname: safeText(u.pathname, 256),
         ...queryDetails(u),
@@ -87,7 +86,7 @@ export async function POST(req: NextRequest) {
         encodedNewlinePresent: /%0[ad]/i.test(raw),
       };
     } catch {
-      return { raw: safeText(raw), parseable: false, hasControlChars: /[\u0000-\u001f\u007f]/.test(raw), encodedNewlinePresent: /%0[ad]/i.test(raw) };
+      return { parseable: false, length: raw.length, fingerprint: createHash("sha256").update(raw).digest("hex").slice(0, 16), hasControlChars: /[\u0000-\u001f\u007f]/.test(raw), encodedNewlinePresent: /%0[ad]/i.test(raw) };
     }
   };
 
