@@ -13,7 +13,7 @@ const parsed = (() => { try { return new URL(databaseUrl); } catch { return null
 if (process.env.NODE_ENV === "production" && process.env.QA_PROVISION_ALLOW_PRODUCTION !== "true") {
   throw new Error("Refusing to run with NODE_ENV=production. Explicit QA override is not set.");
 }
-const databaseName = parsed?.pathname.replace(/^\\/+/, "");
+const databaseName = parsed?.pathname.replace("/", "");
 if (!parsed || !/^postgres(?:ql)?:$/.test(parsed.protocol) || !["mwc_qa", "mwc-qa"].includes(databaseName) || !["127.0.0.1", "localhost"].includes(parsed.hostname)) {
   throw new Error("Refusing database: use local PostgreSQL at localhost/127.0.0.1 with database name exactly mwc_qa or mwc-qa.");
 }
