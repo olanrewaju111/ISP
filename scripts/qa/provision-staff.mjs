@@ -13,8 +13,9 @@ const parsed = (() => { try { return new URL(databaseUrl); } catch { return null
 if (process.env.NODE_ENV === "production" && process.env.QA_PROVISION_ALLOW_PRODUCTION !== "true") {
   throw new Error("Refusing to run with NODE_ENV=production. Explicit QA override is not set.");
 }
-if (!parsed || !/^postgres(?:ql)?:$/.test(parsed.protocol) || !/mwc[_-]qa/i.test(parsed.pathname)) {
-  throw new Error("Refusing database: DATABASE_URL must be PostgreSQL and database name must contain 'mwc_qa' or 'mwc-qa'.");
+const databaseName = parsed?.pathname.replace(/^\\/+/, "");
+if (!parsed || !/^postgres(?:ql)?:$/.test(parsed.protocol) || !["mwc_qa", "mwc-qa"].includes(databaseName) || !["127.0.0.1", "localhost"].includes(parsed.hostname)) {
+  throw new Error("Refusing database: use local PostgreSQL at localhost/127.0.0.1 with database name exactly mwc_qa or mwc-qa.");
 }
 if (process.env.QA_PROVISION_CONFIRM !== "CREATE_30_QA_USERS") {
   throw new Error("Set QA_PROVISION_CONFIRM=CREATE_30_QA_USERS to authorize this QA-only operation.");
