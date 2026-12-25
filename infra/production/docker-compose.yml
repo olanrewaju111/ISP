@@ -316,3 +316,5 @@ volumes:
   redisdata:
 
   aduploads:
+  routeros-loki-data:
+  routeros-vector-data:
