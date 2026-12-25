@@ -76,7 +76,7 @@ async function main() {
       `CREATE TRIGGER "fail_renewal_success" BEFORE INSERT ON "SubscriptionEvent" WHEN NEW."event" = 'RENEWAL_SUCCESS' BEGIN SELECT RAISE(ABORT, 'injected renewal event failure'); END;`,
     );
     try {
-      await renewSubscription(subscription.id, null, { skipEligibility: true, idempotencyKey: rollbackKey });
+      await renewSubscription(subscription.id, null, { skipEligibility: true, idempotencyKey: rollbackKey, expectedExpiryTime: oldExpiry });
     } catch {
       injectedFailureObserved = true;
     }
@@ -106,7 +106,7 @@ async function main() {
   const successReference = `REN-${subscription.reference}-REQ-${successHash}`;
   const balanceBeforeSuccess = (await db.wallet.findUniqueOrThrow({ where: { id: walletId } })).balance;
   const [first, second] = await Promise.allSettled([
-    renewSubscription(subscription.id, null, { skipEligibility: true, idempotencyKey: successKey }),
+    renewSubscription(subscription.id, null, { skipEligibility: true, idempotencyKey: successKey, expectedExpiryTime: oldExpiry }),
     renewSubscription(subscription.id, null, { skipEligibility: true, idempotencyKey: successKey }),
   ]);
   const afterConcurrent = await db.subscription.findUniqueOrThrow({ where: { id: subscription.id } });
@@ -131,7 +131,24 @@ async function main() {
 
   const expiryAfterConcurrent = afterConcurrent.expiryTime?.getTime();
   const balanceBeforeReplay = balanceAfterSuccess;
-  const replay = await renewSubscription(subscription.id, null, { skipEligibility: true, idempotencyKey: successKey });
+  const stalePageRetry = await renewSubscription(subscription.id, null, {
+    skipEligibility: true,
+    idempotencyKey: `renew-stale-page-${TS}`,
+    expectedExpiryTime: oldExpiry,
+  });
+  const afterStaleRetry = await db.subscription.findUniqueOrThrow({ where: { id: subscription.id } });
+  const balanceAfterStaleRetry = (await db.wallet.findUniqueOrThrow({ where: { id: walletId } })).balance;
+  report(
+    "RENEW-STALE-PAGE",
+    stalePageRetry.renewed && stalePageRetry.reason === "ALREADY_RENEWED" &&
+      afterStaleRetry.expiryTime?.getTime() === expiryAfterConcurrent &&
+      balanceAfterStaleRetry === balanceBeforeReplay,
+    `stale request reason=${stalePageRetry.reason ?? "none"}; expiry unchanged=${afterStaleRetry.expiryTime?.getTime() === expiryAfterConcurrent}; wallet unchanged=${balanceAfterStaleRetry === balanceBeforeReplay}`,
+  );
+
+  const replay = await renewSubscription(subscription.id, null, {
+    skipEligibility: true, idempotencyKey: successKey, expectedExpiryTime: oldExpiry,
+  });
   const afterReplay = await db.subscription.findUniqueOrThrow({ where: { id: subscription.id } });
   const balanceAfterReplay = (await db.wallet.findUniqueOrThrow({ where: { id: walletId } })).balance;
   report(
