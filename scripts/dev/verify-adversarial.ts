@@ -326,7 +326,6 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
   const wallet = walletBefore ?? await db.wallet.create({ data: { agentId: agent.id } });
   const ledgerBefore = new Set((await db.walletLedger.findMany({ where: { walletId: wallet.id }, select: { id: true } })).map((row) => row.id));
   const inventoryBefore = await db.agentInventory.findUnique({ where: { agentId_productId: { agentId: agent.id, productId: vProduct.id } } });
-  const testStartedAt = new Date();
   let purchasedCodes: string[] = [];
   try {
     await db.wallet.update({ where: { id: wallet.id }, data: { balance: Math.max(wallet.balance, vProduct.wholesalePrice ?? 0) } });
