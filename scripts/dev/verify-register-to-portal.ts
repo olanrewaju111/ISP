@@ -487,6 +487,96 @@ if (portalAccountForBuy && portalProduct) {
   check("wallet reconnect integration prerequisites exist", false, "customer wallet or product row missing");
 }
 
+banner("8b. customer auto-renew atomicity under concurrent requests");
+{
+  const email = `auto-renew-atomic-${ts}@heedfx.ng`;
+  let accountId = "";
+  let customerId = "";
+  let portalUserId = "";
+  let serviceId = "";
+  let subscriptionId = "";
+  try {
+    const registration = await api("POST", "/api/mobile/auth/register", {
+      name: "Auto-renew atomicity CI probe", email, password: "auto-renew-pass-9",
+    }, stepIp(20));
+    const loginResult = await api("POST", "/api/mobile/auth/login", {
+      email, password: "auto-renew-pass-9",
+    }, stepIp(21));
+    const token = loginResult.json?.data?.token as string | undefined;
+    const portalUser = await db.customerPortalUser.findUnique({
+      where: { email }, include: { account: { select: { id: true, customerId: true } } },
+    });
+    accountId = portalUser?.account.id ?? "";
+    customerId = portalUser?.account.customerId ?? "";
+    portalUserId = portalUser?.id ?? "";
+    const product = await db.product.findFirst({ where: { status: "ACTIVE" }, orderBy: { createdAt: "asc" } });
+    if (registration.status !== 201 || loginResult.status !== 200 || !token || !portalUser || !product) {
+      throw new Error(`fixture setup failed: register=${registration.status}, login=${loginResult.status}, account=${!!accountId}, product=${!!product}`);
+    }
+    const service = await db.service.create({
+      data: {
+        code: `HFX-S-AR-${ts}`, customerAccountId: accountId, type: "PPPOE",
+        name: "Auto-renew atomicity fixture", locationText: "CI fixture",
+        nasDeviceId: null, networkIdentity: `auto-renew-${ts}`,
+        status: "PENDING_INSTALL", notes: "Temporary auto-renew atomicity fixture",
+      },
+    });
+    serviceId = service.id;
+    const subscription = await db.subscription.create({
+      data: {
+        reference: `HFX-SUB-AR-${ts}`, customerAccountId: accountId,
+        serviceId, productId: product.id, status: "ACTIVE", source: "WALLET",
+        autoRenew: false, dataAllowanceMb: product.dataAllowanceMb,
+        fupPolicyId: product.fupPolicyId,
+        fupState: product.fupPolicyId ? "NORMAL" : "NOT_APPLICABLE",
+        priceAtPurchase: product.retailPrice, speedSnapshotDl: product.downloadKbps,
+        speedSnapshotUl: product.uploadKbps, activationTime: new Date(),
+        expiryTime: new Date(Date.now() + 86400000),
+      },
+    });
+    subscriptionId = subscription.id;
+    const responses = await Promise.all([0, 1].map(async (index) => {
+      const result = await api("POST", `/api/mobile/subscriptions/${subscriptionId}/auto-renew`,
+        { enabled: true }, stepIp(22 + index), token);
+      return result.status;
+    }));
+    const [eventCount, auditCount, final] = await Promise.all([
+      db.subscriptionEvent.count({ where: { subscriptionId, event: "AUTO_RENEW_CHANGE" } }),
+      db.auditLog.count({ where: { action: "AUTO_RENEW_CHANGE", entityType: "Subscription", entityId: subscriptionId } }),
+      db.subscription.findUnique({ where: { id: subscriptionId }, select: { autoRenew: true } }),
+    ]);
+    check("two concurrent auto-renew enables yield one 200 and one 409",
+      responses.filter((status) => status === 200).length === 1
+        && responses.filter((status) => status === 409).length === 1,
+      `HTTP=[${responses.join(",")}]`);
+    check("auto-renew preference, lifecycle event and audit commit exactly once",
+      eventCount === 1 && auditCount === 1 && final?.autoRenew === true,
+      `events=${eventCount}, audits=${auditCount}, final=${final?.autoRenew}`);
+  } catch (error) {
+    check("auto-renew atomicity integration fixture completes", false,
+      error instanceof Error ? error.message : String(error));
+  } finally {
+    if (subscriptionId) {
+      await db.subscriptionEvent.deleteMany({ where: { subscriptionId } });
+      await db.auditLog.deleteMany({ where: { action: "AUTO_RENEW_CHANGE", entityType: "Subscription", entityId: subscriptionId } });
+      await db.subscription.deleteMany({ where: { id: subscriptionId } });
+    }
+    if (serviceId) await db.service.deleteMany({ where: { id: serviceId } });
+    if (portalUserId) {
+      await db.auditLog.deleteMany({
+        where: { entityType: "CustomerPortalUser", entityId: portalUserId, action: { in: ["PORTAL_REGISTER", "PORTAL_LOGIN"] } },
+      });
+      await db.customerSession.deleteMany({ where: { portalUserId } });
+      await db.customerPortalUser.deleteMany({ where: { id: portalUserId } });
+    }
+    if (accountId) {
+      await db.wallet.deleteMany({ where: { customerAccountId: accountId } });
+      await db.customerAccount.deleteMany({ where: { id: accountId } });
+    }
+    if (customerId) await db.customer.deleteMany({ where: { id: customerId } });
+  }
+}
+
 banner("9. durable HotSpot disconnect retry queue — idempotency and state recovery");
 const queueNas = await db.nASDevice.create({
   data: {
