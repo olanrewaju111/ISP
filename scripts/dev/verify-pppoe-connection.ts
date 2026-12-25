@@ -21,7 +21,7 @@ const BASE = "http://127.0.0.1:3000";
 const TS = Date.now().toString().slice(-8);
 const USER = `br047.${TS}`; // PPPoE username (Service.networkIdentity)
 const MAC_A = "AA-BB-CC-DD-EE-0A"; // the CPE that owns the credentials
-const LAB_NAS = "NAS-LKK-01"; // default NAS-Identifier of the lab client
+const LAB_NAS = "NAS-BENCH-01"; // loopback NAS created by verify-nas-wiring.ts
 const CUSTOMER_EMAIL = `br047.${TS}@heedfx.ng`;
 const CUSTOMER_PASS = "br047-portal-pass";
 
@@ -67,7 +67,7 @@ async function login(email: string, password: string, ip: number): Promise<strin
 /** One real UDP round trip through the lab FreeRADIUS server (radius_lab_client.py). */
 async function radLab(args: string[], env?: Record<string, string>): Promise<{ out: string; accept: boolean; reject: boolean; replied: boolean }> {
   const proc = Bun.spawn(["python3", "-u", "scripts/dev/radius_lab_client.py", ...args], {
-    env: { ...process.env, ...(env ?? {}) },
+    env: { ...process.env, RADIUS_LAB_NAS: LAB_NAS, ...(env ?? {}) },
     stdout: "pipe", stderr: "pipe",
   });
   const out = await new Response(proc.stdout).text();
@@ -97,6 +97,15 @@ if (pre.status === 0 || pre.status >= 500) {
 }
 
 // ---------------------------------------------------------------- fixture
+// The real UDP rail originates on loopback in CI. Use the dedicated bench NAS
+// created by verify-nas-wiring.ts so the strict Packet-Src-IP check sees the
+// exact registered address; never impersonate the production NAS-LKK-01 IP.
+const labNas = await db.nASDevice.findUnique({
+  where: { code: LAB_NAS }, select: { id: true, ipAddress: true, status: true },
+});
+if (!labNas || labNas.ipAddress !== "127.0.0.1" || labNas.status !== "ONLINE") {
+  throw new Error("NAS-BENCH-01 must be provisioned ONLINE at 127.0.0.1 by verify-nas-wiring.ts before PPPoE RADIUS verification");
+}
 // Owner account: PPPOE line with NO secret provisioned yet (the self-service
 // starting point) + a HOTSPOT line (must stay outside the credentials plane).
 const cust = await db.customer.create({ data: { code: `HFX-C-B047${TS}`, name: "BR-047 connection bench", type: "RESIDENTIAL" } });
@@ -106,7 +115,7 @@ await db.customerPortalUser.create({ data: { email: CUSTOMER_EMAIL, passwordHash
 const service = await db.service.create({
   data: {
     code: `HFX-S-B047${TS}`, customerAccountId: account.id, name: "BR-047 probe line",
-    locationText: "LAB", type: "PPPOE", status: "ACTIVE",
+    locationText: "LAB", type: "PPPOE", status: "ACTIVE", nasDeviceId: labNas.id,
     networkIdentity: USER,
     radiusSecret: null, // deliberately unprovisioned — the portal sets the first secret itself
   },
@@ -205,7 +214,6 @@ try {
     boundRow?.boundDeviceIdentity === "AA:BB:CC:DD:EE:0A", boundRow);
 
   // ------------------------------------------------ 5. the session surfaces in the connection block
-  const labNas = await db.nASDevice.findUnique({ where: { code: LAB_NAS }, select: { id: true } });
   const sessionKey = `br047-sess-${TS}`;
   await radLab(["acct", USER, "start"], { RADIUS_LAB_SESSION: sessionKey });
   let live: { id: string; status: string } | null = null;
