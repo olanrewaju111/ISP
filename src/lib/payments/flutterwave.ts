@@ -62,6 +62,7 @@ async function flwFetch(path: string, init?: RequestInit): Promise<{ ok: boolean
         ...(init?.headers ?? {}),
       },
       cache: "no-store",
+      signal: AbortSignal.timeout(15000),
     });
   } catch (error) {
     logEvent("error", "provider", "flutterwave.request_failed", {
