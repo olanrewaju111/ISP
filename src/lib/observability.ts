@@ -11,7 +11,7 @@ const MAX_ITEMS = 100;
 const MAX_STRING = 4096;
 
 export function isLogEnabled(category = "runtime"): boolean {
-  return /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_ENABLED ?? "false");
+  return /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_ENABLED ?? "false") && categoryEnabled(category);
 }
 
 function categoryEnabled(category: string): boolean {
