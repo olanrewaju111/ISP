@@ -90,6 +90,19 @@ describe("structured observability sanitization", () => {
     expect(values).toContainEqual(["state", "ready"]);
   });
 
+  test("redacts subscriber and network identifiers from diagnostic URLs", () => {
+    process.env.HFX_LOG_REDACT_SENSITIVE = "1";
+    const result = sanitizeLogData({
+      url: "https://nas.example/login?username=HFXV-1234&callingStationId=AA%3ABB%3ACC%3ADD%3AEE%3AFF&calledStationId=SSID&ipAddress=10.0.0.2&state=ready",
+    }) as any;
+    const values = result.url.query.map((item: any) => [item.key, item.value]);
+    expect(values).toContainEqual(["username", "[REDACTED]"]);
+    expect(values).toContainEqual(["callingStationId", "[REDACTED]"]);
+    expect(values).toContainEqual(["calledStationId", "[REDACTED]"]);
+    expect(values).toContainEqual(["ipAddress", "[REDACTED]"]);
+    expect(values).toContainEqual(["state", "ready"]);
+  });
+
   test("encodes malformed URLs as fingerprints, not raw values", () => {
     const result = sanitizeLogData({ url: "https://bad host.test/?dst=private" }) as { url: { value: string; fingerprint: string } };
     expect(result.url.value).toBe("[UNPARSEABLE_URL]");
