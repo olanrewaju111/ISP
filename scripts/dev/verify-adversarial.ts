@@ -23,6 +23,7 @@
 //              Stage-8 billing/analytics privacy + permission walls
 //   AX-62      cross-process sequence collision — purchase retries through
 //              P2002 with a reference re-sync instead of a raw 500
+//   AX-67      concurrent customer service creation respects the 12-line cap
 // Mixes HTTP probes against the running dev server with lib/DB-level checks
 // (bun resolves @/ aliases). Fixtures are neutralised at the end.
 import { PrismaClient } from "@prisma/client";
@@ -270,6 +271,97 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
   }
   check("AX-20", "portal user cannot mutate another account's subscription", reg.status === 201 && (lr.status === 200) && (r === 404 || r === 403),
     `register HTTP ${reg.status}, cross-account auto-renew HTTP ${r}`);
+}
+
+// ---------------------------------------------------------------- customer service cap concurrency
+{
+  // AX-67: concurrent service creation at the 11/12 boundary must not exceed
+  // the per-account cap. This is an HTTP-level probe against the real route.
+  const email = `service.cap.${TS}@heedfx.ng`;
+  let accountId = "";
+  let statuses: number[] = [];
+  let finalCount = -1;
+  try {
+    const reg = await call(null, "POST", "/api/mobile/auth/register", {
+      name: `Service Cap Probe ${TS}`, email, password: "service-cap-pass-9",
+    });
+    const lr = await call(null, "POST", "/api/mobile/auth/login", { email, password: "service-cap-pass-9" });
+    const token = lr.json?.data?.token;
+    const portalUser = await db.customerPortalUser.findUnique({
+      where: { email }, include: { account: { select: { id: true } } },
+    });
+    accountId = portalUser?.account.id ?? "";
+    if (reg.status !== 201 || lr.status !== 200 || !token || !accountId) {
+      throw new Error(`fixture setup failed: register=${reg.status}, login=${lr.status}, account=${!!accountId}`);
+    }
+    for (let i = 0; i < 11; i++) {
+      await db.service.create({
+        data: {
+          code: `HFX-S-CAP-${TS}-${i}`,
+          customerAccountId: accountId,
+          type: "PPPOE",
+          name: `Cap fixture ${i}`,
+          locationText: "CI service-cap concurrency fixture",
+          nasDeviceId: null,
+          networkIdentity: `service-cap-${TS}-${i}`,
+          status: "PENDING_INSTALL",
+          notes: "Temporary adversarial test fixture",
+        },
+      });
+    }
+    const responses = await Promise.all(Array.from({ length: 5 }, async (_, i) => {
+      const response = await fetch(`${BASE}/api/mobile/services`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ name: `Concurrent line ${i}`, locationText: "CI concurrency probe", type: "PPPOE" }),
+      });
+      return response.status;
+    }));
+    statuses = responses;
+    finalCount = await db.service.count({ where: { customerAccountId: accountId } });
+  } catch (error) {
+    console.error("AX-67 fixture/probe error:", error instanceof Error ? error.message : String(error));
+  } finally {
+    const portalUser = await db.customerPortalUser.findUnique({
+      where: { email }, include: { account: { select: { id: true, customerId: true } } },
+    });
+    const cleanupAccountId = portalUser?.account.id ?? accountId;
+    if (cleanupAccountId) {
+      const fixtureServices = await db.service.findMany({
+        where: { customerAccountId: cleanupAccountId },
+        select: { id: true },
+      });
+      if (fixtureServices.length) {
+        await db.auditLog.deleteMany({
+          where: {
+            action: "SERVICE_CREATE",
+            entityType: "Service",
+            entityId: { in: fixtureServices.map((service) => service.id) },
+          },
+        });
+      }
+      await db.service.deleteMany({ where: { customerAccountId: cleanupAccountId } });
+    }
+    if (portalUser) {
+      await db.auditLog.deleteMany({
+        where: {
+          entityType: "CustomerPortalUser",
+          entityId: portalUser.id,
+          action: { in: ["PORTAL_REGISTER", "PORTAL_LOGIN"] },
+        },
+      });
+      await db.customerSession.deleteMany({ where: { portalUserId: portalUser.id } });
+      await db.customerPortalUser.delete({ where: { id: portalUser.id } });
+      await db.wallet.deleteMany({ where: { customerAccountId: portalUser.account.id } });
+      await db.customerAccount.delete({ where: { id: portalUser.account.id } });
+      await db.customer.delete({ where: { id: portalUser.account.customerId } });
+    }
+  }
+  const succeeded = statuses.filter((status) => status === 201).length;
+  const capRejected = statuses.filter((status) => status === 400).length;
+  check("AX-67", "concurrent customer service creation cannot exceed the 12-line account cap",
+    succeeded === 1 && capRejected === 4 && finalCount === 12,
+    `HTTP statuses=[${statuses.join(",")}], successful creates=${succeeded}, cap rejections=${capRejected}, final account services=${finalCount}`);
 }
 
 // ---------------------------------------------------------------- C. voucher engine edges

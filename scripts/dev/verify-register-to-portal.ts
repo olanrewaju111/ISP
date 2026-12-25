@@ -544,6 +544,115 @@ await db.enforcementLog.deleteMany({ where: { nasDeviceId: queueNas.id } });
 await db.hotspotReconnectCredential.delete({ where: { username: queueUsername } });
 await db.nASDevice.delete({ where: { id: queueNas.id } });
 
+// --- 10. customer service-cap concurrency (AX-67) ---
+banner("10. customer service creation cap under concurrent HTTP requests");
+const capEmail = `service-cap-${ts}@heedfx.ng`;
+let capAccountId = "";
+let capPortalUserId = "";
+try {
+  const capRegister = await api("POST", "/api/mobile/auth/register", {
+    name: "Service Cap Concurrency Probe",
+    email: capEmail,
+    password: "service-cap-pass-9",
+  }, stepIp(10));
+  const capLogin = await api("POST", "/api/mobile/auth/login", {
+    email: capEmail,
+    password: "service-cap-pass-9",
+    deviceLabel: "CI service-cap probe",
+  }, stepIp(10));
+  const capToken = capLogin.json.data?.token as string | undefined;
+  const capUser = await db.customerPortalUser.findUnique({
+    where: { email: capEmail },
+    include: { account: { select: { id: true } } },
+  });
+  capAccountId = capUser?.account.id ?? "";
+  capPortalUserId = capUser?.id ?? "";
+  if (capRegister.status !== 201 || capLogin.status !== 200 || !capToken || !capAccountId) {
+    throw new Error(`fixture setup failed: register=${capRegister.status}, login=${capLogin.status}, account=${!!capAccountId}`);
+  }
+  for (let i = 0; i < 11; i++) {
+    await db.service.create({
+      data: {
+        code: `HFX-S-CAP-${ts}-${i}`,
+        customerAccountId: capAccountId,
+        type: "PPPOE",
+        name: `Cap fixture ${i}`,
+        locationText: "CI service-cap concurrency fixture",
+        nasDeviceId: null,
+        networkIdentity: `service-cap-${ts}-${i}`,
+        status: "PENDING_INSTALL",
+        notes: "Temporary CI fixture",
+      },
+    });
+  }
+  const capResponses = await Promise.all(Array.from({ length: 5 }, async (_, i) => {
+    const response = await fetch(`${BASE}/api/mobile/services`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${capToken}` },
+      body: JSON.stringify({
+        name: `Concurrent service ${i}`,
+        locationText: "CI service-cap concurrency probe",
+        type: "PPPOE",
+      }),
+    });
+    return { status: response.status, json: await response.json().catch(() => ({})) };
+  }));
+  const capStatuses = capResponses.map((response) => response.status);
+  const capCount = await db.service.count({ where: { customerAccountId: capAccountId } });
+  const capSuccess = capResponses.find((response) => response.status === 201);
+  const createdServiceId = capSuccess?.json?.data?.service?.id as string | undefined;
+  const auditCount = createdServiceId ? await db.auditLog.count({
+    where: { action: "SERVICE_CREATE", entityType: "Service", entityId: createdServiceId },
+  }) : 0;
+  check("five concurrent HTTP creates at 11/12 yield one success and four cap rejections",
+    capStatuses.filter((status) => status === 201).length === 1
+      && capStatuses.filter((status) => status === 400).length === 4
+      && capCount === 12,
+    `statuses=[${capStatuses.join(",")}], final services=${capCount}`);
+  check("successful customer service creation commits its audit event",
+    !!createdServiceId && auditCount === 1,
+    `service id present=${!!createdServiceId}, audit rows=${auditCount}`);
+} catch (error) {
+  check("customer service-cap concurrency fixture completed", false,
+    error instanceof Error ? error.message : String(error));
+} finally {
+  const capUser = await db.customerPortalUser.findUnique({
+    where: { email: capEmail },
+    include: { account: { select: { id: true, customerId: true } } },
+  });
+  const cleanupAccountId = capUser?.account.id ?? capAccountId;
+  if (cleanupAccountId) {
+    const cleanupServices = await db.service.findMany({
+      where: { customerAccountId: cleanupAccountId },
+      select: { id: true },
+    });
+    if (cleanupServices.length) {
+      await db.auditLog.deleteMany({
+        where: {
+          action: "SERVICE_CREATE",
+          entityType: "Service",
+          entityId: { in: cleanupServices.map((service) => service.id) },
+        },
+      });
+    }
+    await db.service.deleteMany({ where: { customerAccountId: cleanupAccountId } });
+  }
+  if (capUser) {
+    await db.auditLog.deleteMany({
+      where: {
+        entityType: "CustomerPortalUser",
+        entityId: capUser.id,
+        action: { in: ["PORTAL_REGISTER", "PORTAL_LOGIN"] },
+      },
+    });
+    await db.customerSession.deleteMany({ where: { portalUserId: capUser.id } });
+    await db.customerPortalUser.delete({ where: { id: capUser.id } });
+    await db.wallet.deleteMany({ where: { customerAccountId: capUser.account.id } });
+    await db.customerAccount.delete({ where: { id: capUser.account.id } });
+    await db.customer.delete({ where: { id: capUser.account.customerId } });
+  }
+}
+
 console.log(`\n${failures === 0 ? "JOURNEY COMPLETE — ALL PASS" : `JOURNEY FINISHED WITH ${failures} FAILURES`}`);
 await db.$disconnect();
 process.exit(failures === 0 ? 0 : 1);
