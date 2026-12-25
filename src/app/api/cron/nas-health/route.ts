@@ -1,0 +1,98 @@
+import { randomUUID } from "node:crypto";
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { decryptNasSecret } from "@/lib/nas-credentials";
+import { fetchPinnedNasHttp } from "@/lib/pinned-http";
+import { fingerprintLogValue, logEvent } from "@/lib/observability";
+import { isNasHealthAuthorized, mapNasHealthLimit, validateNasManagementOrigin, type NasHealthProbeResult } from "@/lib/nas-health";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+type NasProbeDevice = {
+  id: string;
+  code: string;
+  ipAddress: string;
+  apiBaseUri: string | null;
+  apiUsername: string | null;
+  apiSecret: string | null;
+};
+
+async function probeNas(device: NasProbeDevice): Promise<NasHealthProbeResult> {
+  if (!device.apiBaseUri || !device.apiUsername || !device.apiSecret) return "NOT_CONFIGURED";
+  try {
+    const base = validateNasManagementOrigin(device.apiBaseUri, device.ipAddress);
+    if (!base) throw new Error("NAS management origin failed validation");
+    const secret = decryptNasSecret(device.apiSecret, `${device.code}:api`);
+    if (!secret) return "NOT_CONFIGURED";
+    if (device.apiUsername.includes(":") || /[\r\n]/.test(device.apiUsername)) {
+      throw new Error("NAS management username failed validation");
+    }
+    const authorization = Buffer.from(`${device.apiUsername}:${secret}`).toString("base64");
+    const response = await fetchPinnedNasHttp(
+      `${base.origin}/rest/system/resource`,
+      device.ipAddress,
+      { method: "GET", headers: { Authorization: `Basic ${authorization}` }, signal: AbortSignal.timeout(8000) },
+    );
+    if (!response.ok) throw new Error(`RouterOS REST returned HTTP ${response.status}`);
+    const payload: unknown = await response.json();
+    const version = payload && typeof payload === "object" && "version" in payload &&
+      typeof payload.version === "string" ? payload.version.slice(0, 80) : null;
+    await db.nASDevice.update({
+      where: { id: device.id },
+      data: { managementLastSeenAt: new Date(), ...(version ? { softwareVersion: version } : {}) },
+    });
+    return "REACHABLE";
+  } catch (error) {
+    logEvent("warn", "nas", "nas.health_probe_failed", {
+      nasFingerprint: fingerprintLogValue(device.code),
+      errorName: error instanceof Error ? error.name : "UNKNOWN",
+    });
+    return "UNREACHABLE";
+  }
+}
+
+/**
+ * POST /api/cron/nas-health
+ * Management-plane health only: successful probes advance managementLastSeenAt.
+ * The operator-managed NAS status and RADIUS lastSeenAt are deliberately untouched.
+ */
+export async function POST(req: NextRequest) {
+  const started = Date.now();
+  const runId = randomUUID();
+  const expected = process.env.NAS_HEALTH_CRON_SECRET ?? "";
+  const supplied = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
+  if (!isNasHealthAuthorized(supplied, expected)) {
+    logEvent("warn", "cron", "nas-health.unauthorized", { runId });
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  logEvent("info", "cron", "nas-health.started", { runId });
+  try {
+    const devices = await db.nASDevice.findMany({
+      where: { status: "ONLINE", vendor: "MIKROTIK" },
+      select: { id: true, code: true, ipAddress: true, apiBaseUri: true, apiUsername: true, apiSecret: true },
+      orderBy: { code: "asc" },
+      take: 501,
+    });
+    const targets = devices.slice(0, 500);
+    const results = await mapNasHealthLimit(targets, 5, probeNas);
+    const summary = {
+      checked: targets.length,
+      reachable: results.filter((value) => value === "REACHABLE").length,
+      unreachable: results.filter((value) => value === "UNREACHABLE").length,
+      notConfigured: results.filter((value) => value === "NOT_CONFIGURED").length,
+      cappedAt500: devices.length > 500,
+    };
+    logEvent(summary.unreachable ? "warn" : "info", "cron", "nas-health.completed", {
+      runId, ...summary, durationMs: Date.now() - started,
+    });
+    return NextResponse.json({ ok: true, ...summary, durationMs: Date.now() - started });
+  } catch (error) {
+    logEvent("error", "cron", "nas-health.failed", {
+      runId, durationMs: Date.now() - started,
+      errorName: error instanceof Error ? error.name : "UNKNOWN",
+    });
+    return NextResponse.json({ error: "NAS health monitoring temporarily unavailable" }, { status: 503 });
+  }
+}
