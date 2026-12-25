@@ -577,6 +577,173 @@ banner("8b. customer auto-renew atomicity under concurrent requests");
   }
 }
 
+banner("8b. customer auto-renew atomicity under concurrent requests");
+{
+  const email = `auto-renew-atomic-${ts}@heedfx.ng`;
+  let accountId = "";
+  let customerId = "";
+  let portalUserId = "";
+  let serviceId = "";
+  let subscriptionId = "";
+  try {
+    const registration = await api("POST", "/api/mobile/auth/register", {
+      name: "Auto-renew atomicity CI probe", email, password: "auto-renew-pass-9",
+    }, stepIp(20));
+    const loginResult = await api("POST", "/api/mobile/auth/login", {
+      email, password: "auto-renew-pass-9",
+    }, stepIp(21));
+    const token = loginResult.json?.data?.token as string | undefined;
+    const portalUser = await db.customerPortalUser.findUnique({
+      where: { email }, include: { account: { select: { id: true, customerId: true } } },
+    });
+    accountId = portalUser?.account.id ?? "";
+    customerId = portalUser?.account.customerId ?? "";
+    portalUserId = portalUser?.id ?? "";
+    const product = await db.product.findFirst({ where: { status: "ACTIVE" }, orderBy: { createdAt: "asc" } });
+    if (registration.status !== 201 || loginResult.status !== 200 || !token || !portalUser || !product) {
+      throw new Error(`fixture setup failed: register=${registration.status}, login=${loginResult.status}, account=${!!accountId}, product=${!!product}`);
+    }
+    const service = await db.service.create({
+      data: {
+        code: `HFX-S-AR-${ts}`, customerAccountId: accountId, type: "PPPOE",
+        name: "Auto-renew atomicity fixture", locationText: "CI fixture",
+        nasDeviceId: null, networkIdentity: `auto-renew-${ts}`,
+        status: "PENDING_INSTALL", notes: "Temporary auto-renew atomicity fixture",
+      },
+    });
+    serviceId = service.id;
+    const subscription = await db.subscription.create({
+      data: {
+        reference: `HFX-SUB-AR-${ts}`, customerAccountId: accountId,
+        serviceId, productId: product.id, status: "ACTIVE", source: "WALLET",
+        autoRenew: false, dataAllowanceMb: product.dataAllowanceMb,
+        fupPolicyId: product.fupPolicyId,
+        fupState: product.fupPolicyId ? "NORMAL" : "NOT_APPLICABLE",
+        priceAtPurchase: product.retailPrice, speedSnapshotDl: product.downloadKbps,
+        speedSnapshotUl: product.uploadKbps, activationTime: new Date(),
+        expiryTime: new Date(Date.now() + 86400000),
+      },
+    });
+    subscriptionId = subscription.id;
+    const responses = await Promise.all([0, 1].map(async (index) => {
+      const result = await api("POST", `/api/mobile/subscriptions/${subscriptionId}/auto-renew`,
+        { enabled: true }, stepIp(22 + index), token);
+      return result.status;
+    }));
+    const [eventCount, auditCount, final] = await Promise.all([
+      db.subscriptionEvent.count({ where: { subscriptionId, event: "AUTO_RENEW_CHANGE" } }),
+      db.auditLog.count({ where: { action: "AUTO_RENEW_CHANGE", entityType: "Subscription", entityId: subscriptionId } }),
+      db.subscription.findUnique({ where: { id: subscriptionId }, select: { autoRenew: true } }),
+    ]);
+    check("two concurrent auto-renew enables yield one 200 and one 409",
+      responses.filter((status) => status === 200).length === 1
+        && responses.filter((status) => status === 409).length === 1,
+      `HTTP=[${responses.join(",")}]`);
+    check("auto-renew preference, lifecycle event and audit commit exactly once",
+      eventCount === 1 && auditCount === 1 && final?.autoRenew === true,
+      `events=${eventCount}, audits=${auditCount}, final=${final?.autoRenew}`);
+  } catch (error) {
+    check("auto-renew atomicity integration fixture completes", false,
+      error instanceof Error ? error.message : String(error));
+  } finally {
+    if (subscriptionId) {
+      await db.subscriptionEvent.deleteMany({ where: { subscriptionId } });
+      await db.auditLog.deleteMany({ where: { action: "AUTO_RENEW_CHANGE", entityType: "Subscription", entityId: subscriptionId } });
+      await db.subscription.deleteMany({ where: { id: subscriptionId } });
+    }
+    if (serviceId) await db.service.deleteMany({ where: { id: serviceId } });
+    if (portalUserId) {
+      await db.auditLog.deleteMany({
+        where: { entityType: "CustomerPortalUser", entityId: portalUserId, action: { in: ["PORTAL_REGISTER", "PORTAL_LOGIN"] } },
+      });
+      await db.customerSession.deleteMany({ where: { portalUserId } });
+      await db.customerPortalUser.deleteMany({ where: { id: portalUserId } });
+    }
+    if (accountId) {
+      await db.wallet.deleteMany({ where: { customerAccountId: accountId } });
+      await db.customerAccount.deleteMany({ where: { id: accountId } });
+    }
+    if (customerId) await db.customer.deleteMany({ where: { id: customerId } });
+  }
+}
+
+banner("10. payment initiation idempotency intent and concurrent replay");
+{
+  const key = `ci-payment-idem-${ts}`;
+  const keys = [key, `${key}-race`];
+  const createdPaymentIds: string[] = [];
+  try {
+    const staffLogin = await fetch(`${BASE}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "chinedu.okafor@heedfx.ng", password: "demo123" }),
+    });
+    const staffBody = await staffLogin.json().catch(() => ({}));
+    const staffCookie = /hfx_session=([^;]+)/.exec(staffLogin.headers.get("set-cookie") ?? "")?.[1];
+    const accounts = (await db.customerAccount.findMany({
+      include: { wallet: true },
+      orderBy: { createdAt: "asc" },
+      take: 30,
+    })).filter((account) => account.wallet?.status === "ACTIVE");
+    if (!staffBody.ok || !staffCookie || accounts.length < 2) {
+      throw new Error(`fixture prerequisites missing: login=${staffLogin.status}, cookie=${!!staffCookie}, fundedAccounts=${accounts.length}`);
+    }
+    const postPayment = async (accountId: string, amountNaira: number, idempotencyKey: string) => {
+      const response = await fetch(`${BASE}/api/payments`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: `hfx_session=${staffCookie}`,
+        },
+        body: JSON.stringify({ accountId, amountNaira, provider: "MOCK", idempotencyKey }),
+      });
+      return { status: response.status, body: await response.json().catch(() => ({})) };
+    };
+    const first = await postPayment(accounts[0].id, 123.45, key);
+    const firstId = first.body?.data?.payment?.id as string | undefined;
+    if (firstId) createdPaymentIds.push(firstId);
+    check("first funding initiation creates one payment", first.status === 201 && !!firstId,
+      `HTTP ${first.status}`);
+    const replay = await postPayment(accounts[0].id, 123.45, key);
+    check("same idempotency key and identical intent safely replays",
+      replay.status === 200 && replay.body?.data?.deduplicated === true
+        && replay.body?.data?.payment?.id === firstId,
+      `HTTP ${replay.status}`);
+    const crossAccount = await postPayment(accounts[1].id, 123.45, key);
+    check("reusing a payment key for a different customer account returns 409",
+      crossAccount.status === 409 && crossAccount.body?.error?.code === "IDEMPOTENCY_CONFLICT",
+      `HTTP ${crossAccount.status}`);
+    const changedAmount = await postPayment(accounts[0].id, 123.46, key);
+    check("reusing a payment key with a different amount returns 409",
+      changedAmount.status === 409 && changedAmount.body?.error?.code === "IDEMPOTENCY_CONFLICT",
+      `HTTP ${changedAmount.status}`);
+
+    const race = await Promise.all([
+      postPayment(accounts[0].id, 234.56, keys[1]),
+      postPayment(accounts[0].id, 234.56, keys[1]),
+    ]);
+    const raceRows = await db.payment.findMany({ where: { idempotencyKey: keys[1] } });
+    createdPaymentIds.push(...raceRows.map((payment) => payment.id));
+    check("concurrent identical payment requests both resolve without a duplicate payment",
+      race.filter((result) => result.status === 201).length === 1
+        && race.filter((result) => result.status === 200 && result.body?.data?.deduplicated === true).length === 1
+        && raceRows.length === 1,
+      `HTTP=[${race.map((result) => result.status).join(",")}], rows=${raceRows.length}`);
+  } catch (error) {
+    check("payment idempotency integration prerequisites and requests complete", false,
+      error instanceof Error ? error.message : String(error));
+  } finally {
+    const rows = await db.payment.findMany({ where: { idempotencyKey: { in: keys } }, select: { id: true } });
+    const ids = [...new Set([...createdPaymentIds, ...rows.map((payment) => payment.id)])];
+    if (ids.length) {
+      await db.auditLog.deleteMany({ where: { entityType: "Payment", entityId: { in: ids }, action: { in: ["PAYMENT_INITIATE", "PAYMENT_INITIATE_FAILED"] } } });
+      await db.payment.deleteMany({ where: { id: { in: ids } } });
+    }
+  }
+}
+
+
+
 banner("9. durable HotSpot disconnect retry queue — idempotency and state recovery");
 const queueNas = await db.nASDevice.create({
   data: {
