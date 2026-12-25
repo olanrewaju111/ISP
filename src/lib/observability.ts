@@ -99,8 +99,13 @@ function sanitize(value: unknown, key = "", depth = 0): unknown {
   if (Array.isArray(value)) return value.slice(0, MAX_ITEMS).map((item) => sanitize(item, key, depth + 1));
   if (typeof value === "object") {
     const out: Record<string, unknown> = {};
-    for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>).slice(0, MAX_ITEMS)) {
-      out[childKey] = sanitize(childValue, childKey, depth + 1);
+    const record = value as Record<string, unknown>;
+    let count = 0;
+    for (const childKey in record) {
+      if (!Object.prototype.hasOwnProperty.call(record, childKey)) continue;
+      if (count >= MAX_ITEMS) break;
+      count++;
+      out[childKey] = sanitize(record[childKey], childKey, depth + 1);
     }
     return out;
   }
