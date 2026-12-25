@@ -30,7 +30,7 @@ export async function POST(req: NextRequest) {
     logEvent("info", "cron", "fup-reconcile.completed", { runId, durationMs: Date.now() - started, result });
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
-    logEvent("error", "cron", "fup-reconcile.failed", { runId, durationMs: Date.now() - started, error });
+    logEvent("error", "cron", "fup-reconcile.failed", { runId, durationMs: Date.now() - started, errorName: error instanceof Error ? error.name : "UNKNOWN" });
     return NextResponse.json({ error: "FUP reconciliation temporarily unavailable" }, { status: 503 });
   }
 }
