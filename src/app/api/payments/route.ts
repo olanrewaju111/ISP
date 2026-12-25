@@ -77,6 +77,7 @@ export async function POST(req: NextRequest) {
 
     // FR-PAY-004 idempotency: same idempotencyKey returns the existing record
     const idem = body.idempotencyKey ? String(body.idempotencyKey) : `web-${user.userId}-${Date.now()}`;
+    const existing = await db.payment.findUnique({ where: { idempotencyKey: idem } });
     const replay = (candidate: NonNullable<typeof existing>) => {
       // An idempotency key identifies one immutable funding intent. Reusing it
       // for another account, wallet, amount or provider must never replay a
