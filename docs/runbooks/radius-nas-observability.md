@@ -12,6 +12,8 @@ A single network action should be traceable across the API, database event strea
 | NAS reachability test | `AuditLog` action `NAS_DEVICE_TEST` | `correlationId`; includes reachable, unreachable, configured-but-not-probed and not-configured outcomes |
 | RouterOS REST / RADIUS CoA enforcement | `EnforcementLog` | `correlationId`, `attempts`, `durationMs`, adapter, status and bounded detail |
 | Durable hotspot disconnect retry | `HotspotDisconnectJob` plus `EnforcementLog` | Stable `hotspot-disconnect-<jobId>` correlation; `attempts` increments per worker claim |
+| FUP threshold/enforcement | `FupEvent` plus `EnforcementLog` | Shared processor correlation ID across threshold, CoA/Disconnect and applied/failed event |
+| Scheduled processor run | `AuditLog` actions `PROCESSOR_RUN_COMPLETED` / `PROCESSOR_RUN_FAILED` | One run-level correlation ID; item-level payment/voucher expiry events use the same ID |
 
 For RADIUS authorization, the route generates one correlation ID and passes it into the decision function. The response carries the ID in `X-Correlation-ID`. Audit records use the same ID. Subscriber usernames and passwords are not copied into authorization transport logs; the audit trail records a masked identity and decision reason.
 
@@ -31,6 +33,7 @@ A RADIUS CoA-only NAS test is intentionally reported as `CONFIGURED_NOT_PROBED`:
 - Bad shared-secret attempts emit sanitized structured server-log events containing the observed source IP, route, reason and correlation ID. The in-memory per-IP/global brute-force gate bounds secret verification attempts; repetitive already-blocked traffic is not written as an unbounded stream of audit rows.
 - Malformed JSON, invalid accounting status/counters, authorization decisions, accounting outcomes and NAS test outcomes are written to the audit trail. If audit persistence fails, the API logs a sanitized audit-write failure rather than silently claiming that the audit row exists.
 - Enforcement logs are operational evidence, not proof that the customer session ended. A successful CoA/Disconnect ACK is stronger evidence; an Accounting-Stop or subsequent session-state reconciliation is the durable termination check.
+- If a NAS action succeeds but its `EnforcementLog` insert fails, dispatch returns the real network outcome with `logPersisted: false` and emits `ENFORCEMENT_LOG_PERSISTENCE_FAILED`. Durable disconnect jobs are confirmed rather than blindly re-dispatched; their `lastError` retains the missing-log warning.
 - CI and the local NAS simulator validate protocol wiring and log correlation. They do not replace acceptance against the actual MikroTik hardware, FreeRADIUS deployment, routed CoA path, TLS trust and live client accounting.
 
 ## PostgreSQL diagnostics
@@ -50,6 +53,11 @@ ORDER BY "createdAt";
 
 SELECT "operation", "adapter", "status", "attempts", "durationMs", "detail", "createdAt"
 FROM "EnforcementLog"
+WHERE "correlationId" = '<correlation-id>'
+ORDER BY "createdAt";
+
+SELECT "type", "detail", "createdAt"
+FROM "FupEvent"
 WHERE "correlationId" = '<correlation-id>'
 ORDER BY "createdAt";
 ```
