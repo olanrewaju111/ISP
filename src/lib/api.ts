@@ -70,7 +70,7 @@ export function fail(error: unknown): NextResponse {
   if (anyErr?.code && anyErr?.message && anyErr?.status) {
     return NextResponse.json({ ok: false, error: { code: anyErr.code, message: friendlyApiMessage(anyErr.code, anyErr.message) } }, { status: anyErr.status });
   }
-  console.error("[api]", error);
+  console.error("[api] unhandled handler failure", error instanceof Error ? error.name : "UNKNOWN");
   return NextResponse.json({ ok: false, error: { code: "INTERNAL", message: friendlyApiMessage("INTERNAL") } }, { status: 500 });
 }
 
