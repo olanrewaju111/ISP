@@ -241,7 +241,13 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     await db.nASDevice.updateMany({
       where: { id: requestingNas.id },
       data: { lastSeenAt: new Date() },
-    }).catch(() => undefined);
+    }).catch((error) => console.warn(JSON.stringify({
+      event: "NAS_LAST_SEEN_UPDATE_FAILED",
+      source: "RADIUS_AUTH",
+      nasDeviceId: requestingNas.id,
+      correlationId: req.correlationId ?? null,
+      message: error instanceof Error ? error.message.slice(0, 160) : "unknown",
+    })));
   }
 
   // --- Revocable hotspot reconnect credential path -------------------------
