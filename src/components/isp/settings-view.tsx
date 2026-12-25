@@ -8,6 +8,7 @@ import { ConfirmActionDialog } from "@/components/isp/confirm-action";
 import type { ViewProps } from "@/components/isp/console";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -273,7 +274,7 @@ function StaffAdminSection() {
             <div className="space-y-1.5">
               <Label htmlFor="staff-new-password">New password (min 8)</Label>
               <div className="flex gap-2">
-                <Input id="staff-new-password" type="password" value={pwValue} onChange={(e) => setPwValue(e.target.value)} autoComplete="new-password" />
+                <PasswordInput id="staff-new-password" value={pwValue} onChange={(e) => setPwValue(e.target.value)} autoComplete="new-password" />
                 <Button variant="outline" type="button" onClick={generatePassword}>Generate</Button>
               </div>
             </div>
