@@ -64,7 +64,7 @@ function safePathname(pathname: string): string {
   return segments.map((segment, index) => {
     if (!segment) return segment;
     const followsSecretMarker = PATH_SECRET_MARKER.test(segments[index - 1] ?? "");
-    const opaqueToken = /^[A-Za-z0-9_-]{32,}$/.test(segment);
+    const opaqueToken = /^[A-Za-z0-9_-]{20,}$/.test(segment) || /^(?:[A-Za-z0-9_-]|%[0-9a-f]{2}){20,}$/i.test(segment);
     if (followsSecretMarker || opaqueToken || segment.length > 64 || /@/.test(segment) || /^\d{5,}$/.test(segment) || /^(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/i.test(segment) || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(segment) || /^[0-9a-f-]{16,}$/i.test(segment) || /^[0-9a-f]{12}$/i.test(segment)) return "[REDACTED_SEGMENT]";
     return segment.slice(0, 64);
   }).join("/");
