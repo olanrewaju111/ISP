@@ -3,6 +3,8 @@
 // idempotent, out-of-order tolerant; FR-RAD-011: octets + gigaword counters).
 // Authenticated by the RADIUS_REST_SECRET shared secret (X-RADIUS-SECRET header).
 import { NextRequest, NextResponse } from "next/server";
+import { fingerprintLogValue, logEvent } from "@/lib/observability";
+import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
 import { ingestAccounting, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure, type RadiusAccountingPayload } from "@/lib/aaa/radius";
 import { clientIp } from "@/lib/rate-limit";
 import { audit, newCorrelationId } from "@/lib/audit";
@@ -31,9 +33,13 @@ export async function POST(req: NextRequest) {
   const correlationId = newCorrelationId("rad-acct");
   const headers = { "X-Correlation-ID": correlationId };
   const reject = async (reason: string, status: number, nasIdentifier = "unknown-nas", extra: Record<string, unknown> = {}) => {
+    logEvent("warn", "radius", "accounting.rejected", {
+      correlationId, reason, status, nasIdentifier,
+      callerIpFingerprint: fingerprintLogValue(ip),
+    });
     await audit({
       actor: null, action: "RADIUS_ACCOUNTING_TRANSPORT_REJECT", entityType: "Radius",
-      entityId: `NAS:${nasIdentifier}`, after: { reason, sourceIp: ip, ...extra },
+      entityId: `NAS:${nasIdentifier}`, after: { reason, callerIpFingerprint: fingerprintLogValue(ip), ...extra },
       source: "radius_rest", correlationId,
     }).catch(() => console.error(JSON.stringify({ event: "RADIUS_AUDIT_WRITE_FAILED", correlationId, action: "RADIUS_ACCOUNTING_TRANSPORT_REJECT" })));
     return NextResponse.json({ ok: false, error: reason, correlationId }, { status, headers });
@@ -44,19 +50,26 @@ export async function POST(req: NextRequest) {
   }
   if (!verifyRadiusSecret(req.headers.get("x-radius-secret"))) {
     noteRadiusSecretFailure(ip);
-    console.warn(JSON.stringify({ event: "RADIUS_ACCOUNTING_TRANSPORT_REJECT", reason: "BAD_SHARED_SECRET", sourceIp: ip, correlationId }));
+    logEvent("warn", "radius", "accounting.transport_rejected", { reason: "BAD_SHARED_SECRET", callerIpFingerprint: fingerprintLogValue(ip), correlationId });
     return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401, headers });
   }
   if (!rateLimit(`acct:${ip}`, 12000)) { // 200 accounting events/sec per RADIUS REST caller
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many accounting requests" }, { status: 429, headers });
   }
+  const started = Date.now();
+  const traceHeader = req.headers.get("x-mwc-trace-id") ?? "";
+  const requestId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(traceHeader) ? traceHeader : undefined;
+  logEvent("info", "radius", "accounting.request_received", {
+    requestId, correlationId,
+    callerIpFingerprint: fingerprintLogValue(ip),
+    contentType: (req.headers.get("content-type") ?? "").split(";")[0].slice(0, 80),
+    userAgentFingerprint: fingerprintLogValue(req.headers.get("user-agent") ?? ""),
+  });
   let body: Record<string, unknown>;
   try {
-    const parsed: unknown = await req.json();
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
-    body = parsed as Record<string, unknown>;
-  } catch {
-    return reject("BAD_JSON", 400);
+    body = await readJsonObject(req, 32 * 1024);
+  } catch (error) {
+    return reject(error instanceof RequestBodyTooLargeError ? "BODY_TOO_LARGE" : "BAD_JSON", error instanceof RequestBodyTooLargeError ? 413 : 400);
   }
 
   const statusRaw = String(pick(body, "statusType", "Acct-Status-Type", "acct-status-type") ?? "").toUpperCase();
@@ -86,6 +99,17 @@ export async function POST(req: NextRequest) {
   }
 
   const nasIdentifier = String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas");
+  const fieldNames = Object.keys(body).slice(0, 40).map((key) =>
+    /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(key) &&
+    !/(password|secret|token|voucher|code|username|session|calling.?station|called.?station|mac|ip|email|phone|credential|authorization|reference)/i.test(key)
+      ? key : "[REDACTED_KEY]",
+  );
+  logEvent("info", "radius", "accounting.payload_parsed", {
+    requestId, correlationId, statusType, nasIdentifier,
+    usernameFingerprint: userName ? fingerprintLogValue(userName) : null,
+    sessionFingerprint: sessionKey ? fingerprintLogValue(sessionKey) : null,
+    fieldNames, fieldNamesTruncated: Object.keys(body).length > 40,
+  });
   const invalidUnsigned = (value: unknown, max: number) => {
     if (value === undefined || value === null || (typeof value === "string" && value.trim() === "")) return false;
     if (typeof value !== "number" && typeof value !== "string") return true;
@@ -129,11 +153,12 @@ export async function POST(req: NextRequest) {
 
   try {
     const result = await ingestAccounting(payload);
+    logEvent(result.processed ? "info" : "warn", "radius", "accounting.processed", { requestId, correlationId, statusType, nasIdentifier, processed: result.processed, anomaly: result.anomaly ?? null, sessionId: result.sessionId ?? null, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "RADIUS_ACCOUNTING_EVENT",
       entityType: "RadiusSession",
-      entityId: sessionKey || `NAS:${nasIdentifier}`,
+      entityId: sessionKey ? `RADIUS-SESSION:${fingerprintLogValue(sessionKey) ?? correlationId}` : `NAS:${nasIdentifier}`,
       after: {
         statusType,
         username: userName.startsWith("HFXD-") ? "HFXD-••••••••••" : "masked-subscriber",
@@ -157,10 +182,9 @@ export async function POST(req: NextRequest) {
     }
     return NextResponse.json({ ok: true, ...result, correlationId }, { headers });
   } catch (err) {
-    // PII redaction: log only the error class, never the payload (usernames, framed IPs)
-    // into server logs (adversarial sweep finding).
-    const e = err as { code?: string; message?: string };
-    console.error(JSON.stringify({ event: "RADIUS_ACCOUNTING_PROCESSING_FAILURE", correlationId, code: e?.code ?? "UNKNOWN", message: typeof e?.message === "string" ? e.message.slice(0, 160) : "" }));
+    // Never log accounting payloads or raw database error messages.
+    const e = err as { code?: string; name?: string };
+    logEvent("error", "radius", "accounting.failed", { requestId, correlationId, errorCode: e?.code ?? "UNKNOWN", errorName: e?.name ?? "unknown", durationMs: Date.now() - started });
     return NextResponse.json({ ok: false, error: "PROCESSING", message: "Accounting event could not be processed", correlationId }, { status: 500, headers });
   }
 }
