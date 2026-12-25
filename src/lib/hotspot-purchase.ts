@@ -27,6 +27,7 @@ import { mockAdapter } from "@/lib/payments/simulated";
 import { maxNumericSuffix } from "@/lib/sequence";
 import type { PaymentProviderAdapter } from "@/lib/payments/types";
 import { portalRefundAccessState } from "@/lib/payments/refund-lifecycle";
+import { safePaymentInitiationFailure } from "@/lib/payment-errors";
 import {
   isWalkinPromo, walkinConfigOf, evaluateWalkinEligibility, bestWalkinPromo,
   discountKoboFor, discountLabel, reserveWalkinRedemption, releaseWalkinRedemption,
@@ -428,15 +429,23 @@ export async function initiatePortalPurchase(opts: {
       redirectUrl: opts.redirectUrl ? withReturnParams(opts.redirectUrl, reference, token) : undefined,
     });
   } catch (err) {
-    const e = err as Error & { code?: string };
-    await db.payment.update({ where: { id: payment.id }, data: { status: "FAILED", failureReason: e.message.slice(0, 300) } });
+    const failure = safePaymentInitiationFailure(err);
+    await db.payment.update({
+      where: { id: payment.id },
+      data: { status: "FAILED", failureReason: failure.failureReason },
+    });
     await releaseReservationById(reservedVoucherId, `Payment ${refGuard(reference)} failed at provider initiation — unit returned to stock`).catch(() => {}); // provider never took the money — the unit goes back to stock
     if (reservedPromo) await releaseWalkinRedemption(reference).catch(() => {}); // the redemption frees up with the stock unit
     await audit({
-      actor: null, action: "PORTAL_PURCHASE_INITIATE_FAILED", entityType: "Payment", entityId: payment.id,
-      after: { reference, provider: adapter.code, reason: e.message }, source: "captive_portal", correlationId: correlation,
+      actor: null,
+      action: "PORTAL_PURCHASE_INITIATE_FAILED",
+      entityType: "Payment",
+      entityId: payment.id,
+      after: { reference, provider: adapter.code, errorCode: failure.code, errorClass: failure.errorClass },
+      source: "captive_portal",
+      correlationId: correlation,
     });
-    throw Object.assign(new Error("Payment provider is unavailable right now — try again shortly"), { code: e.code ?? "PROVIDER_ERROR", status: 502 });
+    throw Object.assign(new Error("Payment provider is unavailable right now — try again shortly"), { code: failure.code, status: 502 });
   }
 
   await db.payment.update({
