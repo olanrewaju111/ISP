@@ -31,7 +31,21 @@ function threshold(): number {
 }
 
 const REDIRECT_QUERY_KEY = /^(dst|redirect|redirect_uri|redirect_url|return|returnto|return_url|next|continue|callback|target|url|goto|origin)$/i;
-const SAFE_QUERY_KEY = /^(popup|lang|locale|theme|page|limit|sort|status|type|mode|tab|source|campaign|utm_source|utm_medium|utm_campaign)$/i;
+function isSafeDisplayQueryValue(key: string, value: string): boolean {
+  switch (key.toLowerCase()) {
+    case "popup": return /^(true|false|0|1)$/i.test(value);
+    case "lang":
+    case "locale": return /^[a-z]{2}(?:-[a-z]{2})?$/i.test(value);
+    case "theme":
+    case "mode": return /^(light|dark|system)$/i.test(value);
+    case "page":
+    case "limit": return /^\\d{1,4}$/.test(value);
+    case "sort": return /^(asc|desc|name|date|createdAt|updatedAt)$/i.test(value);
+    case "type": return /^(success|error|warning|info|hotspot|residential|business)$/i.test(value);
+    case "tab": return /^(overview|details|settings|activity|usage|billing)$/i.test(value);
+    default: return false;
+  }
+}
 const URL_VALUE_KEY = /^(url|uri|location|redirect|redirecturl|returnurl|actionurl|callbackurl|targeturl)$/i;
 
 function safeRedirectTarget(raw: string, depth: number): unknown {
@@ -68,7 +82,7 @@ function safeUrl(raw: string, depth = 0): unknown {
     for (const [key, value] of url.searchParams) {
       if (params.length >= MAX_ITEMS) { queryTruncated = true; break; }
       const isRedirectTarget = REDIRECT_QUERY_KEY.test(key);
-      const safeDisplayValue = SAFE_QUERY_KEY.test(key) && /^[A-Za-z0-9._-]{1,64}$/.test(value);
+      const safeDisplayValue = isSafeDisplayQueryValue(key, value);
       const sensitive = isSensitiveRedactionEnabled() && !safeDisplayValue && !isRedirectTarget;
       params.push({
         key: sensitive ? "[REDACTED_KEY]" : key.slice(0, 128),
