@@ -590,29 +590,29 @@ let portalToken40 = "";
   check("AX-37", "wallet fund above the ₦1,000,000 cap is a clean 422", r === 422 || r === 400, `HTTP ${r}`);
 }
 {
-  // AX-38: register per-EMAIL bucket — XFF rotation previously defeated the
+  // AX-38: register per-EMAIL bucket — client-IP rotation previously defeated the
   // per-IP limit and scripted registration minted unlimited identities.
   const email = `reg.bomb.${TS}@heedfx.ng`;
   let last = 0, got429 = 0;
   for (let i = 0; i < 6; i++) {
     const r = await fetch(`${BASE}/api/mobile/auth/register`, {
-      method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": `10.77.${i}.1` },
+      method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": `10.77.${i}.1` },
       body: JSON.stringify({ name: "Reg Bomb", email, password: "reg-bomb-77" }),
     });
     last = r.status;
     if (r.status === 429) got429++;
   }
-  check("AX-38", "register is rate limited per account (XFF-rotation-proof)", got429 >= 1 && last === 429,
+  check("AX-38", "register is rate limited per account (client-IP-rotation-proof)", got429 >= 1 && last === 429,
     `${got429} of 6 attempts hit 429 (final HTTP ${last})`);
 }
 {
   // AX-39: password reset per-ACCOUNT bucket — each hit used to OVERWRITE the
-  // victim's pending code (reset-bombing channel via spoofable XFF).
+  // victim's pending code (reset-bombing channel via spoofable client-IP headers).
   const email = `reset.bomb.${TS}@heedfx.ng`;
   let last = 0, got429 = 0;
   for (let i = 0; i < 5; i++) {
     const r = await fetch(`${BASE}/api/mobile/auth/reset`, {
-      method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": `10.78.${i}.1` },
+      method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": `10.78.${i}.1` },
       body: JSON.stringify({ email }),
     });
     last = r.status;
@@ -633,7 +633,7 @@ let portalToken40 = "";
   const lr = await call(null, "POST", "/api/mobile/auth/login", { email, password: "old-pass-77" });
   const tokenA = lr.json?.data?.token ?? "";
   const resetReq = await fetch(`${BASE}/api/mobile/auth/reset`, {
-    method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.93.0.40" },
+    method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": "10.93.0.40" },
     body: JSON.stringify({ email }),
   }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }));
   const code = resetReq.json?.data?.devVerificationCode;
@@ -846,10 +846,11 @@ let portalToken40 = "";
   const shortcut = await call(MARKETING, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: campId, status: "LIVE" });
   const selfApprove = await call(MARKETING, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: campId, status: "APPROVED" });
   const secondApprove = await call(SUPER, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: campId, status: "APPROVED" });
+  const placementApprove = await call(SUPER, "POST", "/api/advertising", { action: "SET_PLACEMENT_STATUS", placementId, status: "ACTIVE" });
   const goLive = await call(SUPER, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: campId, status: "LIVE" });
-  check("AX-48", "four-eyes: creator cannot approve/go-live; PENDING_APPROVAL never serves",
-    !beforeServable && shortcut.status === 400 && selfApprove.status === 409 && String(selfApprove.json?.error?.message ?? "").includes("SELF_APPROVAL_FORBIDDEN") && secondApprove.status === 200 && goLive.status === 200,
-    `PENDING->LIVE HTTP ${shortcut.status}, self-approve HTTP ${selfApprove.status} SELF_APPROVAL_FORBIDDEN, second reviewer approve/live HTTP ${secondApprove.status}/${goLive.status}, placement not servable before approval`);
+  check("AX-48", "four-eyes: creator cannot approve/go-live; campaign and placement require independent approval",
+    !beforeServable && shortcut.status === 400 && selfApprove.status === 409 && String(selfApprove.json?.error?.message ?? "").includes("SELF_APPROVAL_FORBIDDEN") && secondApprove.status === 200 && placementApprove.status === 200 && goLive.status === 200,
+    `campaign approve HTTP ${secondApprove.status}, placement approve HTTP ${placementApprove.status}, go-live HTTP ${goLive.status}; creator self-approval HTTP ${selfApprove.status}`);
 
   // customer portal session (separate credential space from staff)
   async function mobileLogin(): Promise<string> {
@@ -898,8 +899,10 @@ let portalToken40 = "";
     startsAt: new Date(Date.now() - 864e5).toISOString(), targeting: { customerTypes: ["HOTSPOT"] },
   });
   const camp2Id = camp2Res.json?.data?.campaign?.id;
-  await call(MARKETING, "POST", "/api/advertising", { action: "CREATE_PLACEMENT", campaignId: camp2Id, name: `AX Hotspot Tile ${TS}`, surface: "CUSTOMER_APP", creativeTitle: "Hotspot only" });
+  const camp2PlacementRes = await call(MARKETING, "POST", "/api/advertising", { action: "CREATE_PLACEMENT", campaignId: camp2Id, name: `AX Hotspot Tile ${TS}`, surface: "CUSTOMER_APP", creativeTitle: "Hotspot only" });
+  const camp2PlacementId = camp2PlacementRes.json?.data?.placement?.id;
   await call(SUPER, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: camp2Id, status: "APPROVED" });
+  await call(SUPER, "POST", "/api/advertising", { action: "SET_PLACEMENT_STATUS", placementId: camp2PlacementId, status: "ACTIVE" });
   await call(SUPER, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: camp2Id, status: "LIVE" });
   await call(SUPER, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: campId, status: "PAUSED" });
   const targetedServe = await call(null, "GET", "/api/ads/serve", undefined, custCookie);
