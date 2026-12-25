@@ -63,7 +63,7 @@ export function SubscriptionsView({ me }: ViewProps) {
   const [detailId, setDetailId] = useState<string | null>(null);
   const [detailError, setDetailError] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
-  const [pendingAction, setPendingAction] = useState<{ id: string; kind: "RENEW" | "SUSPEND" | "CANCEL"; idempotencyKey?: string } | null>(null);
+  const [pendingAction, setPendingAction] = useState<{ id: string; kind: "RENEW" | "SUSPEND" | "CANCEL"; idempotencyKey?: string; expectedExpiryTime?: string | null } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
   const canWrite = me.permissions.includes("*") || me.permissions.includes("subscriptions.write");
@@ -123,7 +123,7 @@ export function SubscriptionsView({ me }: ViewProps) {
     try {
       let succeeded = false;
       if (pendingAction.kind === "RENEW") {
-        succeeded = await act(pendingAction.id, "RENEW", { idempotencyKey: pendingAction.idempotencyKey }, "Renewed");
+        succeeded = await act(pendingAction.id, "RENEW", { idempotencyKey: pendingAction.idempotencyKey, expectedExpiryTime: pendingAction.expectedExpiryTime }, "Renewed");
       } else if (pendingAction.kind === "SUSPEND") {
         succeeded = await act(pendingAction.id, "SUSPEND", { reason: "Administrative suspension" }, "Suspended");
       } else {
@@ -338,7 +338,12 @@ export function SubscriptionsView({ me }: ViewProps) {
                       {["ACTIVE", "EXPIRED"].includes(detail.subscription.status) ? (
                         <Button size="sm" variant="outline" className="border-emerald-200 text-emerald-700 hover:bg-emerald-50" onClick={() => {
                           const cycle = (detail.subscription.expiryTime ?? detail.subscription.purchaseTime).replace(/\D/g, "") || "initial";
-                          setPendingAction({ id: detail.subscription.id, kind: "RENEW", idempotencyKey: `renew-${detail.subscription.id}-${cycle}` });
+                          setPendingAction({
+                            id: detail.subscription.id,
+                            kind: "RENEW",
+                            idempotencyKey: `renew-${detail.subscription.id}-${cycle}`,
+                            expectedExpiryTime: detail.subscription.expiryTime ?? null,
+                          });
                         }}>
                           <RefreshCcwDot className="h-4 w-4" /> Renew
                         </Button>
