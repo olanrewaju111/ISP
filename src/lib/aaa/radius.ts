@@ -239,7 +239,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     // A verified RADIUS packet proves the NAS is reachable even when the
     // subscriber is rejected later for credentials or entitlement reasons.
     await db.nASDevice.updateMany({
-      where: { id: requestingNas.id, status: "ONLINE" },
+      where: { id: requestingNas.id },
       data: { lastSeenAt: new Date() },
     }).catch(() => undefined);
   }
