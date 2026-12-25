@@ -384,6 +384,15 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
           correlationId: correlation,
         },
       });
+      await auditInTx(tx, {
+        actor: actor ?? null,
+        action: "SUBSCRIPTION_RENEW",
+        entityType: "Subscription",
+        entityId: subId,
+        before: { status: sub.status, expiryTime: sub.expiryTime },
+        after: { status: "ACTIVE", newExpiry, renewalReference: renewRef },
+        correlationId: correlation,
+      });
       return banked;
     });
   } catch (err) {
@@ -442,8 +451,6 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
 
   // Post-commit side effects must never make a committed renewal look failed:
   // the processor may retry a thrown call and charge the next cycle.
-  await audit({ actor, action: "SUBSCRIPTION_RENEW", entityType: "Subscription", entityId: subId, after: { newExpiry }, correlationId: correlation })
-    .catch((error) => console.error("[renewal] post-commit audit failed", { subId, correlationId: correlation, error }));
   await notifyAccount({
     customerAccountId: sub.customerAccountId,
     title: "Subscription renewed",
