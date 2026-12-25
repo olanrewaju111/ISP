@@ -332,6 +332,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
     if (claim.count !== 1) continue;
     result.claimed++;
     let failure: string | null = null;
+    let enforcementLogPersisted = true;
     try {
       // A prior Disconnect-ACK may have been received just before the worker
       // crashed. If the corresponding accounting session is now STOPPED, treat
@@ -393,6 +394,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
       } else {
         throw new Error("No real NAS disconnect adapter or matching live-session identifier is configured");
       }
+      enforcementLogPersisted = outcome.logPersisted !== false;
       if (outcome.status !== "SUCCESS" || outcome.adapter === "SIMULATED") {
         throw new Error(outcome.detail || "NAS did not confirm disconnect");
       }
@@ -402,7 +404,11 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
     if (!failure) {
       await db.hotspotDisconnectJob.updateMany({
         where: { id: job.id, status: "PROCESSING" },
-        data: { status: "CONFIRMED", resolvedAt: new Date(), lastError: null },
+        data: {
+          status: "CONFIRMED",
+          resolvedAt: new Date(),
+          lastError: enforcementLogPersisted ? null : "NAS confirmed disconnect, but EnforcementLog persistence failed; inspect ENFORCEMENT_LOG_PERSISTENCE_FAILED server event.",
+        },
       });
       result.confirmed++;
       continue;
