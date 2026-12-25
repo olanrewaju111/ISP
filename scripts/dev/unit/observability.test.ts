@@ -84,6 +84,13 @@ describe("structured observability sanitization", () => {
     expect(result.url.query[0].key).toBe("[REDACTED_KEY]");
   });
 
+  test("redacts IPv4 and IPv6 literals from URL origins", () => {
+    const ipv4 = sanitizeLogData({ url: "http://10.22.32.10:8080/login" }) as any;
+    const ipv6 = sanitizeLogData({ url: "http://[2001:db8::1]:8080/login" }) as any;
+    expect(ipv4.url.origin).toBe("http://[REDACTED_HOST]:8080");
+    expect(ipv6.url.origin).toBe("http://[REDACTED_HOST]:8080");
+  });
+
   test("redacts dynamic path segments and fingerprints oversized URLs", () => {
     const pathResult = sanitizeLogData({ url: "https://example.test/reset/12345678901234567890" }) as any;
     expect(pathResult.url.pathname).toBe("/reset/[REDACTED_SEGMENT]");
