@@ -164,3 +164,18 @@ sudo bash scripts/security/nas-egress-firewall.sh --remove
 ```
 
 Run the script again after recreating the app container because Docker may assign new container IPs. The script also discovers the same Compose project's PostgreSQL and Redis container IPs and permits their required TCP ports (5432 and 6379); it refuses to apply if either dependency is not running or is dual-stack. It allows only those dependency endpoints plus the listed NAS destination/protocol/port combinations, then drops other private, loopback, link-local, CGNAT and special-use IPv4 egress from the app container. Established flows are preserved during rollout. It does not change the NAS firewall or inbound client traffic. Re-run after app or dependency container recreation because container IPs can change. Do not apply without reviewing other app dependencies that legitimately require private-network egress.
+
+
+## RouterOS management-plane health monitoring
+
+The optional `nas-health-monitor` Compose profile probes ONLINE MikroTik NAS records with configured RouterOS REST credentials. It uses the exact registered NAS IPv4 address, HTTPS, normal certificate verification and the pinned NAS transport. It does not follow redirects or accept host aliases. Configure a dedicated 64-hex `NAS_HEALTH_CRON_SECRET` before enabling the profile.
+
+The worker rotates bounded batches of up to 50 NAS devices and runs at most 20 probes concurrently. Each request has an eight-second probe deadline; the profile invokes the worker once per minute with a 45-second HTTP deadline. This is management-plane monitoring only: it does not change the operator-managed NAS status or RADIUS client allowlist.
+
+The Network screen distinguishes three separate signals:
+
+- **Last RADIUS contact** — `NASDevice.lastSeenAt`, updated by RADIUS activity.
+- **Last management success** — `NASDevice.managementLastSeenAt`, updated only after a successful RouterOS REST probe.
+- **Latest management probe** — `managementLastAttemptAt` plus `managementLastAttemptResult` (`PENDING`, `REACHABLE`, `UNREACHABLE`, or `NOT_CONFIGURED`).
+
+A failed management probe does not mean RADIUS is down. It must never automatically mark the NAS OFFLINE or remove its FreeRADIUS client entry. Probe completion updates are conditional on a unique attempt ID, so an older slow request cannot overwrite the result of a newer probe. Review the app's `nas.health_probe_failed` structured events for failure classes; they include a keyed NAS fingerprint when `HFX_LOG_FINGERPRINT_SECRET` is configured, never the NAS code, address or credential.

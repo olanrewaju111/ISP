@@ -729,6 +729,9 @@ model NASDevice {
   coaSecret        String? // shared secret for CoA-Request/ACK with this NAS
   lastSeenAt       DateTime?
   managementLastSeenAt DateTime?
+  managementLastAttemptAt DateTime?
+  managementLastAttemptId String?
+  managementLastAttemptResult String? // PENDING | REACHABLE | UNREACHABLE | NOT_CONFIGURED
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
