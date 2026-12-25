@@ -695,14 +695,23 @@ export function radiusSourceMatches(configured: string, observed: string | undef
 }
 
 /** Resolve only a pre-registered NAS. Accounting must never provision trust. */
-async function resolveNas(identifier: string, sourceIp?: string) {
+async function resolveNas(identifier: string, sourceIp?: string, correlationId?: string) {
   if (!identifier) return null;
   const nas = await db.nASDevice.findUnique({ where: { code: identifier } });
   if (!nas) return null;
   if (!radiusSourceMatches(nas.ipAddress, sourceIp, process.env.NODE_ENV !== "test")) return null;
 
   // Update liveness only after the observed UDP source has been verified.
-  await db.nASDevice.update({ where: { id: nas.id }, data: { lastSeenAt: new Date() } });
+  // A liveness-write failure must not discard an otherwise valid accounting
+  // packet; the packet/session write path will report its own persistence error.
+  await db.nASDevice.updateMany({ where: { id: nas.id }, data: { lastSeenAt: new Date() } })
+    .catch((error) => console.warn(JSON.stringify({
+      event: "NAS_LAST_SEEN_UPDATE_FAILED",
+      source: "RADIUS_ACCOUNTING",
+      nasDeviceId: nas.id,
+      correlationId: correlationId ?? null,
+      message: error instanceof Error ? error.message.slice(0, 160) : "unknown",
+    })));
   return nas;
 }
 /** Estimate NAS event time from RFC 2866 Acct-Delay-Time, capped to one day. */
@@ -730,7 +739,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   // Defensive length caps — rlm_rest payloads are attacker-shapeable once the
   // secret leaks; unbounded strings poison rows and logs (adversarial sweep).
   if (!p.statusType || !p.nasIdentifier) return { processed: false, anomaly: "VALIDATION" };
-  const nas = await resolveNas(p.nasIdentifier.slice(0, 60), p.radiusSourceIp);
+  const nas = await resolveNas(p.nasIdentifier.slice(0, 60), p.radiusSourceIp, corr);
   if (!nas) return { processed: false, anomaly: "UNKNOWN_NAS" };
   // Once administratively disabled, a NAS may send its final STOP/Accounting-Off
   // but cannot create or refresh sessions by continuing to send Start/Interim.
