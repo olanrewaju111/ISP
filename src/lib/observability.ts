@@ -7,7 +7,7 @@ const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error:
 const SECRET_KEY = /(authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api.?key|private.?key|shared.?secret|credential|voucher|(^|[_-])code($|[_-])|otp|chap|signature|session|refresh.?token|access.?token|payment.?reference|email|e-mail|phone|mobile|msisdn|user.?name|username|calling.?station|called.?station|mac(?:address)?|ip(?:address)?|customer.?id|subscriber.?id|transaction.?id|provider.?ref|reference)/i;
 const MAX_DEPTH = 8;
 
-/** Redaction is fail-closed: only an explicit false-like value disables it. */
+/** Production redaction is mandatory; opt-out is restricted to non-production diagnostics. */
 export function isSensitiveRedactionEnabled(): boolean {
   if (process.env.NODE_ENV === "production") return true;
   const value = (process.env.HFX_LOG_REDACT_SENSITIVE ?? "true").trim().toLowerCase();
