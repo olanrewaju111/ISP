@@ -306,7 +306,7 @@ services:
     command:
       - |
         while true; do
-          curl --silent --show-error --fail --max-time 45 -X POST -H "Authorization: Bearer ${NAS_HEALTH_CRON_SECRET}" "http://app:3000/api/cron/nas-health" || { rc=$?; echo "NAS_HEALTH_POLL_FAILED curl_exit=$rc"; }
+          curl --silent --show-error --fail --max-time 45 -X POST -H "Authorization: Bearer $${NAS_HEALTH_CRON_SECRET}" "http://app:3000/api/cron/nas-health" || { rc=$$?; echo "NAS_HEALTH_POLL_FAILED curl_exit=$$rc"; }
           sleep 60
         done
     restart: unless-stopped
