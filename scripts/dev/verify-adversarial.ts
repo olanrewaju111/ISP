@@ -423,12 +423,13 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
   const failed = await db.payment.create({ data: { reference: `PAY-AX28-${TS}`, status: "FAILED", provider: "MOCK", amount: 100_000, customerAccountId: acct!.id, walletId: acct!.wallet!.id, initiatedAt: new Date(), failureReason: "fixture" } });
   const ghost = await db.payment.create({ data: { reference: `PAY-AX29-${TS}`, status: "SUCCESSFUL", provider: "MOCK", amount: 100_000, customerAccountId: acct!.id, walletId: acct!.wallet!.id, initiatedAt: new Date(), confirmedAt: new Date() } });
   try {
-    const r1 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: failed.id, reason: "adversarial probe" });
-    const r2 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: ghost.id, reason: "adversarial probe" });
-    const rejected = (s: number) => s >= 400 && s < 500;
-    check("AX-28", "refunding a FAILED payment is refused (no money was captured)", rejected(r1.status),
+    const r1 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: failed.id, reason: "adversarial probe", destination: "WALLET", idempotencyKey: `ax28-refund-${TS}` });
+    const r2 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: ghost.id, reason: "adversarial probe", destination: "WALLET", idempotencyKey: `ax29-refund-${TS}` });
+    check("AX-28", "refunding a FAILED payment is refused before any wallet credit (INVALID_STATUS)",
+      r1.status === 409 && r1.json?.error?.code === "INVALID_STATUS",
       `HTTP ${r1.status} ${JSON.stringify(r1.json?.error ?? "")}`);
-    check("AX-29", "refunding a SUCCESSFUL payment with no settlement ledger row is refused", rejected(r2.status),
+    check("AX-29", "refunding a SUCCESSFUL payment without committed funding ledger is refused",
+      r2.status === 409 && r2.json?.error?.code === "SETTLEMENT_LEDGER_INTEGRITY",
       `HTTP ${r2.status} ${JSON.stringify(r2.json?.error ?? "")}`);
   } finally {
     await db.payment.delete({ where: { id: failed.id } });
@@ -492,13 +493,15 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
   const paid = await db.payment.create({ data: { reference: `PAY-AX34-${TS}`, status: "SUCCESSFUL", provider: "MOCK", amount: 100_000, customerAccountId: acct!.id, walletId: wallet.id, initiatedAt: new Date(), confirmedAt: new Date() } });
   await db.walletLedger.create({ data: { walletId: wallet.id, direction: "CREDIT", amount: 100_000, balanceAfter: before, type: "FUNDING", reference: `FUND-${paid.reference}`, note: "ax34 fixture" } });
   try {
-    const r1 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: paid.id, reason: "double-refund probe" });
-    const r2 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: paid.id, reason: "double-refund probe" });
+    const idem = `ax34-refund-${TS}`;
+    const r1 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: paid.id, amountNaira: 500, reason: "double-refund probe", destination: "WALLET", idempotencyKey: idem });
+    const r2 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: paid.id, amountNaira: 500, reason: "double-refund probe", destination: "WALLET", idempotencyKey: idem });
     const after = (await db.wallet.findUnique({ where: { id: wallet.id } }))!.balance;
-    const refundRows = await db.walletLedger.count({ where: { reference: { startsWith: `REF-${paid.reference}` } } });
-    check("AX-34", "double refund refused by atomic claim — wallet credited exactly once",
-      r1.status === 201 && r2.status >= 400 && r2.status < 500 && refundRows === 1 && after - before === 100_000,
-      `refund HTTP ${r1.status}, repeat HTTP ${r2.status} (claimed/status-gated), REF rows ${refundRows}, balance delta ${after - before} kobo`);
+    const refundRef = r1.json?.data?.refund?.reference;
+    const refundRows = refundRef ? await db.walletLedger.count({ where: { reference: `REFUND-${refundRef}` } }) : 0;
+    check("AX-34", "same refund idempotency key replays without a second wallet credit",
+      r1.status === 201 && r2.status === 200 && r2.json?.data?.deduplicated === true && refundRows === 1 && after - before === 50_000,
+      `refund HTTP ${r1.status}, replay HTTP ${r2.status}, REFUND rows ${refundRows}, balance delta ${after - before} kobo`);
   } finally {
     // neutralise: refund row(s), settlement fixture row, payment, wallet balance.
     // The FUND- fixture row is a LEDGER-ONLY artifact (balance never moved when it was
@@ -519,13 +522,14 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
   const acct = await db.customerAccount.findFirst({ include: { wallet: true } });
   const wallet = acct!.wallet!;
   const before = (await db.wallet.findUnique({ where: { id: wallet.id } }))!.balance;
-  const paid = await db.payment.create({ data: { reference: `PAY-AX35-${TS}`, status: "SUCCESSFUL", provider: "MOCK", amount: 100_000, customerAccountId: acct!.id, walletId: wallet.id, initiatedAt: new Date(), confirmedAt: new Date() } });
+  const paid = await db.payment.create({ data: { reference: `PAY-AX35-${TS}`, status: "SUCCESSFUL", provider: "MOCK", amount: 100_000, refundedAmount: 60_000, customerAccountId: acct!.id, walletId: wallet.id, initiatedAt: new Date(), confirmedAt: new Date() } });
   await db.walletLedger.create({ data: { walletId: wallet.id, direction: "CREDIT", amount: 100_000, balanceAfter: before, type: "FUNDING", reference: `FUND-${paid.reference}`, note: "ax35 fixture" } });
   await db.walletLedger.create({ data: { walletId: wallet.id, direction: "CREDIT", amount: 60_000, balanceAfter: before + 60_000, type: "REFUND", reference: `REF-${paid.reference}-${TS}legacy`, note: "ax35 legacy partial refund" } });
   try {
-    const r = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: paid.id, reason: "cap probe" });
-    check("AX-35", "refund beyond Σ prior refunds is capped (VALIDATION)", r.status === 400 && String(r.json?.error?.message ?? "").includes("cap"),
-      `HTTP ${r.status} ${JSON.stringify(r.json?.error?.message ?? "")}`);
+    const r = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: paid.id, amountNaira: 500, reason: "cap probe", destination: "WALLET", idempotencyKey: `ax35-refund-${TS}` });
+    check("AX-35", "refund beyond the remaining captured amount is capped (REFUND_CAP_EXCEEDED)",
+      r.status === 409 && r.json?.error?.code === "REFUND_CAP_EXCEEDED",
+      `HTTP ${r.status} ${JSON.stringify(r.json?.error ?? "")}`);
   } finally {
     // Fixture rows (FUND-, legacy REF-) never touched the balance and the capped refund
     // was refused, so the true delta is 0 — correct the balance by the ACTUAL delta,
