@@ -37,6 +37,10 @@ describe("formatVoucherCodeInputWithCaret", () => {
     expect(formatVoucherCodeInputWithCaret("HFXV-ABCD", 5)).toEqual({ value: "HFXV-ABCD", caret: 5 });
   });
 
+  test("crosses generated separators when the caret is in a later group", () => {
+    expect(formatVoucherCodeInputWithCaret("HFXV1", 5)).toEqual({ value: "HFXV-1", caret: 6 });
+  });
+
   test("keeps a caret before a separator when backspace removes that separator", () => {
     expect(formatVoucherCodeInputWithCaret("HFXV", 4)).toEqual({ value: "HFXV-", caret: 4 });
   });
