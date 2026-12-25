@@ -8,6 +8,7 @@
 // Missing adapter credentials are a hard failure. A log row is not proof that
 // the NAS enforced anything; lab verification must configure a real simulator.
 import { db } from "@/lib/db";
+import { safeEnforcementErrorClass } from "@/lib/enforcement-errors";
 import { newCorrelationId } from "@/lib/audit";
 import { buildSocialRuleset, socialRuleComment } from "@/lib/social-bundles";
 import { fetchPinnedNasHttp } from "@/lib/pinned-http";
@@ -774,7 +775,8 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     }
   } catch (err) {
     outcome.status = "FAILED";
-    outcome.detail = `${opts.detail ?? opts.operation} — ${err instanceof Error ? err.message : "gateway error"}`;
+    const errorClass = safeEnforcementErrorClass(err);
+    outcome.detail = `${opts.operation} enforcement failed (${errorClass}); inspect NAS diagnostics`;
   }
 
   const durationMs = Math.max(0, Date.now() - startedAt);
@@ -789,7 +791,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       source: "ENFORCEMENT",
       nasDeviceId: opts.nasDeviceId,
       correlationId,
-      message: error instanceof Error ? error.message.slice(0, 160) : "unknown",
+      errorName: error instanceof Error ? error.name : "unknown",
     })));
   }
 
@@ -819,7 +821,7 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
       operation: opts.operation,
       adapter: outcome.adapter,
       enforcementStatus: outcome.status,
-      message: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+      errorName: error instanceof Error ? error.name : "unknown",
     }));
   }
 
