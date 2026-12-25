@@ -9,6 +9,7 @@ import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { isLogEnabled } from "@/lib/observability";
+import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
 
 /**
  * Public RouterOS hand-back endpoint. Trace URL composition and request context
@@ -110,7 +111,7 @@ export async function POST(req: NextRequest) {
 
   return handle(async () => {
     if (!isTrustedHotspotOrigin(req)) {
-      await trace("ORIGIN_VALIDATION", "FAIL", { origin: req.headers.get("origin") ?? null, secFetchSite: req.headers.get("sec-fetch-site") ?? null });
+      await trace("ORIGIN_VALIDATION", "FAIL", { origin: safeText(req.headers.get("origin"), 256), secFetchSite: safeText(req.headers.get("sec-fetch-site"), 64) });
       throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
     }
     await trace("ORIGIN_VALIDATION", "PASS");
@@ -125,10 +126,12 @@ export async function POST(req: NextRequest) {
 
     let body: Record<string, unknown>;
     try {
-      const parsed: unknown = await req.json();
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
-      body = parsed as Record<string, unknown>;
-    } catch {
+      body = await readJsonObject(req, 16 * 1024);
+    } catch (error) {
+      if (error instanceof RequestBodyTooLargeError) {
+        await trace("JSON_BODY", "FAIL", { reason: "body_too_large", maxBytes: 16 * 1024 });
+        throw new ApiError("PAYLOAD_TOO_LARGE", "Request body exceeds the 16 KiB limit", 413);
+      }
       await trace("JSON_BODY", "FAIL", { reason: "invalid_json_or_non_object" });
       throw new ApiError("BAD_JSON", "Request body must be a JSON object", 400);
     }
@@ -143,7 +146,8 @@ export async function POST(req: NextRequest) {
     const dst = rawDst === null ? null : safeBrowsingTarget(rawDst);
 
     await trace("REQUEST_PARAMETERS", "PASS", {
-      parameterNames: Object.keys(body).sort(),
+      parameterNames: Object.keys(body).sort().slice(0, 40).map((key) => safeText(key, 64)),
+      parameterNamesTruncated: Object.keys(body).length > 40,
       voucherPresent: Boolean(code),
       voucherFingerprint: code ? createHash("sha256").update(code).digest("hex").slice(0, 16) : null,
       macFingerprint: fingerprintMac(mac || null),
