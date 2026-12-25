@@ -432,7 +432,10 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
     throw err;
   }
 
-  await audit({ actor, action: "SUBSCRIPTION_RENEW", entityType: "Subscription", entityId: subId, after: { newExpiry }, correlationId: correlation });
+  // Post-commit side effects must never make a committed renewal look failed:
+  // the processor may retry a thrown call and charge the next cycle.
+  await audit({ actor, action: "SUBSCRIPTION_RENEW", entityType: "Subscription", entityId: subId, after: { newExpiry }, correlationId: correlation })
+    .catch((error) => console.error("[renewal] post-commit audit failed", { subId, correlationId: correlation, error }));
   await notifyAccount({
     customerAccountId: sub.customerAccountId,
     title: "Subscription renewed",
@@ -440,7 +443,7 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
     template: "RENEWAL_SUCCESS",
     relatedType: "SUBSCRIPTION", relatedId: subId,
     dedupeKey: `REN-OK-${subId}-${newExpiry.getTime()}`,
-  });
+  }).catch((error) => console.error("[renewal] post-commit notification failed", { subId, correlationId: correlation, error }));
   return { renewed: true, newExpiry };
 }
 
