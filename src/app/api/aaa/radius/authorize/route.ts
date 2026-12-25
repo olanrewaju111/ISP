@@ -3,8 +3,7 @@
 // 200 -> Access-Accept: JSON with control/reply attributes for rlm_rest to copy.
 // 401 -> Access-Reject with machine-readable reason.
 import { NextRequest, NextResponse } from "next/server";
-import { createHash } from "node:crypto";
-import { logEvent } from "@/lib/observability";
+import { fingerprintForLogs, logEvent } from "@/lib/observability";
 import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
 import { authorizeRadius, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure } from "@/lib/aaa/radius";
 import { audit, newCorrelationId } from "@/lib/audit";
@@ -27,7 +26,7 @@ export async function POST(req: NextRequest) {
   }
   if (!verifyRadiusSecret(req.headers.get("x-radius-secret"))) {
     noteRadiusSecretFailure(ip);
-    logEvent("warn", "radius", "authorize.transport_rejected", { reason: "BAD_SHARED_SECRET", callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16), correlationId });
+    logEvent("warn", "radius", "authorize.transport_rejected", { reason: "BAD_SHARED_SECRET", callerIpFingerprint: fingerprintForLogs(ip), correlationId });
     return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401, headers });
   }
   if (!rateLimit(`auth:${ip}`, 6000)) {
@@ -40,7 +39,7 @@ export async function POST(req: NextRequest) {
     const tooLarge = error instanceof RequestBodyTooLargeError;
     await audit({
       actor: null, action: "RADIUS_AUTH_TRANSPORT_REJECT", entityType: "Radius", entityId: "request",
-      after: { reason: tooLarge ? "BODY_TOO_LARGE" : "BAD_JSON", callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16) },
+      after: { reason: tooLarge ? "BODY_TOO_LARGE" : "BAD_JSON", callerIpFingerprint: fingerprintForLogs(ip) },
       source: "radius_rest", correlationId,
     }).catch(() => console.error(JSON.stringify({ event: "RADIUS_AUDIT_WRITE_FAILED", correlationId, action: "RADIUS_AUTH_TRANSPORT_REJECT" })));
     return NextResponse.json({ error: tooLarge ? "BODY_TOO_LARGE" : "BAD_JSON", message: tooLarge ? "Request body exceeds limit" : "Body must be a JSON object" }, { status: tooLarge ? 413 : 400, headers });
@@ -53,15 +52,15 @@ export async function POST(req: NextRequest) {
   const nasIdentifier = String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60);
   const stationFingerprint = (value: unknown) => {
     const v = typeof value === "string" ? value.slice(0, 64).trim() : "";
-    return v ? createHash("sha256").update(v.toUpperCase()).digest("hex").slice(0, 16) : null;
+    return v ? fingerprintForLogs(v.toUpperCase()) : null;
   };
   const usernameFingerprint = rawUserName
-    ? createHash("sha256").update(rawUserName).digest("hex").slice(0, 16)
+    ? fingerprintForLogs(rawUserName)
     : null;
-  const callerIpFingerprint = createHash("sha256").update(ip).digest("hex").slice(0, 16);
+  const callerIpFingerprint = fingerprintForLogs(ip);
   logEvent("info", "radius", "authorize.request_received", {
     requestId, correlationId, callerIpFingerprint, nasIdentifier,
-    radiusSourceIpFingerprint: body.radiusSourceIp ? createHash("sha256").update(String(body.radiusSourceIp).slice(0, 45)).digest("hex").slice(0, 16) : null,
+    radiusSourceIpFingerprint: body.radiusSourceIp ? fingerprintForLogs(String(body.radiusSourceIp).slice(0, 45)) : null,
     authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
     usernameFingerprint, usernamePresent: Boolean(rawUserName),
     callingStationFingerprint: stationFingerprint(body.callingStationId ?? body["Calling-Station-Id"]),
@@ -103,7 +102,7 @@ export async function POST(req: NextRequest) {
       after: {
         reason: decision.reason ?? "REJECT",
         nas: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60),
-        radiusSourceIpFingerprint: body.radiusSourceIp ? createHash("sha256").update(String(body.radiusSourceIp).slice(0, 45)).digest("hex").slice(0, 16) : null,
+        radiusSourceIpFingerprint: body.radiusSourceIp ? fingerprintForLogs(String(body.radiusSourceIp).slice(0, 45)) : null,
       },
       source: "radius_rest",
       correlationId,
