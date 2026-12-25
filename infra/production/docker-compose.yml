@@ -304,12 +304,7 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        printenv NAS_HEALTH_CRON_SECRET | grep -Eq '^[0-9a-fA-F]{64}  pgdata:
-  redisdata:
-
-  aduploads:
-  routeros-loki-data:
-  routeros-vector-data: || { echo "NAS_HEALTH_CRON_SECRET must be a 64-character hex secret" >&2; exit 1; }
+        printenv NAS_HEALTH_CRON_SECRET | grep -Eq '^[0-9a-fA-F]{64}$' || { echo "NAS_HEALTH_CRON_SECRET must be a 64-character hex secret" >&2; exit 1; }
         while true; do
           curl --silent --show-error --fail --max-time 45 --variable %NAS_HEALTH_CRON_SECRET --expand-header 'Authorization: Bearer {{NAS_HEALTH_CRON_SECRET}}' -X POST "http://app:3000/api/cron/nas-health" || echo "NAS_HEALTH_POLL_FAILED"
           sleep 60
