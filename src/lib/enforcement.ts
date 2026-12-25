@@ -1,5 +1,6 @@
 // Enforcement log — isolated module to avoid network.ts ↔ fup.ts import cycle
 import { db } from "@/lib/db";
+import { newCorrelationId } from "@/lib/audit";
 
 /** FR-GW-006: record enforcement requests and outcomes through the adapter boundary (BR-025). */
 export async function recordEnforcement(opts: {
@@ -9,6 +10,8 @@ export async function recordEnforcement(opts: {
   adapter: string;
   detail?: string;
   status?: string;
+  correlationId?: string;
+  durationMs?: number;
 }): Promise<string> {
   const log = await db.enforcementLog.create({
     data: {
@@ -19,6 +22,8 @@ export async function recordEnforcement(opts: {
       detail: opts.detail,
       status: opts.status ?? "SUCCESS",
       attempts: 1,
+      correlationId: opts.correlationId ?? newCorrelationId("enf"),
+      durationMs: opts.durationMs ?? null,
     },
   });
   return log.id;
