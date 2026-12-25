@@ -272,7 +272,7 @@ services:
       app:
         condition: service_healthy
     environment:
-      NAS_HEALTH_CRON_SECRET: ${NAS_HEALTH_CRON_SECRET:?set NAS_HEALTH_CRON_SECRET in .env}
+      NAS_HEALTH_CRON_SECRET: ${NAS_HEALTH_CRON_SECRET:-}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
