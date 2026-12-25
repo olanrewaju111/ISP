@@ -295,6 +295,8 @@ try {
     limited, { attempts, lastStatus: attempts });
 
   // ------------------------------------------------ 9. rotation propagates to the wire
+  // The API intentionally rejects immediate repeats to prevent double-submit ambiguity.
+  await new Promise((r) => setTimeout(r, 2_100));
   const rotate2 = await custApi(token, `/api/mobile/services/${service.id}/credentials`, {
     method: "POST", body: JSON.stringify({ action: "ROTATE_PASSWORD" }),
   }, stepIp(16));
