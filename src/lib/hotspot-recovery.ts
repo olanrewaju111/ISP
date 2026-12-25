@@ -1,4 +1,5 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { logEvent } from "@/lib/observability";
 import { db } from "@/lib/db";
 import { ApiError } from "@/lib/api";
 import { dispatchOtp } from "@/lib/otp-delivery";
@@ -41,6 +42,15 @@ export function recoveryDeviceMatches(storedMac: string, presentedMac: string): 
   const stored = normalizeMac(storedMac);
   const presented = normalizeMac(presentedMac);
   return Boolean(stored && presented && stored === presented);
+}
+
+export function recoverySessionDisconnectAdapter(
+  nas: { coaSecret: string | null; apiBaseUri: string | null; apiUsername: string | null; apiSecret: string | null } | null | undefined,
+  acctSessionId: string | null | undefined,
+): "RADIUS_COA" | "MIKROTIK_API" | null {
+  if (nas?.coaSecret && acctSessionId?.trim()) return "RADIUS_COA";
+  if (nas?.apiBaseUri && nas.apiUsername && nas.apiSecret) return "MIKROTIK_API";
+  return null;
 }
 
 export function recoveryNasEligible(nas: { vendor: string; status: string; hotspotAddress: string | null } | null | undefined): boolean {
@@ -244,7 +254,16 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
     }
 
     for (const session of matchingSessions) {
-      const coaReady = Boolean(nas?.coaSecret && session.acctSessionId);
+      // Each accounting session owns its own NAS. A credential may have
+      // sessions on several routers, so never reuse the first session's NAS
+      // adapter for every disconnect.
+      const sessionNas = session.nasDeviceId ? await db.nASDevice.findUnique({
+        where: { id: session.nasDeviceId },
+        select: { coaSecret: true, apiBaseUri: true, apiUsername: true, apiSecret: true },
+      }) : null;
+      const adapter = recoverySessionDisconnectAdapter(sessionNas, session.acctSessionId);
+      const coaReady = adapter === "RADIUS_COA";
+      const apiReady = adapter === "MIKROTIK_API";
       if (!coaReady && !apiReady) {
         await db.enforcementLog.create({
           data: {
@@ -271,7 +290,7 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
         subscriptionId: session.subscriptionId ?? undefined,
         nasDeviceId: session.nasDeviceId,
         operation: "DISCONNECT",
-        adapter: coaReady ? "RADIUS_COA" : "MIKROTIK_API",
+        adapter: adapter as "RADIUS_COA" | "MIKROTIK_API",
         detail: "Disconnect active session after hotspot reconnect credential revocation",
         correlationId: `hotspot-revoke-${credential.id}-${session.id}`,
         attemptNumber: 1,
