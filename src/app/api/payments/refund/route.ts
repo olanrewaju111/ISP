@@ -202,6 +202,24 @@ export async function POST(req: NextRequest) {
       // submittedAt has reserved funds but has not yet claimed provider I/O.
       const recovered = await dispatchPendingProviderRefund(existing.id, user.userId);
       const current = recovered ?? existing;
+      if (current.status !== existing.status) {
+        await audit({
+          actor: user, action: "PAYMENT_REFUND_DISPATCH_RECOVERED", entityType: "Refund", entityId: existing.id,
+          before: { status: existing.status },
+          after: { status: current.status, reference: existing.reference, recoveredFromIdempotentRetry: true },
+          source: "STAFF_API",
+        }).catch(() => {});
+        const notice = current.status === "SUBMITTED"
+          ? { title: "Refund request submitted", body: "Your refund request was submitted to the provider; settlement is not yet confirmed.", template: "PAYMENT_REFUND_PENDING" }
+          : current.status === "FAILED"
+            ? { title: "Refund request failed", body: "The provider rejected the refund request. Reserved wallet funds have been restored where applicable.", template: "PAYMENT_REFUND_FAILED" }
+            : { title: "Refund under review", body: "Your refund is awaiting provider reconciliation. The reserved amount remains protected.", template: "PAYMENT_REFUND_PENDING" };
+        await notifyAccount({
+          customerAccountId: payment.customerAccountId, title: notice.title, body: notice.body,
+          template: notice.template, relatedType: "PAYMENT", relatedId: payment.id,
+          dedupeKey: existing.reference, channels: ["IN_APP", "EMAIL"],
+        }).catch(() => {});
+      }
       return ok({
         refund: refundPayload(current),
         deduplicated: true,
