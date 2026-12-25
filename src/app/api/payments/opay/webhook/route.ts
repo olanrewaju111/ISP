@@ -17,7 +17,8 @@ import { logEvent } from "@/lib/observability";
 export async function POST(req: NextRequest) {
   const started = Date.now();
   const correlationId = newCorrelationId("opay");
-  logEvent("info", "provider", "opay.webhook.received", { correlationId });
+  const requestId = req.headers.get("x-mwc-trace-id") ?? undefined;
+  logEvent("info", "provider", "opay.webhook.received", { requestId, correlationId });
   const rawBody = await req.text();
 
   const headers: Record<string, string> = {};
@@ -29,7 +30,7 @@ export async function POST(req: NextRequest) {
   const verdict = opayAdapter.verifyWebhook(headers, rawBody);
 
   if (!verdict.valid) {
-    logEvent("warn", "provider", "opay.webhook.signature_rejected", { correlationId, durationMs: Date.now() - started });
+    logEvent("warn", "provider", "opay.webhook.signature_rejected", { requestId, correlationId, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "PAYMENT_WEBHOOK_REJECTED",
@@ -52,7 +53,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  logEvent("info", "provider", "opay.webhook.signature_accepted", { correlationId, eventType: verdict.event });
+  logEvent("info", "provider", "opay.webhook.signature_accepted", { requestId, correlationId, eventType: verdict.event });
 
   // The adapter returns the authenticated nested OPay payload.
   const data = verdict.data ?? {};
@@ -66,7 +67,7 @@ export async function POST(req: NextRequest) {
     : null;
 
   if (!payment) {
-    logEvent("warn", "provider", "opay.webhook.unmatched", { correlationId, durationMs: Date.now() - started });
+    logEvent("warn", "provider", "opay.webhook.unmatched", { requestId, correlationId, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "PAYMENT_WEBHOOK_UNMATCHED",
@@ -151,7 +152,7 @@ export async function POST(req: NextRequest) {
   const verification = await opayAdapter.verifyTransaction(reference);
 
   if (!verification.verified) {
-    logEvent("warn", "provider", "opay.webhook.verification_failed", { correlationId, durationMs: Date.now() - started });
+    logEvent("warn", "provider", "opay.webhook.verification_failed", { requestId, correlationId, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "PAYMENT_WEBHOOK_UNVERIFIED",
@@ -305,6 +306,6 @@ export async function POST(req: NextRequest) {
     allowRescue: true,
   });
 
-  logEvent("info", "provider", "opay.webhook.completed", { correlationId, durationMs: Date.now() - started, settled: Boolean(settled) });
+  logEvent("info", "provider", "opay.webhook.completed", { requestId, correlationId, durationMs: Date.now() - started, settled: Boolean(settled) });
   return NextResponse.json({ ok: true, data: settled });
 }
