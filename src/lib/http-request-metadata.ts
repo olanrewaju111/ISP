@@ -1,12 +1,10 @@
-import { createHash } from "node:crypto";
-
 const MAX_QUERY_ENTRIES = 100;
 const MAX_QUERY_KEYS = 50;
 const SENSITIVE_QUERY_KEY = /(password|passwd|secret|token|voucher|code|email|phone|mobile|msisdn|mac|ip|customer|subscriber|session|auth|credential|reference)/i;
 
 export type RequestLogMetadata = {
   pathnameLength: number;
-  pathnameFingerprint: string | null;
+  pathnameSegmentCount: number;
   pathnameOversized: boolean;
   queryEntriesObserved: number;
   queryEntriesTruncated: boolean;
@@ -52,9 +50,7 @@ export function requestLogMetadata(
 
   return {
     pathnameLength: pathname.length,
-    pathnameFingerprint: pathname.length <= 4096
-      ? createHash("sha256").update(pathname).digest("hex").slice(0, 16)
-      : null,
+    pathnameSegmentCount: pathname.split("/").filter(Boolean).length,
     pathnameOversized: pathname.length > 4096,
     queryEntriesObserved,
     queryEntriesTruncated,
