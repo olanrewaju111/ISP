@@ -730,6 +730,7 @@ model NASDevice {
   lastSeenAt       DateTime?
   managementLastSeenAt DateTime?
   managementLastAttemptAt DateTime?
+  managementLastAttemptId String?
   managementLastAttemptResult String? // PENDING | REACHABLE | UNREACHABLE | NOT_CONFIGURED
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
