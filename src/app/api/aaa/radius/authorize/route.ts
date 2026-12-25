@@ -87,7 +87,7 @@ export async function POST(req: NextRequest) {
       action: "RADIUS_AUTH_REJECT",
       entityType: "Radius",
       entityId: decision.serviceId ?? decision.subscriptionId ?? "-",
-      after: { reason: decision.reason ?? "REJECT", nas: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60), radiusSourceIp: String(body.radiusSourceIp ?? "").slice(0, 45) },
+      after: { reason: decision.reason ?? "REJECT", nas: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60), radiusSourceIpFingerprint: body.radiusSourceIp ? createHash("sha256").update(String(body.radiusSourceIp).slice(0, 45)).digest("hex").slice(0, 16) : null },
       source: "radius_rest",
       correlationId,
     });
