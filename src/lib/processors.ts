@@ -55,7 +55,7 @@ async function expireStalePayments(correlationId: string): Promise<{ expired: nu
     // stock reservation — otherwise a stale RESERVED unit quietly shrinks the
     // sellable central stock until the voucher itself expires. The walk-in
     // promo redemption reserved with it frees up the same way.
-    if (done.count === 1 && p.purpose.startsWith("VOUCHER_PURCHASE")) {
+    if (done === 1 && p.purpose.startsWith("VOUCHER_PURCHASE")) {
       const { releasePortalReservation, releaseWalkinReservation } = await import("@/lib/hotspot-purchase");
       const [portalRelease, walkinRelease] = await Promise.allSettled([
         releasePortalReservation(p.reference),
