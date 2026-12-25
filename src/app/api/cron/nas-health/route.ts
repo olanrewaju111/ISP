@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { decryptNasSecret } from "@/lib/nas-credentials";
 import { fetchPinnedNasHttp } from "@/lib/pinned-http";
 import { fingerprintLogValue, logEvent } from "@/lib/observability";
-import { isNasHealthAuthorized, mapNasHealthLimit, nasHealthBatchOffset, validateNasManagementOrigin, type NasHealthProbeResult } from "@/lib/nas-health";
+import { isNasHealthAuthorized, mapNasHealthLimit, nasHealthBatchOffset, nasSoftwareVersion, validateNasManagementOrigin, type NasHealthProbeResult } from "@/lib/nas-health";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,10 +36,7 @@ async function probeNas(device: NasProbeDevice): Promise<NasHealthProbeResult> {
     );
     if (!response.ok) throw new Error(`RouterOS REST returned HTTP ${response.status}`);
     const payload: unknown = await response.json();
-    // RouterOS REST list endpoints may serialize one resource as a one-row array.
-    const resource = Array.isArray(payload) ? payload[0] : payload;
-    const version = resource && typeof resource === "object" && "version" in resource &&
-      typeof resource.version === "string" ? resource.version.slice(0, 80) : null;
+    const version = nasSoftwareVersion(payload);
     await db.nASDevice.update({
       where: { id: device.id },
       data: { managementLastSeenAt: new Date(), ...(version ? { softwareVersion: version } : {}) },
