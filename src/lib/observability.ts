@@ -24,12 +24,28 @@ function threshold(): number {
   return LEVELS[value] ?? LEVELS.info;
 }
 
-function safeUrl(raw: string): unknown {
+const REDIRECT_QUERY_KEY = /^(dst|redirect|redirect_uri|redirect_url|return|returnto|return_url|next|continue|callback|target|url|goto|origin)$/i;
+
+function safeRedirectTarget(raw: string, depth: number): unknown {
+  if (depth > 2) return { parseable: false, length: raw.length };
+  let candidate = raw;
+  for (let i = 0; i < 2 && /%[0-9a-f]{2}/i.test(candidate); i++) {
+    try { candidate = decodeURIComponent(candidate); } catch { break; }
+  }
+  return safeUrl(candidate, depth + 1);
+}
+
+function safeUrl(raw: string, depth = 0): unknown {
   try {
     const url = new URL(raw);
-    const params = [...url.searchParams.entries()].slice(0, MAX_ITEMS).map(([key, value]) => ({
+    const entries = [...url.searchParams.entries()];
+    const params = entries.slice(0, MAX_ITEMS).map(([key, value]) => ({
       key: key.slice(0, 128),
-      value: SECRET_KEY.test(key) ? "[REDACTED]" : value.slice(0, 1024),
+      value: SECRET_KEY.test(key)
+        ? "[REDACTED]"
+        : REDIRECT_QUERY_KEY.test(key)
+          ? safeRedirectTarget(value, depth)
+          : value.slice(0, 1024),
       length: value.length,
       encodedNewline: /%0[ad]/i.test(value),
       doubleEncoded: /%[0-9a-f]{2}/i.test(value),
@@ -38,7 +54,7 @@ function safeUrl(raw: string): unknown {
       origin: url.origin,
       pathname: url.pathname.slice(0, 1024),
       query: params,
-      queryTruncated: [...url.searchParams].length > MAX_ITEMS,
+      queryTruncated: entries.length > MAX_ITEMS,
       hashPresent: Boolean(url.hash),
     };
   } catch {
