@@ -28,6 +28,7 @@ import { maxNumericSuffix } from "@/lib/sequence";
 import type { PaymentProviderAdapter } from "@/lib/payments/types";
 import { portalRefundAccessState } from "@/lib/payments/refund-lifecycle";
 import { safePaymentInitiationFailure } from "@/lib/payment-errors";
+import { promoFailureAudit } from "@/lib/promo-audit";
 import {
   isWalkinPromo, walkinConfigOf, evaluateWalkinEligibility, bestWalkinPromo,
   discountKoboFor, discountLabel, reserveWalkinRedemption, releaseWalkinRedemption,
@@ -384,7 +385,7 @@ export async function initiatePortalPurchase(opts: {
       await releaseReservationById(reservedVoucherId, `Promo reservation failed for ${refGuard(reference)} — unit returned to stock`).catch(() => {});
       await audit({
         actor: null, action: "PORTAL_PURCHASE_INITIATE_FAILED", entityType: "Payment", entityId: payment.id,
-        after: { reference, reason: isPromoErr ? "Promo validation failed" : "Promo reservation failed", errorClass: err instanceof PromoError ? "PromoError" : err instanceof Error ? "Error" : "UnknownError", correlationId: correlation },
+        after: { reference, ...promoFailureAudit("reservation", err, isPromoErr), correlationId: correlation },
         source: "captive_portal",
       }).catch(() => {});
       if (isPromoErr) throw err;
@@ -521,7 +522,7 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
     await confirmWalkinRedemption(reference).catch((err) => {
       audit({
         actor: null, action: "PROMO_WALKIN_CONFIRM_RETRY_FAILED", entityType: "Payment", entityId: payment.id,
-        after: { reference, reason: "Promo confirmation retry failed", errorClass: err instanceof Error ? "Error" : "UnknownError" },
+        after: { reference, ...promoFailureAudit("confirmation", err) },
         source: "captive_portal",
       }).catch(() => {});
     });
@@ -607,7 +608,7 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
       await confirmWalkinRedemption(reference).catch((err) => {
         audit({
           actor: null, action: "PROMO_WALKIN_CONFIRM_FAILED", entityType: "Payment", entityId: payment.id,
-          after: { reference, reason: "Promo confirmation failed", errorClass: err instanceof Error ? "Error" : "UnknownError" },
+          after: { reference, ...promoFailureAudit("confirmation", err) },
           source: "captive_portal",
         }).catch(() => {});
       });
