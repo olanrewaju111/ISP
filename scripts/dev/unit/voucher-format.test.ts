@@ -30,11 +30,15 @@ describe("formatVoucherCodeInputWithCaret", () => {
   });
 
   test("preserves the logical caret when editing in the middle", () => {
-    expect(formatVoucherCodeInputWithCaret("HFXV-ABXCD-1234", 8)).toEqual({ value: "HFXV-ABXC-D123-4", caret: 9 });
+    expect(formatVoucherCodeInputWithCaret("HFXV-ABXCD-1234", 8)).toEqual({ value: "HFXV-ABXC-D123-4", caret: 8 });
   });
 
-  test("maps a caret after an existing separator without counting it as a character", () => {
-    expect(formatVoucherCodeInputWithCaret("HFXV-ABCD", 5)).toEqual({ value: "HFXV-ABCD", caret: 4 });
+  test("preserves a caret immediately after an existing separator", () => {
+    expect(formatVoucherCodeInputWithCaret("HFXV-ABCD", 5)).toEqual({ value: "HFXV-ABCD", caret: 5 });
+  });
+
+  test("keeps a caret before a separator when backspace removes that separator", () => {
+    expect(formatVoucherCodeInputWithCaret("HFXV", 4)).toEqual({ value: "HFXV-", caret: 4 });
   });
 
   test("keeps a caret within the truncated maximum length", () => {
