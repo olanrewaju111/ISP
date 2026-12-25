@@ -57,3 +57,9 @@ export async function mapNasHealthLimit<T, R>(
   await Promise.all(workers);
   return results;
 }
+/** RouterOS REST resource responses can be either an object or a one-row array. */
+export function nasSoftwareVersion(payload: unknown): string | null {
+  const resource = Array.isArray(payload) ? payload[0] : payload;
+  return resource && typeof resource === "object" && "version" in resource &&
+    typeof resource.version === "string" ? resource.version.slice(0, 80) : null;
+}
