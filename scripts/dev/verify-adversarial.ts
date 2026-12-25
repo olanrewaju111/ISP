@@ -166,6 +166,102 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
     `HTTP ${r.status} — customer account association is privileged staff-only`);
 }
 {
+  // AX-66: suspension is a transaction boundary for agent trading, but must
+  // not invalidate a voucher that was already sold to a customer.
+  const agent = await db.agent.findFirst({ where: { code: "AG-001" } });
+  const product = await db.product.findFirst({ where: { wholesalePrice: { not: null }, status: "ACTIVE" }, orderBy: { wholesalePrice: "asc" } });
+  const service = await db.service.findFirst({ where: { status: "ACTIVE" }, orderBy: { createdAt: "asc" } });
+  const agentWallet = agent ? await db.wallet.findUnique({ where: { agentId: agent.id } }) : null;
+  if (!agent || !product || !service || !agentWallet) {
+    check("AX-66", "agent suspension blocks new trades but preserves already-sold voucher redemption", false, "missing agent/product/service/prepaid wallet fixture");
+  } else {
+    const inventoryBefore = await db.agentInventory.findUnique({ where: { agentId_productId: { agentId: agent.id, productId: product.id } } });
+    const centralBefore = await db.voucher.findMany({
+      where: { productId: product.id, status: "AVAILABLE", ownerAgentId: null },
+      orderBy: { createdAt: "asc" }, take: 2,
+      select: { id: true, code: true, wholesaleCost: true, soldAt: true, soldToAccount: true, redeemedAt: true },
+    });
+    const ledgerIdsBefore = (await db.walletLedger.findMany({ where: { walletId: agentWallet.id }, select: { id: true } })).map((row) => row.id);
+    const walletBalanceBefore = agentWallet.balance;
+    const agentBefore = { status: agent.status, monthlySpendKobo: agent.monthlySpendKobo, spendMonth: agent.spendMonth };
+    let voucherIds: string[] = [];
+    let redeemedSubscriptionId: string | null = null;
+    let sellBlocked = false;
+    let purchaseBlocked = false;
+    let soldVoucherRedeemed = false;
+    try {
+      if (centralBefore.length !== 2) throw new Error("AX-66 requires two central vouchers");
+      const purchase = await agentPurchase({ agentId: agent.id, productId: product.id, quantity: 2, actor: null });
+      const [soldCode, heldCode] = purchase.codes;
+      voucherIds = centralBefore.map((v) => v.id);
+      await agentSellVoucher({ agentId: agent.id, voucherCode: soldCode, actor: null });
+      const soldVoucher = await db.voucher.findUniqueOrThrow({ where: { code: soldCode } });
+      await db.agent.update({ where: { id: agent.id }, data: { status: "SUSPENDED" } });
+      sellBlocked = await expectErr(
+        () => agentSellVoucher({ agentId: agent.id, voucherCode: heldCode, actor: null }),
+        "AGENT_INACTIVE",
+      );
+      purchaseBlocked = await expectErr(
+        () => agentPurchase({ agentId: agent.id, productId: product.id, quantity: 1, actor: null }),
+        "AGENT_INACTIVE",
+      );
+      const redeemed = await redeemVoucher({ code: soldCode, serviceId: service.id, actor: null });
+      const subscription = await db.subscription.findFirst({ where: { voucherId: soldVoucher.id } });
+      redeemedSubscriptionId = subscription?.id ?? null;
+      const currentVoucher = await db.voucher.findUnique({ where: { id: soldVoucher.id } });
+      soldVoucherRedeemed = !!redeemed && currentVoucher?.status === "REDEEMED" && subscription?.status === "ACTIVE";
+      check(
+        "AX-66",
+        "suspended agent cannot buy/sell, but previously sold voucher remains redeemable",
+        sellBlocked && purchaseBlocked && soldVoucherRedeemed,
+        `sell blocked=${sellBlocked}; purchase blocked=${purchaseBlocked}; sold voucher status=${currentVoucher?.status ?? "missing"}; subscription=${subscription?.status ?? "missing"}`,
+      );
+    } catch (error) {
+      check("AX-66", "suspended agent cannot buy/sell, but previously sold voucher remains redeemable", false,
+        error instanceof Error ? error.message : String(error));
+    } finally {
+      await db.agent.update({ where: { id: agent.id }, data: agentBefore });
+      if (redeemedSubscriptionId) {
+        await db.notification.deleteMany({ where: { relatedId: redeemedSubscriptionId } });
+        await db.subscriptionEvent.deleteMany({ where: { subscriptionId: redeemedSubscriptionId } });
+        await db.subscription.deleteMany({ where: { id: redeemedSubscriptionId } });
+      }
+      if (voucherIds.length) {
+        await db.voucherTransaction.deleteMany({ where: { voucherId: { in: voucherIds } } });
+        for (const prior of centralBefore) {
+          await db.voucher.update({
+            where: { id: prior.id },
+            data: {
+              status: "AVAILABLE",
+              ownerAgent: { disconnect: true },
+              wholesaleCost: prior.wholesaleCost,
+              soldAt: prior.soldAt,
+              soldToAccount: prior.soldToAccount,
+              redeemedAt: prior.redeemedAt,
+            },
+          });
+        }
+      }
+      if (inventoryBefore) {
+        await db.agentInventory.update({
+          where: { agentId_productId: { agentId: agent.id, productId: product.id } },
+          data: {
+            quantity: inventoryBefore.quantity,
+            quantitySold: inventoryBefore.quantitySold,
+            wholesaleCostSnapshot: inventoryBefore.wholesaleCostSnapshot,
+          },
+        });
+      } else {
+        await db.agentInventory.deleteMany({ where: { agentId: agent.id, productId: product.id } });
+      }
+      const ledgerIdsAfter = (await db.walletLedger.findMany({ where: { walletId: agentWallet.id }, select: { id: true } })).map((row) => row.id);
+      const newLedgerIds = ledgerIdsAfter.filter((id) => !ledgerIdsBefore.includes(id));
+      if (newLedgerIds.length) await db.walletLedger.deleteMany({ where: { id: { in: newLedgerIds } } });
+      await db.wallet.update({ where: { id: agentWallet.id }, data: { balance: walletBalanceBefore } });
+    }
+  }
+}
+{
   const t = await db.supportTicket.findFirst();
   const r = await call(SUPPORT_MGR, "PATCH", `/api/support/${t!.id}`, { action: "SET_PRIORITY", priority: "WHENEVER" });
   check("AX-11", "support SET_PRIORITY rejects invalid value", r.status === 400, `HTTP ${r.status}`);
