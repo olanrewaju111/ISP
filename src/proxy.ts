@@ -9,6 +9,11 @@ import { db } from "@/lib/db";
  * header lets Next.js attach the nonce to its framework-generated scripts.
  */
 export async function proxy(request: NextRequest) {
+  const started = Date.now();
+  const suppliedTraceId = request.headers.get("x-mwc-trace-id");
+  const requestId = suppliedTraceId && /^[a-zA-Z0-9._:-]{8,96}$/.test(suppliedTraceId)
+    ? suppliedTraceId
+    : randomUUID();
   const nonce = Buffer.from(randomUUID()).toString("base64");
   const isDevelopment = process.env.NODE_ENV !== "production";
   let formActionOrigins: string[] = [];
@@ -59,13 +64,32 @@ export async function proxy(request: NextRequest) {
   const policy = buildContentSecurityPolicy(nonce, isDevelopment, formActionOrigins);
 
   const requestHeaders = new Headers(request.headers);
-  requestHeaders.set("x-nonce", nonce);
-  requestHeaders.set("Content-Security-Policy", policy);
+  requestHeaders.set("x-mwc-trace-id", requestId);
+  const isApiRequest = request.nextUrl.pathname === "/api" || request.nextUrl.pathname.startsWith("/api/");
+  if (!isApiRequest) {
+    requestHeaders.set("x-nonce", nonce);
+    requestHeaders.set("Content-Security-Policy", policy);
+  }
+
+  // One authoritative Next.js 16 interception layer handles both page security
+  // and API request correlation. Record metadata only; never log query/body values.
+  if (/^(1|true|yes|on)$/i.test(process.env.HFX_LOG_ENABLED ?? "false") &&
+      /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_HTTP_ENABLED ?? "true")) {
+    console.log(JSON.stringify({
+      timestamp: new Date().toISOString(), level: "info", service: process.env.HFX_LOG_SERVICE ?? "myworldconnect",
+      category: "http", event: "request.received", requestId, method: request.method,
+      pathname: request.nextUrl.pathname, queryCount: [...request.nextUrl.searchParams.keys()].length,
+      queryKeys: [...new Set([...request.nextUrl.searchParams.keys()].map((key) => key.slice(0, 64)))].slice(0, 50),
+      contentType: request.headers.get("content-type"), durationMs: Date.now() - started,
+    }));
+  }
 
   const response = routedUrl
     ? NextResponse.rewrite(routedUrl, { request: { headers: requestHeaders } })
     : NextResponse.next({ request: { headers: requestHeaders } });
-  response.headers.set("Content-Security-Policy", policy);
+  response.headers.set("x-mwc-trace-id", requestId);
+  response.headers.set("server-timing", `mwc-proxy;dur=${Date.now() - started}`);
+  if (!isApiRequest) response.headers.set("Content-Security-Policy", policy);
   // Never let an intermediary replay nonce-bearing HTML to another request.
   if (request.method === "GET" && request.headers.get("accept")?.toLowerCase().includes("text/html")) {
     response.headers.set("Cache-Control", "private, no-store, max-age=0");
@@ -76,7 +100,7 @@ export async function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     {
-      source: "/((?!api|_next/static|_next/image|favicon.ico).*)",
+      source: "/((?!_next/static|_next/image|favicon.ico).*)",
       missing: [
         { type: "header", key: "next-router-prefetch" },
         { type: "header", key: "purpose", value: "prefetch" },
