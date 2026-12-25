@@ -1,4 +1,5 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { logEvent } from "@/lib/observability";
 import { db } from "@/lib/db";
 import { ApiError } from "@/lib/api";
 import { dispatchOtp } from "@/lib/otp-delivery";
@@ -300,8 +301,11 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
 export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
   claimed: number; confirmed: number; retried: number; escalated: number;
 }> {
+  const runId = randomUUID();
+  const started = Date.now();
   const now = new Date();
   const staleLeaseBefore = new Date(now.getTime() - 5 * 60_000);
+  logEvent("info", "worker", "hotspot.disconnect.started", { runId, requestedLimit: limit });
   const jobs = await db.hotspotDisconnectJob.findMany({
     where: {
       OR: [
@@ -325,6 +329,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
     });
     if (claim.count !== 1) continue;
     result.claimed++;
+    logEvent("info", "worker", "hotspot.disconnect.job_claimed", { runId, jobId: job.id, attempt: job.attempts + 1 });
     let failure: string | null = null;
     try {
       // A prior Disconnect-ACK may have been received just before the worker
@@ -345,6 +350,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
             data: { status: "CONFIRMED", resolvedAt: new Date(), lastError: null },
           });
           result.confirmed++;
+          logEvent("info", "worker", "hotspot.disconnect.job_confirmed", { runId, jobId: job.id, evidence: "accounting_stop" });
           continue;
         }
       }
@@ -382,6 +388,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
         data: { status: "CONFIRMED", resolvedAt: new Date(), lastError: null },
       });
       result.confirmed++;
+      logEvent("info", "worker", "hotspot.disconnect.job_confirmed", { runId, jobId: job.id, adapter: outcome!.adapter });
       continue;
     }
     const attempts = job.attempts + 1;
@@ -396,7 +403,12 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
       },
     });
     if (escalated) result.escalated++; else result.retried++;
+    logEvent(escalated ? "error" : "warn", "worker", escalated ? "hotspot.disconnect.job_escalated" : "hotspot.disconnect.job_retry_scheduled", {
+      runId, jobId: job.id, attempt: attempts, maxAttempts: job.maxAttempts,
+      errorName: failure ? "EnforcementFailure" : "unknown", nextAttemptInMinutes: delayMinutes,
+    });
   }
+  logEvent("info", "worker", "hotspot.disconnect.completed", { runId, durationMs: Date.now() - started, found: jobs.length, ...result });
   return result;
 }
 
