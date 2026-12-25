@@ -4,6 +4,8 @@ import { db } from "@/lib/db";
 import { newCorrelationId } from "@/lib/audit";
 import { recordEnforcement } from "@/lib/enforcement";
 import { dispatchEnforcement } from "@/lib/gateway";
+import { createHash } from "node:crypto";
+import { logSpan, logEvent } from "@/lib/observability";
 
 export function periodKeyFor(policy: { period: string }, ref: Date = new Date()): string {
   // All period boundaries are UTC — the previous MONTHLY branch mixed server-local
@@ -19,7 +21,7 @@ export function periodKeyFor(policy: { period: string }, ref: Date = new Date())
 }
 
 /** FR-FUP-010/011/012: evaluate usage vs threshold, notify at configured levels, enforce on breach. */
-export async function evaluateFup(subscriptionId: string, correlationId?: string): Promise<void> {
+async function evaluateFupInternal(subscriptionId: string, correlationId?: string): Promise<void> {
   const corr = correlationId ?? newCorrelationId("fup");
   const sub = await db.subscription.findUnique({
     where: { id: subscriptionId },
@@ -194,11 +196,19 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
   await db.subscription.update({ where: { id: subscriptionId }, data: { fupState: newState } }).catch(() => { });
 }
 
+export async function evaluateFup(subscriptionId: string, correlationId?: string): Promise<void> {
+  const corr = correlationId ?? newCorrelationId("fup");
+  const subscriptionFingerprint = createHash("sha256").update(subscriptionId).digest("hex").slice(0, 16);
+  return logSpan("worker", "fup.evaluate", { correlationId: corr, subscriptionFingerprint }, () =>
+    evaluateFupInternal(subscriptionId, corr),
+  );
+}
+
 /**
  * Accounting-tick FUP sweep — evaluates every active subscription with a policy.
  * Called by the processors runner; idempotent per period (notifiedLevels dedupe).
  */
-export async function runFupSweep(correlationId?: string): Promise<{ evaluated: number; enforced: number; notified: number }> {
+async function runFupSweepInternal(correlationId?: string): Promise<{ evaluated: number; enforced: number; notified: number }> {
   const corr = correlationId ?? newCorrelationId("fup-sweep");
   // The sweep must cover the ENTIRE active estate (L4 scale: 500+ subscriptions), so
   // paginate with a cursor — a single take:200 page silently skipped the rest.
@@ -224,4 +234,19 @@ export async function runFupSweep(correlationId?: string): Promise<{ evaluated: 
   const notified = (await db.notification.count()) - beforeNotifications;
   const enforced = await db.fupEvent.count({ where: { type: "ENFORCEMENT_APPLIED" } }) > 0 ? 1 : 0;
   return { evaluated, enforced, notified };
+}
+
+
+export async function runFupSweep(correlationId?: string): Promise<{ evaluated: number; enforced: number; notified: number }> {
+  const corr = correlationId ?? newCorrelationId("fup-sweep");
+  const started = Date.now();
+  logEvent("info", "worker", "fup.sweep.started", { correlationId: corr });
+  try {
+    const result = await runFupSweepInternal(corr);
+    logEvent("info", "worker", "fup.sweep.completed", { correlationId: corr, durationMs: Date.now() - started, ...result });
+    return result;
+  } catch (error) {
+    logEvent("error", "worker", "fup.sweep.failed", { correlationId: corr, durationMs: Date.now() - started, errorName: error instanceof Error ? error.name : "unknown" });
+    throw error;
+  }
 }
