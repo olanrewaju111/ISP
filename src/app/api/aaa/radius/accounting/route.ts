@@ -6,6 +6,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { ingestAccounting, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure, type RadiusAccountingPayload } from "@/lib/aaa/radius";
 import { clientIp } from "@/lib/rate-limit";
 import { audit, newCorrelationId } from "@/lib/audit";
+import { createHash } from "node:crypto";
+import { logEvent } from "@/lib/observability";
 
 function n(v: unknown, max = 4294967295): number | undefined {
   if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) return undefined;
@@ -27,7 +29,10 @@ function pick(body: Record<string, unknown>, ...keys: string[]): unknown {
 }
 
 export async function POST(req: NextRequest) {
+  const started = Date.now();
+  const correlationId = newCorrelationId("rad-acct");
   const ip = clientIp(req);
+  logEvent("info", "radius", "accounting.request_received", { correlationId, callerIp: ip, contentType: req.headers.get("content-type"), userAgent: req.headers.get("user-agent") });
   // Brute-force gate BEFORE verification (see authorize route rationale).
   if (!radiusSecretGate(ip).allowed) {
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429 });
@@ -68,6 +73,7 @@ export async function POST(req: NextRequest) {
   }
 
   const sessionKey = String(pick(body, "sessionKey", "Acct-Unique-Session-Id", "Acct-Session-Id", "acct-session-id") ?? "");
+  logEvent("info", "radius", "accounting.payload_parsed", { correlationId, statusType, nasIdentifier, usernameFingerprint: userName ? createHash("sha256").update(userName).digest("hex").slice(0, 16) : null, sessionFingerprint: sessionKey ? createHash("sha256").update(sessionKey).digest("hex").slice(0, 16) : null, fieldNames: Object.keys(body).sort() });
   const userName = String(pick(body, "userName", "User-Name", "user-name") ?? "");
   const isLifecycleEvent = statusType === "ACCOUNTING_ON" || statusType === "ACCOUNTING_OFF";
   if (!isLifecycleEvent && (!sessionKey || !userName)) {
@@ -117,6 +123,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const result = await ingestAccounting(payload);
+    logEvent(result.processed ? "info" : "warn", "radius", "accounting.processed", { correlationId, statusType, nasIdentifier, processed: result.processed, anomaly: result.anomaly ?? null, sessionId: result.sessionId ?? null, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "RADIUS_ACCOUNTING_EVENT",
@@ -131,7 +138,7 @@ export async function POST(req: NextRequest) {
         sessionId: result.sessionId ?? null,
       },
       source: "radius_rest",
-      correlationId: newCorrelationId("rad-acct"),
+      correlationId,
     }).catch(() => undefined);
     // A bounded serializable retry exhaustion is transient and no accounting
     // event was committed. Return 503 (not an acknowledged 200) so FreeRADIUS /
@@ -148,6 +155,7 @@ export async function POST(req: NextRequest) {
     // PII redaction: log only the error class, never the payload (usernames, framed IPs)
     // into server logs (adversarial sweep finding).
     const e = err as { code?: string; message?: string };
+    logEvent("error", "radius", "accounting.failed", { correlationId, errorCode: e?.code ?? "UNKNOWN", errorMessage: typeof e?.message === "string" ? e.message.slice(0, 160) : undefined, durationMs: Date.now() - started });
     console.error("[radius-accounting] processing failure", e?.code ?? "UNKNOWN", typeof e?.message === "string" ? e.message.slice(0, 160) : "");
     return NextResponse.json({ ok: false, error: "PROCESSING", message: "Accounting event could not be processed" }, { status: 500 });
   }
