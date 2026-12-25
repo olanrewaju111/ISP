@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
       ? parsed as Record<string, unknown>
       : {};
     const code = (str(body.code, 32) ?? "").toUpperCase();
-    await trace("REQUEST_PARAMETERS", "PASS", { parameterNames: Object.keys(body).sort(), voucherPresent: Boolean(code), voucherMasked: maskedCode(code), macPresent: Boolean(body.mac), nas: str(body.nas, 60), clientIpPresent: Boolean(body.ip), dstPresent: Boolean(body.dst), dstLength: typeof body.dst === "string" ? body.dst.length : 0, chapIdPresent: Boolean(body.chapIdHex), chapChallengePresent: Boolean(body.chapChallengeHex) });
+    await trace("REQUEST_PARAMETERS", "PASS", { parameterNames: Object.keys(body).sort(), voucherPresent: Boolean(code), voucherMasked: maskedCode(code), macPresent: Boolean(body.mac), nasFingerprint: typeof body.nas === "string" && body.nas.trim() ? createHash("sha256").update(body.nas.trim().slice(0, 60).toUpperCase()).digest("hex").slice(0, 16) : null, clientIpPresent: Boolean(body.ip), dstPresent: Boolean(body.dst), dstLength: typeof body.dst === "string" ? body.dst.length : 0, chapIdPresent: Boolean(body.chapIdHex), chapChallengePresent: Boolean(body.chapChallengeHex) });
     const voucherKey = createHash("sha256").update(code).digest("hex");
     const mac = str(body.mac, 40) ?? "";
     const nas = str(body.nas, 60);
