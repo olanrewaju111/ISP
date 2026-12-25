@@ -16,7 +16,8 @@ import { logEvent } from "@/lib/observability";
 export async function POST(req: NextRequest) {
   const started = Date.now();
   const correlationId = newCorrelationId("flw");
-  logEvent("info", "provider", "flutterwave.webhook.received", { correlationId });
+  const requestId = req.headers.get("x-mwc-trace-id") ?? undefined;
+  logEvent("info", "provider", "flutterwave.webhook.received", { requestId, correlationId });
   const rawBody = await req.text();
   const headers: Record<string, string> = {};
   req.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
@@ -24,7 +25,7 @@ export async function POST(req: NextRequest) {
   // 1. FR-PAY-002: validate the notification signature first — reject fakes before parsing.
   const verdict = flutterwaveAdapter.verifyWebhook(headers, rawBody);
   if (!verdict.valid) {
-    logEvent("warn", "provider", "flutterwave.webhook.signature_rejected", { correlationId, durationMs: Date.now() - started });
+    logEvent("warn", "provider", "flutterwave.webhook.signature_rejected", { requestId, correlationId, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "PAYMENT_WEBHOOK_REJECTED",
@@ -37,7 +38,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: { code: "SIGNATURE_INVALID", message: verdict.reason } }, { status: 401 });
   }
 
-  logEvent("info", "provider", "flutterwave.webhook.signature_accepted", { correlationId, eventType: verdict.event });
+  logEvent("info", "provider", "flutterwave.webhook.signature_accepted", { requestId, correlationId, eventType: verdict.event });
 
   // 2. Map the event to our payment record.
   const data = verdict.data ?? {};
@@ -45,7 +46,7 @@ export async function POST(req: NextRequest) {
   const flwTxId = data.id !== undefined && data.id !== null ? String(data.id) : undefined;
   const payment = reference ? await db.payment.findUnique({ where: { reference } }) : null;
   if (!payment) {
-    logEvent("warn", "provider", "flutterwave.webhook.unmatched", { correlationId, durationMs: Date.now() - started });
+    logEvent("warn", "provider", "flutterwave.webhook.unmatched", { requestId, correlationId, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "PAYMENT_WEBHOOK_UNMATCHED",
@@ -62,7 +63,7 @@ export async function POST(req: NextRequest) {
   // 3. FR-PAY-003: confirm server-to-server with Flutterwave before money moves.
   const verification = await flutterwaveAdapter.verifyTransaction(reference);
   if (!verification.verified) {
-    logEvent("warn", "provider", "flutterwave.webhook.verification_failed", { correlationId, durationMs: Date.now() - started });
+    logEvent("warn", "provider", "flutterwave.webhook.verification_failed", { requestId, correlationId, durationMs: Date.now() - started });
     const providerStatus = String(data.status ?? verification.status ?? "unknown");
 
     // A signed callback is not sufficient proof of a failed/expired transaction.
@@ -213,6 +214,6 @@ export async function POST(req: NextRequest) {
     correlationId,
     allowRescue: true,
   });
-  logEvent("info", "provider", "flutterwave.webhook.completed", { correlationId, durationMs: Date.now() - started, settled: Boolean(settled) });
+  logEvent("info", "provider", "flutterwave.webhook.completed", { requestId, correlationId, durationMs: Date.now() - started, settled: Boolean(settled) });
   return NextResponse.json({ ok: true, data: settled });
 }
