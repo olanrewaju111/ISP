@@ -108,7 +108,7 @@ export async function POST(req: NextRequest) {
     origin: safeText(req.headers.get("origin"), 256),
     referer: (() => {
       const value = req.headers.get("referer");
-      try { const u = value ? new URL(value) : null; return u ? { origin: u.origin, pathname: u.pathname } : null; }
+      try { const u = value ? new URL(value) : null; return u ? { origin: safeText(u.origin, 256), pathname: safeText(u.pathname, 256) } : null; }
       catch { return { present: Boolean(value), parseable: false }; }
     })(),
     secFetchSite: safeText(req.headers.get("sec-fetch-site"), 64),
