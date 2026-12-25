@@ -79,21 +79,33 @@ async function expireStaleVouchers(): Promise<{ expired: number }> {
   return { expired };
 }
 
-/** FR-SUP-007: SLA breach sweep — escalate tickets whose slaDueAt has passed. */
+/** FR-SUP-007: SLA breach sweep — claim each ticket once before emitting side effects. */
 async function runTicketSlaSweep(correlationId: string): Promise<{ escalated: number }> {
   const now = new Date();
   const breached = await db.supportTicket.findMany({
     where: { status: { in: ["OPEN", "IN_PROGRESS"] }, slaDueAt: { lt: now } },
     take: 100,
   });
+  let escalated = 0;
   for (const t of breached) {
-    await db.supportTicket.update({ where: { id: t.id }, data: { status: "ESCALATED" } });
-    await db.ticketMessage.create({
-      data: {
-        ticketId: t.id, authorType: "SYSTEM", authorName: "SLA monitor",
-        body: `SLA breach: this ${t.priority.toLowerCase()}-priority ticket passed its due time and has been escalated automatically (FR-SUP-007).`,
-      },
+    // Claim + system message are atomic. Concurrent processor runs may both read
+    // the ticket, but only one can move the still-overdue OPEN/IN_PROGRESS row.
+    const claimed = await db.$transaction(async (tx) => {
+      const done = await tx.supportTicket.updateMany({
+        where: { id: t.id, status: { in: ["OPEN", "IN_PROGRESS"] }, slaDueAt: { lt: now } },
+        data: { status: "ESCALATED" },
+      });
+      if (done.count !== 1) return false;
+      await tx.ticketMessage.create({
+        data: {
+          ticketId: t.id, authorType: "SYSTEM", authorName: "SLA monitor",
+          body: `SLA breach: this ${t.priority.toLowerCase()}-priority ticket passed its due time and has been escalated automatically (FR-SUP-007).`,
+        },
+      });
+      return true;
     });
+    if (!claimed) continue;
+    escalated++;
     if (t.customerAccountId) {
       await sendNotification({
         audienceType: "CUSTOMER", customerAccountId: t.customerAccountId,
@@ -105,7 +117,7 @@ async function runTicketSlaSweep(correlationId: string): Promise<{ escalated: nu
     }
     await audit({ actor: null, action: "TICKET_SLA_ESCALATE", entityType: "SupportTicket", entityId: t.id, after: { slaDueAt: t.slaDueAt }, correlationId });
   }
-  return { escalated: breached.length };
+  return { escalated };
 }
 
 /** BR-042 Stage-8: end LIVE campaigns whose effective window closed or whose

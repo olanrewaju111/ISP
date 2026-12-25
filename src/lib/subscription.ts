@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 // Subscription engine — FR-SUB-001..018, FR-REN-001..013, SRS 6.1 lifecycle
 // States: DRAFT → PENDING_PAYMENT → SCHEDULED → ACTIVE → EXPIRED | SUSPENDED | CANCELLED | FAILED
 import { db } from "@/lib/db";
 import { HOTSPOT_WALKIN_CUSTOMER_CODE } from "@/lib/social-bundles";
-import { audit, newCorrelationId } from "@/lib/audit";
+import { audit, auditInTx, newCorrelationId } from "@/lib/audit";
 import { debitWallet, debitWalletInTx, creditWallet, WalletError, notifyAccount } from "@/lib/wallet";
 import { recordEnforcement } from "@/lib/network";
 import { dispatchEnforcement } from "@/lib/gateway";
@@ -257,24 +258,30 @@ export async function activateSubscriptionInternal(subId: string, activationTime
   // carry the status we validated; a lost race re-reads — if a concurrent
   // activation won, idempotent success; otherwise the state moved somewhere we
   // must not override.
-  const done = await db.subscription.updateMany({
-    where: { id: subId, status: sub.status },
-    data: {
-      status: "ACTIVE",
-      activationTime,
-      expiryTime: expiry,
-      fupState: sub.product.fupPolicyId ? "NORMAL" : "NOT_APPLICABLE",
-      renewalAttempts: 0,
-    },
+  const activated = await db.$transaction(async (tx) => {
+    const done = await tx.subscription.updateMany({
+      where: { id: subId, status: sub.status },
+      data: {
+        status: "ACTIVE",
+        activationTime,
+        expiryTime: expiry,
+        fupState: sub.product.fupPolicyId ? "NORMAL" : "NOT_APPLICABLE",
+        renewalAttempts: 0,
+      },
+    });
+    if (done.count !== 1) return false;
+    // Lifecycle history is part of the state transition. If event persistence
+    // fails, the ACTIVE write rolls back and the processor can safely retry.
+    await tx.subscriptionEvent.create({
+      data: { subscriptionId: subId, event: "ACTIVATED", fromStatus: sub.status, toStatus: "ACTIVE", actor: actor?.name ?? "system", note: `Valid until ${expiry.toISOString().slice(0, 10)}`, correlationId },
+    });
+    return true;
   });
-  if (done.count === 0) {
+  if (!activated) {
     const now = await db.subscription.findUnique({ where: { id: subId }, select: { status: true } });
     if (now?.status === "ACTIVE") return; // concurrent activation won — idempotent no-op
     throw new SubError("CONCURRENT_MODIFICATION", `Subscription state moved to ${now?.status ?? "?"} during activation`);
   }
-  await db.subscriptionEvent.create({
-    data: { subscriptionId: subId, event: "ACTIVATED", fromStatus: sub.status, toStatus: "ACTIVE", actor: actor?.name ?? "system", note: `Valid until ${expiry.toISOString().slice(0, 10)}`, correlationId },
-  });
   await audit({ actor, action: "SUBSCRIPTION_ACTIVATE", entityType: "Subscription", entityId: subId, before: { status: sub.status }, after: { status: "ACTIVE", expiry }, correlationId });
 
   // HotSpot service profiles are carried in the RADIUS Access-Accept on
@@ -309,141 +316,209 @@ export async function activateNow(subId: string, actor: SessionUser): Promise<vo
   await activateSubscriptionInternal(subId, new Date(), actor);
 }
 
-/** Renewal — full debit or nothing (BR-010), atomic + idempotent (BR-011, FR-REN-007). */
-export async function renewSubscription(subId: string, actor: SessionUser | null, opts?: { correlationId?: string; skipEligibility?: boolean }): Promise<{ renewed: boolean; newExpiry: Date | null; reason?: string }> {
-  const correlation = opts?.correlationId ?? newCorrelationId("ren");
+/** Renewal — debit, rollover, subscription state and lifecycle event commit atomically. */
+export async function renewSubscription(subId: string, actor: SessionUser | null, opts?: { correlationId?: string; skipEligibility?: boolean; idempotencyKey?: string; expectedExpiryTime?: Date | null }): Promise<{ renewed: boolean; newExpiry: Date | null; reason?: string }> {
+  const idempotencyKey = opts?.idempotencyKey?.trim();
+  if (idempotencyKey && (idempotencyKey.length < 16 || idempotencyKey.length > 128)) {
+    throw new SubError("INVALID_IDEMPOTENCY_KEY", "Renewal idempotency key must be 16-128 characters");
+  }
+  const idempotencyHash = idempotencyKey
+    ? createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32)
+    : null;
+  const correlation = idempotencyHash ? `renew-request-${idempotencyHash}` : (opts?.correlationId ?? newCorrelationId("ren"));
   const sub = await db.subscription.findUnique({
     where: { id: subId },
     include: { product: true, account: { include: { wallet: true } }, service: true },
   });
   if (!sub) throw new SubError("NOT_FOUND", "Subscription not found", 404);
+  if (opts?.expectedExpiryTime !== undefined) {
+    const expected = opts.expectedExpiryTime?.getTime() ?? null;
+    const actual = sub.expiryTime?.getTime() ?? null;
+    if (actual !== expected) {
+      if (sub.lastRenewalAt && sub.expiryTime && (expected === null || sub.expiryTime.getTime() > expected)) {
+        return { renewed: true, newExpiry: sub.expiryTime, reason: "ALREADY_RENEWED" };
+      }
+      throw new SubError("CONCURRENT_MODIFICATION", "Subscription expiry changed since the renewal was requested; reload before starting another cycle");
+    }
+  }
+  if (idempotencyHash) {
+    const priorEvent = await db.subscriptionEvent.findFirst({
+      where: { subscriptionId: subId, event: "RENEWAL_SUCCESS", correlationId: correlation },
+      select: { id: true },
+    });
+    if (priorEvent) {
+      const current = await db.subscription.findUnique({ where: { id: subId }, select: { expiryTime: true } });
+      return { renewed: true, newExpiry: current?.expiryTime ?? null, reason: "ALREADY_RENEWED" };
+    }
+  }
   if (!["ACTIVE", "EXPIRED"].includes(sub.status)) {
     throw new SubError("NOT_RENEWABLE", `Subscription in status ${sub.status} cannot be renewed`);
   }
   if (!opts?.skipEligibility) await checkEligibility(sub.productId, sub.serviceId);
 
-  // Extend from max(now, current expiry) so early renewals do not lose value.
-  // Computed BEFORE the debit so the ledger reference is DETERMINISTIC PER TARGET
-  // CYCLE (real BR-011 idempotency): a concurrent manual + processor renewal of the
-  // same cycle reuses one reference and the unique ledger row dedupes the money.
-  // The previous `REN-<ref>-<Date.now()>` reference was unique per CALL, so every
-  // concurrent renewal double-charged the wallet (found by the L5 sweep).
-  const base = sub.expiryTime && sub.expiryTime > new Date() && sub.status === "ACTIVE"
+  const now = new Date();
+  // Processor renewals use the expired cycle as a stable reference. Manual
+  // requests override it with a hash of the caller's stable idempotency key.
+  const base = sub.expiryTime && sub.expiryTime > now && sub.status === "ACTIVE"
     ? sub.expiryTime
-    // EXPIRED renewals start "now" — bucketed to the minute so two concurrent calls
-    // share one reference instead of double-charging a single extension.
-    : new Date(Math.floor(Date.now() / 60000) * 60000);
-  const renewRef = `REN-${sub.reference}-${base.getTime()}`;
+    : now;
+  const cycleAnchor = sub.status === "ACTIVE" && sub.expiryTime && sub.expiryTime > now
+    ? sub.expiryTime.getTime()
+    : (sub.expiryTime?.getTime() ?? sub.createdAt.getTime());
+  // Manual requests carry a stable request key across retries, even after
+  // the first commit advances expiryTime. Processor renewals remain cycle-anchored.
+  const renewRef = idempotencyHash
+    ? `REN-${sub.reference}-REQ-${idempotencyHash}`
+    : `REN-${sub.reference}-${cycleAnchor}`;
   const isFree = sub.priceAtPurchase === 0;
-  if (!isFree) {
-    if (!sub.account.wallet) throw new SubError("NO_WALLET", "Customer account has no wallet");
-    try {
-      await debitWallet({
-        walletId: sub.account.wallet.id,
-        amount: sub.priceAtPurchase,
-        type: "RENEWAL",
-        reference: renewRef,
-        note: `Renewal ${sub.reference} — ${sub.product.name}`,
-        actor,
+  if (!isFree && !sub.account.wallet) throw new SubError("NO_WALLET", "Customer account has no wallet");
+
+  const newExpiry = computeExpiry(sub.product, base);
+  try {
+    await db.$transaction(async (tx) => {
+      if (!isFree && sub.account.wallet) {
+        const debit = await debitWalletInTx(tx, {
+          walletId: sub.account.wallet.id,
+          amount: sub.priceAtPurchase,
+          type: "RENEWAL",
+          reference: renewRef,
+          note: `Renewal ${sub.reference} — ${sub.product.name}`,
+        });
+        await auditInTx(tx, {
+          actor: actor ?? null,
+          action: "WALLET_RENEWAL",
+          entityType: "Wallet",
+          entityId: sub.account.wallet.id,
+          after: { amount: sub.priceAtPurchase, type: "RENEWAL", reference: renewRef, balanceAfter: debit.balanceAfter },
+          correlationId: correlation,
+        });
+      }
+
+      const banked = await bankCycleRollover({
+        subscriptionId: subId,
+        boundary: base,
+        trigger: "RENEWAL",
+        actor: actor?.name ?? "renewal-processor",
+        correlationId: correlation,
+        tx,
+      });
+
+      const done = await tx.subscription.updateMany({
+        where: { id: subId, status: { in: ["ACTIVE", "EXPIRED"] }, expiryTime: sub.expiryTime },
+        data: {
+          status: "ACTIVE", expiryTime: newExpiry, lastRenewalAt: now, renewalAttempts: 0,
+          nextRenewalAttemptAt: null, graceUntilAt: null,
+          fupState: sub.fupState === "RESTRICTED" ? "RESTRICTED" : sub.fupState,
+          dataUsedMb: 0, downloadUsedMb: 0, uploadUsedMb: 0,
+        },
+      });
+      if (done.count !== 1) throw new SubError("CONCURRENT_MODIFICATION", "Subscription changed during renewal; transaction rolled back");
+      await tx.subscriptionEvent.create({
+        data: {
+          subscriptionId: subId, event: "RENEWAL_SUCCESS", fromStatus: sub.status,
+          toStatus: "ACTIVE", actor: actor?.name ?? "renewal-processor",
+          note: `Extended to ${newExpiry.toISOString().slice(0, 10)}${isFree ? " (free product)" : ""}${banked.bankedMb > 0 ? ` · rollover +${Math.round(banked.bankedMb)} MB (grace until ${banked.rolloverExpiresAt?.toISOString().slice(0, 16).replace("T", " ")} UTC)` : ""}`,
+          correlationId: correlation,
+        },
+      });
+      await auditInTx(tx, {
+        actor: actor ?? null,
+        action: "SUBSCRIPTION_RENEW",
+        entityType: "Subscription",
+        entityId: subId,
+        before: { status: sub.status, expiryTime: sub.expiryTime },
+        after: { status: "ACTIVE", newExpiry, renewalReference: renewRef },
         correlationId: correlation,
       });
-    } catch (err) {
-      if (err instanceof WalletError && err.code === "DUPLICATE_REFERENCE") {
-        // Concurrent renewal of the same target cycle already charged — idempotent
-        // replay: report success with the extended expiry instead of double-charging.
-        const after = await db.subscription.findUnique({ where: { id: subId } });
-        if (after?.expiryTime && after.expiryTime.getTime() > (sub.expiryTime?.getTime() ?? 0) && ["ACTIVE", "EXPIRED"].includes(after.status)) {
-          return { renewed: true, newExpiry: after.expiryTime, reason: "ALREADY_RENEWED" };
-        }
-        throw new SubError("CONCURRENT_MODIFICATION", "A renewal for this cycle is already in flight — retry shortly");
+      return banked;
+    });
+  } catch (err) {
+    // The event is committed in the same transaction as the debit and expiry
+    // extension. It is therefore the authoritative replay marker for manual
+    // request keys, including a retry that starts after expiryTime advanced.
+    if (idempotencyHash) {
+      const priorEvent = await db.subscriptionEvent.findFirst({
+        where: { subscriptionId: subId, event: "RENEWAL_SUCCESS", correlationId: correlation },
+        select: { id: true },
+      });
+      if (priorEvent) {
+        const current = await db.subscription.findUnique({ where: { id: subId }, select: { expiryTime: true } });
+        return { renewed: true, newExpiry: current?.expiryTime ?? null, reason: "ALREADY_RENEWED" };
       }
-      if (!(err instanceof WalletError && err.code === "INSUFFICIENT_FUNDS")) throw err;
-        // FR-REN-009/BR-010: no partial debit, notify customer.
-        // FR-REN-010/011: schedule the next retry and open a grace window per settings.
-        const [retryMin, maxAttempts, graceHours] = await Promise.all([
-          getNumberSetting("renewal_retry_minutes", 120),
-          getNumberSetting("renewal_max_attempts", 3),
-          getNumberSetting("grace_period_hours", 24),
-        ]);
-        const attempts = sub.renewalAttempts + 1;
-        const exhausted = attempts >= Math.max(sub.maxRenewalAttempts, maxAttempts);
-        const nextAttempt = new Date(Date.now() + retryMin * 60000);
-        await db.subscription.update({
+    }
+    if (opts?.expectedExpiryTime !== undefined) {
+      const current = await db.subscription.findUnique({
+        where: { id: subId }, select: { expiryTime: true, lastRenewalAt: true },
+      });
+      const expected = opts.expectedExpiryTime?.getTime() ?? null;
+      if (current?.lastRenewalAt && current.expiryTime && (expected === null || current.expiryTime.getTime() > expected)) {
+        return { renewed: true, newExpiry: current.expiryTime, reason: "ALREADY_RENEWED" };
+      }
+    }
+    if (err instanceof WalletError && err.code === "INSUFFICIENT_FUNDS") {
+      const [retryMin, maxAttempts, graceHours] = await Promise.all([
+        getNumberSetting("renewal_retry_minutes", 120),
+        getNumberSetting("renewal_max_attempts", 3),
+        getNumberSetting("grace_period_hours", 24),
+      ]);
+      const attempts = sub.renewalAttempts + 1;
+      const limit = Math.max(sub.maxRenewalAttempts, maxAttempts);
+      const exhausted = attempts >= limit;
+      const nextAttempt = new Date(Date.now() + retryMin * 60000);
+      await db.$transaction(async (tx) => {
+        await tx.subscription.update({
           where: { id: subId },
           data: {
             renewalAttempts: attempts,
             nextRenewalAttemptAt: exhausted ? null : nextAttempt,
-            // Grace keeps expired auto-renew subs reachable (throttled) while retries run
             graceUntilAt: sub.status === "EXPIRED" ? new Date(Date.now() + graceHours * 36e5) : sub.graceUntilAt,
+            ...(exhausted ? { autoRenew: false } : {}),
           },
         });
-        await db.subscriptionEvent.create({
-          data: { subscriptionId: subId, event: "RENEWAL_FAILED", fromStatus: sub.status, toStatus: sub.status, actor: actor?.name ?? "renewal-processor", note: exhausted
-            ? `Insufficient funds — retry limit reached (attempt ${attempts}/${Math.max(sub.maxRenewalAttempts, maxAttempts)}), auto-renew suspended (FR-REN-010)`
-            : `Insufficient funds — next retry ${nextAttempt.toISOString().slice(0, 16).replace("T", " ")} UTC (FR-REN-010)`, correlationId: correlation },
+        await tx.subscriptionEvent.create({
+          data: {
+            subscriptionId: subId, event: "RENEWAL_FAILED", fromStatus: sub.status, toStatus: sub.status,
+            actor: actor?.name ?? "renewal-processor",
+            note: exhausted
+              ? `Insufficient funds — retry limit reached (attempt ${attempts}/${limit}), auto-renew suspended (FR-REN-010)`
+              : `Insufficient funds — next retry ${nextAttempt.toISOString().slice(0, 16).replace("T", " ")} UTC (FR-REN-010)`,
+            correlationId: correlation,
+          },
         });
-        if (exhausted) {
-          await db.subscription.update({ where: { id: subId }, data: { autoRenew: false } });
-        }
-        await notifyAccount({
-          customerAccountId: sub.customerAccountId,
-          title: "Auto-renewal needs funding",
-          body: `Your ${sub.product.name} renewal requires ₦${(sub.priceAtPurchase / 100).toFixed(0)} but your wallet balance is lower. Fund your wallet to keep your service active.`,
-          template: "RENEWAL_FAILED",
-          relatedType: "SUBSCRIPTION", relatedId: subId,
-          dedupeKey: `REN-FAIL-${subId}-${new Date().toISOString().slice(0, 10)}`,
-          channels: ["IN_APP", "EMAIL"],
-        });
-        return { renewed: false, newExpiry: null, reason: "INSUFFICIENT_FUNDS" };
+      });
+      await notifyAccount({
+        customerAccountId: sub.customerAccountId,
+        title: "Auto-renewal needs funding",
+        body: `Your ${sub.product.name} renewal requires ₦${(sub.priceAtPurchase / 100).toFixed(0)} but your wallet balance is lower. Fund your wallet to keep your service active.`,
+        template: "RENEWAL_FAILED",
+        relatedType: "SUBSCRIPTION", relatedId: subId,
+        dedupeKey: `REN-FAIL-${subId}-${new Date().toISOString().slice(0, 10)}`,
+        channels: ["IN_APP", "EMAIL"],
+      });
+      return { renewed: false, newExpiry: null, reason: "INSUFFICIENT_FUNDS" };
     }
+    const isDuplicateLedgerReference =
+      (err instanceof WalletError && err.code === "DUPLICATE_REFERENCE") ||
+      (typeof err === "object" && err !== null && "code" in err && (err as { code?: string }).code === "P2002");
+    if (isDuplicateLedgerReference) {
+      // Under a true concurrent insert race PostgreSQL can surface P2002 instead
+      // of our preflight WalletError. Confirm the exact deterministic ledger key
+      // before treating it as an idempotent replay.
+      const duplicateLedger = !isFree
+        ? await db.walletLedger.findUnique({ where: { reference: renewRef }, select: { id: true } })
+        : null;
+      const after = await db.subscription.findUnique({ where: { id: subId } });
+      if (duplicateLedger && after?.lastRenewalAt && after.expiryTime && after.expiryTime > (sub.expiryTime ?? new Date(0))) {
+        return { renewed: true, newExpiry: after.expiryTime, reason: "ALREADY_RENEWED" };
+      }
+      throw new SubError("CONCURRENT_MODIFICATION", "A renewal for this cycle is already committed or being processed; reconcile before retrying");
+    }
+    if (err instanceof SubError) throw err;
+    throw err;
   }
 
-  const newExpiry = computeExpiry(sub.product, base);
-  // Data rollover: bank the ending cycle's unused paid data (hard exclusions apply —
-  // free/promotional/unlimited/bonus/complimentary/reward/bundles/allocations never roll).
-  // The pool adopts the new cycle with the configurable grace deadline; cycle usage
-  // counters reset so the fresh allowance is measured from zero (FR-ROL).
-  const rollover = await bankCycleRollover({
-    subscriptionId: subId,
-    boundary: base,
-    trigger: "RENEWAL",
-    actor: actor?.name ?? "renewal-processor",
-    correlationId: correlation,
-  });
-  // Guarded final write: a cancel/suspend committing between our read and this write
-  // must win — never charge a customer and resurrect a CANCELLED subscription. On a
-  // guard miss the debit is REVERSED and the pre-banking rollover snapshot restored.
-  const done = await db.subscription.updateMany({
-    where: { id: subId, status: { in: ["ACTIVE", "EXPIRED"] } },
-    data: {
-      status: "ACTIVE", expiryTime: newExpiry, lastRenewalAt: new Date(), renewalAttempts: 0, nextRenewalAttemptAt: null, graceUntilAt: null, fupState: sub.fupState === "RESTRICTED" ? "RESTRICTED" : sub.fupState,
-      // New cycle starts with a fresh allowance measurement; the banked rollover pool
-      // (already normalised by bankCycleRollover) survives with its grace deadline.
-      dataUsedMb: 0, downloadUsedMb: 0, uploadUsedMb: 0,
-    },
-  });
-  if (done.count === 0) {
-    if (!isFree && sub.account.wallet) {
-      await creditWallet({
-        walletId: sub.account.wallet.id,
-        amount: sub.priceAtPurchase,
-        type: "REVERSAL",
-        reference: `REV-${renewRef}`,
-        note: `Renewal ${sub.reference} aborted — subscription left renewable state concurrently`,
-        actor,
-        correlationId: correlation,
-      }).catch(() => { /* reconciliation reports the reversal in the ledger audit */ });
-    }
-    await db.subscription.update({
-      where: { id: subId },
-      data: { rolloverMb: sub.rolloverMb, rolloverUsedMb: sub.rolloverUsedMb, rolloverExpiresAt: sub.rolloverExpiresAt, rolloverBankedCycleExpiry: sub.rolloverBankedCycleExpiry },
-    }).catch(() => { });
-    throw new SubError("CONCURRENT_MODIFICATION", "Subscription state changed during renewal — wallet charge reversed");
-  }
-  await db.subscriptionEvent.create({
-    data: { subscriptionId: subId, event: "RENEWAL_SUCCESS", fromStatus: sub.status, toStatus: "ACTIVE", actor: actor?.name ?? "renewal-processor", note: `Extended to ${newExpiry.toISOString().slice(0, 10)}${isFree ? " (free product)" : ""}${rollover.bankedMb > 0 ? ` · rollover +${Math.round(rollover.bankedMb)} MB (grace until ${rollover.rolloverExpiresAt?.toISOString().slice(0, 16).replace("T", " ")} UTC)` : ""}`, correlationId: correlation },
-  });
-  await audit({ actor, action: "SUBSCRIPTION_RENEW", entityType: "Subscription", entityId: subId, after: { newExpiry }, correlationId: correlation });
+  // Post-commit side effects must never make a committed renewal look failed:
+  // the processor may retry a thrown call and charge the next cycle.
   await notifyAccount({
     customerAccountId: sub.customerAccountId,
     title: "Subscription renewed",
@@ -451,7 +526,7 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
     template: "RENEWAL_SUCCESS",
     relatedType: "SUBSCRIPTION", relatedId: subId,
     dedupeKey: `REN-OK-${subId}-${newExpiry.getTime()}`,
-  });
+  }).catch((error) => console.error("[renewal] post-commit notification failed", { subId, correlationId: correlation, error }));
   return { renewed: true, newExpiry };
 }
 
@@ -541,11 +616,25 @@ export async function runRenewalProcessor(correlationId?: string): Promise<{ att
     },
     take: 50,
   });
-  let renewed = 0, failed = 0;
-  for (const sub of due) {
-    const result = await renewSubscription(sub.id, null, { correlationId: corr });
-    if (result.renewed) renewed++; else failed++;
-  }
+  let renewed = 0, failed = 0, attempted = 0;
+  const processOne = async (sub: { id: string; reference: string }) => {
+    attempted++;
+    try {
+      const result = await renewSubscription(sub.id, null, { correlationId: corr });
+      if (result.renewed) renewed++; else failed++;
+    } catch (error) {
+      // A bad record or transient provider/database error must not abort the
+      // remaining renewal batch or prevent later processor stages from running.
+      failed++;
+      console.error("[renewal-processor] subscription renewal failed", {
+        subscriptionId: sub.id,
+        reference: sub.reference,
+        correlationId: corr,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  for (const sub of due) await processOne(sub);
   // Grace pass: expired auto-renew subscriptions inside their grace window retry on schedule
   const grace = await db.subscription.findMany({
     where: {
@@ -556,10 +645,8 @@ export async function runRenewalProcessor(correlationId?: string): Promise<{ att
   });
   for (const sub of grace) {
     if (sub.renewalAttempts >= sub.maxRenewalAttempts) continue;
-    const result = await renewSubscription(sub.id, null, { correlationId: corr });
-    if (result.renewed) renewed++; else failed++;
+    await processOne(sub);
   }
-  const attempted = due.length + grace.length;
   if (attempted) await audit({ actor: null, action: "PROCESSOR_RENEWAL_RUN", entityType: "System", entityId: "renewal-processor", after: { attempted, renewed, failed, graceRetries: grace.length }, correlationId: corr });
   return { attempted, renewed, failed };
 }
