@@ -38,7 +38,7 @@ export async function POST(req: NextRequest) {
   const safeText = (value: string | null, max = 512) =>
     value === null ? null : value.slice(0, max).replace(/[\u0000-\u001f\u007f]/g, (c) =>
       `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
-  const maskMac = (value: string | null) => value ? value.slice(0, 8) + ":••:••:••" : null;
+  const fingerprintMac = (value: string | null) => value ? createHash("sha256").update(value.toUpperCase()).digest("hex").slice(0, 16) : null;
   const isSensitiveQueryKey = (key: string) =>
     /(password|passwd|secret|token|authorization|cookie|voucher|(^|[_-])code($|[_-])|chap|credential|api.?key|session|email|e-mail|phone|mobile|msisdn|mac(?:address)?|ip(?:address)?|customer.?id|subscriber.?id|transaction.?id|provider.?ref|reference|user.?name|username|calling.?station|called.?station)/i.test(key);
   const queryDetails = (u: URL) => {
@@ -104,7 +104,7 @@ export async function POST(req: NextRequest) {
     })(),
     secFetchSite: req.headers.get("sec-fetch-site"),
     contentType: req.headers.get("content-type"),
-    userAgent: safeText(req.headers.get("user-agent"), 300),
+    userAgentFingerprint: createHash("sha256").update(req.headers.get("user-agent") ?? "").digest("hex").slice(0, 16),
     forwardedForPresent: Boolean(req.headers.get("x-forwarded-for")),
   });
 
@@ -146,11 +146,11 @@ export async function POST(req: NextRequest) {
       parameterNames: Object.keys(body).sort(),
       voucherPresent: Boolean(code),
       voucherMasked: code ? code.slice(0, 9) + "••••••••" : null,
-      mac: maskMac(mac || null),
+      macFingerprint: fingerprintMac(mac || null),
       macValid: Boolean(normalizeMac(mac)),
       clientIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16),
       clientIpValid: isIP(ip) !== 0,
-      nas: safeText(nas || null, 60),
+      nasFingerprint: nas ? createHash("sha256").update(nas.toUpperCase()).digest("hex").slice(0, 16) : null,
       chapIdPresent: Boolean(chapIdHex),
       chapIdLength: chapIdHex.length,
       chapIdFormatValid: /^[0-9a-fA-F]{2}$/.test(chapIdHex),
