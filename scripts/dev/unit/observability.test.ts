@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { sanitizeLogData } from "../../../src/lib/observability";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { logEvent, sanitizeLogData } from "../../../src/lib/observability";
 
 const original = {
   enabled: process.env.HFX_LOG_ENABLED,
+  httpEnabled: process.env.HFX_LOG_HTTP_ENABLED,
   stacks: process.env.HFX_LOG_STACKS,
   redact: process.env.HFX_LOG_REDACT_SENSITIVE,
 };
@@ -10,6 +11,8 @@ const original = {
 afterEach(() => {
   if (original.enabled === undefined) delete process.env.HFX_LOG_ENABLED;
   else process.env.HFX_LOG_ENABLED = original.enabled;
+  if (original.httpEnabled === undefined) delete process.env.HFX_LOG_HTTP_ENABLED;
+  else process.env.HFX_LOG_HTTP_ENABLED = original.httpEnabled;
   if (original.stacks === undefined) delete process.env.HFX_LOG_STACKS;
   else process.env.HFX_LOG_STACKS = original.stacks;
   if (original.redact === undefined) delete process.env.HFX_LOG_REDACT_SENSITIVE;
@@ -17,6 +20,33 @@ afterEach(() => {
 });
 
 describe("structured observability sanitization", () => {
+  test("keeps authoritative log envelope fields immune to caller overrides", () => {
+    process.env.HFX_LOG_ENABLED = "1";
+    process.env.HFX_LOG_HTTP_ENABLED = "1";
+    const output = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      logEvent("info", "http", "request.received", {
+        level: "error",
+        category: "security",
+        event: "forged.event",
+        service: "attacker-controlled",
+        timestamp: "2000-01-01T00:00:00.000Z",
+        pid: -1,
+        requestId: "safe-correlation",
+      });
+      const record = JSON.parse(String(output.mock.calls[0][0]));
+      expect(record.level).toBe("info");
+      expect(record.category).toBe("http");
+      expect(record.event).toBe("request.received");
+      expect(record.service).not.toBe("attacker-controlled");
+      expect(record.timestamp).not.toBe("2000-01-01T00:00:00.000Z");
+      expect(record.pid).toBe(process.pid);
+      expect(record.requestId).toBe("safe-correlation");
+    } finally {
+      output.mockRestore();
+    }
+  });
+
   test("keeps sensitive redaction enabled by default", () => {
     delete process.env.HFX_LOG_REDACT_SENSITIVE;
     const result = sanitizeLogData({ password: "hidden", url: "https://example.test/?access_token=hidden" }) as any;
