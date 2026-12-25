@@ -119,6 +119,15 @@ describe("structured observability sanitization", () => {
     expect(large.url.fingerprint).toBeNull();
   });
 
+  test("redacts opaque tokens in absolute URLs, including named recovery paths", () => {
+    const recovery = sanitizeLogData({ url: "https://portal.example/reset/secret-token-value" }) as any;
+    const opaque = sanitizeLogData({ url: "https://portal.example/resources/Qx7nP4vR8sT2mK9wL3aB6cD1eF5gH0jU" }) as any;
+    expect(recovery.url.pathname).toBe("/reset/[REDACTED_SEGMENT]");
+    expect(opaque.url.pathname).toBe("/resources/[REDACTED_SEGMENT]");
+    expect(JSON.stringify({ recovery, opaque })).not.toContain("secret-token-value");
+    expect(JSON.stringify({ recovery, opaque })).not.toContain("Qx7nP4vR8sT2mK9wL3aB6cD1eF5gH0jU");
+  });
+
   test("bounds object traversal without materializing every property", () => {
     const source: Record<string, number> = {};
     for (let i = 0; i < 150; i++) source["field" + i] = i;
