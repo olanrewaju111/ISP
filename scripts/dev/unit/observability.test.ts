@@ -77,6 +77,19 @@ describe("structured observability sanitization", () => {
     expect(nested.query.find((item: any) => item.key === "popup").value).toBe("true");
   });
 
+  test("redacts personal identifiers and provider references from diagnostic URLs", () => {
+    process.env.HFX_LOG_REDACT_SENSITIVE = "1";
+    const result = sanitizeLogData({
+      url: "https://provider.example/callback?email=person%40example.com&phone=08012345678&mac=AA%3ABB%3ACC%3ADD%3AEE%3AFF&reference=payment-123&state=ready",
+    }) as any;
+    const values = result.url.query.map((item: any) => [item.key, item.value]);
+    expect(values).toContainEqual(["email", "[REDACTED]"]);
+    expect(values).toContainEqual(["phone", "[REDACTED]"]);
+    expect(values).toContainEqual(["mac", "[REDACTED]"]);
+    expect(values).toContainEqual(["reference", "[REDACTED]"]);
+    expect(values).toContainEqual(["state", "ready"]);
+  });
+
   test("encodes malformed URLs as fingerprints, not raw values", () => {
     const result = sanitizeLogData({ url: "https://bad host.test/?dst=private" }) as { url: { value: string; fingerprint: string } };
     expect(result.url.value).toBe("[UNPARSEABLE_URL]");
