@@ -12,12 +12,15 @@ import { enforceRateLimitStrict, clientIp } from "@/lib/rate-limit";
 import { checkPublicHttpUrl } from "@/lib/url-guard";
 import { getServable, recordClick } from "@/lib/ad-serving";
 import { requireCustomer } from "@/lib/customer-auth";
+import { logHttpResponse, logEvent } from "@/lib/observability";
 
 const PIXEL = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 const pixelResponse = () => new NextResponse(PIXEL, { headers: { "Content-Type": "image/gif", "Cache-Control": "no-store" } });
 
 export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
+  const started = Date.now();
   const { id } = await ctx.params;
+  logEvent("info", "http", "incoming.redirect_request", { method: req.method, path: req.nextUrl.pathname, query: req.nextUrl.search, placementId: id });
   const ip = clientIp(req);
   const now = new Date();
   // Per IP+placement: 5 clicks/minute. HMAC the address so Redis does not
@@ -58,6 +61,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
             const response = NextResponse.redirect(target, 302);
             response.headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
             response.headers.set("Referrer-Policy", "no-referrer");
+            logHttpResponse(response, { route: "/api/ads/[id]/click", placementId: id, durationMs: Date.now() - started });
             return response;
           }
           return pixelResponse();
