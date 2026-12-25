@@ -21,7 +21,7 @@ const BASE = "http://127.0.0.1:3000";
 const TS = Date.now().toString().slice(-8);
 const USER = `br047.${TS}`; // PPPoE username (Service.networkIdentity)
 const MAC_A = "AA-BB-CC-DD-EE-0A"; // the CPE that owns the credentials
-const LAB_NAS = "NAS-LKK-01"; // default NAS-Identifier of the lab client
+const LAB_NAS = "NAS-BENCH-01"; // loopback NAS created by verify-nas-wiring.ts
 const CUSTOMER_EMAIL = `br047.${TS}@heedfx.ng`;
 const CUSTOMER_PASS = "br047-portal-pass";
 
@@ -67,7 +67,7 @@ async function login(email: string, password: string, ip: number): Promise<strin
 /** One real UDP round trip through the lab FreeRADIUS server (radius_lab_client.py). */
 async function radLab(args: string[], env?: Record<string, string>): Promise<{ out: string; accept: boolean; reject: boolean; replied: boolean }> {
   const proc = Bun.spawn(["python3", "-u", "scripts/dev/radius_lab_client.py", ...args], {
-    env: { ...process.env, ...(env ?? {}) },
+    env: { ...process.env, RADIUS_LAB_NAS: LAB_NAS, ...(env ?? {}) },
     stdout: "pipe", stderr: "pipe",
   });
   const out = await new Response(proc.stdout).text();
@@ -97,6 +97,15 @@ if (pre.status === 0 || pre.status >= 500) {
 }
 
 // ---------------------------------------------------------------- fixture
+// The real UDP rail originates on loopback in CI. Use the dedicated bench NAS
+// created by verify-nas-wiring.ts so the strict Packet-Src-IP check sees the
+// exact registered address; never impersonate the production NAS-LKK-01 IP.
+const labNas = await db.nASDevice.findUnique({
+  where: { code: LAB_NAS }, select: { id: true, ipAddress: true, status: true },
+});
+if (!labNas || labNas.ipAddress !== "127.0.0.1" || labNas.status !== "ONLINE") {
+  throw new Error("NAS-BENCH-01 must be provisioned ONLINE at 127.0.0.1 by verify-nas-wiring.ts before PPPoE RADIUS verification");
+}
 // Owner account: PPPOE line with NO secret provisioned yet (the self-service
 // starting point) + a HOTSPOT line (must stay outside the credentials plane).
 const cust = await db.customer.create({ data: { code: `HFX-C-B047${TS}`, name: "BR-047 connection bench", type: "RESIDENTIAL" } });
@@ -106,7 +115,7 @@ await db.customerPortalUser.create({ data: { email: CUSTOMER_EMAIL, passwordHash
 const service = await db.service.create({
   data: {
     code: `HFX-S-B047${TS}`, customerAccountId: account.id, name: "BR-047 probe line",
-    locationText: "LAB", type: "PPPOE", status: "ACTIVE",
+    locationText: "LAB", type: "PPPOE", status: "ACTIVE", nasDeviceId: labNas.id,
     networkIdentity: USER,
     radiusSecret: null, // deliberately unprovisioned — the portal sets the first secret itself
   },
@@ -190,6 +199,14 @@ try {
 
   // ------------------------------------------------ 4. the rotated secret works on the REAL RADIUS rail (BR-043 integration intact)
   const firstUse = await radLab(["auth", USER, secret1!, MAC_A]);
+  if (!firstUse.accept) {
+    const rejectAudits = await db.auditLog.findMany({
+      where: { action: "RADIUS_AUTH_REJECT", createdAt: { gte: new Date(Date.now() - 120_000) } },
+      orderBy: { createdAt: "desc" }, take: 8,
+      select: { entityType: true, entityId: true, afterJson: true },
+    });
+    console.log(`${stamp()} RADIUS reject diagnostics (no credential material): ${JSON.stringify(rejectAudits)}`);
+  }
   check("dial-in with the rotated secret + CPE MAC → Access-Accept (BR-043 first use binds)",
     firstUse.accept, { reply: firstUse.out });
   const boundRow = await db.service.findUnique({ where: { id: service.id }, select: { boundDeviceIdentity: true } });
@@ -197,9 +214,21 @@ try {
     boundRow?.boundDeviceIdentity === "AA:BB:CC:DD:EE:0A", boundRow);
 
   // ------------------------------------------------ 5. the session surfaces in the connection block
-  const labNas = await db.nASDevice.findUnique({ where: { code: LAB_NAS }, select: { id: true } });
   const sessionKey = `br047-sess-${TS}`;
-  await radLab(["acct", USER, "start"], { RADIUS_LAB_SESSION: sessionKey });
+  await radLab(["acct", USER, "start"], { RADIUS_LAB_SESSION: sessionKey, RADIUS_LAB_CALLING_STATION_ID: MAC_A });
+  const acctAudit = await db.auditLog.findFirst({
+    where: { action: "RADIUS_ACCOUNTING_EVENT", entityId: sessionKey },
+    orderBy: { createdAt: "desc" }, select: { afterJson: true },
+  });
+  if (!acctAudit) {
+    const recentAcctReject = await db.auditLog.findFirst({
+      where: { action: "RADIUS_ACCOUNTING_TRANSPORT_REJECT", entityId: `NAS:${LAB_NAS}` },
+      orderBy: { createdAt: "desc" }, select: { afterJson: true },
+    });
+    console.log(`${stamp()} accounting diagnostic: no session audit; event=${recentAcctReject?.afterJson ?? "no transport reject audit"}`);
+  } else {
+    console.log(`${stamp()} accounting diagnostic: ${acctAudit.afterJson}`);
+  }
   let live: { id: string; status: string } | null = null;
   for (let i = 0; i < 40; i++) {
     live = await db.radiusSession.findFirst({
@@ -266,20 +295,41 @@ try {
     limited, { attempts, lastStatus: attempts });
 
   // ------------------------------------------------ 9. rotation propagates to the wire
+  // The API intentionally rejects immediate repeats to prevent double-submit ambiguity.
+  await new Promise((r) => setTimeout(r, 2_100));
   const rotate2 = await custApi(token, `/api/mobile/services/${service.id}/credentials`, {
     method: "POST", body: JSON.stringify({ action: "ROTATE_PASSWORD" }),
   }, stepIp(16));
   const secret2: string | undefined = rotate2.body?.data?.password;
   check("second rotation succeeds (within caps) and differs from the first",
     rotate2.status === 200 && typeof secret2 === "string" && secret2 !== secret1, secret2);
+  // Let the just-issued credential settle before racing duplicate submissions.
+  await new Promise((r) => setTimeout(r, 2_100));
+  // Two simultaneous rotations must not return two credentials while only
+  // one remains active. Exactly one compare-and-swap wins; the other is 409.
+  const concurrentRotations = await Promise.all([17, 18].map((n) =>
+    custApi(token, `/api/mobile/services/${service.id}/credentials`, {
+      method: "POST", body: JSON.stringify({ action: "ROTATE_PASSWORD" }),
+    }, stepIp(n)),
+  ));
+  const rotationStatuses = concurrentRotations.map((r) => r.status).sort((a, b) => a - b);
+  const winningRotation = concurrentRotations.find((r) => r.status === 200);
+  const finalSecret = winningRotation?.body?.data?.password as string | undefined;
+  check("concurrent rotations produce one 200 and one 409 conflict",
+    rotationStatuses[0] === 200 && rotationStatuses[1] === 409 && typeof finalSecret === "string",
+    rotationStatuses);
+  const persistedFinal = await db.service.findUnique({ where: { id: service.id }, select: { radiusSecret: true } });
+  check("the only returned winning secret is the one persisted",
+    !!finalSecret && persistedFinal?.radiusSecret === finalSecret, { returnedSecretMatchesStored: persistedFinal?.radiusSecret === finalSecret });
+
   const oldSecret = await radLab(["auth", USER, secret1!, MAC_A]);
   check("the OLD secret is rejected on the wire after rotation (BAD_PASSWORD, binding untouched)",
     oldSecret.reject, { reply: oldSecret.out });
-  const newSecret = await radLab(["auth", USER, secret2!, MAC_A]);
-  check("the NEW secret authenticates the SAME bound CPE (rotation ≠ unbinding)",
+  const newSecret = await radLab(["auth", USER, finalSecret ?? secret2!, MAC_A]);
+  check("the winning NEW secret authenticates the SAME bound CPE (rotation ≠ unbinding)",
     newSecret.accept, { reply: newSecret.out });
   const boundAfter = await db.service.findUnique({ where: { id: service.id }, select: { boundDeviceIdentity: true } });
-  check("the binding survived both rotations (customer plane cannot unbind itself)",
+  check("the binding survived all rotations (customer plane cannot unbind itself)",
     boundAfter?.boundDeviceIdentity === "AA:BB:CC:DD:EE:0A", boundAfter);
 
   console.log(`\n${stamp()} == summary ==\nline ${service.code} user ${USER}\nsummary flag (no secret) → reveal/rotate audited → caps trip → rotation verified live over UDP\nFAILED: ${failed}`);
