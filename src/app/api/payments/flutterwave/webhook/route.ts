@@ -157,7 +157,7 @@ export async function POST(req: NextRequest) {
           ? await adapter.refundTransaction(verification.providerRef, verification.amount)
           : { status: "REJECTED", reason: "Automated provider refund is unavailable; manual reconciliation required" };
       } catch (error) {
-        outcome = { status: "UNKNOWN", reason: error instanceof Error ? error.message.slice(0, 300) : "Provider refund outcome unknown" };
+        outcome = { status: "UNKNOWN", reason: "Provider refund outcome is unknown; reconciliation is required" };
       }
       await db.$transaction(async (tx) => {
         const current = await tx.refund.findUnique({ where: { id: refund!.id } });
