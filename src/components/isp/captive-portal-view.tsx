@@ -963,13 +963,13 @@ export default function CaptivePortalView() {
                     id="vcode"
                     value={code}
                     onChange={(e) => {
-              const input = e.currentTarget;
-              const next = formatVoucherCodeInputWithCaret(input.value, input.selectionStart);
-              setCode(next.value);
-              requestAnimationFrame(() => {
-                if (input.isConnected) input.setSelectionRange(next.caret, next.caret);
-              });
-            }}
+                      const input = e.currentTarget;
+                      const next = formatVoucherCodeInputWithCaret(input.value, input.selectionStart);
+                      setCode(next.value);
+                      requestAnimationFrame(() => {
+                        if (input.isConnected) input.setSelectionRange(next.caret, next.caret);
+                      });
+                    }}
                     onKeyDown={(e) => { if (e.key === "Enter" && !busy) void connect(); }}
                     placeholder="HFXV-0000-0000-0000"
                     autoCapitalize="characters"
