@@ -12,6 +12,7 @@
 #                    default 0 = production/staging: echo MUST be absent)
 #   RUN_OTP_REGISTRATION=1  opt in to registration (creates a persistent customer)
 #   OTP_TEST_EMAIL          disposable, unique address (required for registration test)
+#   OTP_TEST_PASSWORD       disposable account password (required for registration test)
 #   RUN_RADIUS       1 = prove RADIUS over host UDP 1812 (default 0)
 #   RADIUS_TEST_USERNAME/PASSWORD  disposable lab credentials (required when RUN_RADIUS=1)
 #   STAFF_EMAIL/STAFF_PASS   super-admin credentials (required)
@@ -72,7 +73,7 @@ if [ "${RUN_OTP_REGISTRATION:-0}" = "1" ]; then
   : "${OTP_TEST_EMAIL:?set OTP_TEST_EMAIL to a disposable, unique staging address}"
   : "${OTP_TEST_PASSWORD:?set OTP_TEST_PASSWORD for the disposable staging account}"
   REG=$(curl -sS --max-time 8 -X POST "$BASE/api/mobile/auth/register" -H "$H" \
-    -d "{\\"name\\":\\"Staging Smoke\\",\\"email\\":\\"$OTP_TEST_EMAIL\\",\\"password\\":\\"$OTP_TEST_PASSWORD\\",\\"type\\":\\"RESIDENTIAL\\"}")
+    -d "{\"name\":\"Staging Smoke\",\"email\":\"$OTP_TEST_EMAIL\",\"password\":\"$OTP_TEST_PASSWORD\",\"type\":\"RESIDENTIAL\"}")
   HAS=$(echo "$REG" | rg -c "devVerificationCode" || true)
   if [ "${EXPECT_OTP_ECHO:-0}" = "1" ]; then
     chk "OTP echo present on the DEV profile" "$([ -n "$HAS" ] && echo 1 || echo 0)" "dev profile echoes the code"
