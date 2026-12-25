@@ -53,8 +53,10 @@ export async function POST(req: NextRequest) {
     actor: null, action: "RADIUS_AUTH_REQUEST", entityType: "Radius",
     entityId: correlationId,
     after: {
-      correlationId, callerIp: ip, nas: nasIdentifier,
-      radiusSourceIp: String(body.radiusSourceIp ?? "").slice(0, 45) || null,
+      correlationId,
+      callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16),
+      nas: nasIdentifier,
+      radiusSourceIpFingerprint: body.radiusSourceIp ? createHash("sha256").update(String(body.radiusSourceIp).slice(0, 45)).digest("hex").slice(0, 16) : null,
       authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
       usernamePresent: Boolean(rawUserName), usernameFingerprint,
       callingStationId: maskStation(body.callingStationId ?? body["Calling-Station-Id"]),
