@@ -23,6 +23,7 @@
 //              Stage-8 billing/analytics privacy + permission walls
 //   AX-62      cross-process sequence collision — purchase retries through
 //              P2002 with a reference re-sync instead of a raw 500
+//   AX-67      concurrent customer service creation respects the 12-line cap
 // Mixes HTTP probes against the running dev server with lib/DB-level checks
 // (bun resolves @/ aliases). Fixtures are neutralised at the end.
 import { PrismaClient } from "@prisma/client";
