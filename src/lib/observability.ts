@@ -122,7 +122,7 @@ export function logSpan<T>(category: string, name: string, data: LogData, operat
     logEvent("info", category, `${name}.completed`, { ...data, spanId, durationMs: Date.now() - started });
     return result;
   }).catch((error) => {
-    logEvent("error", category, `${name}.failed`, { ...data, spanId, durationMs: Date.now() - started, error });
+    logEvent("error", category, `${name}.failed`, { ...data, spanId, durationMs: Date.now() - started, errorName: error instanceof Error ? error.name : "UNKNOWN" });
     throw error;
   });
 }
@@ -162,7 +162,7 @@ export function runSubprocess(
     child.stderr?.on("data", (chunk: Buffer) => { const next = appendBounded(stderr, chunk, stderrBytes); stderr = next.value; stderrBytes = next.bytes; stderrTruncated ||= next.truncated; });
     child.on("error", (error) => {
       logEvent("error", "process", "subprocess.failed", {
-        invocationId, command, durationMs: Date.now() - started, error,
+        invocationId, command, durationMs: Date.now() - started, errorName: error instanceof Error ? error.name : "UNKNOWN",
       });
       reject(error);
     });
