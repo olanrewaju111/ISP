@@ -18,3 +18,26 @@ export function formatVoucherCodeInput(value: string): string {
   const formatted = groups.join("-");
   return payload.length < 12 && payload.length % 4 === 0 ? formatted + "-" : formatted;
 }
+
+/**
+ * Keep the caret attached to the same normalized character when separators
+ * are inserted or removed. This prevents mid-string edits jumping to the end
+ * and leaves the caret before an auto-inserted trailing separator.
+ */
+export function formatVoucherCodeInputWithCaret(
+  value: string,
+  selectionStart: number | null,
+): { value: string; caret: number } {
+  const formatted = formatVoucherCodeInput(value);
+  const rawCaret = Math.max(0, Math.min(selectionStart ?? value.length, value.length));
+  const normalizedBeforeCaret = value.slice(0, rawCaret).toUpperCase().replace(/[^A-Z0-9]/g, "").length;
+  const charactersBeforeCaret = Math.min(normalizedBeforeCaret, 16);
+
+  let caret = 0;
+  let seen = 0;
+  while (caret < formatted.length && seen < charactersBeforeCaret) {
+    if (formatted[caret] !== "-") seen++;
+    caret++;
+  }
+  return { value: formatted, caret };
+}
