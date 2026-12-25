@@ -99,6 +99,7 @@ export type RadiusAuthorizeRequest = {
   radiusSourceIp?: string;
   calledStationId?: string;
   callingStationId?: string; // subscriber CPE MAC — hotspot flows AND the BR-043 PPPoE device binding
+  correlationId?: string;
 };
 
 export type RadiusAuthorizeDecision = {
@@ -233,6 +234,14 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
   }
   if (requestingNas && !radiusSourceMatches(requestingNas.ipAddress, req.radiusSourceIp, process.env.NODE_ENV !== "test")) {
     return { accept: false, reason: "NAS_SOURCE_IP_MISMATCH" };
+  }
+  if (requestingNas) {
+    // A verified RADIUS packet proves the NAS is reachable even when the
+    // subscriber is rejected later for credentials or entitlement reasons.
+    await db.nASDevice.updateMany({
+      where: { id: requestingNas.id, status: "ONLINE" },
+      data: { lastSeenAt: new Date() },
+    }).catch(() => undefined);
   }
 
   // --- Revocable hotspot reconnect credential path -------------------------
@@ -381,7 +390,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
       entityId: service.id,
       after: { reason: "NAS_MISMATCH", nas: req.nasIdentifier.slice(0, 60), boundNas: boundNasCode },
       source: "radius_rest",
-      correlationId: newCorrelationId("rad"),
+      correlationId: req.correlationId ?? newCorrelationId("rad"),
     });
     return { accept: false, reason: "NAS_MISMATCH" };
   }
@@ -401,7 +410,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
       entityId: service.id,
       after: { reason: "BAD_PASSWORD", nas: req.nasIdentifier },
       source: "radius_rest",
-      correlationId: newCorrelationId("rad"),
+      correlationId: req.correlationId ?? newCorrelationId("rad"),
     });
     return { accept: false, reason: "BAD_PASSWORD" };
   }
@@ -434,7 +443,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
           boundDevice: service.boundDeviceIdentity ?? "",
           attemptedDevice: canonicalMac(req.callingStationId ?? "") ?? "",
           nas: req.nasIdentifier.slice(0, 60),
-          correlationId: newCorrelationId("rad"),
+          correlationId: req.correlationId ?? newCorrelationId("rad"),
         },
         source: "radius_rest",
       });
@@ -478,7 +487,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
             username: req.userName.slice(0, 60),
             liveNas: foreignNas.map((n) => n.code).join(",").slice(0, 120),
             attemptedNas: incomingNas?.code ?? req.nasIdentifier.slice(0, 60),
-            correlationId: newCorrelationId("rad"),
+            correlationId: req.correlationId ?? newCorrelationId("rad"),
           },
           source: "radius_rest",
         });
@@ -516,7 +525,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
           username: req.userName.slice(0, 60),
           device: pppoeBindDevice,
           nas: req.nasIdentifier.slice(0, 60),
-          correlationId: newCorrelationId("rad"),
+          correlationId: req.correlationId ?? newCorrelationId("rad"),
         },
         source: "radius_rest",
       });
@@ -668,6 +677,7 @@ export type RadiusAccountingPayload = {
   calledStationId?: string;
   callingStationId?: string;
   reportedAt?: Date;
+  correlationId?: string;
 };
 
 /** Compare the packet source with the exact configured RADIUS source address. */
@@ -712,7 +722,7 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   if (p.reportedAt && !Number.isFinite(p.reportedAt.getTime())) {
     return { processed: false, anomaly: "REPORTED_AT_INVALID" };
   }
-  const corr = newCorrelationId("rad");
+  const corr = p.correlationId ?? newCorrelationId("rad");
   const eventReportedAt = p.reportedAt ?? accountingReportedAt(new Date(), p.acctDelayTimeSec);
   // Defensive length caps — rlm_rest payloads are attacker-shapeable once the
   // secret leaks; unbounded strings poison rows and logs (adversarial sweep).
