@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { fingerprintForLogs, logEvent, sanitizeLogData } from "../../../src/lib/observability";
+import { fingerprintForLogs, isSensitiveLogKey, logEvent, sanitizeLogData, sanitizeUrlForLogs } from "../../../src/lib/observability";
 
 const original = {
   enabled: process.env.HFX_LOG_ENABLED,
@@ -69,6 +69,16 @@ describe("structured observability sanitization", () => {
     expect(result.url.query[0].value).toBe("visible");
   });
 
+
+  test("exports the same sensitive-key and URL sanitizer for route diagnostics", () => {
+    process.env.NODE_ENV = "production";
+    expect(isSensitiveLogKey("email")).toBe(true);
+    expect(isSensitiveLogKey("popup")).toBe(false);
+    const safe = sanitizeUrlForLogs("https://example.test/login?email=person%40example.test&popup=true") as any;
+    expect(safe.query[0].key).toBe("[REDACTED_KEY]");
+    expect(safe.query[0].value).toBe("[REDACTED]");
+    expect(safe.query[1]).toMatchObject({ key: "popup", value: "true" });
+  });
 
   test("uses a dedicated HMAC secret for stable non-reversible log fingerprints", () => {
     delete process.env.HFX_LOG_FINGERPRINT_SECRET;
