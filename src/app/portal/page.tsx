@@ -16,6 +16,7 @@ import { api, post, patch } from "@/lib/client";
 import { naira } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { formatVoucherCodeInput } from "@/lib/voucher-format";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -1489,7 +1490,7 @@ function PortalBuy({ reloadHome, go }: { reloadHome: () => void; go: (t: PortalT
         <div className="flex gap-2">
           <Input
             value={voucherCode}
-            onChange={(e) => setVoucherCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 32))}
+            onChange={(e) => setVoucherCode(formatVoucherCodeInput(e.target.value))}
             placeholder="Enter your voucher code"
             className="flex-1"
           />
