@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { runFupSweep } from "@/lib/fup";
 import { logEvent } from "@/lib/observability";
@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   const started = Date.now();
-  const runId = crypto.randomUUID();
+  const runId = randomUUID();
   logEvent("info", "cron", "fup-reconcile.started", { runId, method: req.method, path: req.nextUrl.pathname });
   const secret = process.env.HOTSPOT_ENFORCEMENT_CRON_SECRET ?? "";
   const supplied = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
