@@ -400,7 +400,7 @@ async function runHotspotDisconnectJobProcessorInternal(limit = 25): Promise<{
       if (outcome.status !== "SUCCESS" || outcome.adapter === "SIMULATED") {
         throw new Error(outcome.detail || "NAS did not confirm disconnect");
       }
-    } catch (error) {
+    } catch {
       failure = "NAS enforcement failed; inspect structured worker diagnostics for this job";
     }
     if (!failure) {
