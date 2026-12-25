@@ -7,6 +7,7 @@ A single network action should be traceable across the API, database event strea
 | Activity | Durable evidence | Correlation |
 |---|---|---|
 | RADIUS Access-Accept / Access-Reject | `AuditLog` actions `RADIUS_AUTH_ACCEPT` / `RADIUS_AUTH_REJECT` | `correlationId`; also returned as `X-Correlation-ID` |
+| RADIUS authorization transport rejection | `AuditLog` action `RADIUS_AUTH_TRANSPORT_REJECT` for malformed JSON; sanitized server event for bad shared secrets | `correlationId`; response header `X-Correlation-ID` |
 | RADIUS Accounting Start / Interim / Stop | `RadiusAccounting` and `RadiusSession` | `RadiusAccounting.correlationId` matches `AuditLog` action `RADIUS_ACCOUNTING_EVENT` |
 | Accounting transport/validation rejection | `AuditLog` action `RADIUS_ACCOUNTING_TRANSPORT_REJECT` | `correlationId`; response header `X-Correlation-ID` |
 | NAS reachability test | `AuditLog` action `NAS_DEVICE_TEST` | `correlationId`; includes reachable, unreachable, configured-but-not-probed and not-configured outcomes |
