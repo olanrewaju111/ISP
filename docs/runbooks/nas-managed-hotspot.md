@@ -57,7 +57,18 @@ Start the profile:
 docker compose -f infra/production/docker-compose.yml --profile routeros-logging up -d loki routeros-syslog
 ```
 
-Before configuring routers, add a host firewall rule allowing UDP destination port 5514 only from the exact registered NAS source IP addresses. Do not allow the entire subscriber VLAN, general LAN, or the public Internet. RouterOS remote syslog uses UDP and does not encrypt or authenticate messages; keep it on a trusted management network and treat received messages as untrusted input. Loki is unauthenticated inside the Compose network, so do not publish its port on a non-loopback address or expose it through the reverse proxy.
+Before configuring routers, add a host firewall rule allowing UDP destination port 5514 only from the exact registered NAS source IP addresses. Do not allow the entire subscriber VLAN, general LAN, or the public Internet.
+
+Install the persistent allowlist policy after Docker is running (from the repository root). Use the server's actual private interface IP and comma-separated exact NAS source IPs; the installer validates both and requires interactive confirmation:
+
+```sh
+sudo env MWC_SYSLOG_BIND_IPV4=<private-server-ip> \
+  MWC_SYSLOG_NAS_IPV4S=<nas-ip-1,nas-ip-2> \
+  bash scripts/security/install-routeros-syslog-firewall.sh
+```
+
+Set `MWC_SYSLOG_BIND_IP` in the production `.env` to the same private server IP before starting the Compose profile. The firewall installer creates a dedicated INPUT and DOCKER-USER allowlist and persists it through systemd. Review the generated unit and rules on the host after installation.
+ RouterOS remote syslog uses UDP and does not encrypt or authenticate messages; keep it on a trusted management network and treat received messages as untrusted input. Loki is unauthenticated inside the Compose network, so do not publish its port on a non-loopback address or expose it through the reverse proxy.
 
 Example RouterOS commands (apply to one router at a time, after the server listener and firewall rule are ready):
 
