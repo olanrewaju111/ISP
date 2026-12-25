@@ -29,7 +29,8 @@
 //   4. settle      POST /cashier/status (server-to-server, FR-PAY-003) — the
 //      bearer token is HMAC-SHA512(sorted JSON body, PRIVATE_KEY) + `MerchantId`.
 //      Statuses: SUCCESS | PENDING | FAIL | CLOSE | CANCEL (amounts in kobo).
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { logEvent } from "@/lib/observability";
 import type {
   InitiateContext,
   PaymentProviderAdapter,
@@ -272,23 +273,39 @@ export function mapOpayStatus(
 }
 
 async function opayFetch(path: string, bodyJson: string, bearer: string): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
-  const res = await fetch(`${baseUrl()}${path}`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${bearer}`,
-      MerchantId: merchantId(),
-      "Content-Type": "application/json",
-    },
-    body: bodyJson,
-    cache: "no-store",
-    signal: AbortSignal.timeout(15000),
-  });
+  const callId = randomUUID();
+  const started = Date.now();
+  const endpoint = path.split("?")[0];
+  logEvent("debug", "provider", "opay.request_started", { callId, method: "POST", endpoint });
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl()}${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${bearer}`,
+        MerchantId: merchantId(),
+        "Content-Type": "application/json",
+      },
+      body: bodyJson,
+      cache: "no-store",
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (error) {
+    logEvent("error", "provider", "opay.request_failed", {
+      callId, method: "POST", endpoint, durationMs: Date.now() - started,
+      errorName: error instanceof Error ? error.name : "unknown",
+    });
+    throw error;
+  }
   let body: Record<string, unknown> = {};
   try {
     body = (await res.json()) as Record<string, unknown>;
   } catch {
     body = { code: "PARSE", message: `Unparseable provider response (HTTP ${res.status})` };
   }
+  logEvent(res.ok ? "info" : "warn", "provider", "opay.response_received", {
+    callId, method: "POST", endpoint, httpStatus: res.status, durationMs: Date.now() - started,
+  });
   return { ok: res.ok, status: res.status, body };
 }
 

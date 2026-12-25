@@ -10,6 +10,7 @@ import { auditInTx, audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { creditWalletInTx, debitWalletInTx, WalletError, notifyAccount } from "@/lib/wallet";
 import { remainingRefundableKobo, refundDispatchClaimable } from "@/lib/payments/refund-lifecycle";
+import { safeRefundOutcomeReason } from "@/lib/payment-errors";
 
 const MAX_KOBO = 2_147_483_647;
 function eventData(refundId: string, eventType: string, actorId: string | null, source: string, detail?: string, providerRef?: string) {
@@ -112,17 +113,18 @@ async function dispatchPendingProviderRefund(refundId: string, actorId: string) 
     } else {
       outcome = await adapter.refundTransaction(providerRef!, refund.amount);
     }
-  } catch (error) {
-    outcome = { status: "UNKNOWN", reason: error instanceof Error ? error.message : "Provider request outcome is unknown" };
+  } catch {
+    outcome = { status: "UNKNOWN", reason: "Provider refund outcome is unknown; reconciliation is required" };
   }
 
+  const safeReason = safeRefundOutcomeReason(outcome.status);
   await db.$transaction(async (tx) => {
     const current = await tx.refund.findUnique({ where: { id: refund.id } });
     if (!current || current.status !== "UNKNOWN") return;
     if (outcome.status === "REJECTED") {
       const failed = await tx.refund.updateMany({
         where: { id: current.id, status: "UNKNOWN" },
-        data: { status: "FAILED", failureReason: (outcome.reason ?? "Provider rejected refund").slice(0, 500) },
+        data: { status: "FAILED", failureReason: safeReason },
       });
       if (failed.count !== 1) return;
       const released = await tx.payment.updateMany({
@@ -144,7 +146,7 @@ async function dispatchPendingProviderRefund(refundId: string, actorId: string) 
         });
       }
       await tx.refundEvent.create({
-        data: eventData(current.id, "PROVIDER_REJECTED", actorId, "FLUTTERWAVE", outcome.reason),
+        data: eventData(current.id, "PROVIDER_REJECTED", actorId, "FLUTTERWAVE", safeReason),
       });
       return;
     }
@@ -156,7 +158,7 @@ async function dispatchPendingProviderRefund(refundId: string, actorId: string) 
         status: nextStatus,
         providerRef: outcome.providerRef ?? current.providerRef,
         submittedAt: outcome.status === "SUBMITTED" ? new Date() : null,
-        failureReason: outcome.reason?.slice(0, 500) ?? null,
+        failureReason: outcome.status === "UNKNOWN" ? safeReason : null,
       },
     });
     if (changed.count !== 1) return;
@@ -166,7 +168,7 @@ async function dispatchPendingProviderRefund(refundId: string, actorId: string) 
         outcome.status === "SUBMITTED" ? "PROVIDER_SUBMITTED" : "PROVIDER_OUTCOME_UNKNOWN",
         actorId,
         "FLUTTERWAVE",
-        outcome.reason,
+        safeReason,
         outcome.providerRef,
       ),
     });

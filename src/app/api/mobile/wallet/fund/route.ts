@@ -9,6 +9,7 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
+import { safePaymentInitiationFailure } from "@/lib/payment-errors";
 
 const MAX_FUND_NAIRA = 1_000_000; // Int(4-byte) kobo column guard + provider sanity
 
@@ -101,9 +102,12 @@ export async function POST(req: NextRequest) {
         redirectUrl: body.redirectUrl ? String(body.redirectUrl) : "/",
       });
     } catch (err) {
-      const e = err as Error & { code?: string };
-      await db.payment.update({ where: { id: payment.id }, data: { status: "FAILED", failureReason: e.message.slice(0, 300) } });
-      throw new ApiError(e.code ?? "PROVIDER_ERROR", e.message, 502);
+      const failure = safePaymentInitiationFailure(err);
+      await db.payment.update({
+        where: { id: payment.id },
+        data: { status: "FAILED", failureReason: failure.failureReason },
+      });
+      throw new ApiError(failure.code, failure.publicMessage, 502);
     }
 
     await db.payment.update({

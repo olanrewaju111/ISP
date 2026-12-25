@@ -27,6 +27,8 @@ import { mockAdapter } from "@/lib/payments/simulated";
 import { maxNumericSuffix } from "@/lib/sequence";
 import type { PaymentProviderAdapter, ProviderInitiation } from "@/lib/payments/types";
 import { portalRefundAccessState } from "@/lib/payments/refund-lifecycle";
+import { safePaymentInitiationFailure } from "@/lib/payment-errors";
+import { promoFailureAudit } from "@/lib/promo-audit";
 import {
   isWalkinPromo, walkinConfigOf, evaluateWalkinEligibility, bestWalkinPromo,
   discountKoboFor, discountLabel, reserveWalkinRedemption, releaseWalkinRedemption,
@@ -403,11 +405,11 @@ export async function initiatePortalPurchase(opts: {
       });
     } catch (err) {
       const isPromoErr = err instanceof PromoError;
-      await db.payment.update({ where: { id: payment.id }, data: { status: "FAILED", failureReason: isPromoErr ? err.message.slice(0, 300) : "Promo reservation failed" } });
+      await db.payment.update({ where: { id: payment.id }, data: { status: "FAILED", failureReason: "Promo reservation failed" } });
       await releaseReservationById(reservedVoucherId, `Promo reservation failed for ${refGuard(reference)} — unit returned to stock`).catch(() => {});
       await audit({
         actor: null, action: "PORTAL_PURCHASE_INITIATE_FAILED", entityType: "Payment", entityId: payment.id,
-        after: { reference, reason: err instanceof Error ? err.message : "promo reserve failed", correlationId: correlation },
+        after: { reference, ...promoFailureAudit("reservation", err, isPromoErr), correlationId: correlation },
         source: "captive_portal",
       }).catch(() => {});
       if (isPromoErr) throw err;
@@ -453,22 +455,22 @@ export async function initiatePortalPurchase(opts: {
       redirectUrl: opts.redirectUrl ? withReturnParams(opts.redirectUrl, reference, token) : undefined,
     });
   } catch (err) {
-    const e = err as Error & { code?: string };
+    const failure = safePaymentInitiationFailure(err);
     // A provider timeout is ambiguous: a verified webhook may already have
     // settled the payment even though initiate() failed to return. Only mark
     // FAILED if this request still owns the INITIATED state.
     const failed = await db.payment.updateMany({
       where: { id: payment.id, status: "INITIATED" },
-      data: { status: "FAILED", failureReason: e.message.slice(0, 300) },
+      data: { status: "FAILED", failureReason: failure.failureReason },
     });
     if (failed.count === 1) {
       await releaseReservationById(reservedVoucherId, `Payment ${refGuard(reference)} failed at provider initiation — unit returned to stock`).catch(() => {});
       if (reservedPromo) await releaseWalkinRedemption(reference).catch(() => {});
       await audit({
         actor: null, action: "PORTAL_PURCHASE_INITIATE_FAILED", entityType: "Payment", entityId: payment.id,
-        after: { reference, provider: adapter.code, reason: e.message }, source: "captive_portal", correlationId: correlation,
+        after: { reference, provider: adapter.code, errorCode: failure.code, errorClass: failure.errorClass }, source: "captive_portal", correlationId: correlation,
       });
-      throw Object.assign(new Error("Payment provider is unavailable right now — try again shortly"), { code: e.code ?? "PROVIDER_ERROR", status: 502 });
+      throw Object.assign(new Error(failure.publicMessage), { code: failure.code, status: 502 });
     }
 
     const current = await db.payment.findUnique({ where: { id: payment.id }, select: { status: true, providerRef: true } });
@@ -561,7 +563,7 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
     await confirmWalkinRedemption(reference).catch((err) => {
       audit({
         actor: null, action: "PROMO_WALKIN_CONFIRM_RETRY_FAILED", entityType: "Payment", entityId: payment.id,
-        after: { reference, reason: err instanceof Error ? err.message.slice(0, 300) : "confirm retry failed" },
+        after: { reference, ...promoFailureAudit("confirmation", err) },
         source: "captive_portal",
       }).catch(() => {});
     });
@@ -647,7 +649,7 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
       await confirmWalkinRedemption(reference).catch((err) => {
         audit({
           actor: null, action: "PROMO_WALKIN_CONFIRM_FAILED", entityType: "Payment", entityId: payment.id,
-          after: { reference, reason: err instanceof Error ? err.message.slice(0, 300) : "confirm failed" },
+          after: { reference, ...promoFailureAudit("confirmation", err) },
           source: "captive_portal",
         }).catch(() => {});
       });

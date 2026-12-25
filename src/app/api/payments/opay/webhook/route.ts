@@ -12,10 +12,35 @@ import { newCorrelationId } from "@/lib/audit";
 import { opayAdapter } from "@/lib/payments/opay";
 import { settlePayment } from "@/lib/payments/settle";
 import { notifyAccount } from "@/lib/wallet";
+import { logEvent } from "@/lib/observability";
+import { safeProviderRequestId } from "@/lib/provider-log-metadata";
+import { readBoundedRawText } from "@/lib/bounded-raw-body";
+import { RequestBodyTooLargeError } from "@/lib/bounded-json";
 
 export async function POST(req: NextRequest) {
+  const started = Date.now();
   const correlationId = newCorrelationId("opay");
-  const rawBody = await req.text();
+  const requestId = safeProviderRequestId(req.headers.get("x-mwc-trace-id"), correlationId);
+  logEvent("info", "provider", "opay.webhook.received", { requestId, correlationId });
+  let rawBody: string;
+  try {
+    // Provider callbacks are small JSON documents; cap allocation while preserving
+    // the exact UTF-8 text used by the signature verifier.
+    rawBody = await readBoundedRawText(req, 64 * 1024);
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) {
+      logEvent("warn", "provider", "opay.webhook.body_too_large", { requestId, correlationId, durationMs: Date.now() - started });
+      return NextResponse.json(
+        { ok: false, error: { code: "PAYLOAD_TOO_LARGE", message: "Webhook payload exceeds the 64 KiB limit" } },
+        { status: 413 },
+      );
+    }
+    logEvent("warn", "provider", "opay.webhook.body_invalid", { requestId, correlationId, durationMs: Date.now() - started });
+    return NextResponse.json(
+      { ok: false, error: { code: "INVALID_PAYLOAD", message: "Webhook payload is not valid UTF-8" } },
+      { status: 400 },
+    );
+  }
 
   const headers: Record<string, string> = {};
   req.headers.forEach((v, k) => {
@@ -26,6 +51,7 @@ export async function POST(req: NextRequest) {
   const verdict = opayAdapter.verifyWebhook(headers, rawBody);
 
   if (!verdict.valid) {
+    logEvent("warn", "provider", "opay.webhook.signature_rejected", { requestId, correlationId, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "PAYMENT_WEBHOOK_REJECTED",
@@ -48,6 +74,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  logEvent("info", "provider", "opay.webhook.signature_accepted", { requestId, correlationId });
+
   // The adapter returns the authenticated nested OPay payload.
   const data = verdict.data ?? {};
   const reference = typeof data.reference === "string" ? data.reference : "";
@@ -60,6 +88,7 @@ export async function POST(req: NextRequest) {
     : null;
 
   if (!payment) {
+    logEvent("warn", "provider", "opay.webhook.unmatched", { requestId, correlationId, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "PAYMENT_WEBHOOK_UNMATCHED",
@@ -144,6 +173,7 @@ export async function POST(req: NextRequest) {
   const verification = await opayAdapter.verifyTransaction(reference);
 
   if (!verification.verified) {
+    logEvent("warn", "provider", "opay.webhook.verification_failed", { requestId, correlationId, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "PAYMENT_WEBHOOK_UNVERIFIED",
@@ -297,5 +327,6 @@ export async function POST(req: NextRequest) {
     allowRescue: true,
   });
 
+  logEvent("info", "provider", "opay.webhook.completed", { requestId, correlationId, durationMs: Date.now() - started, settled: Boolean(settled) });
   return NextResponse.json({ ok: true, data: settled });
 }

@@ -11,16 +11,43 @@ import { flutterwaveAdapter } from "@/lib/payments/flutterwave";
 import { settlePayment } from "@/lib/payments/settle";
 import { getAdapter } from "@/lib/payments";
 import { notifyAccount } from "@/lib/wallet";
+import { logEvent } from "@/lib/observability";
+import { safeProviderRequestId } from "@/lib/provider-log-metadata";
+import { safeRefundOutcomeReason } from "@/lib/payment-errors";
+import { readBoundedRawText } from "@/lib/bounded-raw-body";
+import { RequestBodyTooLargeError } from "@/lib/bounded-json";
 
 export async function POST(req: NextRequest) {
+  const started = Date.now();
   const correlationId = newCorrelationId("flw");
-  const rawBody = await req.text();
+  const requestId = safeProviderRequestId(req.headers.get("x-mwc-trace-id"), correlationId);
+  logEvent("info", "provider", "flutterwave.webhook.received", { requestId, correlationId });
+  let rawBody: string;
+  try {
+    // Provider callbacks are small JSON documents; cap allocation while preserving
+    // the exact UTF-8 text used by the signature verifier.
+    rawBody = await readBoundedRawText(req, 64 * 1024);
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) {
+      logEvent("warn", "provider", "flutterwave.webhook.body_too_large", { requestId, correlationId, durationMs: Date.now() - started });
+      return NextResponse.json(
+        { ok: false, error: { code: "PAYLOAD_TOO_LARGE", message: "Webhook payload exceeds the 64 KiB limit" } },
+        { status: 413 },
+      );
+    }
+    logEvent("warn", "provider", "flutterwave.webhook.body_invalid", { requestId, correlationId, durationMs: Date.now() - started });
+    return NextResponse.json(
+      { ok: false, error: { code: "INVALID_PAYLOAD", message: "Webhook payload is not valid UTF-8" } },
+      { status: 400 },
+    );
+  }
   const headers: Record<string, string> = {};
   req.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
 
   // 1. FR-PAY-002: validate the notification signature first — reject fakes before parsing.
   const verdict = flutterwaveAdapter.verifyWebhook(headers, rawBody);
   if (!verdict.valid) {
+    logEvent("warn", "provider", "flutterwave.webhook.signature_rejected", { requestId, correlationId, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "PAYMENT_WEBHOOK_REJECTED",
@@ -33,12 +60,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: { code: "SIGNATURE_INVALID", message: verdict.reason } }, { status: 401 });
   }
 
+  logEvent("info", "provider", "flutterwave.webhook.signature_accepted", { requestId, correlationId });
+
   // 2. Map the event to our payment record.
   const data = verdict.data ?? {};
   const reference = String(data.tx_ref ?? "");
   const flwTxId = data.id !== undefined && data.id !== null ? String(data.id) : undefined;
   const payment = reference ? await db.payment.findUnique({ where: { reference } }) : null;
   if (!payment) {
+    logEvent("warn", "provider", "flutterwave.webhook.unmatched", { requestId, correlationId, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "PAYMENT_WEBHOOK_UNMATCHED",
@@ -55,6 +85,7 @@ export async function POST(req: NextRequest) {
   // 3. FR-PAY-003: confirm server-to-server with Flutterwave before money moves.
   const verification = await flutterwaveAdapter.verifyTransaction(reference);
   if (!verification.verified) {
+    logEvent("warn", "provider", "flutterwave.webhook.verification_failed", { requestId, correlationId, durationMs: Date.now() - started });
     const providerStatus = String(data.status ?? verification.status ?? "unknown");
 
     // A signed callback is not sufficient proof of a failed/expired transaction.
@@ -147,9 +178,10 @@ export async function POST(req: NextRequest) {
         outcome = adapter.refundTransaction && adapter.isConfigured() && verification.providerRef
           ? await adapter.refundTransaction(verification.providerRef, verification.amount)
           : { status: "REJECTED", reason: "Automated provider refund is unavailable; manual reconciliation required" };
-      } catch (error) {
-        outcome = { status: "UNKNOWN", reason: error instanceof Error ? error.message.slice(0, 300) : "Provider refund outcome unknown" };
+      } catch {
+        outcome = { status: "UNKNOWN", reason: "Provider refund outcome is unknown; reconciliation is required" };
       }
+      const safeReason = safeRefundOutcomeReason(outcome.status);
       await db.$transaction(async (tx) => {
         const current = await tx.refund.findUnique({ where: { id: refund!.id } });
         if (!current || current.status !== "UNKNOWN") return;
@@ -160,18 +192,18 @@ export async function POST(req: NextRequest) {
         });
         if (claimed.count !== 1) return;
         if (outcome.status === "REJECTED") {
-          await tx.refund.update({ where: { id: current.id }, data: { failureReason: outcome.reason ?? "Provider rejected refund" } });
+          await tx.refund.update({ where: { id: current.id }, data: { failureReason: safeReason } });
         } else {
           await tx.refund.update({
             where: { id: current.id },
-            data: { providerRef: outcome.providerRef ?? current.providerRef, submittedAt: outcome.status === "SUBMITTED" ? new Date() : null, failureReason: outcome.reason ?? null },
+            data: { providerRef: outcome.providerRef ?? current.providerRef, submittedAt: outcome.status === "SUBMITTED" ? new Date() : null, failureReason: outcome.status === "UNKNOWN" ? safeReason : null },
           });
         }
         await tx.refundEvent.create({
           data: {
             refundId: current.id,
             eventType: outcome.status === "SUBMITTED" ? "PROVIDER_SUBMITTED" : outcome.status === "UNKNOWN" ? "PROVIDER_OUTCOME_UNKNOWN" : "MANUAL_REVIEW_REQUIRED",
-            source: "FLW_WEBHOOK", detail: outcome.reason ?? "Provider refund request processed",
+            source: "FLW_WEBHOOK", detail: safeReason,
             providerRef: outcome.providerRef ?? current.providerRef, correlationId,
           },
         });
@@ -205,5 +237,6 @@ export async function POST(req: NextRequest) {
     correlationId,
     allowRescue: true,
   });
+  logEvent("info", "provider", "flutterwave.webhook.completed", { requestId, correlationId, durationMs: Date.now() - started, settled: Boolean(settled) });
   return NextResponse.json({ ok: true, data: settled });
 }
