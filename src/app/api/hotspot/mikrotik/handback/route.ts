@@ -49,10 +49,10 @@ export async function POST(req: NextRequest) {
       queryParameters: entries.slice(0, 80).map(([key, value]) => ({
         key: safeText(key, 128),
         value: isSensitiveQueryKey(key) ? "[REDACTED]" : safeText(value, 1024),
-        valueLength: value.length,
-        valueContainsControlChars: /[\u0000-\u001f\u007f]/.test(value),
-        valueContainsEncodedNewline: /%0[ad]/i.test(value),
-        valueDoubleEncodingMarkerCount: (value.match(/%25/gi) ?? []).length,
+        valueLength: isSensitiveQueryKey(key) ? null : value.length,
+        valueContainsControlChars: isSensitiveQueryKey(key) ? null : /[\u0000-\u001f\u007f]/.test(value),
+        valueContainsEncodedNewline: isSensitiveQueryKey(key) ? null : /%0[ad]/i.test(value),
+        valueDoubleEncodingMarkerCount: isSensitiveQueryKey(key) ? null : (value.match(/%25/gi) ?? []).length,
       })),
       queryEntriesTruncated: entries.length > 80,
     };
