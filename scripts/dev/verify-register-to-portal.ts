@@ -544,6 +544,81 @@ await db.enforcementLog.deleteMany({ where: { nasDeviceId: queueNas.id } });
 await db.hotspotReconnectCredential.delete({ where: { username: queueUsername } });
 await db.nASDevice.delete({ where: { id: queueNas.id } });
 
+banner("10. payment initiation idempotency intent and concurrent replay");
+{
+  const key = `ci-payment-idem-${ts}`;
+  const keys = [key, `${key}-race`];
+  const createdPaymentIds: string[] = [];
+  try {
+    const staffLogin = await fetch(`${BASE}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "chinedu.okafor@heedfx.ng", password: "demo123" }),
+    });
+    const staffBody = await staffLogin.json().catch(() => ({}));
+    const staffCookie = /hfx_session=([^;]+)/.exec(staffLogin.headers.get("set-cookie") ?? "")?.[1];
+    const accounts = (await db.customerAccount.findMany({
+      include: { wallet: true },
+      orderBy: { createdAt: "asc" },
+      take: 30,
+    })).filter((account) => account.wallet?.status === "ACTIVE");
+    if (!staffBody.ok || !staffCookie || accounts.length < 2) {
+      throw new Error(`fixture prerequisites missing: login=${staffLogin.status}, cookie=${!!staffCookie}, fundedAccounts=${accounts.length}`);
+    }
+    const postPayment = async (accountId: string, amountNaira: number, idempotencyKey: string) => {
+      const response = await fetch(`${BASE}/api/payments`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: `hfx_session=${staffCookie}`,
+        },
+        body: JSON.stringify({ accountId, amountNaira, provider: "MOCK", idempotencyKey }),
+      });
+      return { status: response.status, body: await response.json().catch(() => ({})) };
+    };
+    const first = await postPayment(accounts[0].id, 123.45, key);
+    const firstId = first.body?.data?.payment?.id as string | undefined;
+    if (firstId) createdPaymentIds.push(firstId);
+    check("first funding initiation creates one payment", first.status === 201 && !!firstId,
+      `HTTP ${first.status}`);
+    const replay = await postPayment(accounts[0].id, 123.45, key);
+    check("same idempotency key and identical intent safely replays",
+      replay.status === 200 && replay.body?.data?.deduplicated === true
+        && replay.body?.data?.payment?.id === firstId,
+      `HTTP ${replay.status}`);
+    const crossAccount = await postPayment(accounts[1].id, 123.45, key);
+    check("reusing a payment key for a different customer account returns 409",
+      crossAccount.status === 409 && crossAccount.body?.error?.code === "IDEMPOTENCY_CONFLICT",
+      `HTTP ${crossAccount.status}`);
+    const changedAmount = await postPayment(accounts[0].id, 123.46, key);
+    check("reusing a payment key with a different amount returns 409",
+      changedAmount.status === 409 && changedAmount.body?.error?.code === "IDEMPOTENCY_CONFLICT",
+      `HTTP ${changedAmount.status}`);
+
+    const race = await Promise.all([
+      postPayment(accounts[0].id, 234.56, keys[1]),
+      postPayment(accounts[0].id, 234.56, keys[1]),
+    ]);
+    const raceRows = await db.payment.findMany({ where: { idempotencyKey: keys[1] } });
+    createdPaymentIds.push(...raceRows.map((payment) => payment.id));
+    check("concurrent identical payment requests both resolve without a duplicate payment",
+      race.filter((result) => result.status === 201).length === 1
+        && race.filter((result) => result.status === 200 && result.body?.data?.deduplicated === true).length === 1
+        && raceRows.length === 1,
+      `HTTP=[${race.map((result) => result.status).join(",")}], rows=${raceRows.length}`);
+  } catch (error) {
+    check("payment idempotency integration prerequisites and requests complete", false,
+      error instanceof Error ? error.message : String(error));
+  } finally {
+    const rows = await db.payment.findMany({ where: { idempotencyKey: { in: keys } }, select: { id: true } });
+    const ids = [...new Set([...createdPaymentIds, ...rows.map((payment) => payment.id)])];
+    if (ids.length) {
+      await db.auditLog.deleteMany({ where: { entityType: "Payment", entityId: { in: ids }, action: { in: ["PAYMENT_INITIATE", "PAYMENT_INITIATE_FAILED"] } } });
+      await db.payment.deleteMany({ where: { id: { in: ids } } });
+    }
+  }
+}
+
 console.log(`\n${failures === 0 ? "JOURNEY COMPLETE — ALL PASS" : `JOURNEY FINISHED WITH ${failures} FAILURES`}`);
 await db.$disconnect();
 process.exit(failures === 0 ? 0 : 1);
