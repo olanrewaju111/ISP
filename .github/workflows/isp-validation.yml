@@ -212,6 +212,8 @@ jobs:
           bash -n scripts/security/mwc-radius-firewall.sh
           bash -n scripts/security/install-radius-firewall.sh
           bash -n scripts/security/remove-radius-firewall.sh
+          bash -n scripts/security/mwc-routeros-syslog-firewall.sh
+          bash -n scripts/security/install-routeros-syslog-firewall.sh
           bash -n scripts/dev/rotate-radius-secret.sh
           bash -n scripts/maintenance/reconcile-freeradius-clients.sh
           sh -n scripts/maintenance/ad-creative-cleanup.sh
