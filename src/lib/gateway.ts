@@ -261,8 +261,9 @@ async function mikrotikFetch(
       }
 
       if (!res.ok) {
-        const detail = typeof body === "string" ? body : JSON.stringify(body);
-        throw new Error(`RouterOS REST ${method} ${path} failed HTTP ${res.status}${detail ? `: ${detail.slice(0, 300)}` : ""}`);
+        // RouterOS error bodies are not trusted for logging: some firmware
+        // versions echo request fields. Keep the status/path, never the body.
+        throw new Error(`RouterOS REST ${method} ${path} failed HTTP ${res.status}`);
       }
 
       return { ok: true, status: res.status, body };
