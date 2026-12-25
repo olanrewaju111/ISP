@@ -13,13 +13,14 @@ import { opayAdapter } from "@/lib/payments/opay";
 import { settlePayment } from "@/lib/payments/settle";
 import { notifyAccount } from "@/lib/wallet";
 import { logEvent } from "@/lib/observability";
+import { safeProviderRequestId } from "@/lib/provider-log-metadata";
 import { readBoundedRawText } from "@/lib/bounded-raw-body";
 import { RequestBodyTooLargeError } from "@/lib/bounded-json";
 
 export async function POST(req: NextRequest) {
   const started = Date.now();
   const correlationId = newCorrelationId("opay");
-  const requestId = req.headers.get("x-mwc-trace-id") ?? undefined;
+  const requestId = safeProviderRequestId(req.headers.get("x-mwc-trace-id"), correlationId);
   logEvent("info", "provider", "opay.webhook.received", { requestId, correlationId });
   let rawBody: string;
   try {
@@ -73,7 +74,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  logEvent("info", "provider", "opay.webhook.signature_accepted", { requestId, correlationId, eventType: verdict.event });
+  logEvent("info", "provider", "opay.webhook.signature_accepted", { requestId, correlationId });
 
   // The adapter returns the authenticated nested OPay payload.
   const data = verdict.data ?? {};
