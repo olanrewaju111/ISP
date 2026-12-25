@@ -264,7 +264,7 @@ services:
       - ../observability/loki.yaml:/etc/loki/loki.yaml:ro
       - routeros-loki-data:/loki
     ports:
-      - "${MWC_LOKI_BIND_IP:-127.0.0.1}:3100:3100"
+      - "127.0.0.1:3100:3100"
     restart: unless-stopped
 
   routeros-syslog:
