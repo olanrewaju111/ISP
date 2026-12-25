@@ -960,7 +960,7 @@ let portalToken40 = "";
     const invalidCounter = await fetch(`${BASE}/api/aaa/radius/accounting`, {
       method: "POST", headers: { ...authHeaders, "X-Forwarded-For": "10.90.0.3" },
       body: JSON.stringify({ statusType: "INTERIM", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity,
-        nasIdentifier: nasBound.code, inputOctets: 4294967296, outputOctets: 1000, sessionTimeSec: 61 }),
+        nasIdentifier: nasBound.code, radiusSourceIp: nasBound.ipAddress, inputOctets: 4294967296, outputOctets: 1000, sessionTimeSec: 61 }),
     }).then(async (x) => ({ status: x.status, json: await x.json().catch(() => null) }));
     const afterInvalidCounter = await db.subscription.findUnique({ where: { id: sub.id }, select: { dataUsedMb: true } });
     check("AX-63", "out-of-range unsigned RADIUS counters are rejected without mutating usage",
