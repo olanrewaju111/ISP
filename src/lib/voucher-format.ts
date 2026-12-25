@@ -39,7 +39,7 @@ export function formatVoucherCodeInputWithCaret(
   let seenSeparators = 0;
   while (caret < formatted.length) {
     if (formatted[caret] === "-") {
-      if (seenSeparators >= separatorsBeforeCaret) break;
+      if (seenSeparators >= separatorsBeforeCaret && seenCharacters >= charactersBeforeCaret) break;
       seenSeparators++;
     } else {
       if (seenCharacters >= charactersBeforeCaret) break;
