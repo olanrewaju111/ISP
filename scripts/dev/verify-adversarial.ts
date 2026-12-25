@@ -724,7 +724,7 @@ let portalToken40 = "";
     // AX-43: NAS binding — correct credentials replayed from a DIFFERENT known NAS rejected
     const wrongNas = await fetch(`${BASE}/api/aaa/radius/authorize`, {
       method: "POST", headers: { ...authHeaders, "X-Forwarded-For": "10.90.0.1" },
-      body: JSON.stringify({ userName: service.networkIdentity, password: "radius-pw-9", nasIdentifier: nasDecoy.code }),
+      body: JSON.stringify({ userName: service.networkIdentity, password: "radius-pw-9", nasIdentifier: nasDecoy.code, radiusSourceIp: nasDecoy.ipAddress }),
     }).then(async (x) => ({ status: x.status, json: await x.json().catch(() => null) }));
     const auditRow = await db.auditLog.findFirst({ where: { action: "RADIUS_AUTH_REJECT", afterJson: { contains: "NAS_MISMATCH" }, createdAt: { gte: new Date(Date.now() - 60_000) } } });
     // AX-44: generic reject body — no SERVICE_*/VOUCHER_* oracle in the HTTP response
@@ -742,12 +742,12 @@ let portalToken40 = "";
     // Acct-Input-Gigawords. Reject the entire snapshot before session/usage mutation.
     const start = await fetch(`${BASE}/api/aaa/radius/accounting`, {
       method: "POST", headers: { ...authHeaders, "X-Forwarded-For": "10.90.0.3" },
-      body: JSON.stringify({ statusType: "START", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity, nasIdentifier: nasBound.code, inputOctets: 1000, outputOctets: 1000, sessionTimeSec: 5 }),
+      body: JSON.stringify({ statusType: "START", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity, nasIdentifier: nasBound.code, radiusSourceIp: nasBound.ipAddress, inputOctets: 1000, outputOctets: 1000, sessionTimeSec: 5 }),
     }).then((x) => x.status);
     const beforeInflation = await db.subscription.findUnique({ where: { id: sub.id }, select: { dataUsedMb: true } });
     const inflated = await fetch(`${BASE}/api/aaa/radius/accounting`, {
       method: "POST", headers: { ...authHeaders, "X-Forwarded-For": "10.90.0.3" },
-      body: JSON.stringify({ statusType: "INTERIM", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity, nasIdentifier: nasBound.code, inputGigawords: 2000000000, inputOctets: 0, outputGigawords: 0, outputOctets: 0, sessionTimeSec: 60 }),
+      body: JSON.stringify({ statusType: "INTERIM", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity, nasIdentifier: nasBound.code, radiusSourceIp: nasBound.ipAddress, inputGigawords: 2000000000, inputOctets: 0, outputGigawords: 0, outputOctets: 0, sessionTimeSec: 60 }),
     }).then(async (x) => ({ status: x.status, json: await x.json().catch(() => null) }));
     const after = await db.subscription.findUnique({ where: { id: sub.id }, select: { dataUsedMb: true } });
     const sessionAfterInflation = await db.radiusSession.findUnique({
