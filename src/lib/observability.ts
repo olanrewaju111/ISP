@@ -77,6 +77,9 @@ function safeUrl(raw: string, depth = 0): unknown {
   if (raw.length > MAX_STRING) return { value: "[URL_TOO_LARGE]", length: raw.length, fingerprint: fingerprintLogValue(raw) };
   try {
     const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return { value: "[UNSAFE_URL_SCHEME]", length: raw.length, fingerprint: fingerprintLogValue(raw) };
+    }
     const params: Array<Record<string, unknown>> = [];
     let queryTruncated = false;
     for (const [key, value] of url.searchParams) {
@@ -113,7 +116,7 @@ function sanitize(value: unknown, key = "", depth = 0): unknown {
   if (depth > MAX_DEPTH) return "[MAX_DEPTH]";
   if (value === null || value === undefined || typeof value === "boolean" || typeof value === "number") return value;
   if (typeof value === "string") {
-    if (/^https?:\/\//i.test(value) || (value.startsWith("/") && URL_VALUE_KEY.test(key))) return safeUrl(value);
+    if (/^https?:\/\//i.test(value) || (/^[a-z][a-z0-9+.-]*:/i.test(value) && URL_VALUE_KEY.test(key)) || (value.startsWith("/") && URL_VALUE_KEY.test(key))) return safeUrl(value);
     const clipped = value.slice(0, MAX_STRING);
     return isSensitiveRedactionEnabled()
       ? clipped.replace(/(Bearer\s+)[A-Za-z0-9._~+\/-]+=*/gi, "$1[REDACTED]")
