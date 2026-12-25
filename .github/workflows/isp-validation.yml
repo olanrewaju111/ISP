@@ -154,6 +154,7 @@ jobs:
           bun scripts/dev/verify-nas-wiring.ts
           python3 scripts/dev/adhoc/verify-ad-crud.py
           python3 scripts/dev/adhoc/verify-ad-upload-audit.py
+          bun scripts/dev/verify-adversarial.ts
       - name: Prepare isolated PostgreSQL advertising concurrency database
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_advertising?schema=public
