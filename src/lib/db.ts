@@ -53,7 +53,7 @@ eventClient.$on("query", (event) => {
     })(),
   });
 });
-eventClient.$on("error", (event) => logEvent("error", "database", "prisma.error", { message: event.message, target: event.target }));
-eventClient.$on("warn", (event) => logEvent("warn", "database", "prisma.warn", { message: event.message, target: event.target }));
+eventClient.$on("error", (event) => logEvent("error", "database", "prisma.error", { messageFingerprint: createHash("sha256").update(event.message).digest("hex").slice(0, 16), messageLength: event.message.length, target: event.target }));
+eventClient.$on("warn", (event) => logEvent("warn", "database", "prisma.warn", { messageFingerprint: createHash("sha256").update(event.message).digest("hex").slice(0, 16), messageLength: event.message.length, target: event.target }));
 
 if (process.env.NODE_ENV !== "production") globalForPrisma.__hfxPrisma = db
