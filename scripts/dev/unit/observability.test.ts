@@ -30,6 +30,8 @@ describe("structured observability sanitization", () => {
   test("uses an optional keyed HMAC for stable pseudonymous fingerprints", () => {
     delete process.env.HFX_LOG_FINGERPRINT_SECRET;
     expect(fingerprintLogValue("10.22.32.10")).toBeNull();
+    process.env.HFX_LOG_FINGERPRINT_SECRET = "<generate: openssl rand -hex 32>";
+    expect(fingerprintLogValue("10.22.32.10")).toBeNull();
     process.env.HFX_LOG_FINGERPRINT_SECRET = "a".repeat(64);
     const first = fingerprintLogValue("10.22.32.10");
     const second = fingerprintLogValue("10.22.32.10");
