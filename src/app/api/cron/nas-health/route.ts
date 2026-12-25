@@ -16,7 +16,7 @@ function fingerprint(value: string): string {
 
 function authorized(req: NextRequest): boolean {
   const expected = process.env.NAS_HEALTH_CRON_SECRET ?? "";
-  const supplied = req.headers.get("authorization")?.replace(/^Bearer\\s+/i, "") ?? "";
+  const supplied = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
   const a = Buffer.from(supplied, "utf8");
   const b = Buffer.from(expected, "utf8");
   return b.length >= 32 && a.length === b.length && timingSafeEqual(a, b);
