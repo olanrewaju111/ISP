@@ -55,9 +55,14 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
       case "ACTIVATE_NOW":
         await activateNow(id, user);
         break;
-      case "RENEW":
-        await renewSubscription(id, user);
+      case "RENEW": {
+        const idempotencyKey = String(body.idempotencyKey ?? "").trim();
+        if (idempotencyKey.length < 16 || idempotencyKey.length > 128) {
+          throw new ApiError("VALIDATION", "A stable 16-128 character idempotency key is required for renewal", 400);
+        }
+        await renewSubscription(id, user, { idempotencyKey });
         break;
+      }
       case "SUSPEND":
         await suspendSubscription(id, user, String(body.reason ?? "Administrative suspension"));
         break;
