@@ -32,7 +32,7 @@ function safeUrl(raw: string): unknown {
       value: SECRET_KEY.test(key) ? "[REDACTED]" : value.slice(0, 1024),
       length: value.length,
       encodedNewline: /%0[ad]/i.test(value),
-      doubleEncoded: /%25/i.test(value),
+      doubleEncoded: /%[0-9a-f]{2}/i.test(value),
     }));
     return {
       origin: url.origin,
