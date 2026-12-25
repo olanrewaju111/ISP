@@ -25,45 +25,49 @@ export async function POST(req: NextRequest) {
     // mobile rail with neither rate limit nor count cap — a stolen cookie could
     // mint thousands of rows and amplify every home/services read.
     await enforceRateLimit(`svc-create:${ctx.account.id}`, 5, 60_000);
-    const owned = await db.service.count({ where: { customerAccountId: ctx.account.id } });
-    if (owned >= 12) {
-      throw new ApiError("VALIDATION", "You already have 12 service lines — contact support to add more");
-    }
     const body = await req.json();
     const type = ["PPPOE", "HOTSPOT", "STARLINK_KIT", "DEDICATED"].includes(String(body.type)) ? String(body.type) : "PPPOE";
     if (!body.name || !body.locationText) throw new ApiError("VALIDATION", "name and locationText are required");
 
-    // Sweep round 3: reference allocation is collision-recovering — the old
-    // count()+1 raced concurrent creates onto the unique code (raw 500) and
-    // also derived the provisional network identity from the same fragile seq.
+    // The service-count cap and insert must share one serializable transaction.
+    // A preflight count followed by a separate create lets concurrent requests
+    // all pass at 11/12 services and exceed the account limit.
     let service: Awaited<ReturnType<typeof db.service.create>> | null = null;
-    let seq = 0;
     for (let attempt = 0; attempt < 5 && !service; attempt++) {
-      // §43: prefix-scoped scan + maxNumericSuffix — the take-12 string-desc
-      // window starves on non-numeric HFX-S- sibling rows (live REF_EXHAUSTED
-      // outage; see src/lib/sequence.ts).
-      const recent = await db.service.findMany({
-        where: { code: { startsWith: "HFX-S-" } },
-        select: { code: true },
-      });
-      seq = maxNumericSuffix(recent, "HFX-S-") + 1 + attempt;
       try {
-        // network identity is assigned at install; self-service services get a provisional one
-        service = await db.service.create({
-          data: {
-            code: `HFX-S-${String(seq).padStart(4, "0")}`,
-            customerAccountId: ctx.account.id,
-            type,
-            name: String(body.name).slice(0, 80),
-            locationText: String(body.locationText).slice(0, 160),
-            nasDeviceId: null, // assigned during install (FR-SVC-007)
-            networkIdentity: `${ctx.account.accountNumber.toLowerCase().replace("hfx-a-", "cust")}.svc${Date.now().toString(36)}${attempt}`,
-            status: "PENDING_INSTALL",
-            notes: body.notes ? String(body.notes).slice(0, 300) : "Created via customer mobile app",
-          },
-        });
+        service = await db.$transaction(async (tx) => {
+          const owned = await tx.service.count({ where: { customerAccountId: ctx.account.id } });
+          if (owned >= 12) {
+            throw new ApiError("VALIDATION", "You already have 12 service lines — contact support to add more");
+          }
+
+          // §43: prefix-scoped scan + maxNumericSuffix — the take-12 string-desc
+          // window starves on non-numeric HFX-S- sibling rows (live REF_EXHAUSTED
+          // outage; see src/lib/sequence.ts).
+          const recent = await tx.service.findMany({
+            where: { code: { startsWith: "HFX-S-" } },
+            select: { code: true },
+          });
+          const seq = maxNumericSuffix(recent, "HFX-S-") + 1 + attempt;
+          // network identity is assigned at install; self-service services get a provisional one
+          return tx.service.create({
+            data: {
+              code: `HFX-S-${String(seq).padStart(4, "0")}`,
+              customerAccountId: ctx.account.id,
+              type,
+              name: String(body.name).slice(0, 80),
+              locationText: String(body.locationText).slice(0, 160),
+              nasDeviceId: null, // assigned during install (FR-SVC-007)
+              networkIdentity: `${ctx.account.accountNumber.toLowerCase().replace("hfx-a-", "cust")}.svc${Date.now().toString(36)}${attempt}`,
+              status: "PENDING_INSTALL",
+              notes: body.notes ? String(body.notes).slice(0, 300) : "Created via customer mobile app",
+            },
+          });
+        }, process.env.DATABASE_URL?.startsWith("file:") ? undefined : { isolationLevel: "Serializable" });
       } catch (err) {
-        if ((err as { code?: string }).code !== "P2002") throw err;
+        if (err instanceof ApiError) throw err;
+        const code = (err as { code?: string }).code;
+        if (code !== "P2002" && code !== "P2034") throw err;
       }
     }
     if (!service) throw new ApiError("VALIDATION", "Could not allocate a service code — try again", 503);
