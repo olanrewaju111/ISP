@@ -1,0 +1,104 @@
+import { createHash } from "node:crypto";
+
+type LogLevel = "debug" | "info" | "warn" | "error";
+type LogData = Record<string, unknown>;
+
+const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
+const SECRET_KEY = /(authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api.?key|private.?key|shared.?secret|credential|voucher|otp|chap|signature|session.?id|refresh.?token|access.?token|payment.?reference)/i;
+const MAX_DEPTH = 8;
+const MAX_ITEMS = 100;
+const MAX_STRING = 4096;
+
+function enabled(): boolean {
+  return /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_ENABLED ?? "false");
+}
+
+function categoryEnabled(category: string): boolean {
+  const raw = process.env[`HFX_LOG_${category.toUpperCase()}_ENABLED`];
+  return raw === undefined ? true : /^(1|true|yes|on)$/i.test(raw);
+}
+
+function threshold(): number {
+  const value = (process.env.HFX_LOG_LEVEL ?? "info").toLowerCase() as LogLevel;
+  return LEVELS[value] ?? LEVELS.info;
+}
+
+function safeUrl(raw: string): unknown {
+  try {
+    const url = new URL(raw);
+    const params = [...url.searchParams.entries()].slice(0, MAX_ITEMS).map(([key, value]) => ({
+      key: key.slice(0, 128),
+      value: SECRET_KEY.test(key) ? "[REDACTED]" : value.slice(0, 1024),
+      length: value.length,
+      encodedNewline: /%0[ad]/i.test(value),
+      doubleEncoded: /%25/i.test(value),
+    }));
+    return {
+      origin: url.origin,
+      pathname: url.pathname.slice(0, 1024),
+      query: params,
+      queryTruncated: [...url.searchParams].length > MAX_ITEMS,
+      hashPresent: Boolean(url.hash),
+    };
+  } catch {
+    return { value: "[UNPARSEABLE_URL]", length: raw.length, fingerprint: createHash("sha256").update(raw).digest("hex").slice(0, 16) };
+  }
+}
+
+function sanitize(value: unknown, key = "", depth = 0): unknown {
+  if (SECRET_KEY.test(key)) return "[REDACTED]";
+  if (depth > MAX_DEPTH) return "[MAX_DEPTH]";
+  if (value === null || value === undefined || typeof value === "boolean" || typeof value === "number") return value;
+  if (typeof value === "string") {
+    if (/^(https?:\/\/|\/[^\s]*)/i.test(value) && (value.includes("?") || /^https?:\/\//i.test(value))) return safeUrl(value);
+    const clipped = value.slice(0, MAX_STRING);
+    return clipped.replace(/(Bearer\s+)[A-Za-z0-9._~+\/-]+=*/gi, "$1[REDACTED]")
+      .replace(/((?:password|passwd|secret|token|api[_-]?key|authorization)\s*[:=]\s*)[^\s&,;]+/gi, "$1[REDACTED]");
+  }
+  if (value instanceof Error) return { name: value.name, message: sanitize(value.message, "errorMessage", depth + 1), stack: process.env.HFX_LOG_STACKS === "true" ? value.stack?.slice(0, 8000) : undefined };
+  if (value instanceof URL) return safeUrl(value.toString());
+  if (Array.isArray(value)) return value.slice(0, MAX_ITEMS).map((item) => sanitize(item, key, depth + 1));
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>).slice(0, MAX_ITEMS)) {
+      out[childKey] = sanitize(childValue, childKey, depth + 1);
+    }
+    return out;
+  }
+  return String(value);
+}
+
+export function logEvent(level: LogLevel, category: string, event: string, data: LogData = {}): void {
+  if (!enabled() || !categoryEnabled(category) || LEVELS[level] < threshold()) return;
+  const record = {
+    timestamp: new Date().toISOString(),
+    level,
+    service: process.env.HFX_LOG_SERVICE ?? "myworldconnect",
+    environment: process.env.NODE_ENV ?? "development",
+    category,
+    event,
+    pid: process.pid,
+    ...sanitize(data) as LogData,
+  };
+  const line = JSON.stringify(record);
+  if (level === "error") console.error(line);
+  else if (level === "warn") console.warn(line);
+  else console.log(line);
+}
+
+export function logSpan<T>(category: string, name: string, data: LogData, operation: () => Promise<T>): Promise<T> {
+  const started = Date.now();
+  const spanId = createHash("sha256").update(`${process.pid}:${started}:${name}`).digest("hex").slice(0, 16);
+  logEvent("info", category, `${name}.started`, { ...data, spanId });
+  return operation().then((result) => {
+    logEvent("info", category, `${name}.completed`, { ...data, spanId, durationMs: Date.now() - started });
+    return result;
+  }).catch((error) => {
+    logEvent("error", category, `${name}.failed`, { ...data, spanId, durationMs: Date.now() - started, error });
+    throw error;
+  });
+}
+
+export function logProcessResult(event: string, data: LogData): void {
+  logEvent("info", "process", event, data);
+}
