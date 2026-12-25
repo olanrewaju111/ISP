@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // Subscription engine — FR-SUB-001..018, FR-REN-001..013, SRS 6.1 lifecycle
 // States: DRAFT → PENDING_PAYMENT → SCHEDULED → ACTIVE → EXPIRED | SUSPENDED | CANCELLED | FAILED
 import { db } from "@/lib/db";
@@ -316,13 +317,30 @@ export async function activateNow(subId: string, actor: SessionUser): Promise<vo
 }
 
 /** Renewal — debit, rollover, subscription state and lifecycle event commit atomically. */
-export async function renewSubscription(subId: string, actor: SessionUser | null, opts?: { correlationId?: string; skipEligibility?: boolean }): Promise<{ renewed: boolean; newExpiry: Date | null; reason?: string }> {
-  const correlation = opts?.correlationId ?? newCorrelationId("ren");
+export async function renewSubscription(subId: string, actor: SessionUser | null, opts?: { correlationId?: string; skipEligibility?: boolean; idempotencyKey?: string }): Promise<{ renewed: boolean; newExpiry: Date | null; reason?: string }> {
+  const idempotencyKey = opts?.idempotencyKey?.trim();
+  if (idempotencyKey && (idempotencyKey.length < 16 || idempotencyKey.length > 128)) {
+    throw new SubError("INVALID_IDEMPOTENCY_KEY", "Renewal idempotency key must be 16-128 characters");
+  }
+  const idempotencyHash = idempotencyKey
+    ? createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32)
+    : null;
+  const correlation = opts?.correlationId ?? (idempotencyHash ? `renew-request-${idempotencyHash}` : newCorrelationId("ren"));
   const sub = await db.subscription.findUnique({
     where: { id: subId },
     include: { product: true, account: { include: { wallet: true } }, service: true },
   });
   if (!sub) throw new SubError("NOT_FOUND", "Subscription not found", 404);
+  if (idempotencyHash) {
+    const priorEvent = await db.subscriptionEvent.findFirst({
+      where: { subscriptionId: subId, event: "RENEWAL_SUCCESS", correlationId: correlation },
+      select: { id: true },
+    });
+    if (priorEvent) {
+      const current = await db.subscription.findUnique({ where: { id: subId }, select: { expiryTime: true } });
+      return { renewed: true, newExpiry: current?.expiryTime ?? null, reason: "ALREADY_RENEWED" };
+    }
+  }
   if (!["ACTIVE", "EXPIRED"].includes(sub.status)) {
     throw new SubError("NOT_RENEWABLE", `Subscription in status ${sub.status} cannot be renewed`);
   }
@@ -337,7 +355,11 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
   const cycleAnchor = sub.status === "ACTIVE" && sub.expiryTime && sub.expiryTime > now
     ? sub.expiryTime.getTime()
     : (sub.expiryTime?.getTime() ?? sub.createdAt.getTime());
-  const renewRef = `REN-${sub.reference}-${cycleAnchor}`;
+  // Manual requests carry a stable request key across retries, even after
+  // the first commit advances expiryTime. Processor renewals remain cycle-anchored.
+  const renewRef = idempotencyHash
+    ? `REN-${sub.reference}-REQ-${idempotencyHash}`
+    : `REN-${sub.reference}-${cycleAnchor}`;
   const isFree = sub.priceAtPurchase === 0;
   if (!isFree && !sub.account.wallet) throw new SubError("NO_WALLET", "Customer account has no wallet");
 
@@ -401,6 +423,19 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
       return banked;
     });
   } catch (err) {
+    // The event is committed in the same transaction as the debit and expiry
+    // extension. It is therefore the authoritative replay marker for manual
+    // request keys, including a retry that starts after expiryTime advanced.
+    if (idempotencyHash) {
+      const priorEvent = await db.subscriptionEvent.findFirst({
+        where: { subscriptionId: subId, event: "RENEWAL_SUCCESS", correlationId: correlation },
+        select: { id: true },
+      });
+      if (priorEvent) {
+        const current = await db.subscription.findUnique({ where: { id: subId }, select: { expiryTime: true } });
+        return { renewed: true, newExpiry: current?.expiryTime ?? null, reason: "ALREADY_RENEWED" };
+      }
+    }
     if (err instanceof WalletError && err.code === "INSUFFICIENT_FUNDS") {
       const [retryMin, maxAttempts, graceHours] = await Promise.all([
         getNumberSetting("renewal_retry_minutes", 120),
