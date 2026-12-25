@@ -39,7 +39,7 @@ function isSafeDisplayQueryValue(key: string, value: string): boolean {
     case "theme":
     case "mode": return /^(light|dark|system)$/i.test(value);
     case "page":
-    case "limit": return /^\\d{1,4}$/.test(value);
+    case "limit": return /^\d{1,4}$/.test(value);
     case "sort": return /^(asc|desc|name|date|createdAt|updatedAt)$/i.test(value);
     case "type": return /^(success|error|warning|info|hotspot|residential|business)$/i.test(value);
     case "tab": return /^(overview|details|settings|activity|usage|billing)$/i.test(value);
