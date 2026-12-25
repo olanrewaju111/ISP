@@ -20,11 +20,22 @@ type NasProbeDevice = {
 
 async function probeNas(device: NasProbeDevice): Promise<NasHealthProbeResult> {
   if (!device.apiBaseUri || !device.apiUsername || !device.apiSecret) return "NOT_CONFIGURED";
+  const attemptAt = new Date();
   try {
+    await db.nASDevice.update({
+      where: { id: device.id },
+      data: { managementLastAttemptAt: attemptAt, managementLastAttemptResult: "PENDING" },
+    });
     const base = validateNasManagementOrigin(device.apiBaseUri, device.ipAddress);
     if (!base) throw new Error("NAS management origin failed validation");
     const secret = decryptNasSecret(device.apiSecret, `${device.code}:api`);
-    if (!secret) return "NOT_CONFIGURED";
+    if (!secret) {
+      await db.nASDevice.updateMany({
+        where: { id: device.id, managementLastAttemptAt: attemptAt },
+        data: { managementLastAttemptResult: "NOT_CONFIGURED" },
+      });
+      return "NOT_CONFIGURED";
+    }
     if (device.apiUsername.includes(":") || /[\r\n]/.test(device.apiUsername)) {
       throw new Error("NAS management username failed validation");
     }
@@ -38,12 +49,22 @@ async function probeNas(device: NasProbeDevice): Promise<NasHealthProbeResult> {
     const payload: unknown = await response.json();
     const version = payload && typeof payload === "object" && "version" in payload &&
       typeof payload.version === "string" ? payload.version.slice(0, 80) : null;
-    await db.nASDevice.update({
-      where: { id: device.id },
-      data: { managementLastSeenAt: new Date(), ...(version ? { softwareVersion: version } : {}) },
+    await db.nASDevice.updateMany({
+      // A slower earlier run must not overwrite the result of a newer probe.
+      where: { id: device.id, managementLastAttemptAt: attemptAt },
+      data: {
+        managementLastAttemptResult: "REACHABLE",
+        managementLastSeenAt: new Date(),
+        ...(version ? { softwareVersion: version } : {}),
+      },
     });
     return "REACHABLE";
   } catch (error) {
+    await db.nASDevice.updateMany({
+      // Ignore stale completions if another probe has already started.
+      where: { id: device.id, managementLastAttemptAt: attemptAt },
+      data: { managementLastAttemptResult: "UNREACHABLE" },
+    }).catch(() => undefined);
     logEvent("warn", "nas", "nas.health_probe_failed", {
       nasFingerprint: fingerprintLogValue(device.code),
       errorName: error instanceof Error ? error.name : "UNKNOWN",
