@@ -73,14 +73,14 @@ export async function POST(req: NextRequest) {
   }
 
   const sessionKey = String(pick(body, "sessionKey", "Acct-Unique-Session-Id", "Acct-Session-Id", "acct-session-id") ?? "");
-  logEvent("info", "radius", "accounting.payload_parsed", { correlationId, statusType, nasIdentifier, usernameFingerprint: userName ? createHash("sha256").update(userName).digest("hex").slice(0, 16) : null, sessionFingerprint: sessionKey ? createHash("sha256").update(sessionKey).digest("hex").slice(0, 16) : null, fieldNames: Object.keys(body).sort() });
   const userName = String(pick(body, "userName", "User-Name", "user-name") ?? "");
+  const nasIdentifier = String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas");
+  logEvent("info", "radius", "accounting.payload_parsed", { correlationId, statusType, nasIdentifier, usernameFingerprint: userName ? createHash("sha256").update(userName).digest("hex").slice(0, 16) : null, sessionFingerprint: sessionKey ? createHash("sha256").update(sessionKey).digest("hex").slice(0, 16) : null, fieldNames: Object.keys(body).sort() });
   const isLifecycleEvent = statusType === "ACCOUNTING_ON" || statusType === "ACCOUNTING_OFF";
   if (!isLifecycleEvent && (!sessionKey || !userName)) {
     return NextResponse.json({ ok: false, error: "VALIDATION", message: "sessionKey and userName are required" }, { status: 400 });
   }
 
-  const nasIdentifier = String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas");
   const invalidUnsigned = (value: unknown, max: number) => {
     if (value === undefined || value === null || (typeof value === "string" && value.trim() === "")) return false;
     if (typeof value !== "number" && typeof value !== "string") return true;
