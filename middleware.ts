@@ -26,6 +26,8 @@ function emit(record: Record<string, unknown>) {
 
 async function requestBodySnapshot(request: NextRequest): Promise<unknown> {
   const contentType = request.headers.get("content-type") ?? "";
+  const contentLength = Number(request.headers.get("content-length") ?? 0);
+  if (contentLength > 65536) return { captured: false, reason: "body_over_64kb", contentLength };
   try {
     if (contentType.includes("application/json")) {
       const body = await request.clone().json();
