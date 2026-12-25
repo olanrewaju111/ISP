@@ -1,7 +1,9 @@
 // API route helpers — auth context, uniform error envelope, permission guard
 import { NextRequest, NextResponse } from "next/server";
+import { headers } from "next/headers";
 import { SESSION_COOKIE, getSessionUser, type SessionUser } from "@/lib/auth";
 import { assertPermission as assertPerm } from "@/lib/rbac";
+import { logHttpResponse } from "@/lib/observability";
 
 export class ApiError extends Error {
   status: number;
@@ -68,16 +70,32 @@ export function fail(error: unknown): NextResponse {
   if (anyErr?.code && anyErr?.message && anyErr?.status) {
     return NextResponse.json({ ok: false, error: { code: anyErr.code, message: friendlyApiMessage(anyErr.code, anyErr.message) } }, { status: anyErr.status });
   }
-  console.error("[api]", error);
+  console.error("[api] unhandled handler failure", error instanceof Error ? error.name : "UNKNOWN");
   return NextResponse.json({ ok: false, error: { code: "INTERNAL", message: friendlyApiMessage("INTERNAL") } }, { status: 500 });
 }
 
 export async function handle(fn: () => Promise<NextResponse>): Promise<NextResponse> {
+  const started = Date.now();
+  // Next's request-scoped headers() is unavailable when handlers are exercised
+  // directly (e.g. unit tests and non-HTTP callers). Observability must never
+  // prevent the handler from running; missing request context simply means no
+  // proxy correlation ID is available.
+  let requestId: string | undefined;
   try {
-    return await fn();
-  } catch (err) {
-    return fail(err);
+    const candidate = (await headers()).get("x-mwc-trace-id") ?? "";
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(candidate)) requestId = candidate.toLowerCase();
+  } catch {
+    requestId = undefined;
   }
+  let response: NextResponse;
+  try {
+    response = await fn();
+  } catch (err) {
+    response = fail(err);
+  }
+  if (requestId) response.headers.set("x-mwc-trace-id", requestId);
+  logHttpResponse(response, { requestId, durationMs: Date.now() - started });
+  return response;
 }
 
 export function num(v: string | null, dflt: number): number {
