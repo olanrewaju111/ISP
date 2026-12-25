@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { runFupSweep } from "@/lib/fup";
+import { logEvent } from "@/lib/observability";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,16 +13,22 @@ export const dynamic = "force-dynamic";
  * after RADIUS usage had already committed.
  */
 export async function POST(req: NextRequest) {
+  const started = Date.now();
+  const runId = crypto.randomUUID();
+  logEvent("info", "cron", "fup-reconcile.started", { runId, method: req.method, path: req.nextUrl.pathname });
   const secret = process.env.HOTSPOT_ENFORCEMENT_CRON_SECRET ?? "";
   const supplied = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
   if (secret.length < 32 || supplied.length !== secret.length ||
       !timingSafeEqual(Buffer.from(supplied), Buffer.from(secret))) {
+    logEvent("warn", "cron", "fup-reconcile.unauthorized", { runId, durationMs: Date.now() - started });
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   try {
     const result = await runFupSweep();
+    logEvent("info", "cron", "fup-reconcile.completed", { runId, durationMs: Date.now() - started, result });
     return NextResponse.json({ ok: true, ...result });
-  } catch {
+  } catch (error) {
+    logEvent("error", "cron", "fup-reconcile.failed", { runId, durationMs: Date.now() - started, error });
     return NextResponse.json({ error: "FUP reconciliation temporarily unavailable" }, { status: 503 });
   }
 }
