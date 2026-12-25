@@ -31,8 +31,9 @@ function pick(body: Record<string, unknown>, ...keys: string[]): unknown {
 export async function POST(req: NextRequest) {
   const started = Date.now();
   const correlationId = newCorrelationId("rad-acct");
+  const requestId = req.headers.get("x-mwc-trace-id") ?? undefined;
   const ip = clientIp(req);
-  logEvent("info", "radius", "accounting.request_received", { correlationId, callerIp: ip, contentType: req.headers.get("content-type"), userAgent: req.headers.get("user-agent") });
+  logEvent("info", "radius", "accounting.request_received", { requestId, correlationId, callerIp: ip, contentType: req.headers.get("content-type"), userAgent: req.headers.get("user-agent") });
   // Brute-force gate BEFORE verification (see authorize route rationale).
   if (!radiusSecretGate(ip).allowed) {
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429 });
@@ -75,7 +76,7 @@ export async function POST(req: NextRequest) {
   const sessionKey = String(pick(body, "sessionKey", "Acct-Unique-Session-Id", "Acct-Session-Id", "acct-session-id") ?? "");
   const userName = String(pick(body, "userName", "User-Name", "user-name") ?? "");
   const nasIdentifier = String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas");
-  logEvent("info", "radius", "accounting.payload_parsed", { correlationId, statusType, nasIdentifier, usernameFingerprint: userName ? createHash("sha256").update(userName).digest("hex").slice(0, 16) : null, sessionFingerprint: sessionKey ? createHash("sha256").update(sessionKey).digest("hex").slice(0, 16) : null, fieldNames: Object.keys(body).sort() });
+  logEvent("info", "radius", "accounting.payload_parsed", { requestId, correlationId, statusType, nasIdentifier, usernameFingerprint: userName ? createHash("sha256").update(userName).digest("hex").slice(0, 16) : null, sessionFingerprint: sessionKey ? createHash("sha256").update(sessionKey).digest("hex").slice(0, 16) : null, fieldNames: Object.keys(body).sort() });
   const isLifecycleEvent = statusType === "ACCOUNTING_ON" || statusType === "ACCOUNTING_OFF";
   if (!isLifecycleEvent && (!sessionKey || !userName)) {
     return NextResponse.json({ ok: false, error: "VALIDATION", message: "sessionKey and userName are required" }, { status: 400 });
@@ -123,7 +124,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const result = await ingestAccounting(payload);
-    logEvent(result.processed ? "info" : "warn", "radius", "accounting.processed", { correlationId, statusType, nasIdentifier, processed: result.processed, anomaly: result.anomaly ?? null, sessionId: result.sessionId ?? null, durationMs: Date.now() - started });
+    logEvent(result.processed ? "info" : "warn", "radius", "accounting.processed", { requestId, correlationId, statusType, nasIdentifier, processed: result.processed, anomaly: result.anomaly ?? null, sessionId: result.sessionId ?? null, durationMs: Date.now() - started });
     await audit({
       actor: null,
       action: "RADIUS_ACCOUNTING_EVENT",
@@ -154,9 +155,9 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     // PII redaction: log only the error class, never the payload (usernames, framed IPs)
     // into server logs (adversarial sweep finding).
-    const e = err as { code?: string; message?: string };
-    logEvent("error", "radius", "accounting.failed", { correlationId, errorCode: e?.code ?? "UNKNOWN", errorMessage: typeof e?.message === "string" ? e.message.slice(0, 160) : undefined, durationMs: Date.now() - started });
-    console.error("[radius-accounting] processing failure", e?.code ?? "UNKNOWN", typeof e?.message === "string" ? e.message.slice(0, 160) : "");
+    const e = err as { code?: string; name?: string };
+    logEvent("error", "radius", "accounting.failed", { requestId, correlationId, errorCode: e?.code ?? "UNKNOWN", errorName: e?.name ?? "unknown", durationMs: Date.now() - started });
+    console.error("[radius-accounting] processing failure", e?.code ?? "UNKNOWN", e?.name ?? "unknown");
     return NextResponse.json({ ok: false, error: "PROCESSING", message: "Accounting event could not be processed" }, { status: 500 });
   }
 }
