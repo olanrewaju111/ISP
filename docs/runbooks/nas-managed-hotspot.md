@@ -121,6 +121,10 @@ The monitor invokes the private application endpoint every 60 seconds. Do not ex
 
 For an existing accounting session, NAS identity, subscriber/service ownership and the first observed Calling-Station-Id are immutable bindings. A later packet that changes the MAC is quarantined as `CALLING_STATION_MISMATCH`; it cannot rewrite the session's device identity or redirect a targeted CoA/Disconnect. Correct the NAS session lifecycle and start a fresh session rather than editing the historical binding.
 
+### Public portal request bounds
+
+The public voucher-connect and MikroTik CHAP hand-back endpoints accept JSON objects up to 16 KiB. The limit is enforced while reading the request stream, not only from the caller-supplied `Content-Length` header; larger bodies receive HTTP 413. Keep the RouterOS hand-back fields compact (voucher code, MAC, client IP, NAS code, CHAP ID/challenge and optional destination URL). Audit traces retain bounded metadata only: at most 20 query entries, 256 characters per non-sensitive query value, and 40 parameter names. Do not increase these limits without reviewing the database audit-write cost and confirming the RouterOS template's actual payload requirements.
+
 ### Voucher attempt throttling
 
 The public voucher-connect and MikroTik CHAP hand-back routes keep broad shared-egress IP safety ceilings and per-device flood ceilings. Tight voucher failure buckets are incremented only after a failed redemption, scoped by a hashed voucher code and device/IP. They are not checked before a valid redemption, so an attacker cannot exhaust a shared-IP voucher bucket and lock out the legitimate holder. Do not reintroduce a pre-connect per-voucher hard lockout.
