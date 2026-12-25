@@ -17,9 +17,11 @@ export async function POST(req: NextRequest) {
   const runId = randomUUID();
   logEvent("info", "cron", "fup-reconcile.started", { runId, method: req.method, path: req.nextUrl.pathname });
   const secret = process.env.HOTSPOT_ENFORCEMENT_CRON_SECRET ?? "";
-  const supplied = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
-  if (secret.length < 32 || supplied.length !== secret.length ||
-      !timingSafeEqual(Buffer.from(supplied), Buffer.from(secret))) {
+  const supplied = req.headers.get("authorization")?.replace(/^Bearer\\s+/i, "") ?? "";
+  const suppliedBytes = Buffer.from(supplied, "utf8");
+  const secretBytes = Buffer.from(secret, "utf8");
+  if (secretBytes.length < 32 || suppliedBytes.length !== secretBytes.length ||
+      !timingSafeEqual(suppliedBytes, secretBytes)) {
     logEvent("warn", "cron", "fup-reconcile.unauthorized", { runId, durationMs: Date.now() - started });
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
