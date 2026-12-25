@@ -17,6 +17,8 @@ import { api, post } from "@/lib/client";
 import { safeBrowsingTarget } from "@/lib/portal-url";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
+import { formatVoucherCodeInput } from "@/lib/voucher-format";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -960,7 +962,7 @@ export default function CaptivePortalView() {
                   <Input
                     id="vcode"
                     value={code}
-                    onChange={(e) => setCode(e.target.value)}
+                    onChange={(e) => setCode(formatVoucherCodeInput(e.target.value))}
                     onKeyDown={(e) => { if (e.key === "Enter" && !busy) void connect(); }}
                     placeholder="HFXV-0000-0000-0000"
                     autoCapitalize="characters"
@@ -1255,9 +1257,8 @@ export default function CaptivePortalView() {
                       />
                     </div>
                     <div className="space-y-2">
-                      <Input
+                      <PasswordInput
                         id="regpass"
-                        type="password"
                         value={regPassword}
                         onChange={(e) => setRegPassword(e.target.value)}
                         onKeyDown={(e) => { if (e.key === "Enter" && !busy) void registerSelf(); }}
