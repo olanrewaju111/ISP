@@ -107,8 +107,8 @@ export async function POST(req: NextRequest) {
       try { const u = value ? new URL(value) : null; return u ? { origin: u.origin, pathname: u.pathname } : null; }
       catch { return { present: Boolean(value), parseable: false }; }
     })(),
-    secFetchSite: req.headers.get("sec-fetch-site"),
-    contentType: req.headers.get("content-type"),
+    secFetchSite: safeText(req.headers.get("sec-fetch-site"), 64),
+    contentType: safeText(req.headers.get("content-type"), 128),
     userAgentFingerprint: createHash("sha256").update(req.headers.get("user-agent") ?? "").digest("hex").slice(0, 16),
     forwardedForPresent: Boolean(req.headers.get("x-forwarded-for")),
   });
@@ -121,7 +121,7 @@ export async function POST(req: NextRequest) {
     await trace("ORIGIN_VALIDATION", "PASS");
     const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (contentType !== "application/json") {
-      await trace("CONTENT_TYPE", "FAIL", { contentType });
+      await trace("CONTENT_TYPE", "FAIL", { contentType: safeText(contentType, 128) });
       throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     }
     const caller = clientIp(req);
