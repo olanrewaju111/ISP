@@ -1,5 +1,6 @@
 // API route helpers — auth context, uniform error envelope, permission guard
 import { NextRequest, NextResponse } from "next/server";
+import { headers } from "next/headers";
 import { SESSION_COOKIE, getSessionUser, type SessionUser } from "@/lib/auth";
 import { assertPermission as assertPerm } from "@/lib/rbac";
 import { logHttpResponse } from "@/lib/observability";
@@ -75,13 +76,14 @@ export function fail(error: unknown): NextResponse {
 
 export async function handle(fn: () => Promise<NextResponse>): Promise<NextResponse> {
   const started = Date.now();
+  const requestId = (await headers()).get("x-mwc-trace-id") ?? undefined;
   let response: NextResponse;
   try {
     response = await fn();
   } catch (err) {
     response = fail(err);
   }
-  logHttpResponse(response, { durationMs: Date.now() - started });
+  logHttpResponse(response, { requestId, durationMs: Date.now() - started });
   return response;
 }
 
