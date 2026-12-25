@@ -1,4 +1,6 @@
 import { PrismaClient } from '@prisma/client'
+import { createHash } from 'node:crypto'
+import { logEvent } from '@/lib/observability'
 
 const globalForPrisma = globalThis as unknown as {
   __hfxPrisma?: PrismaClient
@@ -25,10 +27,28 @@ function configureDatabaseUrl(url: string): string {
 function makeClient(): PrismaClient {
   return new PrismaClient({
     datasources: { db: { url: configureDatabaseUrl(DB_URL) } },
-    log: ["error", "warn"],
+    log: ["error", "warn", { emit: "event", level: "query" }],
   })
 }
 
 export const db = globalForPrisma.__hfxPrisma ?? makeClient()
+
+// Record query fingerprints/timings only; never persist raw SQL parameters.
+db.$on("query", (event) => {
+  const params = event.params ?? "";
+  logEvent("debug", "database", "prisma.query", {
+    durationMs: event.duration,
+    target: event.target,
+    queryFingerprint: createHash("sha256").update(event.query).digest("hex").slice(0, 20),
+    queryLength: event.query.length,
+    parameterBytes: params.length,
+    parameterCount: (() => {
+      try { const parsed = JSON.parse(params); return Array.isArray(parsed) ? parsed.length : 1; }
+      catch { return params ? 1 : 0; }
+    })(),
+  });
+});
+db.$on("error", (event) => logEvent("error", "database", "prisma.error", { message: event.message, target: event.target }));
+db.$on("warn", (event) => logEvent("warn", "database", "prisma.warn", { message: event.message, target: event.target }));
 
 if (process.env.NODE_ENV !== "production") globalForPrisma.__hfxPrisma = db
