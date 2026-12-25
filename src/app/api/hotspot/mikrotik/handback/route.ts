@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
       `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
   const maskMac = (value: string | null) => value ? value.slice(0, 8) + ":••:••:••" : null;
   const isSensitiveQueryKey = (key: string) =>
-    /(password|passwd|secret|token|authorization|cookie|voucher|(^|[_-])code($|[_-])|chap|credential|api.?key|session|email|e-mail|phone|mobile|msisdn|mac(?:address)?|ip(?:address)?|customer.?id|subscriber.?id|transaction.?id|provider.?ref|reference)/i.test(key);
+    /(password|passwd|secret|token|authorization|cookie|voucher|(^|[_-])code($|[_-])|chap|credential|api.?key|session|email|e-mail|phone|mobile|msisdn|mac(?:address)?|ip(?:address)?|customer.?id|subscriber.?id|transaction.?id|provider.?ref|reference|user.?name|username|calling.?station|called.?station)/i.test(key);
   const queryDetails = (u: URL) => {
     const entries = [...u.searchParams.entries()];
     return {
