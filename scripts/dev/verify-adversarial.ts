@@ -714,7 +714,7 @@ let portalToken40 = "";
     last = r.status;
     if (r.status === 429) got429++;
   }
-  check("AX-39", "password reset is rate limited per account (XFF-rotation-proof)", got429 >= 1 && last === 429,
+  check("AX-39", "password reset is rate limited per account (client-IP-rotation-proof)", got429 >= 1 && last === 429,
     `${got429} of 5 attempts hit 429 (final HTTP ${last})`);
 }
 {
@@ -985,7 +985,7 @@ let portalToken40 = "";
   const serve1 = await call(null, "GET", "/api/ads/serve", undefined, custCookie);
   const servedId = serve1.json?.data?.ad?.placementId ?? "";
   const counterAfterServe = servedId ? ((await db.advertisementPlacement.findUnique({ where: { id: servedId } }))?.impressions ?? -1) : -1;
-  const pixel = await fetch(`${BASE}/api/ads/${servedId}`, { headers: { "X-Forwarded-For": "10.87.0.1" } });
+  const pixel = await fetch(`${BASE}/api/ads/${servedId}`, { headers: { Cookie: custCookie, "X-Real-IP": "10.87.0.1" } });
   const counterAfterPixel = servedId ? ((await db.advertisementPlacement.findUnique({ where: { id: servedId } }))?.impressions ?? -1) : -1;
   const pixelEvt = servedId ? await db.adImpression.findFirst({ where: { placementId: servedId }, orderBy: { createdAt: "desc" } }) : null;
   // targeting gate: only a HOTSPOT-targeted campaign stays LIVE; viewer is RESIDENTIAL
