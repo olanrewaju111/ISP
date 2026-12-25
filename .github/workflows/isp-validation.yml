@@ -178,6 +178,20 @@ jobs:
 
   infrastructure:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: isp_infrastructure
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d isp_infrastructure"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - name: Shell syntax checks
@@ -235,3 +249,82 @@ jobs:
             freeradius/freeradius-server:3.2.11 freeradius -XC
       - name: Build production NAS client renderer image
         run: docker build --target radius-config -f infra/production/Dockerfile -t myworldconnect-radius-config-ci .
+
+      - name: Build production application and migration images
+        run: |
+          docker build --target run -f infra/production/Dockerfile -t myworldconnect-app-ci .
+          docker build --target migrate -f infra/production/Dockerfile -t myworldconnect-migrate-ci .
+
+      - name: Run production container with isolated PostgreSQL and Redis
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_production_runtime?schema=public
+          RADIUS_REST_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_NAS_CREDENTIAL_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
+          HFX_HOTSPOT_RECOVERY_PEPPER: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
+          HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
+          HOTSPOT_ENFORCEMENT_CRON_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        run: |
+          set -Eeuo pipefail
+          APP_NAME=isp-production-runtime-ci
+          REDIS_NAME=isp-production-redis-ci
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              docker logs "$APP_NAME" 2>&1 | tail -n 160 || true
+              docker logs "$REDIS_NAME" 2>&1 | tail -n 80 || true
+            fi
+            docker rm -f "$APP_NAME" "$REDIS_NAME" >/dev/null 2>&1 || true
+            return "$rc"
+          }
+          trap cleanup EXIT
+
+          docker run --rm --network host -e PGPASSWORD=ci postgres:16-alpine \
+            psql -h 127.0.0.1 -U ci -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE DATABASE isp_production_runtime"
+
+          docker run -d --name "$REDIS_NAME" --network host redis:7-alpine \
+            redis-server --save "" --appendonly no >/dev/null
+          REDIS_READY=0
+          for i in $(seq 1 30); do
+            if docker run --rm --network host redis:7-alpine redis-cli -h 127.0.0.1 ping 2>/dev/null | grep -q PONG; then
+              REDIS_READY=1
+              break
+            fi
+            sleep 1
+          done
+          test "$REDIS_READY" = "1"
+
+          docker run --rm --network host -e DATABASE_URL="$DATABASE_URL" myworldconnect-migrate-ci
+
+          docker run -d --name "$APP_NAME" --network host \
+            -e DATABASE_URL="$DATABASE_URL" \
+            -e REDIS_URL=redis://127.0.0.1:6379 \
+            -e NODE_ENV=production \
+            -e AUTH_COOKIE_SECURE=true \
+            -e HFX_EXPOSE_OTP_IN_RESPONSE= \
+            -e RADIUS_REST_SECRET="$RADIUS_REST_SECRET" \
+            -e HFX_NAS_CREDENTIAL_KEY="$HFX_NAS_CREDENTIAL_KEY" \
+            -e HFX_HOTSPOT_RECOVERY_PEPPER="$HFX_HOTSPOT_RECOVERY_PEPPER" \
+            -e HFX_PORTAL_OTP_PEPPER="$HFX_PORTAL_OTP_PEPPER" \
+            -e HFX_HOTSPOT_CREDENTIAL_KEY="$HFX_HOTSPOT_CREDENTIAL_KEY" \
+            -e HOTSPOT_ENFORCEMENT_CRON_SECRET="$HOTSPOT_ENFORCEMENT_CRON_SECRET" \
+            myworldconnect-app-ci >/dev/null
+
+          READY=0
+          for i in $(seq 1 60); do
+            CODE=$(curl -sS --max-time 3 -o /tmp/isp-production-health.json -w "%{http_code}" http://127.0.0.1:3000/api/health 2>/dev/null || true)
+            if [ "$CODE" = "200" ]; then READY=1; break; fi
+            sleep 2
+          done
+          if [ "$READY" != "1" ]; then
+            echo "Production image failed its health endpoint; HTTP=$CODE"
+            cat /tmp/isp-production-health.json 2>/dev/null || true
+            exit 1
+          fi
+
+          AUTH_CODE=$(curl -sS --max-time 8 -o /tmp/isp-production-auth-wall.json -w "%{http_code}" http://127.0.0.1:3000/api/dashboard)
+          case "$AUTH_CODE" in
+            401|403) echo "Production runtime health and unauthenticated API wall passed." ;;
+            *) echo "Expected unauthenticated dashboard denial, got HTTP $AUTH_CODE"; cat /tmp/isp-production-auth-wall.json; exit 1 ;;
+          esac
