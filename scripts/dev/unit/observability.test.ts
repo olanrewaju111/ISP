@@ -19,7 +19,7 @@ describe("structured observability sanitization", () => {
       url: "https://gateway.example/login?dst=https%253A%252F%252Fexample.com&popup=true&popup=false",
     }) as { url: { query: Array<{ key: string; value: string }> } };
     expect(result.url.query).toEqual([
-      { key: "dst", value: "https%3A%2F%2Fexample.com", length: 29, encodedNewline: false, doubleEncoded: true },
+      { key: "dst", value: "https%3A%2F%2Fexample.com", length: 25, encodedNewline: false, doubleEncoded: true },
       { key: "popup", value: "true", length: 4, encodedNewline: false, doubleEncoded: false },
       { key: "popup", value: "false", length: 5, encodedNewline: false, doubleEncoded: false },
     ]);
