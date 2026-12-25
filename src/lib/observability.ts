@@ -69,6 +69,8 @@ function sanitize(value: unknown, key = "", depth = 0): unknown {
   return String(value);
 }
 
+export function sanitizeLogData(value: unknown): unknown { return sanitize(value); }
+
 export function logEvent(level: LogLevel, category: string, event: string, data: LogData = {}): void {
   if (!isLogEnabled(category) || LEVELS[level] < threshold()) return;
   const record = {
