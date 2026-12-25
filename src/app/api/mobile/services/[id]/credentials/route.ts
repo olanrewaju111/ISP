@@ -68,6 +68,22 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     await enforceRateLimitStrict(`pppoe-rotate:ip:${ip}`, 12, 86_400_000);
     await enforceRateLimitStrict(`pppoe-rotate:acct:${auth.account.id}`, 6, 86_400_000);
     await enforceRateLimitStrict(`pppoe-rotate:svc:${service.id}`, 4, 86_400_000);
+    // A short post-commit cooldown makes rapid duplicate submissions deterministic:
+    // if the first request has committed before the second reaches this point,
+    // the audit row still prevents a second secret from immediately replacing it.
+    // True overlapping requests remain protected by the compare-and-swap below.
+    const recentRotation = await db.auditLog.findFirst({
+      where: {
+        action: "PPPOE_CREDENTIALS_ROTATED",
+        entityType: "Service",
+        entityId: service.id,
+        createdAt: { gte: new Date(Date.now() - 2_000) },
+      },
+      select: { id: true },
+    });
+    if (recentRotation) {
+      throw new ApiError("CONFLICT", "A credential rotation was just completed. Wait briefly before trying again.", 409);
+    }
     const secret = generatePppoeSecret();
     // Compare-and-swap prevents two concurrent rotations from returning two
     // different credentials while only the last one remains valid. The audit
