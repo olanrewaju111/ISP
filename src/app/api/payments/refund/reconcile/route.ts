@@ -2,11 +2,34 @@
 // Confirmation requires a provider/manual reference and explicit evidence note.
 // A request being accepted or submitted is never sufficient to confirm it.
 import { NextRequest } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { auditInTx } from "@/lib/audit";
 import { runHotspotDisconnectJobProcessor } from "@/lib/hotspot-recovery";
 import { creditWalletInTx, WalletError, notifyAccount } from "@/lib/wallet";
+
+async function syncRefundedPaymentStatus(tx: Prisma.TransactionClient, paymentId: string): Promise<void> {
+  // The amount increment is atomic, but a plain read-then-write status update
+  // can still regress REFUNDED to SUCCESSFUL when partial refunds reconcile
+  // concurrently. CAS the exact aggregate observed and retry on a newer total.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const totals = await tx.payment.findUnique({
+      where: { id: paymentId },
+      select: { status: true, refundedAmount: true, capturedAmount: true, amount: true },
+    });
+    if (!totals) throw new ApiError("NOT_FOUND", "Payment disappeared during refund status synchronization", 404);
+    const nextStatus = totals.refundedAmount >= (totals.capturedAmount ?? totals.amount)
+      ? "REFUNDED"
+      : totals.status === "FAILED" ? "FAILED" : "SUCCESSFUL";
+    const changed = await tx.payment.updateMany({
+      where: { id: paymentId, status: totals.status, refundedAmount: totals.refundedAmount },
+      data: { status: nextStatus },
+    });
+    if (changed.count === 1) return;
+  }
+  throw new ApiError("REFUND_STATUS_CONFLICT", "Payment refund totals changed repeatedly; retry reconciliation", 409);
+}
 
 export async function POST(req: NextRequest) {
   return handle(async () => {
@@ -53,12 +76,7 @@ export async function POST(req: NextRequest) {
         // Read the post-increment total, not the stale payment snapshot. Two
         // different partial refunds may reconcile concurrently; status must
         // reflect the aggregate total after both atomic increments.
-        const totals = await tx.payment.findUnique({ where: { id: payment.id }, select: { refundedAmount: true, capturedAmount: true, amount: true } });
-        if (!totals) throw new ApiError("NOT_FOUND", "Payment disappeared during refund reconciliation", 404);
-        const nextStatus = totals.refundedAmount >= (totals.capturedAmount ?? totals.amount)
-          ? "REFUNDED"
-          : payment.status === "FAILED" ? "FAILED" : "SUCCESSFUL";
-        await tx.payment.update({ where: { id: payment.id }, data: { status: nextStatus } });
+        await syncRefundedPaymentStatus(tx, payment.id);
       }
       if (action === "FAIL" && refund.destination === "ORIGINAL_METHOD" && !payment.purpose.startsWith("VOUCHER_PURCHASE:")) {
         const reversal = await tx.walletLedger.findUnique({ where: { reference: `REV-${refund.reference}` } });
