@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { logEvent, sanitizeLogData } from "../../../src/lib/observability";
+import { fingerprintLogValue, logEvent, sanitizeLogData } from "../../../src/lib/observability";
 
 const original = {
   enabled: process.env.HFX_LOG_ENABLED,
@@ -7,6 +7,7 @@ const original = {
   stacks: process.env.HFX_LOG_STACKS,
   redact: process.env.HFX_LOG_REDACT_SENSITIVE,
   nodeEnv: process.env.NODE_ENV,
+  fingerprintSecret: process.env.HFX_LOG_FINGERPRINT_SECRET,
 };
 
 afterEach(() => {
@@ -20,9 +21,22 @@ afterEach(() => {
   else process.env.HFX_LOG_REDACT_SENSITIVE = original.redact;
   if (original.nodeEnv === undefined) delete process.env.NODE_ENV;
   else process.env.NODE_ENV = original.nodeEnv;
+  if (original.fingerprintSecret === undefined) delete process.env.HFX_LOG_FINGERPRINT_SECRET;
+  else process.env.HFX_LOG_FINGERPRINT_SECRET = original.fingerprintSecret;
 });
 
 describe("structured observability sanitization", () => {
+  test("uses an optional keyed HMAC for stable pseudonymous fingerprints", () => {
+    delete process.env.HFX_LOG_FINGERPRINT_SECRET;
+    expect(fingerprintLogValue("10.22.32.10")).toBeNull();
+    process.env.HFX_LOG_FINGERPRINT_SECRET = "a".repeat(64);
+    const first = fingerprintLogValue("10.22.32.10");
+    const second = fingerprintLogValue("10.22.32.10");
+    expect(first).toHaveLength(16);
+    expect(second).toBe(first);
+    expect(first).not.toBe("".padEnd(16, "0"));
+  });
+
   test("keeps authoritative log envelope fields immune to caller overrides", () => {
     process.env.HFX_LOG_ENABLED = "1";
     process.env.HFX_LOG_HTTP_ENABLED = "1";
