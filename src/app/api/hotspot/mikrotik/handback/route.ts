@@ -45,21 +45,25 @@ export async function POST(req: NextRequest) {
   const queryDetails = (u: URL) => {
     const entries = [...u.searchParams.entries()];
     return {
-      queryParameterNames: [...new Set(entries.map(([key]) => key))].slice(0, 40),
+      queryParameterNames: [...new Set(entries.map(([key]) => key.slice(0, 64)))].slice(0, 20),
       queryParameterCount: entries.length,
-      queryParameters: entries.slice(0, 80).map(([key, value]) => ({
-        key: safeText(key, 128),
-        value: isSensitiveQueryKey(key) ? "[REDACTED]" : safeText(value, 1024),
+      queryParameters: entries.slice(0, 20).map(([key, value]) => ({
+        key: safeText(key, 64),
+        value: isSensitiveQueryKey(key) ? "[REDACTED]" : safeText(value, 256),
         valueLength: isSensitiveQueryKey(key) ? null : value.length,
         valueContainsControlChars: isSensitiveQueryKey(key) ? null : /[\u0000-\u001f\u007f]/.test(value),
         valueContainsEncodedNewline: isSensitiveQueryKey(key) ? null : /%0[ad]/i.test(value),
         valueDoubleEncodingMarkerCount: isSensitiveQueryKey(key) ? null : (value.match(/%25/gi) ?? []).length,
       })),
-      queryEntriesTruncated: entries.length > 80,
+      queryEntriesTruncated: entries.length > 20,
     };
   };
   const describeUrl = (raw: string | null) => {
     if (!raw) return null;
+    if (raw.length > 4096) return {
+      parseable: false, oversized: true, length: raw.length,
+      fingerprint: createHash("sha256").update(raw).digest("hex").slice(0, 16),
+    };
     try {
       const u = new URL(raw);
       return {
