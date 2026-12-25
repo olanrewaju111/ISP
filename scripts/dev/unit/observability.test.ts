@@ -87,6 +87,8 @@ describe("structured observability sanitization", () => {
   test("redacts dynamic path segments and fingerprints oversized URLs", () => {
     const pathResult = sanitizeLogData({ url: "https://example.test/reset/12345678901234567890" }) as any;
     expect(pathResult.url.pathname).toBe("/reset/[REDACTED_SEGMENT]");
+    const networkPath = sanitizeLogData({ url: "https://example.test/devices/AA:BB:CC:DD:EE:FF/10.0.0.2" }) as any;
+    expect(networkPath.url.pathname).toBe("/devices/[REDACTED_SEGMENT]/[REDACTED_SEGMENT]");
     const large = sanitizeLogData({ url: `https://example.test/?q=${"x".repeat(5000)}` }) as any;
     expect(large.url.value).toBe("[URL_TOO_LARGE]");
     expect(large.url.fingerprint).toHaveLength(16);
