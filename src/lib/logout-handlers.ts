@@ -27,21 +27,23 @@ type CustomerLogoutDependencies = {
 
 export function createCustomerLogoutHandler(deps: CustomerLogoutDependencies) {
   return async function POST(req: NextRequest): Promise<NextResponse> {
-    const bearerToken = bearerTokenFromHeader(req.headers.get("authorization"));
-    const cookieToken = req.cookies.get(deps.cookieName)?.value;
-    try {
-      await revokeLogoutCredentials([bearerToken, cookieToken], deps.revokeCredential);
-    } catch (error) {
-      // A failed DB revocation must never be reported as a successful logout.
-      // Do not clear the browser cookie: the credential may still be live.
-      console.error("[customer-logout] session revocation failed", error instanceof Error ? error.name : "UNKNOWN");
-      return NextResponse.json(
-        { ok: false, error: { code: "INTERNAL", message: "We could not complete your request right now. Please try again in a moment." } },
-        { status: 500 },
-      );
-    }
-    const res = NextResponse.json({ ok: true, data: { loggedOut: true } });
-    res.cookies.set(deps.cookieName, "", logoutCookieOptions());
-    return res;
+    return handle(async () => {
+      const bearerToken = bearerTokenFromHeader(req.headers.get("authorization"));
+      const cookieToken = req.cookies.get(deps.cookieName)?.value;
+      try {
+        await revokeLogoutCredentials([bearerToken, cookieToken], deps.revokeCredential);
+      } catch (error) {
+        // A failed DB revocation must never be reported as a successful logout.
+        // Do not clear the browser cookie: the credential may still be live.
+        console.error("[customer-logout] session revocation failed", error instanceof Error ? error.name : "UNKNOWN");
+        return NextResponse.json(
+          { ok: false, error: { code: "INTERNAL", message: "We could not complete your request right now. Please try again in a moment." } },
+          { status: 500 },
+        );
+      }
+      const res = NextResponse.json({ ok: true, data: { loggedOut: true } });
+      res.cookies.set(deps.cookieName, "", logoutCookieOptions());
+      return res;
+    });
   };
 }
