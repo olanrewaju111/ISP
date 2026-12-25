@@ -24,17 +24,6 @@ afterEach(() => {
   else process.env.NODE_ENV = original.nodeEnv;
   if (original.fingerprintSecret === undefined) delete process.env.HFX_LOG_FINGERPRINT_SECRET;
   else process.env.HFX_LOG_FINGERPRINT_SECRET = original.fingerprintSecret;
-  test("preserves only known bounded display query values", () => {
-    const result = sanitizeLogData({
-      url: "https://portal.example/callback?popup=true&page=12&campaign=customer-123&state=ready",
-    }) as any;
-    expect(result.url.query.find((item: any) => item.key === "popup").value).toBe("true");
-    expect(result.url.query.find((item: any) => item.key === "page").value).toBe("12");
-    expect(result.url.query.find((item: any) => item.key === "[REDACTED_KEY]" && item.value === "[REDACTED]").value).toBe("[REDACTED]");
-    expect(JSON.stringify(result)).not.toContain("customer-123");
-    expect(JSON.stringify(result)).not.toContain("ready");
-  });
-
 });
 
 describe("structured observability sanitization", () => {
@@ -225,6 +214,17 @@ describe("structured observability sanitization", () => {
     const result = sanitizeLogData({ url: "https://bad host.test/?dst=private" }) as { url: { value: string; fingerprint: string | null } };
     expect(result.url.value).toBe("[UNPARSEABLE_URL]");
     expect(result.url.fingerprint).toBeNull();
+  });
+
+  test("preserves only known bounded display query values", () => {
+    const result = sanitizeLogData({
+      url: "https://portal.example/callback?popup=true&page=12&campaign=customer-123&state=ready",
+    }) as any;
+    expect(result.url.query.find((item: any) => item.key === "popup").value).toBe("true");
+    expect(result.url.query.find((item: any) => item.key === "page").value).toBe("12");
+    expect(result.url.query.find((item: any) => item.key === "[REDACTED_KEY]" && item.value === "[REDACTED]").value).toBe("[REDACTED]");
+    expect(JSON.stringify(result)).not.toContain("customer-123");
+    expect(JSON.stringify(result)).not.toContain("ready");
   });
 
   test("does not expose relative redirect paths without query strings", () => {
