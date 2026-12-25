@@ -15,6 +15,7 @@ export function isSensitiveRedactionEnabled(): boolean {
 }
 const MAX_ITEMS = 100;
 const MAX_STRING = 4096;
+const MAX_SUBPROCESS_CAPTURE_BYTES = 1024 * 1024;
 
 export function isLogEnabled(category = "runtime"): boolean {
   return /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_ENABLED ?? "false") && categoryEnabled(category);
@@ -80,7 +81,7 @@ function sanitize(value: unknown, key = "", depth = 0): unknown {
         .replace(/((?:password|passwd|secret|token|api[_-]?key|authorization)\\s*[:=]\\s*)[^\\s&,;]+/gi, "$1[REDACTED]")
       : clipped;
   }
-  if (value instanceof Error) return { name: value.name, message: sanitize(value.message, "errorMessage", depth + 1), stack: process.env.HFX_LOG_STACKS === "true" ? value.stack?.slice(0, 8000) : undefined };
+  if (value instanceof Error) return { name: value.name, message: sanitize(value.message, "errorMessage", depth + 1), stack: /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_STACKS ?? "0") ? value.stack?.slice(0, 8000) : undefined };
   if (value instanceof URL) return safeUrl(value.toString());
   if (Array.isArray(value)) return value.slice(0, MAX_ITEMS).map((item) => sanitize(item, key, depth + 1));
   if (typeof value === "object") {
@@ -150,8 +151,15 @@ export function runSubprocess(
     const child = spawn(command, args, { ...options, shell: false });
     let stdout = "";
     let stderr = "";
-    child.stdout?.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
-    child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+    let stdoutBytes = 0, stderrBytes = 0;
+    let stdoutTruncated = false, stderrTruncated = false;
+    const appendBounded = (current: string, chunk: Buffer, currentBytes: number) => {
+      const remaining = Math.max(0, MAX_SUBPROCESS_CAPTURE_BYTES - Buffer.byteLength(current));
+      const kept = chunk.subarray(0, remaining);
+      return { value: current + kept.toString(), bytes: currentBytes + chunk.length, truncated: chunk.length > remaining };
+    };
+    child.stdout?.on("data", (chunk: Buffer) => { const next = appendBounded(stdout, chunk, stdoutBytes); stdout = next.value; stdoutBytes = next.bytes; stdoutTruncated ||= next.truncated; });
+    child.stderr?.on("data", (chunk: Buffer) => { const next = appendBounded(stderr, chunk, stderrBytes); stderr = next.value; stderrBytes = next.bytes; stderrTruncated ||= next.truncated; });
     child.on("error", (error) => {
       logEvent("error", "process", "subprocess.failed", {
         invocationId, command, durationMs: Date.now() - started, error,
@@ -162,7 +170,8 @@ export function runSubprocess(
       const result = { code, signal, stdout, stderr };
       logEvent(code === 0 ? "info" : "error", "process", code === 0 ? "subprocess.completed" : "subprocess.nonzero_exit", {
         invocationId, command, durationMs: Date.now() - started, code, signal,
-        stdoutBytes: Buffer.byteLength(stdout), stderrBytes: Buffer.byteLength(stderr),
+        stdoutBytes, stderrBytes, stdoutCapturedBytes: Buffer.byteLength(stdout), stderrCapturedBytes: Buffer.byteLength(stderr),
+        stdoutTruncated, stderrTruncated,
         stdoutFingerprint: createHash("sha256").update(stdout).digest("hex").slice(0, 16),
         stderrFingerprint: createHash("sha256").update(stderr).digest("hex").slice(0, 16),
       });
