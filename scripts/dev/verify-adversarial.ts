@@ -336,9 +336,10 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
     }
   }
   const succeeded = statuses.filter((status) => status === 201).length;
+  const capRejected = statuses.filter((status) => status === 400).length;
   check("AX-67", "concurrent customer service creation cannot exceed the 12-line account cap",
-    succeeded === 1 && finalCount === 12,
-    `HTTP statuses=[${statuses.join(",")}], successful creates=${succeeded}, final account services=${finalCount}`);
+    succeeded === 1 && capRejected === 4 && finalCount === 12,
+    `HTTP statuses=[${statuses.join(",")}], successful creates=${succeeded}, cap rejections=${capRejected}, final account services=${finalCount}`);
 }
 
 // ---------------------------------------------------------------- C. voucher engine edges
