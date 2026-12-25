@@ -3,8 +3,10 @@ import { formatVoucherCodeInput } from "../../../src/lib/voucher-format";
 
 describe("formatVoucherCodeInput", () => {
   test("inserts separators as a voucher is typed", () => {
+    expect(formatVoucherCodeInput("HFXV")).toBe("HFXV-");
     expect(formatVoucherCodeInput("HFXV1")).toBe("HFXV-1");
-    expect(formatVoucherCodeInput("HFXV12345678")).toBe("HFXV-1234-5678");
+    expect(formatVoucherCodeInput("HFXV1234")).toBe("HFXV-1234-");
+    expect(formatVoucherCodeInput("HFXV12345678")).toBe("HFXV-1234-5678-");
     expect(formatVoucherCodeInput("HFXV123456789ABC")).toBe("HFXV-1234-5678-9ABC");
   });
 
