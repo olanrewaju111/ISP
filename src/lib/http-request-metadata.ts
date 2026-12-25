@@ -4,7 +4,6 @@ const SENSITIVE_QUERY_KEY = /(password|passwd|secret|token|voucher|code|email|ph
 
 export type RequestLogMetadata = {
   pathnameLength: number;
-  pathnameSegmentCount: number;
   pathnameOversized: boolean;
   queryEntriesObserved: number;
   queryEntriesTruncated: boolean;
@@ -50,7 +49,6 @@ export function requestLogMetadata(
 
   return {
     pathnameLength: pathname.length,
-    pathnameSegmentCount: pathname.split("/").filter(Boolean).length,
     pathnameOversized: pathname.length > 4096,
     queryEntriesObserved,
     queryEntriesTruncated,
