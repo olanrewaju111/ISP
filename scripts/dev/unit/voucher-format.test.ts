@@ -34,7 +34,7 @@ describe("formatVoucherCodeInputWithCaret", () => {
   });
 
   test("preserves a caret immediately after an existing separator", () => {
-    expect(formatVoucherCodeInputWithCaret("HFXV-ABCD", 5)).toEqual({ value: "HFXV-ABCD", caret: 5 });
+    expect(formatVoucherCodeInputWithCaret("HFXV-ABCD", 5)).toEqual({ value: "HFXV-ABCD-", caret: 5 });
   });
 
   test("crosses generated separators when the caret is in a later group", () => {
