@@ -207,7 +207,12 @@ export async function runAllProcessors(): Promise<ProcessorReport> {
     try {
       reportMaterialisation = await runReportMaterialisation(correlationId);
     } catch (err) {
-      console.error(JSON.stringify({ event: "REPORT_MATERIALISATION_FAILED", correlationId, message: err instanceof Error ? err.message.slice(0, 200) : "unknown" }));
+      const message = err instanceof Error ? err.message.slice(0, 200) : "unknown";
+      console.error(JSON.stringify({ event: "REPORT_MATERIALISATION_FAILED", correlationId, message }));
+      await audit({
+        actor: null, action: "REPORT_MATERIALISATION_FAILED", entityType: "ReportSnapshot", entityId: correlationId,
+        after: { message }, source: "processor", correlationId,
+      }).catch(() => console.error(JSON.stringify({ event: "PROCESSOR_AUDIT_WRITE_FAILED", correlationId, action: "REPORT_MATERIALISATION_FAILED" })));
     }
     const report = { correlationId, activation, renewal, expiry, accounting, fup, paymentExpiry, voucherExpiry, rolloverSweep, ticketSla, reportMaterialisation, adCampaignSweep };
     await audit({
