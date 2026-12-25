@@ -317,7 +317,7 @@ export async function activateNow(subId: string, actor: SessionUser): Promise<vo
 }
 
 /** Renewal — debit, rollover, subscription state and lifecycle event commit atomically. */
-export async function renewSubscription(subId: string, actor: SessionUser | null, opts?: { correlationId?: string; skipEligibility?: boolean; idempotencyKey?: string }): Promise<{ renewed: boolean; newExpiry: Date | null; reason?: string }> {
+export async function renewSubscription(subId: string, actor: SessionUser | null, opts?: { correlationId?: string; skipEligibility?: boolean; idempotencyKey?: string; expectedExpiryTime?: Date | null }): Promise<{ renewed: boolean; newExpiry: Date | null; reason?: string }> {
   const idempotencyKey = opts?.idempotencyKey?.trim();
   if (idempotencyKey && (idempotencyKey.length < 16 || idempotencyKey.length > 128)) {
     throw new SubError("INVALID_IDEMPOTENCY_KEY", "Renewal idempotency key must be 16-128 characters");
@@ -331,6 +331,16 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
     include: { product: true, account: { include: { wallet: true } }, service: true },
   });
   if (!sub) throw new SubError("NOT_FOUND", "Subscription not found", 404);
+  if (opts?.expectedExpiryTime !== undefined) {
+    const expected = opts.expectedExpiryTime?.getTime() ?? null;
+    const actual = sub.expiryTime?.getTime() ?? null;
+    if (actual !== expected) {
+      if (sub.lastRenewalAt && sub.expiryTime && (expected === null || sub.expiryTime.getTime() > expected)) {
+        return { renewed: true, newExpiry: sub.expiryTime, reason: "ALREADY_RENEWED" };
+      }
+      throw new SubError("CONCURRENT_MODIFICATION", "Subscription expiry changed since the renewal was requested; reload before starting another cycle");
+    }
+  }
   if (idempotencyHash) {
     const priorEvent = await db.subscriptionEvent.findFirst({
       where: { subscriptionId: subId, event: "RENEWAL_SUCCESS", correlationId: correlation },
@@ -434,6 +444,15 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
       if (priorEvent) {
         const current = await db.subscription.findUnique({ where: { id: subId }, select: { expiryTime: true } });
         return { renewed: true, newExpiry: current?.expiryTime ?? null, reason: "ALREADY_RENEWED" };
+      }
+    }
+    if (opts?.expectedExpiryTime !== undefined) {
+      const current = await db.subscription.findUnique({
+        where: { id: subId }, select: { expiryTime: true, lastRenewalAt: true },
+      });
+      const expected = opts.expectedExpiryTime?.getTime() ?? null;
+      if (current?.lastRenewalAt && current.expiryTime && (expected === null || current.expiryTime.getTime() > expected)) {
+        return { renewed: true, newExpiry: current.expiryTime, reason: "ALREADY_RENEWED" };
       }
     }
     if (err instanceof WalletError && err.code === "INSUFFICIENT_FUNDS") {
