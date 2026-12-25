@@ -484,9 +484,8 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
   }
 }
 {
-  // AX-34: concurrent/duplicate refunds double-credited the wallet — the refund
-  // gate is now an ATOMIC CLAIM (SUCCESSFUL -> REFUNDED conditional update) taken
-  // before any credit; the second refund must 409 and the wallet is credited once.
+  // AX-34: duplicate requests with the same idempotency key must replay the
+  // committed refund without issuing a second wallet credit.
   const acct = await db.customerAccount.findFirst({ include: { wallet: true } });
   const wallet = acct!.wallet!;
   const before = (await db.wallet.findUnique({ where: { id: wallet.id } }))!.balance;
@@ -513,6 +512,9 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
     const drift = (wNow?.balance ?? before) - before;
     if (drift > 0) await db.wallet.update({ where: { id: wallet.id }, data: { balance: { decrement: drift } } });
     else if (drift < 0) await db.wallet.update({ where: { id: wallet.id }, data: { balance: { increment: -drift } } });
+    const refundIds = (await db.refund.findMany({ where: { paymentId: paid.id }, select: { id: true } })).map((row) => row.id);
+    await db.refundEvent.deleteMany({ where: { refundId: { in: refundIds } } });
+    await db.refund.deleteMany({ where: { id: { in: refundIds } } });
     await db.payment.delete({ where: { id: paid.id } });
   }
 }
