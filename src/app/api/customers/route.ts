@@ -1,6 +1,6 @@
 // GET/POST /api/customers — FR-CUS-001..010
 import { NextRequest } from "next/server";
-import { requirePermission, requireUser, handle, ok, num, listPage, ApiError } from "@/lib/api";
+import { requirePermission, requireUser, handle, ok, listPage, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { maxNumericSuffix } from "@/lib/sequence";
@@ -9,24 +9,6 @@ export async function GET(req: NextRequest) {
   return handle(async () => {
     const user = await requireUser(req);
     const url = new URL(req.url);
-    // Agents have no customers.read — the Record Retail Sale flow only needs a
-    // minimal buyer directory (name + account number) to attach a sale to an
-    // account (FR-VCH-009). No PII beyond that, no wallet balances, no filters.
-    if (user.role === "AGENT") {
-      const rows = await db.customer.findMany({
-        where: { status: "ACTIVE", account: { isNot: null } },
-        select: { id: true, name: true, account: { select: { id: true, accountNumber: true } } },
-        orderBy: { name: "asc" },
-        take: Math.min(num(url.searchParams.get("pageSize"), 100), 200),
-      });
-      return ok({
-        total: rows.length, page: 1, pageSize: rows.length,
-        customers: rows.map((c) => ({
-          id: c.id, name: c.name,
-          accountId: c.account?.id, accountNumber: c.account?.accountNumber,
-        })),
-      });
-    }
     await requirePermission(req, "customers.read");
     const q = url.searchParams.get("q")?.trim();
     const status = url.searchParams.get("status");
