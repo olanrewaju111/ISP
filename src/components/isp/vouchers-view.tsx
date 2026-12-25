@@ -9,6 +9,7 @@ import { SaleSuccessPanel, type SaleReceipt } from "@/components/isp/voucher-rec
 import { SearchableOptionPicker } from "@/components/isp/searchable-picker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { formatVoucherCodeInput } from "@/lib/voucher-format";
 import { Label } from "@/components/ui/label";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
@@ -472,7 +473,7 @@ function RedeemDialog({ open, onClose, onDone }: { open: boolean; onClose: () =>
         <div className="space-y-3">
           <div className="space-y-1.5">
             <Label>Voucher code</Label>
-            <Input value={code} onChange={(e) => setCode(e.target.value)} placeholder="HFXV-XXXX-XXXX-XXXX" />
+            <Input value={code} onChange={(e) => setCode(formatVoucherCodeInput(e.target.value))} placeholder="HFXV-XXXX-XXXX-XXXX" />
           </div>
           <div className="space-y-1.5">
             <Label>Target service</Label>
