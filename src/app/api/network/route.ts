@@ -292,10 +292,12 @@ export async function GET(req: NextRequest) {
         session: a.session.sessionKey, username: a.session.username, subscription: a.session.subscription?.reference,
         downMb: +a.outputOctetsMb.toFixed(1), upMb: +a.inputOctetsMb.toFixed(1),
         sessionTimeSec: a.sessionTimeSec, reportedAt: a.reportedAt, anomaly: a.anomaly,
+        correlationId: a.correlationId,
       })),
       enforcement: enforcement.map((e) => ({
         id: e.id, operation: e.operation, adapter: e.adapter, status: e.status,
         subscription: e.subscriptionId, nas: e.nasDeviceId, detail: e.detail, at: e.createdAt,
+        correlationId: e.correlationId, durationMs: e.durationMs, attempts: e.attempts,
       })),
     });
   });
