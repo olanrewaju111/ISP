@@ -272,14 +272,31 @@ try {
   const secret2: string | undefined = rotate2.body?.data?.password;
   check("second rotation succeeds (within caps) and differs from the first",
     rotate2.status === 200 && typeof secret2 === "string" && secret2 !== secret1, secret2);
+  // Two simultaneous rotations must not return two credentials while only
+  // one remains active. Exactly one compare-and-swap wins; the other is 409.
+  const concurrentRotations = await Promise.all([17, 18].map((n) =>
+    custApi(token, `/api/mobile/services/${service.id}/credentials`, {
+      method: "POST", body: JSON.stringify({ action: "ROTATE_PASSWORD" }),
+    }, stepIp(n)),
+  ));
+  const rotationStatuses = concurrentRotations.map((r) => r.status).sort((a, b) => a - b);
+  const winningRotation = concurrentRotations.find((r) => r.status === 200);
+  const finalSecret = winningRotation?.body?.data?.password as string | undefined;
+  check("concurrent rotations produce one 200 and one 409 conflict",
+    rotationStatuses[0] === 200 && rotationStatuses[1] === 409 && typeof finalSecret === "string",
+    rotationStatuses);
+  const persistedFinal = await db.service.findUnique({ where: { id: service.id }, select: { radiusSecret: true } });
+  check("the only returned winning secret is the one persisted",
+    !!finalSecret && persistedFinal?.radiusSecret === finalSecret, { returnedSecretMatchesStored: persistedFinal?.radiusSecret === finalSecret });
+
   const oldSecret = await radLab(["auth", USER, secret1!, MAC_A]);
   check("the OLD secret is rejected on the wire after rotation (BAD_PASSWORD, binding untouched)",
     oldSecret.reject, { reply: oldSecret.out });
-  const newSecret = await radLab(["auth", USER, secret2!, MAC_A]);
-  check("the NEW secret authenticates the SAME bound CPE (rotation ≠ unbinding)",
+  const newSecret = await radLab(["auth", USER, finalSecret ?? secret2!, MAC_A]);
+  check("the winning NEW secret authenticates the SAME bound CPE (rotation ≠ unbinding)",
     newSecret.accept, { reply: newSecret.out });
   const boundAfter = await db.service.findUnique({ where: { id: service.id }, select: { boundDeviceIdentity: true } });
-  check("the binding survived both rotations (customer plane cannot unbind itself)",
+  check("the binding survived all rotations (customer plane cannot unbind itself)",
     boundAfter?.boundDeviceIdentity === "AA:BB:CC:DD:EE:0A", boundAfter);
 
   console.log(`\n${stamp()} == summary ==\nline ${service.code} user ${USER}\nsummary flag (no secret) → reveal/rotate audited → caps trip → rotation verified live over UDP\nFAILED: ${failed}`);
