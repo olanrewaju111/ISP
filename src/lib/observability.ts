@@ -77,8 +77,8 @@ function sanitize(value: unknown, key = "", depth = 0): unknown {
     if (/^(https?:\/\/|\/[^\s]*)/i.test(value) && (value.includes("?") || /^https?:\/\//i.test(value))) return safeUrl(value);
     const clipped = value.slice(0, MAX_STRING);
     return isSensitiveRedactionEnabled()
-      ? clipped.replace(/(Bearer\\s+)[A-Za-z0-9._~+\\/-]+=*/gi, "$1[REDACTED]")
-        .replace(/((?:password|passwd|secret|token|api[_-]?key|authorization)\\s*[:=]\\s*)[^\\s&,;]+/gi, "$1[REDACTED]")
+      ? clipped.replace(/(Bearer\s+)[A-Za-z0-9._~+\/-]+=*/gi, "$1[REDACTED]")
+        .replace(/((?:password|passwd|secret|token|api[_-]?key|authorization)\s*[:=]\s*)[^\s&,;]+/gi, "$1[REDACTED]")
       : clipped;
   }
   if (value instanceof Error) return { name: value.name, message: sanitize(value.message, "errorMessage", depth + 1), stack: /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_STACKS ?? "0") ? value.stack?.slice(0, 8000) : undefined };
