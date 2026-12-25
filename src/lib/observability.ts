@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
 
 type LogLevel = "debug" | "info" | "warn" | "error";
 type LogData = Record<string, unknown>;
@@ -101,4 +102,45 @@ export function logSpan<T>(category: string, name: string, data: LogData, operat
 
 export function logProcessResult(event: string, data: LogData): void {
   logEvent("info", "process", event, data);
+}
+
+
+export type SubprocessResult = { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string };
+
+/** Execute a child process with lifecycle logging; arguments/output are never logged verbatim. */
+export function runSubprocess(
+  command: string,
+  args: string[],
+  options: import("node:child_process").SpawnOptions = {},
+): Promise<SubprocessResult> {
+  const started = Date.now();
+  const invocationId = createHash("sha256").update(`${process.pid}:${started}:${command}`).digest("hex").slice(0, 16);
+  logEvent("info", "process", "subprocess.started", {
+    invocationId, command, argumentCount: args.length,
+    argumentFingerprints: args.map((arg) => createHash("sha256").update(arg).digest("hex").slice(0, 12)),
+    cwd: options.cwd ?? process.cwd(),
+  });
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { ...options, shell: false });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
+    child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+    child.on("error", (error) => {
+      logEvent("error", "process", "subprocess.failed", {
+        invocationId, command, durationMs: Date.now() - started, error,
+      });
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      const result = { code, signal, stdout, stderr };
+      logEvent(code === 0 ? "info" : "error", "process", code === 0 ? "subprocess.completed" : "subprocess.nonzero_exit", {
+        invocationId, command, durationMs: Date.now() - started, code, signal,
+        stdoutBytes: Buffer.byteLength(stdout), stderrBytes: Buffer.byteLength(stderr),
+        stdoutFingerprint: createHash("sha256").update(stdout).digest("hex").slice(0, 16),
+        stderrFingerprint: createHash("sha256").update(stderr).digest("hex").slice(0, 16),
+      });
+      resolve(result);
+    });
+  });
 }
