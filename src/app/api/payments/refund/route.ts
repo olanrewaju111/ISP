@@ -8,7 +8,7 @@ import { db } from "@/lib/db";
 import { auditInTx, audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { creditWalletInTx, debitWalletInTx, WalletError, notifyAccount } from "@/lib/wallet";
-import { remainingRefundableKobo } from "@/lib/payments/refund-lifecycle";
+import { remainingRefundableKobo, refundDispatchClaimable } from "@/lib/payments/refund-lifecycle";
 
 const MAX_KOBO = 2_147_483_647;
 function eventData(refundId: string, eventType: string, actorId: string | null, source: string, detail?: string, providerRef?: string) {
@@ -36,6 +36,123 @@ function refundPayload(refund: {
       providerRef: event.providerRef, createdAt: event.createdAt.toISOString(),
     })) ?? [],
   };
+}
+
+
+/**
+ * Dispatch a provider-backed refund only while it is still PENDING and has no
+ * dispatch timestamp. This is deliberately callable from an idempotent retry:
+ * a process may die after creating the reservation but before claiming the
+ * external request. Once claimed, the row moves to UNKNOWN before network I/O,
+ * so a crash or timeout can never cause an automatic duplicate provider call.
+ */
+async function dispatchPendingProviderRefund(refundId: string, actorId: string) {
+  const claim = await db.$transaction(async (tx) => {
+    const refund = await tx.refund.findUnique({
+      where: { id: refundId },
+      include: { payment: true, events: { orderBy: { createdAt: "asc" } } },
+    });
+    if (!refund) return null;
+    const providerRef = refund.providerRef ?? refund.payment.providerRef;
+    if (
+      refund.destination !== "ORIGINAL_METHOD" ||
+      refund.provider !== "FLUTTERWAVE" ||
+      !providerRef ||
+      !refundDispatchClaimable(refund.status, refund.submittedAt)
+    ) return { claimed: false, refund };
+
+    const claimed = await tx.refund.updateMany({
+      where: { id: refund.id, status: "PENDING", submittedAt: null },
+      data: { status: "UNKNOWN", submittedAt: new Date() },
+    });
+    if (claimed.count === 1) {
+      await tx.refundEvent.create({
+        data: eventData(refund.id, "PROVIDER_DISPATCH_CLAIMED", actorId, "FLUTTERWAVE", "At-most-once provider dispatch claimed"),
+      });
+    }
+    const current = await tx.refund.findUnique({
+      where: { id: refund.id },
+      include: { payment: true, events: { orderBy: { createdAt: "asc" } } },
+    });
+    return { claimed: claimed.count === 1, refund: current ?? refund };
+  });
+  if (!claim) return null;
+  if (!claim.claimed) return claim.refund;
+
+  const refund = claim.refund;
+  const providerRef = refund.providerRef ?? refund.payment.providerRef;
+  let outcome: { status: "SUBMITTED" | "REJECTED" | "UNKNOWN"; providerRef?: string; reason?: string };
+  try {
+    const adapter = getAdapter(refund.provider);
+    if (!adapter.refundTransaction || !adapter.isConfigured()) {
+      outcome = { status: "REJECTED", reason: "Provider refund rail is unavailable" };
+    } else {
+      outcome = await adapter.refundTransaction(providerRef!, refund.amount);
+    }
+  } catch (error) {
+    outcome = { status: "UNKNOWN", reason: error instanceof Error ? error.message : "Provider request outcome is unknown" };
+  }
+
+  await db.$transaction(async (tx) => {
+    const current = await tx.refund.findUnique({ where: { id: refund.id } });
+    if (!current || current.status !== "UNKNOWN") return;
+    if (outcome.status === "REJECTED") {
+      const failed = await tx.refund.updateMany({
+        where: { id: current.id, status: "UNKNOWN" },
+        data: { status: "FAILED", failureReason: (outcome.reason ?? "Provider rejected refund").slice(0, 500) },
+      });
+      if (failed.count !== 1) return;
+      const released = await tx.payment.updateMany({
+        where: { id: current.paymentId, refundReservedAmount: { gte: current.amount } },
+        data: { refundReservedAmount: { decrement: current.amount } },
+      });
+      if (released.count !== 1) throw new Error("REFUND_RESERVATION_MISMATCH");
+      const reversal = await tx.walletLedger.findUnique({ where: { reference: `REV-${current.reference}` } });
+      if (reversal) {
+        const restored = await creditWalletInTx(tx, {
+          walletId: reversal.walletId,
+          amount: current.amount,
+          type: "REVERSAL",
+          reference: `RESTORE-${current.reference}`,
+          note: `Restore wallet funds after rejected refund ${current.reference}`,
+        });
+        await tx.refundEvent.create({
+          data: eventData(current.id, "WALLET_FUNDS_RESTORED", actorId, "WALLET_LEDGER", `Ledger RESTORE-${current.reference}; balanceAfter=${restored.balanceAfter}`),
+        });
+      }
+      await tx.refundEvent.create({
+        data: eventData(current.id, "PROVIDER_REJECTED", actorId, "FLUTTERWAVE", outcome.reason),
+      });
+      return;
+    }
+
+    const nextStatus = outcome.status === "SUBMITTED" ? "SUBMITTED" : "UNKNOWN";
+    const changed = await tx.refund.updateMany({
+      where: { id: current.id, status: "UNKNOWN" },
+      data: {
+        status: nextStatus,
+        providerRef: outcome.providerRef ?? current.providerRef,
+        submittedAt: outcome.status === "SUBMITTED" ? new Date() : null,
+        failureReason: outcome.reason?.slice(0, 500) ?? null,
+      },
+    });
+    if (changed.count !== 1) return;
+    await tx.refundEvent.create({
+      data: eventData(
+        current.id,
+        outcome.status === "SUBMITTED" ? "PROVIDER_SUBMITTED" : "PROVIDER_OUTCOME_UNKNOWN",
+        actorId,
+        "FLUTTERWAVE",
+        outcome.reason,
+        outcome.providerRef,
+      ),
+    });
+  });
+
+  return db.refund.findUnique({
+    where: { id: refund.id },
+    include: { events: { orderBy: { createdAt: "asc" } } },
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -77,7 +194,20 @@ export async function POST(req: NextRequest) {
     }
     const idem = `refund:${payment.id}:${idempotencyKey}`;
     const existing = await db.refund.findUnique({ where: { idempotencyKey: idem }, include: { events: { orderBy: { createdAt: "asc" } } } });
-    if (existing) return ok({ refund: refundPayload(existing), deduplicated: true });
+    if (existing) {
+      if (existing.paymentId !== payment.id) {
+        throw new ApiError("IDEMPOTENCY_CONFLICT", "This idempotency key is already assigned to a different payment", 409);
+      }
+      // Recover the narrow crash window: a durable PENDING refund with no
+      // submittedAt has reserved funds but has not yet claimed provider I/O.
+      const recovered = await dispatchPendingProviderRefund(existing.id, user.userId);
+      const current = recovered ?? existing;
+      return ok({
+        refund: refundPayload(current),
+        deduplicated: true,
+        dispatchRecovered: current.status !== existing.status,
+      });
+    }
 
     const isPortalSale = payment.purpose.startsWith("VOUCHER_PURCHASE:");
     const remainingCapture = availableCapture;
@@ -187,62 +317,7 @@ export async function POST(req: NextRequest) {
     if (deduplicated) return ok({ refund: refundPayload(created), deduplicated: true });
     let result = created;
     if (providerCanSubmit) {
-      // Claim the one permitted provider dispatch before network I/O. A process
-      // crash after this point is UNKNOWN and requires reconciliation, never a blind resubmit.
-      const dispatch = await db.$transaction(async (tx) => {
-        const claimed = await tx.refund.updateMany({
-          where: { id: created.id, status: "PENDING", submittedAt: null },
-          data: { status: "UNKNOWN", submittedAt: new Date() },
-        });
-        if (claimed.count === 1) {
-          await tx.refundEvent.create({ data: eventData(created.id, "PROVIDER_DISPATCH_CLAIMED", user.userId, "FLUTTERWAVE", "At-most-once provider dispatch claimed") });
-        }
-        return claimed;
-      });
-      if (dispatch.count !== 1) {
-        result = await db.refund.findUnique({ where: { id: created.id } }) ?? created;
-      } else {
-      let outcome: { status: "SUBMITTED" | "REJECTED" | "UNKNOWN"; providerRef?: string; reason?: string };
-      try {
-        const adapter = getAdapter(provider);
-        if (!adapter.refundTransaction || !adapter.isConfigured()) {
-          outcome = { status: "REJECTED", reason: "Provider refund rail is unavailable" };
-        } else {
-          outcome = await adapter.refundTransaction(payment.providerRef!, amount);
-        }
-      } catch (error) {
-        outcome = { status: "UNKNOWN", reason: error instanceof Error ? error.message : "Provider request outcome is unknown" };
-      }
-      result = await db.$transaction(async (tx) => {
-        const current = await tx.refund.findUnique({ where: { id: created.id } });
-        if (!current || current.status !== "UNKNOWN") return current ?? created;
-        const nextStatus = outcome.status === "REJECTED" ? "FAILED" : outcome.status;
-        const claimed = await tx.refund.updateMany({
-          where: { id: created.id, status: "UNKNOWN" },
-          data: { status: nextStatus },
-        });
-        if (claimed.count !== 1) return await tx.refund.findUnique({ where: { id: created.id } }) ?? current;
-        if (outcome.status === "REJECTED") {
-          await tx.payment.update({ where: { id: payment.id }, data: { refundReservedAmount: { decrement: amount } } });
-          if (destination === "ORIGINAL_METHOD" && !isPortalSale && !isCapturedMismatch && funding?.walletId) {
-            await creditWalletInTx(tx, {
-              walletId: funding.walletId, amount, type: "REVERSAL",
-              reference: `RESTORE-${created.reference}`,
-              note: `Restore wallet funds after rejected refund ${created.reference}`,
-            });
-            await tx.refundEvent.create({ data: eventData(created.id, "WALLET_FUNDS_RESTORED", user.userId, "WALLET_LEDGER", `Ledger RESTORE-${created.reference}`) });
-          }
-          await tx.refundEvent.create({ data: eventData(created.id, "PROVIDER_REJECTED", user.userId, "FLUTTERWAVE", outcome.reason) });
-          return tx.refund.update({ where: { id: created.id }, data: { failureReason: (outcome.reason ?? "Provider rejected refund").slice(0, 500) } });
-        }
-        const status = outcome.status;
-        await tx.refundEvent.create({ data: eventData(created.id, status === "SUBMITTED" ? "PROVIDER_SUBMITTED" : "PROVIDER_OUTCOME_UNKNOWN", user.userId, "FLUTTERWAVE", outcome.reason, outcome.providerRef) });
-        return tx.refund.update({
-          where: { id: created.id },
-          data: { providerRef: outcome.providerRef ?? payment.providerRef, submittedAt: status === "SUBMITTED" ? new Date() : null, failureReason: outcome.reason?.slice(0, 500) ?? null },
-        });
-      });
-      }
+      result = await dispatchPendingProviderRefund(created.id, user.userId) ?? created;
     }
 
     await audit({
