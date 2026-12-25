@@ -41,14 +41,14 @@ export async function POST(req: NextRequest) {
   const requestId = req.headers.get("x-mwc-trace-id") ?? undefined;
   const rawUserName = String(body.userName ?? body["User-Name"] ?? body["user-name"] ?? "").trim().slice(0, 128);
   const nasIdentifier = String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60);
-  const maskStation = (value: unknown) => {
-    const v = typeof value === "string" ? value.slice(0, 64) : "";
-    return v ? (v.length > 8 ? v.slice(0, 8) + ":••:••:••" : "present") : null;
+  const stationFingerprint = (value: unknown) => {
+    const v = typeof value === "string" ? value.slice(0, 64).trim() : "";
+    return v ? createHash("sha256").update(v.toUpperCase()).digest("hex").slice(0, 16) : null;
   };
   const usernameFingerprint = rawUserName
     ? createHash("sha256").update(rawUserName).digest("hex").slice(0, 16)
     : null;
-  logEvent("info", "radius", "authorize.request_authenticated", { requestId, correlationId, callerIp: ip, nasIdentifier, authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP", usernameFingerprint, usernamePresent: Boolean(rawUserName) });
+  logEvent("info", "radius", "authorize.request_authenticated", { requestId, correlationId, callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16), nasIdentifier, authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP", usernameFingerprint, usernamePresent: Boolean(rawUserName) });
   await audit({
     actor: null, action: "RADIUS_AUTH_REQUEST", entityType: "Radius",
     entityId: correlationId,
@@ -59,7 +59,7 @@ export async function POST(req: NextRequest) {
       radiusSourceIpFingerprint: body.radiusSourceIp ? createHash("sha256").update(String(body.radiusSourceIp).slice(0, 45)).digest("hex").slice(0, 16) : null,
       authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
       usernamePresent: Boolean(rawUserName), usernameFingerprint,
-      callingStationId: maskStation(body.callingStationId ?? body["Calling-Station-Id"]),
+      callingStationFingerprint: stationFingerprint(body.callingStationId ?? body["Calling-Station-Id"]),
       calledStationIdPresent: Boolean(body.calledStationId ?? body["Called-Station-Id"]),
       passwordPresent: Boolean(body.password ?? body["Cleartext-Password"] ?? body["Password"]),
     },
