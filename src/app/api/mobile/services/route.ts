@@ -5,7 +5,7 @@ import { handle, ok, ApiError } from "@/lib/api";
 import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
 import { buildServiceSummary } from "@/lib/customer-view";
-import { audit } from "@/lib/audit";
+import { auditInTx } from "@/lib/audit";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { maxNumericSuffix } from "@/lib/sequence";
 
@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
           });
           const seq = maxNumericSuffix(recent, "HFX-S-") + 1 + attempt;
           // network identity is assigned at install; self-service services get a provisional one
-          return tx.service.create({
+          const created = await tx.service.create({
             data: {
               code: `HFX-S-${String(seq).padStart(4, "0")}`,
               customerAccountId: ctx.account.id,
@@ -63,6 +63,18 @@ export async function POST(req: NextRequest) {
               notes: body.notes ? String(body.notes).slice(0, 300) : "Created via customer mobile app",
             },
           });
+          // Keep the audit record in the same transaction as the service. A
+          // post-commit audit failure otherwise returns HTTP 500 after the
+          // service already exists, encouraging duplicate customer retries.
+          await auditInTx(tx, {
+            actor: null,
+            action: "SERVICE_CREATE",
+            entityType: "Service",
+            entityId: created.id,
+            after: { code: created.code, by: ctx.portalUser.email, source: "customer_app" },
+            source: "customer_app",
+          });
+          return created;
         }, process.env.DATABASE_URL?.startsWith("file:") ? undefined : { isolationLevel: "Serializable" });
       } catch (err) {
         if (err instanceof ApiError) throw err;
@@ -71,14 +83,6 @@ export async function POST(req: NextRequest) {
       }
     }
     if (!service) throw new ApiError("VALIDATION", "Could not allocate a service code — try again", 503);
-    await audit({
-      actor: null,
-      action: "SERVICE_CREATE",
-      entityType: "Service",
-      entityId: service.id,
-      after: { code: service.code, by: ctx.portalUser.email, source: "customer_app" },
-      source: "customer_app",
-    });
     return ok({ service: await buildServiceSummary(service.id) }, 201);
   });
 }
