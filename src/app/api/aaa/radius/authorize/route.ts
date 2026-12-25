@@ -20,7 +20,6 @@ export async function POST(req: NextRequest) {
   // without credentials or subscriber identifiers; the shared-secret gate
   // bounds bad-secret log volume per observed source IP.
   if (!radiusSecretGate(ip).allowed) {
-    console.warn(JSON.stringify({ event: "RADIUS_AUTH_TRANSPORT_REJECT", reason: "RATE_LIMITED", sourceIp: ip, correlationId }));
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429, headers });
   }
   if (!verifyRadiusSecret(req.headers.get("x-radius-secret"))) {
@@ -29,7 +28,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401, headers });
   }
   if (!rateLimit(`auth:${ip}`, 6000)) {
-    console.warn(JSON.stringify({ event: "RADIUS_AUTH_TRANSPORT_REJECT", reason: "AUTH_RATE_LIMITED", sourceIp: ip, correlationId }));
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many auth requests" }, { status: 429, headers });
   }
   let body: Record<string, unknown>;
