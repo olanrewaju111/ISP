@@ -333,7 +333,7 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
     const res = await agentPurchase({ agentId: agent.id, productId: vProduct.id, quantity: 1, actor: ACTOR });
     purchasedCodes = res.codes;
     const after = await db.agent.findUnique({ where: { id: agent.id } });
-    const curMonth = new Date().toISOString().slice(0, 7);
+    const curMonth = new Date(Date.now() + 60 * 60_000).toISOString().slice(0, 7); // Lagos UTC+1 month boundary
     const resetOk = res.transferred === 1 && after!.spendMonth === curMonth && after!.monthlySpendKobo === (vProduct.wholesalePrice ?? 0);
     check("AX-24", "monthly spend counter resets on month rollover (FR-AGT-007)", resetOk,
       `pre spend ₦${(before.spend / 100).toLocaleString()} (month ${before.month ?? "null"}) -> post ₦${((after!.monthlySpendKobo) / 100).toLocaleString()} (month ${after!.spendMonth})`);
