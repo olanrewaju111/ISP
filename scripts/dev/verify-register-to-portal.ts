@@ -540,6 +540,8 @@ banner("8b. customer auto-renew atomicity under concurrent requests");
         { enabled: true }, stepIp(22 + index), token);
       return result.status;
     }));
+    const replay = await api("POST", `/api/mobile/subscriptions/${subscriptionId}/auto-renew`,
+      { enabled: true }, stepIp(24), token);
     const [eventCount, auditCount, final] = await Promise.all([
       db.subscriptionEvent.count({ where: { subscriptionId, event: "AUTO_RENEW_CHANGE" } }),
       db.auditLog.count({ where: { action: "AUTO_RENEW_CHANGE", entityType: "Subscription", entityId: subscriptionId } }),
@@ -552,6 +554,9 @@ banner("8b. customer auto-renew atomicity under concurrent requests");
     check("auto-renew preference, lifecycle event and audit commit exactly once",
       eventCount === 1 && auditCount === 1 && final?.autoRenew === true,
       `events=${eventCount}, audits=${auditCount}, final=${final?.autoRenew}`);
+    check("same-state auto-renew replay conflicts without duplicate audit",
+      replay.status === 409 && eventCount === 1 && auditCount === 1,
+      `replay=${replay.status}, events=${eventCount}, audits=${auditCount}`);
   } catch (error) {
     check("auto-renew atomicity integration fixture completes", false,
       error instanceof Error ? error.message : String(error));
@@ -630,6 +635,8 @@ banner("8b. customer auto-renew atomicity under concurrent requests");
         { enabled: true }, stepIp(22 + index), token);
       return result.status;
     }));
+    const replay = await api("POST", `/api/mobile/subscriptions/${subscriptionId}/auto-renew`,
+      { enabled: true }, stepIp(24), token);
     const [eventCount, auditCount, final] = await Promise.all([
       db.subscriptionEvent.count({ where: { subscriptionId, event: "AUTO_RENEW_CHANGE" } }),
       db.auditLog.count({ where: { action: "AUTO_RENEW_CHANGE", entityType: "Subscription", entityId: subscriptionId } }),
@@ -642,6 +649,9 @@ banner("8b. customer auto-renew atomicity under concurrent requests");
     check("auto-renew preference, lifecycle event and audit commit exactly once",
       eventCount === 1 && auditCount === 1 && final?.autoRenew === true,
       `events=${eventCount}, audits=${auditCount}, final=${final?.autoRenew}`);
+    check("same-state auto-renew replay conflicts without duplicate audit",
+      replay.status === 409 && eventCount === 1 && auditCount === 1,
+      `replay=${replay.status}, events=${eventCount}, audits=${auditCount}`);
   } catch (error) {
     check("auto-renew atomicity integration fixture completes", false,
       error instanceof Error ? error.message : String(error));
