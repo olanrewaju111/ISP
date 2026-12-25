@@ -4,6 +4,7 @@ import { useState } from "react";
 import { post } from "@/lib/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { ErrorNote } from "@/components/isp/shared";
 import { Radio, ShieldCheck, Wifi, ArrowRight, type LucideIcon } from "lucide-react";
@@ -150,7 +151,7 @@ export function LoginGate({
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="password">Password</Label>
-                <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required className="h-11 text-base sm:text-sm" />
+                <PasswordInput id="password" value={password} onChange={(e) => setPassword(e.target.value)} required className="h-11 text-base sm:text-sm" autoComplete="current-password" />
               </div>
               <ErrorNote message={error} />
               <Button type="submit" disabled={busy} className="h-11 w-full bg-emerald-600 hover:bg-emerald-700">
