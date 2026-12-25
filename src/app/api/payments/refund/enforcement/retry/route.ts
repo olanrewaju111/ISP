@@ -20,14 +20,14 @@ export async function POST(req: NextRequest) {
       if (current.status !== "ESCALATED") throw new ApiError("INVALID_STATUS", "Only escalated disconnect jobs can be manually retried", 409);
       const changed = await tx.hotspotDisconnectJob.updateMany({
         where: { id: current.id, status: "ESCALATED", attempts: current.attempts },
-        data: { status: "PENDING", attempts: 0, nextAttemptAt: new Date(), resolvedAt: null },
+        data: { status: "PENDING", attempts: 0, nextAttemptAt: new Date(), resolvedAt: null, lastError: current.lastError ? "Previous NAS enforcement attempt failed; details are available in worker diagnostics." : null },
       });
       if (changed.count !== 1) throw new ApiError("CONCURRENT_MODIFICATION", "Disconnect job changed concurrently", 409);
       const updated = await tx.hotspotDisconnectJob.findUniqueOrThrow({ where: { id: current.id } });
       await auditInTx(tx, {
         actor: user, action: "HOTSPOT_DISCONNECT_MANUAL_RETRY",
         entityType: "HotspotDisconnectJob", entityId: current.id,
-        before: { status: current.status, attempts: current.attempts, lastError: current.lastError },
+        before: { status: current.status, attempts: current.attempts, lastErrorPresent: Boolean(current.lastError), lastErrorClass: current.lastError ? "EnforcementFailure" : null },
         after: { status: updated.status, reason, attemptsReset: true, sourceReference: current.sourceReference },
         source: "STAFF_API",
       });
