@@ -216,6 +216,15 @@ describe("structured observability sanitization", () => {
     expect(result.url.fingerprint).toBeNull();
   });
 
+  test("rejects non-HTTP schemes in URL and nested redirect fields", () => {
+    const direct = sanitizeLogData({ location: "javascript:alert(private)", url: "data:text/plain,private" }) as any;
+    expect(direct.location.value).toBe("[UNSAFE_URL_SCHEME]");
+    expect(direct.url.value).toBe("[UNSAFE_URL_SCHEME]");
+    const nested = sanitizeLogData({ location: "https://nas.example/login?dst=" + encodeURIComponent("data:text/plain,private") }) as any;
+    expect(nested.location.query[0].value.value).toBe("[UNSAFE_URL_SCHEME]");
+    expect(JSON.stringify({ direct, nested })).not.toContain("private");
+  });
+
   test("preserves only known bounded display query values", () => {
     const result = sanitizeLogData({
       url: "https://portal.example/callback?popup=true&page=12&campaign=customer-123&state=ready",
