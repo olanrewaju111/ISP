@@ -149,174 +149,6 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        printenv NAS_HEALTH_CRON_SECRET | grep -Eq '^[0-9a-fA-F]{64}          curl --silent --show-error --fail --write-out '\nHTTP_STATUS=%{http_code}\n' -X POST -H "Authorization: Bearer $${HOTSPOT_ENFORCEMENT_CRON_SECRET}" "http://app:3000/api/cron/hotspot-disconnect-reconcile?limit=50" || { rc=$?; echo "POLL_FAILED curl_exit=$$rc"; }
-          sleep 30
-        done
-    restart: unless-stopped
-
-  # Periodic FUP catch-up: recovers threshold enforcement if a post-commit
-  # RADIUS accounting call could not complete its immediate FUP evaluation.
-  fup-reconcile:
-    image: curlimages/curl:8.12.1
-    depends_on:
-      app:
-        condition: service_healthy
-    environment:
-      HOTSPOT_ENFORCEMENT_CRON_SECRET: ${HOTSPOT_ENFORCEMENT_CRON_SECRET:?set HOTSPOT_ENFORCEMENT_CRON_SECRET in .env}
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        while true; do
-          curl --silent --show-error --fail --max-time 300 --write-out '\nHTTP_STATUS=%{http_code}\n' -X POST -H "Authorization: Bearer $${HOTSPOT_ENFORCEMENT_CRON_SECRET}" "http://app:3000/api/cron/fup-reconcile" || { rc=$$?; echo "FUP_POLL_FAILED curl_exit=$$rc"; }
-          sleep 60
-        done
-    restart: unless-stopped
-
-  # Daily cleanup of aged, unreferenced advertising creatives.
-  ad-creative-cleanup:
-    image: curlimages/curl:8.12.1
-    depends_on:
-      app:
-        condition: service_healthy
-    environment:
-      HOTSPOT_ENFORCEMENT_CRON_SECRET: ${HOTSPOT_ENFORCEMENT_CRON_SECRET:?set HOTSPOT_ENFORCEMENT_CRON_SECRET in .env}
-    volumes:
-      - ../../scripts/maintenance/ad-creative-cleanup.sh:/scripts/ad-creative-cleanup.sh:ro
-    entrypoint: ["/bin/sh", "/scripts/ad-creative-cleanup.sh"]
-    restart: unless-stopped
-
-  # Render the production NAS allowlist from encrypted ONLINE NASDevice rows.
-  # Secrets are written only to a mode-0600 runtime file in the shared raddb mount.
-  radius-client-render:
-    build:
-      context: ../..
-      dockerfile: infra/production/Dockerfile
-      target: radius-config
-    environment:
-      DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
-      HFX_NAS_CREDENTIAL_KEY: ${HFX_NAS_CREDENTIAL_KEY:?set HFX_NAS_CREDENTIAL_KEY in .env}
-      RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
-    volumes:
-      - ../freeradius/etc:/runtime/raddb
-    depends_on:
-      app:
-        condition: service_healthy
-    restart: "no"
-
-  freeradius:
-    image: freeradius/freeradius-server:3.2.11
-    # NAS clients and their secrets are rendered from encrypted ONLINE NAS
-    # records before startup; only the REST shared secret is injected here.
-    environment:
-      RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
-    entrypoint:
-        - /bin/sh
-        - -c
-        - |
-          set -eu
-
-          printf '%s' "$${RADIUS_REST_SECRET}" |
-            grep -Eq '^[0-9a-fA-F]{48}$' ||
-            { echo "Invalid RADIUS_REST_SECRET" >&2; exit 1; }
-
-          RUNTIME_RADDB=$$(mktemp -d /tmp/mwc-raddb.XXXXXX)
-          cp -a /etc/raddb/. "$${RUNTIME_RADDB}/"
-          if [ ! -s "$${RUNTIME_RADDB}/clients.generated.conf" ]; then
-            echo "Generated production RADIUS client allowlist is missing or empty" >&2
-            exit 1
-          fi
-
-          NAS_COUNT=$$(awk '$$1 == "client" { n++ } END { print n+0 }' "$${RUNTIME_RADDB}/clients.generated.conf")
-          if [ "$${NAS_COUNT}" -lt 1 ]; then
-            echo "No ONLINE NAS clients were rendered; refusing to start FreeRADIUS" >&2
-            exit 1
-          fi
-
-          sed -i "s|__RADIUS_REST_SECRET__|$${RADIUS_REST_SECRET}|g" \
-            "$${RUNTIME_RADDB}/sites-enabled/heedfx"
-
-          if grep -Eq '__RADIUS_REST_SECRET__|__NAS_RADIUS_SECRET__' \
-            "$${RUNTIME_RADDB}/sites-enabled/heedfx" \
-            "$${RUNTIME_RADDB}/clients.generated.conf"; then
-            echo "Unresolved FreeRADIUS secret placeholder" >&2
-            exit 1
-          fi
-
-          freeradius -C -d "$${RUNTIME_RADDB}" ||
-            { echo "FreeRADIUS configuration validation failed" >&2; exit 1; }
-
-          exec freeradius -d "$${RUNTIME_RADDB}" -f
-
-
-    volumes:
-      - ../freeradius/etc:/etc/raddb
-    depends_on:
-      app:
-        condition: service_healthy
-      radius-client-render:
-        condition: service_completed_successfully
-    ports:
-      # Bind AAA only to the server's private LAN address, never wildcard interfaces.
-      # Host firewall additionally allowlists exact NAS source IPs.
-      - "${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_AUTH_PORT:-1812}:1812/udp"
-      - "${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"
-    restart: unless-stopped
-
-
-  # Optional RouterOS remote-syslog stack. Both endpoints remain private:
-  # Loki query access is loopback-only; UDP ingress binds only to the
-  # operator-selected private NAS management interface.
-  loki:
-    profiles: ["routeros-logging"]
-    image: grafana/loki:3.3.2
-    command: ["-config.file=/etc/loki/loki.yaml"]
-    volumes:
-      - ../observability/loki.yaml:/etc/loki/loki.yaml:ro
-      - routeros-loki-data:/loki
-    ports:
-      - "127.0.0.1:3100:3100"
-    restart: unless-stopped
-
-  routeros-syslog:
-    profiles: ["routeros-logging"]
-    image: timberio/vector:0.43.1-alpine
-    command: ["--config", "/etc/vector/vector.yaml"]
-    depends_on:
-      - loki
-    volumes:
-      - ../observability/vector.yaml:/etc/vector/vector.yaml:ro
-      - routeros-vector-data:/var/lib/vector
-    ports:
-      - "${MWC_SYSLOG_BIND_IP:-127.0.0.1}:5514:5514/udp"
-    restart: unless-stopped
-
-
-  # Optional private RouterOS management-plane health monitor.
-  # The endpoint never changes operator-managed NAS status or RADIUS lastSeenAt.
-  nas-health-monitor:
-    profiles: ["nas-monitoring"]
-    image: curlimages/curl:8.12.1
-    depends_on:
-      app:
-        condition: service_healthy
-    environment:
-      NAS_HEALTH_CRON_SECRET: ${NAS_HEALTH_CRON_SECRET:-}
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        while true; do
-          curl --silent --show-error --fail --max-time 45 --variable %NAS_HEALTH_CRON_SECRET --expand-header 'Authorization: Bearer {{NAS_HEALTH_CRON_SECRET}}' -X POST "http://app:3000/api/cron/nas-health" || echo "NAS_HEALTH_POLL_FAILED"
-          sleep 60
-        done
-    restart: unless-stopped
-
-volumes:
-  pgdata:
-  redisdata:
-
-  aduploads:
-  routeros-loki-data:
-  routeros-vector-data: || { echo "NAS_HEALTH_CRON_SECRET must be a 64-character hex secret" >&2; exit 1; }
         while true; do
           curl --silent --show-error --fail --write-out '\nHTTP_STATUS=%{http_code}\n' -X POST -H "Authorization: Bearer $${HOTSPOT_ENFORCEMENT_CRON_SECRET}" "http://app:3000/api/cron/hotspot-disconnect-reconcile?limit=50" || { rc=$?; echo "POLL_FAILED curl_exit=$$rc"; }
           sleep 30
@@ -459,9 +291,8 @@ volumes:
       - "${MWC_SYSLOG_BIND_IP:-127.0.0.1}:5514:5514/udp"
     restart: unless-stopped
 
-
   # Optional private RouterOS management-plane health monitor.
-  # The endpoint never changes operator-managed NAS status or RADIUS lastSeenAt.
+  # Management-plane reachability is independent of RADIUS activity.
   nas-health-monitor:
     profiles: ["nas-monitoring"]
     image: curlimages/curl:8.12.1
@@ -473,6 +304,12 @@ volumes:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
+        printenv NAS_HEALTH_CRON_SECRET | grep -Eq '^[0-9a-fA-F]{64}  pgdata:
+  redisdata:
+
+  aduploads:
+  routeros-loki-data:
+  routeros-vector-data: || { echo "NAS_HEALTH_CRON_SECRET must be a 64-character hex secret" >&2; exit 1; }
         while true; do
           curl --silent --show-error --fail --max-time 45 --variable %NAS_HEALTH_CRON_SECRET --expand-header 'Authorization: Bearer {{NAS_HEALTH_CRON_SECRET}}' -X POST "http://app:3000/api/cron/nas-health" || echo "NAS_HEALTH_POLL_FAILED"
           sleep 60
