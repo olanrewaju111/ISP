@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 
 type LogLevel = "debug" | "info" | "warn" | "error";
 type LogData = Record<string, unknown>;
@@ -8,6 +8,12 @@ const SECRET_KEY = /(authorization|proxy-authorization|cookie|set-cookie|passwor
 const MAX_DEPTH = 8;
 
 /** Production redaction is mandatory; opt-out is restricted to non-production diagnostics. */
+export function fingerprintForLogs(value: string): string | null {
+  const secret = process.env.HFX_LOG_FINGERPRINT_SECRET?.trim();
+  if (!secret || secret.length < 32) return null;
+  return createHmac("sha256", secret).update(value).digest("hex").slice(0, 16);
+}
+
 export function isSensitiveRedactionEnabled(): boolean {
   if (process.env.NODE_ENV === "production") return true;
   const value = (process.env.HFX_LOG_REDACT_SENSITIVE ?? "true").trim().toLowerCase();
@@ -50,7 +56,7 @@ function safePathname(pathname: string): string {
 }
 
 function safeUrl(raw: string, depth = 0): unknown {
-  if (raw.length > MAX_STRING) return { value: "[URL_TOO_LARGE]", length: raw.length, fingerprint: createHash("sha256").update(raw).digest("hex").slice(0, 16) };
+  if (raw.length > MAX_STRING) return { value: "[URL_TOO_LARGE]", length: raw.length, fingerprint: fingerprintForLogs(raw) };
   try {
     const url = new URL(raw);
     const params: Array<Record<string, unknown>> = [];
