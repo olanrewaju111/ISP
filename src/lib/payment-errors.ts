@@ -14,10 +14,22 @@ export function safePaymentInitiationFailure(error: unknown): SafePaymentInitiat
   const candidate = error && typeof error === "object"
     ? error as { code?: unknown; name?: unknown }
     : {};
+  // Only accept application-owned adapter codes. A syntactically valid provider
+  // string can still be an echoed credential or other attacker-controlled data.
+  const allowedCodes = new Set([
+    "PROVIDER_NOT_CONFIGURED",
+    "RETURN_URL_NOT_CONFIGURED",
+    "PROVIDER_REJECTED",
+    "PROVIDER_MALFORMED",
+  ]);
   const rawCode = typeof candidate.code === "string" ? candidate.code : "";
-  const code = /^[A-Z0-9_]{1,64}$/.test(rawCode) ? rawCode : "PROVIDER_ERROR";
+  const code = allowedCodes.has(rawCode) ? rawCode : "PROVIDER_ERROR";
+  const allowedErrorClasses = new Set([
+    "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError",
+    "URIError", "EvalError", "AbortError", "TimeoutError",
+  ]);
   const rawName = typeof candidate.name === "string" ? candidate.name : "";
-  const errorClass = /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(rawName) ? rawName : "UnknownError";
+  const errorClass = allowedErrorClasses.has(rawName) ? rawName : "UnknownError";
   return {
     code,
     errorClass,
