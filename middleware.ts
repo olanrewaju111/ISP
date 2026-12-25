@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-const SECRET_KEY = /(authorization|cookie|password|passwd|secret|token|api.?key|private.?key|credential|voucher|otp|chap|signature|session)/i;
+const SECRET_KEY = /(authorization|cookie|password|passwd|secret|token|api.?key|private.?key|credential|voucher|(^|[_-])code($|[_-])|otp|chap|signature|session)/i;
 
 const REDIRECT_KEYS = /^(dst|redirect|redirect_uri|redirect_url|return|returnto|return_url|next|continue|callback|target|url|goto|origin)$/i;
 
