@@ -123,6 +123,9 @@ export async function POST(req: NextRequest) {
       const user = await requireUser(req);
       if (user.role === "AGENT") {
         if (String(body.agentId) !== user.agentId) throw new ApiError("FORBIDDEN", "Agents may only record sales for their own account", 403);
+        // Retail sales are anonymous at account level in v1. Only privileged staff
+        // may associate a sold voucher with a customer account.
+        if (body.buyerAccountId) throw new ApiError("FORBIDDEN", "Agents cannot associate retail sales with customer accounts", 403);
       } else {
         assertPermission(user.role, "agents.write");
       }
