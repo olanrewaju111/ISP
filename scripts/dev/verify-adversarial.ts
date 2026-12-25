@@ -160,7 +160,7 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
   const account = await db.customerAccount.findFirst();
   const r = await call(AGENT, "POST", "/api/vouchers", {
     action: "AGENT_SELL", agentId: (await db.agent.findFirst({ where: { code: "AG-001" } }))!.id,
-    productId: vProduct.id, quantity: 1, buyerAccountId: account!.id,
+    productId: (await db.product.findFirst({ where: { wholesalePrice: { not: null } } }))!.id, quantity: 1, buyerAccountId: account!.id,
   });
   check("AX-65", "AGENT cannot bind a retail sale to an arbitrary customer account", r.status === 403,
     `HTTP ${r.status} — customer account association is privileged staff-only`);
