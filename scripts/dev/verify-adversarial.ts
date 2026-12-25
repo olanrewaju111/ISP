@@ -626,6 +626,10 @@ let portalToken40 = "";
   // session previously survived the credential change (14-day sessions).
   const email = `reset.revoke.${TS}@heedfx.ng`;
   const reg = await call(null, "POST", "/api/mobile/auth/register", { name: "Revoke Probe", email, password: "old-pass-77" });
+  const registrationCode = reg.json?.data?.devVerificationCode;
+  const registrationVerify = registrationCode
+    ? await call(null, "POST", "/api/mobile/auth/verify", { email, code: registrationCode })
+    : { status: 0, json: null };
   const lr = await call(null, "POST", "/api/mobile/auth/login", { email, password: "old-pass-77" });
   const tokenA = lr.json?.data?.token ?? "";
   const resetReq = await fetch(`${BASE}/api/mobile/auth/reset`, {
@@ -652,8 +656,8 @@ let portalToken40 = "";
     await db.customer.delete({ where: { id: probeUser.account.customerId } });
   }
   check("AX-40", "password reset revokes all live sessions (old token dead)",
-    reg.status === 201 && verifyOk === 200 && oldSessionStatus === 401,
-    `register ${reg.status}, verify ${verifyOk}, old-token /home HTTP ${oldSessionStatus}`);
+    reg.status === 201 && registrationVerify.status === 200 && lr.status === 200 && !!tokenA && !!code && verifyOk === 200 && oldSessionStatus === 401,
+    `register ${reg.status}, contact verify ${registrationVerify.status}, login ${lr.status}, reset ${resetReq.status} code=${!!code}, reset verify ${verifyOk}, old-token /home HTTP ${oldSessionStatus}`);
 }
 {
   // AX-41: notifications POST with an abusive ids payload — a multi-megabyte
@@ -853,7 +857,9 @@ let portalToken40 = "";
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: "demo.customer@heedfx.test", password: "demo-pass-2026", deviceLabel: "verify-adversarial" }),
     });
-    return (res.headers.get("set-cookie") ?? "").split(";")[0];
+    const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0];
+    if (res.status !== 200 || !cookie) console.log(`      mobile demo login diagnostic: HTTP ${res.status} ${JSON.stringify(await res.json().catch(() => null))}`);
+    return cookie;
   }
   const custCookie = await mobileLogin();
   const portal = await db.customerPortalUser.findUnique({ where: { email: "demo.customer@heedfx.test" } });
