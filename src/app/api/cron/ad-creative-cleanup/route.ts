@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
     logEvent("info", "cron", "ad-creative-cleanup.completed", { runId, durationMs: Date.now() - started, result });
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
-    logEvent("error", "cron", "ad-creative-cleanup.failed", { runId, durationMs: Date.now() - started, error });
+    logEvent("error", "cron", "ad-creative-cleanup.failed", { runId, durationMs: Date.now() - started, errorName: error instanceof Error ? error.name : "UNKNOWN" });
     return NextResponse.json({ error: "Advertising creative cleanup temporarily unavailable" }, { status: 503 });
   }
 }
