@@ -638,6 +638,13 @@ try {
     await db.service.deleteMany({ where: { customerAccountId: cleanupAccountId } });
   }
   if (capUser) {
+    await db.auditLog.deleteMany({
+      where: {
+        entityType: "CustomerPortalUser",
+        entityId: capUser.id,
+        action: { in: ["PORTAL_REGISTER", "PORTAL_LOGIN"] },
+      },
+    });
     await db.customerSession.deleteMany({ where: { portalUserId: capUser.id } });
     await db.customerPortalUser.delete({ where: { id: capUser.id } });
     await db.wallet.deleteMany({ where: { customerAccountId: capUser.account.id } });
