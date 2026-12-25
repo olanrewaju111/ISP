@@ -46,7 +46,7 @@ eventClient.$on("query", (event) => {
     target: event.target,
     queryFingerprint: createHash("sha256").update(event.query).digest("hex").slice(0, 20),
     queryLength: event.query.length,
-    parameterBytes: params.length,
+    parameterBytes: Buffer.byteLength(params, "utf8"),
     parameterCount: (() => {
       try { const parsed = JSON.parse(params); return Array.isArray(parsed) ? parsed.length : 1; }
       catch { return params ? 1 : 0; }
