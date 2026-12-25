@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isNasHealthAuthorized, mapNasHealthLimit, nasHealthBatchOffset, validateNasManagementOrigin } from "../../../src/lib/nas-health";
+import { isNasHealthAuthorized, mapNasHealthLimit, nasHealthBatchOffset, nasSoftwareVersion, validateNasManagementOrigin } from "../../../src/lib/nas-health";
 
 describe("NAS management health helpers", () => {
   test("requires a long exact cron secret and constant-time compares equal-length values", () => {
@@ -34,6 +34,14 @@ describe("NAS management health helpers", () => {
     });
     expect(peak).toBe(2);
     expect(result).toEqual([0, 2, 4, 6, 8, 10, 12]);
+  });
+
+  test("extracts RouterOS software version from object and array REST responses", () => {
+    expect(nasSoftwareVersion({ version: "7.21.5" })).toBe("7.21.5");
+    expect(nasSoftwareVersion([{ version: "7.21.5" }])).toBe("7.21.5");
+    expect(nasSoftwareVersion([{ version: 42 }])).toBeNull();
+    expect(nasSoftwareVersion(null)).toBeNull();
+    expect(nasSoftwareVersion([])).toBeNull();
   });
 
   test("rotates bounded batches so NAS records beyond the first page are reached", () => {
