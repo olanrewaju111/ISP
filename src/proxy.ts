@@ -11,9 +11,13 @@ import { db } from "@/lib/db";
  */
 export async function proxy(request: NextRequest) {
   const started = Date.now();
-  // Never trust a client-supplied correlation ID: public callers could spoof
-  // another request's trace. Generate an authoritative ID at the edge.
-  const requestId = randomUUID();
+  // The browser may carry one UUID across the voucher-connect and NAS
+  // handback legs. It is correlation metadata only (never authorization); reject
+  // arbitrary strings and generate an edge ID when no valid flow ID is supplied.
+  const suppliedTraceId = request.headers.get("x-mwc-trace-id") ?? "";
+  const requestId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(suppliedTraceId)
+    ? suppliedTraceId
+    : randomUUID();
   const nonce = Buffer.from(randomUUID()).toString("base64");
   const isDevelopment = process.env.NODE_ENV !== "production";
   let formActionOrigins: string[] = [];
