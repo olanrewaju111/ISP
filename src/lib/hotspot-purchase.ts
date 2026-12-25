@@ -380,11 +380,11 @@ export async function initiatePortalPurchase(opts: {
       });
     } catch (err) {
       const isPromoErr = err instanceof PromoError;
-      await db.payment.update({ where: { id: payment.id }, data: { status: "FAILED", failureReason: isPromoErr ? err.message.slice(0, 300) : "Promo reservation failed" } });
+      await db.payment.update({ where: { id: payment.id }, data: { status: "FAILED", failureReason: "Promo reservation failed" } });
       await releaseReservationById(reservedVoucherId, `Promo reservation failed for ${refGuard(reference)} — unit returned to stock`).catch(() => {});
       await audit({
         actor: null, action: "PORTAL_PURCHASE_INITIATE_FAILED", entityType: "Payment", entityId: payment.id,
-        after: { reference, reason: err instanceof Error ? err.message : "promo reserve failed", correlationId: correlation },
+        after: { reference, reason: isPromoErr ? "Promo validation failed" : "Promo reservation failed", errorClass: err instanceof PromoError ? "PromoError" : err instanceof Error ? "Error" : "UnknownError", correlationId: correlation },
         source: "captive_portal",
       }).catch(() => {});
       if (isPromoErr) throw err;
@@ -521,7 +521,7 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
     await confirmWalkinRedemption(reference).catch((err) => {
       audit({
         actor: null, action: "PROMO_WALKIN_CONFIRM_RETRY_FAILED", entityType: "Payment", entityId: payment.id,
-        after: { reference, reason: err instanceof Error ? err.message.slice(0, 300) : "confirm retry failed" },
+        after: { reference, reason: "Promo confirmation retry failed", errorClass: err instanceof Error ? "Error" : "UnknownError" },
         source: "captive_portal",
       }).catch(() => {});
     });
@@ -607,7 +607,7 @@ export async function activatePortalVoucher(reference: string): Promise<PortalAc
       await confirmWalkinRedemption(reference).catch((err) => {
         audit({
           actor: null, action: "PROMO_WALKIN_CONFIRM_FAILED", entityType: "Payment", entityId: payment.id,
-          after: { reference, reason: err instanceof Error ? err.message.slice(0, 300) : "confirm failed" },
+          after: { reference, reason: "Promo confirmation failed", errorClass: err instanceof Error ? "Error" : "UnknownError" },
           source: "captive_portal",
         }).catch(() => {});
       });
