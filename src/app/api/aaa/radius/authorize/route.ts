@@ -58,24 +58,15 @@ export async function POST(req: NextRequest) {
     ? createHash("sha256").update(rawUserName).digest("hex").slice(0, 16)
     : null;
   const callerIpFingerprint = createHash("sha256").update(ip).digest("hex").slice(0, 16);
-  logEvent("info", "radius", "authorize.request_authenticated", {
+  logEvent("info", "radius", "authorize.request_received", {
     requestId, correlationId, callerIpFingerprint, nasIdentifier,
+    radiusSourceIpFingerprint: body.radiusSourceIp ? createHash("sha256").update(String(body.radiusSourceIp).slice(0, 45)).digest("hex").slice(0, 16) : null,
     authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
     usernameFingerprint, usernamePresent: Boolean(rawUserName),
+    callingStationFingerprint: stationFingerprint(body.callingStationId ?? body["Calling-Station-Id"]),
+    calledStationIdPresent: Boolean(body.calledStationId ?? body["Called-Station-Id"]),
+    passwordPresent: Boolean(body.password ?? body["Cleartext-Password"] ?? body["Password"]),
   });
-  await audit({
-    actor: null, action: "RADIUS_AUTH_REQUEST", entityType: "Radius", entityId: correlationId,
-    after: {
-      correlationId, callerIpFingerprint, nas: nasIdentifier,
-      radiusSourceIpFingerprint: body.radiusSourceIp ? createHash("sha256").update(String(body.radiusSourceIp).slice(0, 45)).digest("hex").slice(0, 16) : null,
-      authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
-      usernamePresent: Boolean(rawUserName), usernameFingerprint,
-      callingStationFingerprint: stationFingerprint(body.callingStationId ?? body["Calling-Station-Id"]),
-      calledStationIdPresent: Boolean(body.calledStationId ?? body["Called-Station-Id"]),
-      passwordPresent: Boolean(body.password ?? body["Cleartext-Password"] ?? body["Password"]),
-    },
-    source: "radius_rest", correlationId,
-  }).catch(() => undefined);
 
   let decision: Awaited<ReturnType<typeof authorizeRadius>>;
   try {
@@ -90,12 +81,12 @@ export async function POST(req: NextRequest) {
       correlationId,
     });
   } catch (error) {
-    console.error(JSON.stringify({
-      event: "RADIUS_AUTH_PROCESSING_FAILURE",
-      correlationId,
-      sourceIp: ip,
-      message: error instanceof Error ? error.message.slice(0, 200) : "unknown",
-    }));
+    const e = error as { code?: string; name?: string };
+    logEvent("error", "radius", "authorize.failed", {
+      requestId, correlationId, callerIpFingerprint,
+      errorCode: e?.code ?? "UNKNOWN", errorName: e?.name ?? "unknown",
+      durationMs: Date.now() - started,
+    });
     return NextResponse.json({ error: "PROCESSING", message: "Authorization could not be processed" }, { status: 500, headers });
   }
 
@@ -126,7 +117,7 @@ export async function POST(req: NextRequest) {
     entityType: "Radius",
     entityId: decision.subscriptionId ?? decision.serviceId ?? "-",
     after: {
-      username: String(body.userName ?? body["User-Name"] ?? body["user-name"] ?? "").startsWith("HFXD-")
+      username: rawUserName.startsWith("HFXD-")
         ? "HFXD-••••••••••"
         : "masked-subscriber",
       nas: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60),
