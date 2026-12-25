@@ -37,3 +37,16 @@ export function safePaymentInitiationFailure(error: unknown): SafePaymentInitiat
     publicMessage: "The payment provider could not start checkout. Please retry or contact support with the payment reference.",
   };
 }
+
+
+/** Provider refund messages are untrusted; persist only an application-owned status summary. */
+export function safeRefundOutcomeReason(status: "SUBMITTED" | "REJECTED" | "UNKNOWN"): string {
+  switch (status) {
+    case "SUBMITTED":
+      return "Provider accepted the refund request; settlement is not yet confirmed";
+    case "REJECTED":
+      return "Provider rejected the refund request";
+    case "UNKNOWN":
+      return "Provider refund outcome is unknown; reconciliation is required";
+  }
+}
