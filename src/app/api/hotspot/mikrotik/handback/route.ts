@@ -121,7 +121,7 @@ export async function POST(req: NextRequest) {
     await trace("ORIGIN_VALIDATION", "PASS");
     const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (contentType !== "application/json") {
-      await trace("CONTENT_TYPE", "FAIL", { contentType: safeText(contentType, 128) });
+      await trace("CONTENT_TYPE", "FAIL", { contentType: safeText(contentType ?? null, 128) });
       throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     }
     const caller = clientIp(req);
