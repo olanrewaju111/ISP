@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatVoucherCodeInput } from "../../../src/lib/voucher-format";
+import { formatVoucherCodeInput, formatVoucherCodeInputWithCaret } from "../../../src/lib/voucher-format";
 
 describe("formatVoucherCodeInput", () => {
   test("inserts separators as a voucher is typed", () => {
@@ -21,5 +21,23 @@ describe("formatVoucherCodeInput", () => {
 
   test("handles empty input", () => {
     expect(formatVoucherCodeInput("")).toBe("");
+  });
+});
+
+describe("formatVoucherCodeInputWithCaret", () => {
+  test("keeps the caret before an auto-inserted trailing separator", () => {
+    expect(formatVoucherCodeInputWithCaret("HFXV", 4)).toEqual({ value: "HFXV-", caret: 4 });
+  });
+
+  test("preserves the logical caret when editing in the middle", () => {
+    expect(formatVoucherCodeInputWithCaret("HFXV-ABXCD-1234", 8)).toEqual({ value: "HFXV-ABXC-D123-4", caret: 9 });
+  });
+
+  test("maps a caret after an existing separator without counting it as a character", () => {
+    expect(formatVoucherCodeInputWithCaret("HFXV-ABCD", 5)).toEqual({ value: "HFXV-ABCD", caret: 4 });
+  });
+
+  test("keeps a caret within the truncated maximum length", () => {
+    expect(formatVoucherCodeInputWithCaret("HFXV123456789ABCDEFG", 20)).toEqual({ value: "HFXV-1234-5678-9ABC", caret: 19 });
   });
 });
