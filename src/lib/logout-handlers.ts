@@ -34,7 +34,7 @@ export function createCustomerLogoutHandler(deps: CustomerLogoutDependencies) {
     } catch (error) {
       // A failed DB revocation must never be reported as a successful logout.
       // Do not clear the browser cookie: the credential may still be live.
-      console.error("[customer-logout] session revocation failed", error);
+      console.error("[customer-logout] session revocation failed", error instanceof Error ? error.name : "UNKNOWN");
       return NextResponse.json(
         { ok: false, error: { code: "INTERNAL", message: "We could not complete your request right now. Please try again in a moment." } },
         { status: 500 },
