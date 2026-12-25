@@ -272,6 +272,77 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
     `register HTTP ${reg.status}, cross-account auto-renew HTTP ${r}`);
 }
 
+// ---------------------------------------------------------------- customer service cap concurrency
+{
+  // AX-67: concurrent service creation at the 11/12 boundary must not exceed
+  // the per-account cap. This is an HTTP-level probe against the real route.
+  const email = `service.cap.${TS}@heedfx.ng`;
+  let accountId = "";
+  let statuses: number[] = [];
+  let finalCount = -1;
+  let probeName: string | null = null;
+  try {
+    const reg = await call(null, "POST", "/api/mobile/auth/register", {
+      name: `Service Cap Probe ${TS}`, email, password: "service-cap-pass-9",
+    });
+    const lr = await call(null, "POST", "/api/mobile/auth/login", { email, password: "service-cap-pass-9" });
+    const token = lr.json?.data?.token;
+    const portalUser = await db.customerPortalUser.findUnique({
+      where: { email }, include: { account: { select: { id: true } } },
+    });
+    accountId = portalUser?.account.id ?? "";
+    if (reg.status !== 201 || lr.status !== 200 || !token || !accountId) {
+      throw new Error(`fixture setup failed: register=${reg.status}, login=${lr.status}, account=${!!accountId}`);
+    }
+    probeName = email;
+    for (let i = 0; i < 11; i++) {
+      await db.service.create({
+        data: {
+          code: `HFX-S-CAP-${TS}-${i}`,
+          customerAccountId: accountId,
+          type: "PPPOE",
+          name: `Cap fixture ${i}`,
+          locationText: "CI service-cap concurrency fixture",
+          nasDeviceId: null,
+          networkIdentity: `service-cap-${TS}-${i}`,
+          status: "PENDING_INSTALL",
+          notes: "Temporary adversarial test fixture",
+        },
+      });
+    }
+    const responses = await Promise.all(Array.from({ length: 5 }, async (_, i) => {
+      const response = await fetch(`${BASE}/api/mobile/services`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ name: `Concurrent line ${i}`, locationText: "CI concurrency probe", type: "PPPOE" }),
+      });
+      return response.status;
+    }));
+    statuses = responses;
+    finalCount = await db.service.count({ where: { customerAccountId: accountId } });
+  } catch (error) {
+    console.error("AX-67 fixture/probe error:", error instanceof Error ? error.message : String(error));
+  } finally {
+    if (accountId) {
+      await db.service.deleteMany({ where: { customerAccountId: accountId } });
+      const portalUser = await db.customerPortalUser.findUnique({
+        where: { email }, include: { account: { select: { id: true, customerId: true } } },
+      });
+      if (portalUser) {
+        await db.customerSession.deleteMany({ where: { portalUserId: portalUser.id } });
+        await db.customerPortalUser.delete({ where: { id: portalUser.id } });
+        await db.wallet.deleteMany({ where: { customerAccountId: portalUser.account.id } });
+        await db.customerAccount.delete({ where: { id: portalUser.account.id } });
+        await db.customer.delete({ where: { id: portalUser.account.customerId } });
+      }
+    }
+  }
+  const succeeded = statuses.filter((status) => status === 201).length;
+  check("AX-67", "concurrent customer service creation cannot exceed the 12-line account cap",
+    succeeded === 1 && finalCount === 12,
+    `HTTP statuses=[${statuses.join(",")}], successful creates=${succeeded}, final account services=${finalCount}`);
+}
+
 // ---------------------------------------------------------------- C. voucher engine edges
 const ACTOR = SUPER ? { sessionId: "adv-suite", userId: superUser!.id, email: SUPER.email, name: "Adebayo Ogundimu (adv-suite)", role: "SUPER_ADMIN", agentId: null } as any : null;
 const agent = await db.agent.findFirst({ where: { code: "AG-001" } });
