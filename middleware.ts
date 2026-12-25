@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 
 const SECRET_KEY = /(authorization|cookie|password|passwd|secret|token|api.?key|private.?key|credential|voucher|otp|chap|signature|session)/i;
 
+const REDIRECT_KEYS = /^(dst|redirect|redirect_uri|redirect_url|return|returnto|return_url|next|continue|callback|target|url|goto|origin)$/i;
+
 function querySnapshot(url: URL) {
   return [...url.searchParams.entries()].slice(0, 100).map(([key, value]) => ({
     key,
@@ -61,6 +63,24 @@ export async function middleware(request: NextRequest) {
   const started = Date.now();
   const url = request.nextUrl;
   const requestId = request.headers.get("x-mwc-trace-id") ?? crypto.randomUUID();
+  const redirectParameters = [...url.searchParams.entries()]
+    .filter(([key]) => REDIRECT_KEYS.test(key))
+    .slice(0, 40)
+    .map(([key, value]) => ({
+      key,
+      value: SECRET_KEY.test(key) ? "[REDACTED]" : value.slice(0, 2048),
+      length: value.length,
+      encodedNewline: /%0[ad]/i.test(value),
+      nestedEncoding: /%[0-9a-f]{2}/i.test(value),
+      parsedTarget: (() => {
+        try {
+          const target = new URL(value);
+          return { origin: target.origin, pathname: target.pathname, query: querySnapshot(target) };
+        } catch {
+          return { parseable: false };
+        }
+      })(),
+    }));
   const body = ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)
     ? await requestBodySnapshot(request)
     : undefined;
@@ -69,6 +89,16 @@ export async function middleware(request: NextRequest) {
     requestId,
     method: request.method,
     url: { origin: url.origin, pathname: url.pathname, query: querySnapshot(url), queryCount: [...url.searchParams].length },
+    incomingRedirect: {
+      present: redirectParameters.length > 0,
+      parameters: redirectParameters,
+      referer: request.headers.get("referer") ? (() => {
+        try {
+          const referer = new URL(request.headers.get("referer")!);
+          return { origin: referer.origin, pathname: referer.pathname, query: querySnapshot(referer) };
+        } catch { return { parseable: false }; }
+      })() : null,
+    },
     contentType: request.headers.get("content-type"),
     userAgent: request.headers.get("user-agent")?.slice(0, 300),
     body,
