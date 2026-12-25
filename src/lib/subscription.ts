@@ -325,7 +325,7 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
   const idempotencyHash = idempotencyKey
     ? createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32)
     : null;
-  const correlation = opts?.correlationId ?? (idempotencyHash ? `renew-request-${idempotencyHash}` : newCorrelationId("ren"));
+  const correlation = idempotencyHash ? `renew-request-${idempotencyHash}` : (opts?.correlationId ?? newCorrelationId("ren"));
   const sub = await db.subscription.findUnique({
     where: { id: subId },
     include: { product: true, account: { include: { wallet: true } }, service: true },
