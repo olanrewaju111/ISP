@@ -21,17 +21,18 @@ type NasProbeDevice = {
 async function probeNas(device: NasProbeDevice): Promise<NasHealthProbeResult> {
   if (!device.apiBaseUri || !device.apiUsername || !device.apiSecret) return "NOT_CONFIGURED";
   const attemptAt = new Date();
+  const attemptId = randomUUID();
   try {
     await db.nASDevice.update({
       where: { id: device.id },
-      data: { managementLastAttemptAt: attemptAt, managementLastAttemptResult: "PENDING" },
+      data: { managementLastAttemptAt: attemptAt, managementLastAttemptId: attemptId, managementLastAttemptResult: "PENDING" },
     });
     const base = validateNasManagementOrigin(device.apiBaseUri, device.ipAddress);
     if (!base) throw new Error("NAS management origin failed validation");
     const secret = decryptNasSecret(device.apiSecret, `${device.code}:api`);
     if (!secret) {
       await db.nASDevice.updateMany({
-        where: { id: device.id, managementLastAttemptAt: attemptAt },
+        where: { id: device.id, managementLastAttemptId: attemptId },
         data: { managementLastAttemptResult: "NOT_CONFIGURED" },
       });
       return "NOT_CONFIGURED";
@@ -51,7 +52,7 @@ async function probeNas(device: NasProbeDevice): Promise<NasHealthProbeResult> {
       typeof payload.version === "string" ? payload.version.slice(0, 80) : null;
     await db.nASDevice.updateMany({
       // A slower earlier run must not overwrite the result of a newer probe.
-      where: { id: device.id, managementLastAttemptAt: attemptAt },
+      where: { id: device.id, managementLastAttemptId: attemptId },
       data: {
         managementLastAttemptResult: "REACHABLE",
         managementLastSeenAt: new Date(),
@@ -62,7 +63,7 @@ async function probeNas(device: NasProbeDevice): Promise<NasHealthProbeResult> {
   } catch (error) {
     await db.nASDevice.updateMany({
       // Ignore stale completions if another probe has already started.
-      where: { id: device.id, managementLastAttemptAt: attemptAt },
+      where: { id: device.id, managementLastAttemptId: attemptId },
       data: { managementLastAttemptResult: "UNREACHABLE" },
     }).catch(() => undefined);
     logEvent("warn", "nas", "nas.health_probe_failed", {
