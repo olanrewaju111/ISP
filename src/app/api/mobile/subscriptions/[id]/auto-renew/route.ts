@@ -23,6 +23,12 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     if (!["ACTIVE", "SCHEDULED"].includes(sub.status)) {
       throw new ApiError("VALIDATION", "Auto-renewal can only be changed for active or scheduled subscriptions", 400);
     }
+    // This endpoint records a state transition, not an idempotent set operation.
+    // A repeated enable/disable (including a delayed concurrent duplicate) must
+    // not create another lifecycle event or audit row.
+    if (sub.autoRenew === body.enabled) {
+      throw new ApiError("CONCURRENT_MODIFICATION", "Auto-renew preference already has the requested value; reload to confirm current state", 409);
+    }
 
     // The compare-and-swap, lifecycle event and audit row must commit together.
     // Otherwise an audit outage can return HTTP 500 after the preference changed.
