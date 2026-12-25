@@ -262,6 +262,8 @@ try {
 
   // -------------------------------------------------------- 5. portal connect → challenge-bound CHAP hand-back
   const initialChallenge = await issueChapContext();
+  const lastSeenBeforeRadius = new Date(Date.now() - 60_000);
+  await db.nASDevice.update({ where: { id: bench.id }, data: { lastSeenAt: lastSeenBeforeRadius } });
   const connect = await api("/api/hotspot/connect", {
     method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": XFF },
     body: JSON.stringify({ code, mac: CLIENT_MAC, ip: CLIENT_IP, nas: NAS_CODE, dst: "http://example.com/after-login" }),
@@ -291,6 +293,11 @@ try {
     handback.status === 200 && chapLogin.status === 200 && hb.authenticated === true
       && handback.res.headers.get("cache-control")?.includes("no-store"),
     { handbackStatus: handback.status, status: chapLogin.status, body: hb });
+  const authAudit = await db.auditLog.findFirst({ where: { action: "RADIUS_AUTH_ACCEPT" }, orderBy: { createdAt: "desc" } });
+  const nasAfterAuth = await db.nASDevice.findUnique({ where: { id: bench.id } });
+  check("RADIUS Access-Accept is durably correlated and verified NAS contact advances lastSeenAt",
+    Boolean(authAudit?.correlationId) && Boolean(nasAfterAuth?.lastSeenAt && nasAfterAuth.lastSeenAt > lastSeenBeforeRadius),
+    { correlationId: authAudit?.correlationId, lastSeenAt: nasAfterAuth?.lastSeenAt });
   if (chapLogin.status !== 200) {
     const rejects = await db.auditLog.findMany({
       where: { action: "RADIUS_AUTH_REJECT" },
@@ -317,6 +324,15 @@ try {
   }
   check("RadiusSession ACTIVE on the bench NAS (acct Start) with Interim counters flowing (lab-accelerated 3 s)",
     Boolean(session && session.status === "ACTIVE" && session.inputOctetsMb > 0), session);
+  const accountingEvidence = session
+    ? await db.radiusAccounting.findFirst({ where: { sessionId: session.id }, orderBy: { createdAt: "desc" } })
+    : null;
+  const accountingAudit = accountingEvidence?.correlationId
+    ? await db.auditLog.findFirst({ where: { correlationId: accountingEvidence.correlationId, action: "RADIUS_ACCOUNTING_EVENT" } })
+    : null;
+  check("RADIUS accounting row and audit event share one correlation ID",
+    Boolean(accountingEvidence?.correlationId) && Boolean(accountingAudit?.id),
+    { correlationId: accountingEvidence?.correlationId, accountingEvent: accountingEvidence?.eventType, auditId: accountingAudit?.id });
 
   // Forged NAS-IP-Address is metadata only. The packet-source value is
   // supplied by FreeRADIUS and must match the registered NAS row exactly.
@@ -753,6 +769,10 @@ try {
 
   const log1 = await db.enforcementLog.findFirst({ where: { nasDeviceId: bench.id, operation: "COA_SPEED_CHANGE" }, orderBy: { createdAt: "desc" } });
   check("EnforcementLog records the real adapter (BR-037 evidence)", log1?.adapter === "RADIUS_COA" && log1?.status === "SUCCESS", log1);
+  check("CoA enforcement attempt has a correlation ID, duration and attempt number",
+    Boolean(speed.correlationId) && typeof speed.durationMs === "number" &&
+      log1?.correlationId === speed.correlationId && log1?.durationMs === speed.durationMs && log1?.attempts === 1,
+    { returned: { correlationId: speed.correlationId, durationMs: speed.durationMs }, persisted: log1 });
 
   // -------------------------------------------------------- 9. CoA negative: unknown session NAKs
   const bad = await dispatchEnforcement({
@@ -763,6 +783,10 @@ try {
   const badLog = await db.enforcementLog.findFirst({ where: { nasDeviceId: bench.id, operation: "DISCONNECT", status: "FAILED" }, orderBy: { createdAt: "desc" } });
   check("CoA Disconnect for an unknown session → NAK → dispatch recorded FAILED (BR-037, never a silent success)",
     bad.status === "FAILED" && bad.adapter === "RADIUS_COA" && badLog?.status === "FAILED", bad);
+  check("failed CoA attempt is also correlated and timed",
+    Boolean(bad.correlationId) && typeof bad.durationMs === "number" &&
+      badLog?.correlationId === bad.correlationId && badLog?.durationMs === bad.durationMs,
+    { returned: bad, persisted: badLog });
 
   // -------------------------------------------------------- 10. CoA disconnect of the live session
   const disc = await dispatchEnforcement({
