@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
       correlationId, stage, error: error instanceof Error ? error.name : "unknown",
     }));
   };
-  const maskedCode = (value: string) => value ? value.slice(0, 9) + "••••••••" : null;
+  const voucherFingerprint = (value: string) => value ? createHash("sha256").update(value).digest("hex").slice(0, 16) : null;
   await trace("REQUEST_RECEIVED", "STARTED", {
     method: req.method, path: req.nextUrl.pathname,
     origin: req.headers.get("origin"),
