@@ -44,6 +44,15 @@ export function recoveryDeviceMatches(storedMac: string, presentedMac: string): 
   return Boolean(stored && presented && stored === presented);
 }
 
+export function recoverySessionDisconnectAdapter(
+  nas: { coaSecret: string | null; apiBaseUri: string | null; apiUsername: string | null; apiSecret: string | null } | null | undefined,
+  acctSessionId: string | null | undefined,
+): "RADIUS_COA" | "MIKROTIK_API" | null {
+  if (nas?.coaSecret && acctSessionId?.trim()) return "RADIUS_COA";
+  if (nas?.apiBaseUri && nas.apiUsername && nas.apiSecret) return "MIKROTIK_API";
+  return null;
+}
+
 export function recoveryNasEligible(nas: { vendor: string; status: string; hotspotAddress: string | null } | null | undefined): boolean {
   if (!nas || nas.vendor !== "MIKROTIK" || nas.status !== "ONLINE" || !nas.hotspotAddress) return false;
   const match = /^([a-zA-Z0-9.-]+)(?::(\d{1,5}))?$/.exec(nas.hotspotAddress.trim());
@@ -241,7 +250,16 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
     }
 
     for (const session of matchingSessions) {
-      const coaReady = Boolean(nas?.coaSecret && session.acctSessionId);
+      // A credential can have sessions on more than one NAS. Resolve adapter
+      // capabilities from each session's own NAS, never from the first session
+      // or the credential's preferred NAS.
+      const sessionNas = session.nasDeviceId ? await db.nASDevice.findUnique({
+        where: { id: session.nasDeviceId },
+        select: { coaSecret: true, apiBaseUri: true, apiUsername: true, apiSecret: true },
+      }) : null;
+      const adapter = recoverySessionDisconnectAdapter(sessionNas, session.acctSessionId);
+      const coaReady = adapter === "RADIUS_COA";
+      const apiReady = adapter === "MIKROTIK_API";
       if (!coaReady && !apiReady) {
         await db.enforcementLog.create({
           data: {
