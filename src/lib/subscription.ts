@@ -438,9 +438,18 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
       });
       return { renewed: false, newExpiry: null, reason: "INSUFFICIENT_FUNDS" };
     }
-    if (err instanceof WalletError && err.code === "DUPLICATE_REFERENCE") {
+    const isDuplicateLedgerReference =
+      (err instanceof WalletError && err.code === "DUPLICATE_REFERENCE") ||
+      (typeof err === "object" && err !== null && "code" in err && (err as { code?: string }).code === "P2002");
+    if (isDuplicateLedgerReference) {
+      // Under a true concurrent insert race PostgreSQL can surface P2002 instead
+      // of our preflight WalletError. Confirm the exact deterministic ledger key
+      // before treating it as an idempotent replay.
+      const duplicateLedger = !isFree
+        ? await db.walletLedger.findUnique({ where: { reference: renewRef }, select: { id: true } })
+        : null;
       const after = await db.subscription.findUnique({ where: { id: subId } });
-      if (after?.lastRenewalAt && after.expiryTime && after.expiryTime > (sub.expiryTime ?? new Date(0))) {
+      if (duplicateLedger && after?.lastRenewalAt && after.expiryTime && after.expiryTime > (sub.expiryTime ?? new Date(0))) {
         return { renewed: true, newExpiry: after.expiryTime, reason: "ALREADY_RENEWED" };
       }
       throw new SubError("CONCURRENT_MODIFICATION", "A renewal for this cycle is already committed or being processed; reconcile before retrying");
