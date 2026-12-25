@@ -101,7 +101,10 @@ export function sanitizeLogData(value: unknown): unknown { return sanitize(value
 
 export function logEvent(level: LogLevel, category: string, event: string, data: LogData = {}): void {
   if (!isLogEnabled(category) || LEVELS[level] < threshold()) return;
+  // Caller data is untrusted metadata: it must never overwrite the logger's
+  // authoritative envelope (timestamp, severity, category, event, or process).
   const record = {
+    ...sanitize(data) as LogData,
     timestamp: new Date().toISOString(),
     level,
     service: process.env.HFX_LOG_SERVICE ?? "myworldconnect",
@@ -109,7 +112,6 @@ export function logEvent(level: LogLevel, category: string, event: string, data:
     category,
     event,
     pid: process.pid,
-    ...sanitize(data) as LogData,
   };
   const line = JSON.stringify(record);
   if (level === "error") console.error(line);
