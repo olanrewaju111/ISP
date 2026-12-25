@@ -357,8 +357,8 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
   if (!opts?.skipEligibility) await checkEligibility(sub.productId, sub.serviceId);
 
   const now = new Date();
-  // The extension base may be now for an expired plan, but the idempotency key
-  // is anchored to the cycle that expired. It therefore cannot change each minute.
+  // Processor renewals use the expired cycle as a stable reference. Manual
+  // requests override it with a hash of the caller's stable idempotency key.
   const base = sub.expiryTime && sub.expiryTime > now && sub.status === "ACTIVE"
     ? sub.expiryTime
     : now;
