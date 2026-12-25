@@ -12,6 +12,7 @@ import { settlePayment } from "@/lib/payments/settle";
 import { getAdapter } from "@/lib/payments";
 import { notifyAccount } from "@/lib/wallet";
 import { logEvent } from "@/lib/observability";
+import { safeProviderRequestId } from "@/lib/provider-log-metadata";
 import { safeRefundOutcomeReason } from "@/lib/payment-errors";
 import { readBoundedRawText } from "@/lib/bounded-raw-body";
 import { RequestBodyTooLargeError } from "@/lib/bounded-json";
@@ -19,7 +20,7 @@ import { RequestBodyTooLargeError } from "@/lib/bounded-json";
 export async function POST(req: NextRequest) {
   const started = Date.now();
   const correlationId = newCorrelationId("flw");
-  const requestId = req.headers.get("x-mwc-trace-id") ?? undefined;
+  const requestId = safeProviderRequestId(req.headers.get("x-mwc-trace-id"), correlationId);
   logEvent("info", "provider", "flutterwave.webhook.received", { requestId, correlationId });
   let rawBody: string;
   try {
@@ -59,7 +60,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: { code: "SIGNATURE_INVALID", message: verdict.reason } }, { status: 401 });
   }
 
-  logEvent("info", "provider", "flutterwave.webhook.signature_accepted", { requestId, correlationId, eventType: verdict.event });
+  logEvent("info", "provider", "flutterwave.webhook.signature_accepted", { requestId, correlationId });
 
   // 2. Map the event to our payment record.
   const data = verdict.data ?? {};
