@@ -224,7 +224,7 @@ export async function POST(req: NextRequest) {
     const actionUrl = trustedLogin.toString();
     await trace("ACTION_URL_COMPOSED", "PASS", {
       registeredRedirectUrl: describeUrl(verified.redirect.url),
-      actionUrl,
+      actionUrl: urlParts(actionUrl),
       actionUrlParts: urlParts(actionUrl),
       method: "POST",
       formParameters: ["username", "password", "dst", "popup", "login"],
@@ -245,7 +245,7 @@ export async function POST(req: NextRequest) {
     await trace("RESPONSE_READY", "PASS", {
       status: 200,
       responseFields: Object.keys(responseData),
-      actionUrl,
+      actionUrl: urlParts(actionUrl),
       usernameMasked: code.slice(0, 9) + "••••••••",
       passwordReturned: true,
       passwordLogged: false,
