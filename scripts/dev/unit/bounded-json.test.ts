@@ -18,7 +18,7 @@ describe("bounded JSON request parsing", () => {
     const request = new Request("https://example.test/api", {
       method: "POST",
       headers: { "content-length": "2048" },
-      body: "{}",
+      body: "x".repeat(2048),
     });
     await expect(readJsonObject(request, 1024)).rejects.toBeInstanceOf(RequestBodyTooLargeError);
   });
