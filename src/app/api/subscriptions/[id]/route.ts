@@ -60,7 +60,14 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
         if (idempotencyKey.length < 16 || idempotencyKey.length > 128) {
           throw new ApiError("VALIDATION", "A stable 16-128 character idempotency key is required for renewal", 400);
         }
-        await renewSubscription(id, user, { idempotencyKey });
+        if (!Object.prototype.hasOwnProperty.call(body, "expectedExpiryTime")) {
+          throw new ApiError("VALIDATION", "The subscription expiry observed by the client is required for renewal", 400);
+        }
+        const expectedExpiryTime = body.expectedExpiryTime === null ? null : new Date(String(body.expectedExpiryTime));
+        if (expectedExpiryTime && Number.isNaN(expectedExpiryTime.getTime())) {
+          throw new ApiError("VALIDATION", "expectedExpiryTime must be a valid ISO date or null", 400);
+        }
+        await renewSubscription(id, user, { idempotencyKey, expectedExpiryTime });
         break;
       }
       case "SUSPEND":
