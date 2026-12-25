@@ -211,6 +211,8 @@ jobs:
           docker compose config --quiet
           docker compose -f infra/production/docker-compose.yml config --quiet
           docker compose -f infra/freeradius/docker-compose.yml config --quiet
+          docker run --rm -v "$PWD/infra/observability/vector.yaml:/etc/vector/vector.yaml:ro" timberio/vector:0.43.1-alpine validate /etc/vector/vector.yaml
+          docker run --rm -v "$PWD/infra/observability/loki.yaml:/etc/loki/loki.yaml:ro" grafana/loki:3.3.2 -config.file=/etc/loki/loki.yaml -verify-config=true
       - name: Runtime secret injection proof
         run: bash tests/compose-entrypoint-proof.sh
       - name: Validate FreeRADIUS 3.2.11 configuration
