@@ -72,6 +72,7 @@ services:
       HFX_PORTAL_OTP_PEPPER: ${HFX_PORTAL_OTP_PEPPER:?set HFX_PORTAL_OTP_PEPPER in .env}
       HFX_HOTSPOT_CREDENTIAL_KEY: ${HFX_HOTSPOT_CREDENTIAL_KEY:?set HFX_HOTSPOT_CREDENTIAL_KEY in .env}
       HOTSPOT_ENFORCEMENT_CRON_SECRET: ${HOTSPOT_ENFORCEMENT_CRON_SECRET:?set HOTSPOT_ENFORCEMENT_CRON_SECRET in .env}
+      NAS_HEALTH_CRON_SECRET: ${NAS_HEALTH_CRON_SECRET:-}
       # Distinct salt for the advertising viewer pseudonym (BR-042) — reusing
       # the RADIUS secret across subsystems widens blast radius on rotation.
       # Unset falls back to RADIUS_REST_SECRET (documented behavior).
