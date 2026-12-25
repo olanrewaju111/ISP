@@ -276,6 +276,7 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
 {
   const email = `auto.renew.atomic.${TS}@heedfx.ng`;
   let accountId = "";
+  let customerId = "";
   let portalUserId = "";
   let serviceId = "";
   let subscriptionId = "";
@@ -290,6 +291,7 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
       where: { email }, include: { account: { select: { id: true, customerId: true } } },
     });
     accountId = portalUser?.account.id ?? "";
+    customerId = portalUser?.account.customerId ?? "";
     portalUserId = portalUser?.id ?? "";
     const product = await db.product.findFirst({ where: { status: "ACTIVE" }, orderBy: { createdAt: "asc" } });
     productId = product?.id ?? "";
@@ -359,13 +361,7 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
       await db.wallet.deleteMany({ where: { customerAccountId: accountId } });
       await db.customerAccount.deleteMany({ where: { id: accountId } });
     }
-    if (portalUserId) {
-      const user = await db.customerPortalUser.findUnique({ where: { id: portalUserId }, select: { id: true } });
-      if (!user) {
-        const customer = await db.customer.findFirst({ where: { email } });
-        if (customer) await db.customer.deleteMany({ where: { id: customer.id } });
-      }
-    }
+    if (customerId) await db.customer.deleteMany({ where: { id: customerId } });
   }
 }
 
