@@ -43,8 +43,15 @@ export function macIdentityVariants(raw: string | null | undefined): string[] {
   if (!canonical) return [];
   const compact = canonical.replace(/:/g, "");
   const hyphenated = canonical.replace(/:/g, "-");
-  const dotted = canonical.replace(/:/g, ".");
-  return [...new Set([canonical, canonical.toLowerCase(), compact, compact.toLowerCase(), hyphenated, hyphenated.toLowerCase(), dotted, dotted.toLowerCase()])];
+  const dottedOctets = canonical.replace(/:/g, ".");
+  const dottedCisco = `${compact.slice(0, 4)}.${compact.slice(4, 8)}.${compact.slice(8, 12)}`;
+  return [...new Set([
+    canonical, canonical.toLowerCase(),
+    compact, compact.toLowerCase(),
+    hyphenated, hyphenated.toLowerCase(),
+    dottedOctets, dottedOctets.toLowerCase(),
+    dottedCisco, dottedCisco.toLowerCase(),
+  ])];
 }
 
 /**
