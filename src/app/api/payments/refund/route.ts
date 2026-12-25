@@ -9,6 +9,7 @@ import { auditInTx, audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { creditWalletInTx, debitWalletInTx, WalletError, notifyAccount } from "@/lib/wallet";
 import { remainingRefundableKobo } from "@/lib/payments/refund-lifecycle";
+import { safeRefundOutcomeReason } from "@/lib/payment-errors";
 
 const MAX_KOBO = 2_147_483_647;
 function eventData(refundId: string, eventType: string, actorId: string | null, source: string, detail?: string, providerRef?: string) {
@@ -213,6 +214,7 @@ export async function POST(req: NextRequest) {
       } catch (error) {
         outcome = { status: "UNKNOWN", reason: "Provider refund request outcome is unknown; reconciliation is required" };
       }
+      const safeReason = safeRefundOutcomeReason(outcome.status);
       result = await db.$transaction(async (tx) => {
         const current = await tx.refund.findUnique({ where: { id: created.id } });
         if (!current || current.status !== "UNKNOWN") return current ?? created;
@@ -232,14 +234,14 @@ export async function POST(req: NextRequest) {
             });
             await tx.refundEvent.create({ data: eventData(created.id, "WALLET_FUNDS_RESTORED", user.userId, "WALLET_LEDGER", `Ledger RESTORE-${created.reference}`) });
           }
-          await tx.refundEvent.create({ data: eventData(created.id, "PROVIDER_REJECTED", user.userId, "FLUTTERWAVE", outcome.reason) });
-          return tx.refund.update({ where: { id: created.id }, data: { failureReason: (outcome.reason ?? "Provider rejected refund").slice(0, 500) } });
+          await tx.refundEvent.create({ data: eventData(created.id, "PROVIDER_REJECTED", user.userId, "FLUTTERWAVE", safeReason) });
+          return tx.refund.update({ where: { id: created.id }, data: { failureReason: safeReason } });
         }
         const status = outcome.status;
-        await tx.refundEvent.create({ data: eventData(created.id, status === "SUBMITTED" ? "PROVIDER_SUBMITTED" : "PROVIDER_OUTCOME_UNKNOWN", user.userId, "FLUTTERWAVE", outcome.reason, outcome.providerRef) });
+        await tx.refundEvent.create({ data: eventData(created.id, status === "SUBMITTED" ? "PROVIDER_SUBMITTED" : "PROVIDER_OUTCOME_UNKNOWN", user.userId, "FLUTTERWAVE", safeReason, outcome.providerRef) });
         return tx.refund.update({
           where: { id: created.id },
-          data: { providerRef: outcome.providerRef ?? payment.providerRef, submittedAt: status === "SUBMITTED" ? new Date() : null, failureReason: outcome.reason?.slice(0, 500) ?? null },
+          data: { providerRef: outcome.providerRef ?? payment.providerRef, submittedAt: status === "SUBMITTED" ? new Date() : null, failureReason: status === "UNKNOWN" ? safeReason : null },
         });
       });
       }
