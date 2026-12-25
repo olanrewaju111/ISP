@@ -141,7 +141,7 @@ export async function POST(req: NextRequest) {
     const message = error instanceof Error ? error.message : "";
     if (message === "DEVICE_IDENTITY_IN_USE") return fail("DEVICE_IDENTITY_IN_USE", 409);
     if (message === "DEVICE_OBSERVATION_STALE" || message === "REBIND_STATE_CHANGED") return fail("REBIND_STATE_CHANGED", 409);
-    console.error("[hotspot-device-rebind] transaction failed", message.slice(0, 120));
+    console.error("[hotspot-device-rebind] transaction failed", error instanceof Error ? error.name : "UNKNOWN");
     return fail("REBIND_FAILED", 500);
   }
 
