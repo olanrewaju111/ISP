@@ -164,6 +164,9 @@ def main() -> None:
         attr_int(ACCT_OUTPUT, 22020096),
         attr_int(ACCT_SESSION_TIME, 900),
     ]
+    calling_station = os.environ.get("RADIUS_LAB_CALLING_STATION_ID", "").strip()
+    if calling_station:
+        payload.append(attr(CALLING_STATION_ID, calling_station.encode()))
     if phase == "stop":
         payload += [
             attr_int(ACCT_INPUT_GW, 3),
