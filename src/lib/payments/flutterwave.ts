@@ -10,7 +10,8 @@
 //   2. customer pays on Flutterwave
 //   3. webhook    "charge.completed"        -> verifyWebhook() checks the verif-hash header
 //   4. settle      GET  /v3/transactions/verify_by_reference (server-to-server, FR-PAY-003)
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { logEvent } from "@/lib/observability";
 import type {
   InitiateContext,
   PaymentProviderAdapter,
@@ -46,21 +47,39 @@ function modeFor(key: string): ProviderMode {
 }
 
 async function flwFetch(path: string, init?: RequestInit): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
-  const res = await fetch(`${baseUrl()}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${secretKey()}`,
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-    cache: "no-store",
-  });
+  const callId = randomUUID();
+  const started = Date.now();
+  const method = init?.method ?? "GET";
+  const endpoint = path.split("?")[0];
+  logEvent("debug", "provider", "flutterwave.request_started", { callId, method, endpoint });
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl()}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${secretKey()}`,
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+      cache: "no-store",
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (error) {
+    logEvent("error", "provider", "flutterwave.request_failed", {
+      callId, method, endpoint, durationMs: Date.now() - started,
+      errorName: error instanceof Error ? error.name : "unknown",
+    });
+    throw error;
+  }
   let body: Record<string, unknown> = {};
   try {
     body = (await res.json()) as Record<string, unknown>;
   } catch {
     body = { status: "error", message: `Unparseable provider response (HTTP ${res.status})` };
   }
+  logEvent(res.ok ? "info" : "warn", "provider", "flutterwave.response_received", {
+    callId, method, endpoint, httpStatus: res.status, durationMs: Date.now() - started,
+  });
   return { ok: res.ok, status: res.status, body };
 }
 
@@ -221,7 +240,7 @@ class FlutterwaveAdapter implements PaymentProviderAdapter {
       method: "POST",
       body: JSON.stringify(amountKobo !== undefined ? { amount: amountKobo / 100 } : {}),
     });
-    const detail = String(res.body.message ?? `HTTP ${res.status}`).slice(0, 240);
+    const detail = `Flutterwave refund request returned HTTP ${res.status}`;
     if (res.status >= 500) return { status: "UNKNOWN", reason: detail };
     if (!res.ok || res.body.status !== "success") return { status: "REJECTED", reason: detail };
     const data = (res.body.data ?? {}) as Record<string, unknown>;
