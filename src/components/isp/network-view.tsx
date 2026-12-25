@@ -253,7 +253,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
                     <p><span className="text-muted-foreground">HotSpot:</span> {d.hotspotAddress ?? "Not configured"}</p>
                     <p><span className="text-muted-foreground">SW:</span> {d.softwareVersion ?? "—"}</p>
                     <p><span className="text-muted-foreground">Last RADIUS contact:</span> {d.lastSeenAt ? fmtDateTime(d.lastSeenAt) : "—"}</p>
-                    <p><span className="text-muted-foreground">Management probe:</span> {d.managementLastAttemptResult ?? (d.apiConfigured ? "NOT_CHECKED" : "NOT_CONFIGURED")}</p>
+                    <p><span className="text-muted-foreground">Management probe:</span> {!d.apiConfigured ? "NOT_CONFIGURED" : (d.managementLastAttemptResult ?? "NOT_CHECKED")}</p>
                     <p><span className="text-muted-foreground">Last probe attempt:</span> {d.managementLastAttemptAt ? fmtDateTime(d.managementLastAttemptAt) : "—"}</p>
                     <p><span className="text-muted-foreground">Last management success:</span> {d.managementLastSeenAt ? fmtDateTime(d.managementLastSeenAt) : "—"}</p>
                   </div>
