@@ -4,7 +4,7 @@ type LogLevel = "debug" | "info" | "warn" | "error";
 type LogData = Record<string, unknown>;
 
 const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
-const SECRET_KEY = /(authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api.?key|access.?key|private.?key|shared.?secret|credential|voucher|ticket|(^|[_-])code($|[_-])|otp|chap|signature|session|refresh.?token|access.?token|payment.?reference|email|e-mail|phone|mobile|msisdn|user.?name|username|calling.?station|called.?station|mac(?:address)?|ip(?:address)?|customer.?id|subscriber.?id|user.?id|device.?id|transaction.?id|provider.?ref|reference)/i;
+const SECRET_KEY = /(authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|auth|nonce|state|sig|api.?key|access.?key|private.?key|shared.?secret|credential|voucher|ticket|(^|[_-])code($|[_-])|otp|chap|signature|session|refresh.?token|access.?token|payment.?reference|email|e-mail|phone|mobile|msisdn|user.?name|username|calling.?station|called.?station|mac(?:address)?|ip(?:address)?|customer.?id|subscriber.?id|user.?id|device.?id|transaction.?id|provider.?ref|reference)/i;
 const MAX_DEPTH = 8;
 
 /** Production redaction is mandatory; opt-out is restricted to non-production diagnostics. */
@@ -31,6 +31,22 @@ function threshold(): number {
 }
 
 const REDIRECT_QUERY_KEY = /^(dst|redirect|redirect_uri|redirect_url|return|returnto|return_url|next|continue|callback|target|url|goto|origin)$/i;
+function isSafeDisplayQueryValue(key: string, value: string): boolean {
+  switch (key.toLowerCase()) {
+    case "popup": return /^(true|false|0|1)$/i.test(value);
+    case "lang":
+    case "locale": return /^[a-z]{2}(?:-[a-z]{2})?$/i.test(value);
+    case "theme":
+    case "mode": return /^(light|dark|system)$/i.test(value);
+    case "page":
+    case "limit": return /^\d{1,4}$/.test(value);
+    case "sort": return /^(asc|desc|name|date|createdAt|updatedAt)$/i.test(value);
+    case "type": return /^(success|error|warning|info|hotspot|residential|business)$/i.test(value);
+    case "tab": return /^(overview|details|settings|activity|usage|billing)$/i.test(value);
+    default: return false;
+  }
+}
+const URL_VALUE_KEY = /^(url|uri|location|redirect|redirecturl|returnurl|actionurl|callbackurl|targeturl)$/i;
 
 function safeRedirectTarget(raw: string, depth: number): unknown {
   if (depth > 2) return { parseable: false, length: raw.length };
@@ -58,19 +74,24 @@ function safeOrigin(url: URL): string {
 }
 
 function safeUrl(raw: string, depth = 0): unknown {
-  if (raw.length > MAX_STRING) return { value: "[URL_TOO_LARGE]", length: raw.length, fingerprint: createHash("sha256").update(raw).digest("hex").slice(0, 16) };
+  if (raw.length > MAX_STRING) return { value: "[URL_TOO_LARGE]", length: raw.length, fingerprint: fingerprintLogValue(raw) };
   try {
     const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return { value: "[UNSAFE_URL_SCHEME]", length: raw.length, fingerprint: fingerprintLogValue(raw) };
+    }
     const params: Array<Record<string, unknown>> = [];
     let queryTruncated = false;
     for (const [key, value] of url.searchParams) {
       if (params.length >= MAX_ITEMS) { queryTruncated = true; break; }
-      const sensitive = isSensitiveRedactionEnabled() && SECRET_KEY.test(key);
+      const isRedirectTarget = REDIRECT_QUERY_KEY.test(key);
+      const safeDisplayValue = isSafeDisplayQueryValue(key, value);
+      const sensitive = isSensitiveRedactionEnabled() && !safeDisplayValue && !isRedirectTarget;
       params.push({
         key: sensitive ? "[REDACTED_KEY]" : key.slice(0, 128),
         value: sensitive
           ? "[REDACTED]"
-          : REDIRECT_QUERY_KEY.test(key)
+          : isRedirectTarget
             ? safeRedirectTarget(value, depth)
             : value.slice(0, 1024),
         length: sensitive ? null : value.length,
@@ -86,7 +107,7 @@ function safeUrl(raw: string, depth = 0): unknown {
       hashPresent: Boolean(url.hash),
     };
   } catch {
-    return { value: "[UNPARSEABLE_URL]", length: raw.length, fingerprint: createHash("sha256").update(raw).digest("hex").slice(0, 16) };
+    return { value: "[UNPARSEABLE_URL]", length: raw.length, fingerprint: fingerprintLogValue(raw) };
   }
 }
 
@@ -95,7 +116,7 @@ function sanitize(value: unknown, key = "", depth = 0): unknown {
   if (depth > MAX_DEPTH) return "[MAX_DEPTH]";
   if (value === null || value === undefined || typeof value === "boolean" || typeof value === "number") return value;
   if (typeof value === "string") {
-    if (/^(https?:\/\/|\/[^\s]*)/i.test(value) && (value.includes("?") || /^https?:\/\//i.test(value))) return safeUrl(value);
+    if (/^https?:\/\//i.test(value) || (/^[a-z][a-z0-9+.-]*:/i.test(value) && URL_VALUE_KEY.test(key)) || (value.startsWith("/") && URL_VALUE_KEY.test(key))) return safeUrl(value);
     const clipped = value.slice(0, MAX_STRING);
     return isSensitiveRedactionEnabled()
       ? clipped.replace(/(Bearer\s+)[A-Za-z0-9._~+\/-]+=*/gi, "$1[REDACTED]")
