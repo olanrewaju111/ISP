@@ -568,6 +568,101 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
 }
 
 
+// AX-68: customer auto-renew preference, event and audit must commit atomically.
+{
+  const email = `auto.renew.atomic.${TS}@heedfx.ng`;
+  let accountId = "";
+  let customerId = "";
+  let portalUserId = "";
+  let serviceId = "";
+  let subscriptionId = "";
+  let productId = "";
+  try {
+    const reg = await call(null, "POST", "/api/mobile/auth/register", {
+      name: `Auto Renew Atomicity Probe ${TS}`, email, password: "auto-renew-pass-9",
+    });
+    const loginResult = await call(null, "POST", "/api/mobile/auth/login", { email, password: "auto-renew-pass-9" });
+    const token = loginResult.json?.data?.token as string | undefined;
+    const portalUser = await db.customerPortalUser.findUnique({
+      where: { email }, include: { account: { select: { id: true, customerId: true } } },
+    });
+    accountId = portalUser?.account.id ?? "";
+    customerId = portalUser?.account.customerId ?? "";
+    portalUserId = portalUser?.id ?? "";
+    const product = await db.product.findFirst({ where: { status: "ACTIVE" }, orderBy: { createdAt: "asc" } });
+    productId = product?.id ?? "";
+    if (reg.status !== 201 || loginResult.status !== 200 || !token || !portalUser || !product) {
+      throw new Error(`fixture setup failed: register=${reg.status}, login=${loginResult.status}, account=${!!accountId}, product=${!!product}`);
+    }
+    const service = await db.service.create({
+      data: {
+        code: `HFX-S-AUTO-${TS}`, customerAccountId: accountId, type: "PPPOE",
+        name: "Auto-renew atomicity fixture", locationText: "CI fixture",
+        nasDeviceId: null, networkIdentity: `auto-renew-${TS}`,
+        status: "PENDING_INSTALL", notes: "Temporary auto-renew atomicity fixture",
+      },
+    });
+    serviceId = service.id;
+    const subscription = await db.subscription.create({
+      data: {
+        reference: `HFX-SUB-AUTO-${TS}`, customerAccountId: accountId,
+        serviceId, productId, status: "ACTIVE", source: "WALLET", autoRenew: false,
+        dataAllowanceMb: product.dataAllowanceMb, fupPolicyId: product.fupPolicyId,
+        fupState: product.fupPolicyId ? "NORMAL" : "NOT_APPLICABLE",
+        priceAtPurchase: product.retailPrice, speedSnapshotDl: product.downloadKbps,
+        speedSnapshotUl: product.uploadKbps, activationTime: new Date(),
+        expiryTime: new Date(Date.now() + 86400000),
+      },
+    });
+    subscriptionId = subscription.id;
+    const responses = await Promise.all([0, 1].map(async () => {
+      const response = await fetch(`${BASE}/api/mobile/subscriptions/${subscriptionId}/auto-renew`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ enabled: true }),
+      });
+      return response.status;
+    }));
+    const [eventCount, auditCount, final] = await Promise.all([
+      db.subscriptionEvent.count({ where: { subscriptionId, event: "AUTO_RENEW_CHANGE" } }),
+      db.auditLog.count({ where: { action: "AUTO_RENEW_CHANGE", entityType: "Subscription", entityId: subscriptionId } }),
+      db.subscription.findUnique({ where: { id: subscriptionId }, select: { autoRenew: true } }),
+    ]);
+    check("AX-68", "concurrent auto-renew changes yield one success, one conflict and one event/audit pair",
+      responses.filter((status) => status === 200).length === 1
+        && responses.filter((status) => status === 409).length === 1
+        && eventCount === 1 && auditCount === 1 && final?.autoRenew === true,
+      `HTTP=[${responses.join(",")}], events=${eventCount}, audits=${auditCount}, final=${final?.autoRenew}`);
+  } catch (error) {
+    check("AX-68", "auto-renew transaction concurrency fixture completed", false,
+      error instanceof Error ? error.message : String(error));
+  } finally {
+    if (subscriptionId) {
+      await db.subscriptionEvent.deleteMany({ where: { subscriptionId } });
+      await db.auditLog.deleteMany({ where: { action: "AUTO_RENEW_CHANGE", entityType: "Subscription", entityId: subscriptionId } });
+      await db.subscription.deleteMany({ where: { id: subscriptionId } });
+    }
+    if (serviceId) {
+      await db.auditLog.deleteMany({ where: { action: "SERVICE_CREATE", entityType: "Service", entityId: serviceId } });
+      await db.service.deleteMany({ where: { id: serviceId } });
+    }
+    if (portalUserId) {
+      await db.auditLog.deleteMany({
+        where: { entityType: "CustomerPortalUser", entityId: portalUserId, action: { in: ["PORTAL_REGISTER", "PORTAL_LOGIN"] } },
+      });
+      await db.customerSession.deleteMany({ where: { portalUserId } });
+      await db.customerPortalUser.deleteMany({ where: { id: portalUserId } });
+    }
+    if (accountId) {
+      await db.wallet.deleteMany({ where: { customerAccountId: accountId } });
+      await db.customerAccount.deleteMany({ where: { id: accountId } });
+    }
+    if (customerId) await db.customer.deleteMany({ where: { id: customerId } });
+  }
+}
+
+
+
 // ---------------------------------------------------------------- C. voucher engine edges
 const ACTOR = SUPER ? { sessionId: "adv-suite", userId: superUser!.id, email: SUPER.email, name: "Adebayo Ogundimu (adv-suite)", role: "SUPER_ADMIN", agentId: null } as any : null;
 const agent = await db.agent.findFirst({ where: { code: "AG-001" } });
