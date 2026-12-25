@@ -82,7 +82,7 @@ async function mapLimit<T, R>(items: T[], limit: number, work: (item: T) => Prom
 /**
  * POST /api/cron/nas-health
  * Probes only ONLINE MikroTik NAS records with configured RouterOS REST access.
- * Successful probes advance lastSeenAt; failures are logged but never silently
+ * Successful probes advance managementLastSeenAt; failures are logged but never silently
  * change the operator-managed NAS status or disrupt subscriber traffic.
  */
 export async function POST(req: NextRequest) {
