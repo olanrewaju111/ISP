@@ -77,13 +77,31 @@ export async function POST(req: NextRequest) {
 
     // FR-PAY-004 idempotency: same idempotencyKey returns the existing record
     const idem = body.idempotencyKey ? String(body.idempotencyKey) : `web-${user.userId}-${Date.now()}`;
-    const existing = await db.payment.findUnique({ where: { idempotencyKey: idem } });
-    if (existing) {
+    const replay = (candidate: NonNullable<typeof existing>) => {
+      // An idempotency key identifies one immutable funding intent. Reusing it
+      // for another account, wallet, amount or provider must never replay a
+      // different customer's checkout/payment record.
+      if (
+        candidate.customerAccountId !== acct.id ||
+        candidate.walletId !== acct.wallet!.id ||
+        candidate.amount !== amount ||
+        candidate.provider !== adapter.code ||
+        candidate.purpose !== "WALLET_FUNDING" ||
+        candidate.currency !== "NGN"
+      ) {
+        throw new ApiError(
+          "IDEMPOTENCY_CONFLICT",
+          "This idempotency key has already been used for a different payment request",
+          409,
+        );
+      }
       return ok({
-        payment: { id: existing.id, reference: existing.reference, status: existing.status, amountNaira: existing.amount / 100, checkoutUrl: existing.checkoutUrl },
+        payment: { id: candidate.id, reference: candidate.reference, status: candidate.status, amountNaira: candidate.amount / 100, checkoutUrl: candidate.checkoutUrl },
         deduplicated: true,
       }, 200);
-    }
+    };
+    const existing = await db.payment.findUnique({ where: { idempotencyKey: idem } });
+    if (existing) return replay(existing);
 
     // Reference allocation is collision-recovering (sweep round 3): two clerks
     // funding concurrently raced count()+1 onto the unique PAY- reference; the
@@ -115,6 +133,11 @@ export async function POST(req: NextRequest) {
         });
       } catch (err) {
         if ((err as { code?: string }).code !== "P2002") throw err;
+        // A concurrent request may have claimed this idempotency key after
+        // the preflight read. Replay only if its immutable intent matches;
+        // otherwise return 409 rather than a misleading reference-allocation 503.
+        const idemWinner = await db.payment.findUnique({ where: { idempotencyKey: idem } });
+        if (idemWinner) return replay(idemWinner);
       }
     }
     if (!payment) throw new ApiError("VALIDATION", "Could not allocate a payment reference — try again", 503);
