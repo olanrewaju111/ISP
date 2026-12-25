@@ -216,6 +216,19 @@ try {
   // ------------------------------------------------ 5. the session surfaces in the connection block
   const sessionKey = `br047-sess-${TS}`;
   await radLab(["acct", USER, "start"], { RADIUS_LAB_SESSION: sessionKey });
+  const acctAudit = await db.auditLog.findFirst({
+    where: { action: "RADIUS_ACCOUNTING_EVENT", entityId: sessionKey },
+    orderBy: { createdAt: "desc" }, select: { afterJson: true },
+  });
+  if (!acctAudit) {
+    const recentAcctReject = await db.auditLog.findFirst({
+      where: { action: "RADIUS_ACCOUNTING_TRANSPORT_REJECT", entityId: `NAS:${LAB_NAS}` },
+      orderBy: { createdAt: "desc" }, select: { afterJson: true },
+    });
+    console.log(`${stamp()} accounting diagnostic: no session audit; event=${recentAcctReject?.afterJson ?? "no transport reject audit"}`);
+  } else {
+    console.log(`${stamp()} accounting diagnostic: ${acctAudit.afterJson}`);
+  }
   let live: { id: string; status: string } | null = null;
   for (let i = 0; i < 40; i++) {
     live = await db.radiusSession.findFirst({
