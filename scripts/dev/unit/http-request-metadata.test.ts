@@ -33,6 +33,14 @@ describe("bounded HTTP request log metadata", () => {
     expect(metadata.contentType).toBe("application/json");
   });
 
+  test("redacts oversized query key names without copying them into diagnostics", () => {
+    const oversizedKey = "x".repeat(10000);
+    const metadata = requestLogMetadata("/api", new URLSearchParams([[oversizedKey, "secret-value"]]), null);
+    expect(metadata.queryKeys).toEqual(["[REDACTED_KEY]"]);
+    expect(JSON.stringify(metadata)).not.toContain(oversizedKey);
+    expect(JSON.stringify(metadata)).not.toContain("secret-value");
+  });
+
   test("bounds content-type inspection for oversized attacker-controlled headers", () => {
     const metadata = requestLogMetadata("/api", new URLSearchParams(), `application/json${"x".repeat(10000)}`);
     expect(metadata.contentType).toBe("other");
