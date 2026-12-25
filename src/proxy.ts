@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { buildContentSecurityPolicy, nasFormActionOrigins } from "@/lib/csp";
 import { getApplicationRootRoute } from "@/lib/host-routing";
@@ -71,15 +71,51 @@ export async function proxy(request: NextRequest) {
   }
 
   // One authoritative Next.js 16 interception layer handles both page security
-  // and API request correlation. Record metadata only; never log query/body values.
+  // and API request correlation. Record bounded metadata only: never log raw
+  // paths, query values, or arbitrary header values supplied by the caller.
   if (/^(1|true|yes|on)$/i.test(process.env.HFX_LOG_ENABLED ?? "false") &&
       /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_HTTP_ENABLED ?? "true")) {
+    const pathname = request.nextUrl.pathname;
+    const queryIterator = request.nextUrl.searchParams.keys();
+    const queryKeys: string[] = [];
+    const seenQueryKeys = new Set<string>();
+    let queryEntriesObserved = 0;
+    let queryEntriesTruncated = false;
+    while (queryEntriesObserved < 100) {
+      const next = queryIterator.next();
+      if (next.done) break;
+      queryEntriesObserved++;
+      const key = next.value;
+      if (seenQueryKeys.has(key) || queryKeys.length >= 50) continue;
+      seenQueryKeys.add(key);
+      // A key name can itself contain caller-supplied PII or arbitrary data.
+      queryKeys.push(
+        /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(key) &&
+        !/(password|passwd|secret|token|voucher|code|email|phone|mobile|msisdn|mac|ip|customer|subscriber|session|auth|credential|reference)/i.test(key)
+          ? key
+          : "[REDACTED_KEY]",
+      );
+    }
+    if (queryEntriesObserved === 100) queryEntriesTruncated = !queryIterator.next().done;
+
+    const rawContentType = request.headers.get("content-type");
+    const mediaType = rawContentType?.split(";", 1)[0].trim().toLowerCase() ?? "";
+    const contentType = !rawContentType
+      ? "missing"
+      : /^(application\/[a-z0-9!#$&^_.+-]+|multipart\/form-data|text\/plain|application\/x-www-form-urlencoded)$/.test(mediaType)
+        ? mediaType
+        : "other";
+
     console.log(JSON.stringify({
       timestamp: new Date().toISOString(), level: "info", service: process.env.HFX_LOG_SERVICE ?? "myworldconnect",
       category: "http", event: "request.received", requestId, method: request.method,
-      pathname: request.nextUrl.pathname, queryCount: [...request.nextUrl.searchParams.keys()].length,
-      queryKeys: [...new Set([...request.nextUrl.searchParams.keys()].map((key) => key.slice(0, 64)))].slice(0, 50),
-      contentType: request.headers.get("content-type"), durationMs: Date.now() - started,
+      pathnameLength: pathname.length,
+      pathnameFingerprint: pathname.length <= 4096
+        ? createHash("sha256").update(pathname).digest("hex").slice(0, 16)
+        : null,
+      pathnameOversized: pathname.length > 4096,
+      queryEntriesObserved, queryEntriesTruncated, queryKeys,
+      contentType, durationMs: Date.now() - started,
     }));
   }
 
