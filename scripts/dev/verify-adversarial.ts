@@ -152,6 +152,20 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
   check("AX-10", "AGENT purchase for another agent -> 403 (BR-016)", r.status === 403, `HTTP ${r.status}`);
 }
 {
+  const r = await call(AGENT, "GET", "/api/customers?pageSize=10");
+  check("AX-64", "AGENT cannot enumerate the global customer directory", r.status === 403,
+    `HTTP ${r.status} — customers.read remains staff-only`);
+}
+{
+  const account = await db.customerAccount.findFirst();
+  const r = await call(AGENT, "POST", "/api/vouchers", {
+    action: "AGENT_SELL", agentId: (await db.agent.findFirst({ where: { code: "AG-001" } }))!.id,
+    productId: vProduct.id, quantity: 1, buyerAccountId: account!.id,
+  });
+  check("AX-65", "AGENT cannot bind a retail sale to an arbitrary customer account", r.status === 403,
+    `HTTP ${r.status} — customer account association is privileged staff-only`);
+}
+{
   const t = await db.supportTicket.findFirst();
   const r = await call(SUPPORT_MGR, "PATCH", `/api/support/${t!.id}`, { action: "SET_PRIORITY", priority: "WHENEVER" });
   check("AX-11", "support SET_PRIORITY rejects invalid value", r.status === 400, `HTTP ${r.status}`);
