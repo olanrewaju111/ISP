@@ -27,7 +27,11 @@ function configureDatabaseUrl(url: string): string {
 function makeClient(): PrismaClient {
   return new PrismaClient({
     datasources: { db: { url: configureDatabaseUrl(DB_URL) } },
-    log: ["error", "warn", { emit: "event", level: "query" }],
+    log: [
+      { emit: "event", level: "error" },
+      { emit: "event", level: "warn" },
+      { emit: "event", level: "query" },
+    ],
   })
 }
 
