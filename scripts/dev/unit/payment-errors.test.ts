@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { safePaymentInitiationFailure } from "@/lib/payment-errors";
+import { safePaymentInitiationFailure, safeRefundOutcomeReason } from "@/lib/payment-errors";
 
 const providerError = Object.assign(
   new Error("Provider rejected request for saheed@example.com: https://gateway.invalid/?token=secret"),
@@ -33,3 +33,15 @@ const unknown = safePaymentInitiationFailure("provider failed");
 assert.equal(unknown.errorClass, "UnknownError");
 assert.equal(unknown.publicMessage.length < 200, true);
 console.log("payment initiation error privacy tests passed");
+
+const rawProviderMessage = "Authorization: Bearer secret; customer saheed@example.com";
+for (const status of ["SUBMITTED", "REJECTED", "UNKNOWN"] as const) {
+  const safeReason = safeRefundOutcomeReason(status);
+  assert.ok(!safeReason.includes("secret"));
+  assert.ok(!safeReason.includes("saheed@example.com"));
+  assert.ok(!safeReason.includes(rawProviderMessage));
+}
+assert.equal(safeRefundOutcomeReason("SUBMITTED"), "Provider accepted the refund request; settlement is not yet confirmed");
+assert.equal(safeRefundOutcomeReason("REJECTED"), "Provider rejected the refund request");
+assert.equal(safeRefundOutcomeReason("UNKNOWN"), "Provider refund outcome is unknown; reconciliation is required");
+console.log("payment refund outcome privacy tests passed");
