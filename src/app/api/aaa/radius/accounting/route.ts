@@ -58,7 +58,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many accounting requests" }, { status: 429, headers });
   }
   const started = Date.now();
-  const requestId = req.headers.get("x-mwc-trace-id") ?? undefined;
+  const traceHeader = req.headers.get("x-mwc-trace-id") ?? "";
+  const requestId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(traceHeader) ? traceHeader : undefined;
   logEvent("info", "radius", "accounting.request_received", {
     requestId, correlationId,
     callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16),
