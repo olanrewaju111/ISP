@@ -7,6 +7,12 @@ type LogData = Record<string, unknown>;
 const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 const SECRET_KEY = /(authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api.?key|private.?key|shared.?secret|credential|voucher|(^|[_-])code($|[_-])|otp|chap|signature|session|refresh.?token|access.?token|payment.?reference)/i;
 const MAX_DEPTH = 8;
+
+/** Redaction is fail-closed: only an explicit false-like value disables it. */
+export function isSensitiveRedactionEnabled(): boolean {
+  const value = (process.env.HFX_LOG_REDACT_SENSITIVE ?? "true").trim().toLowerCase();
+  return !["0", "false", "no", "off"].includes(value);
+}
 const MAX_ITEMS = 100;
 const MAX_STRING = 4096;
 
@@ -41,7 +47,7 @@ function safeUrl(raw: string, depth = 0): unknown {
     const entries = [...url.searchParams.entries()];
     const params = entries.slice(0, MAX_ITEMS).map(([key, value]) => ({
       key: key.slice(0, 128),
-      value: SECRET_KEY.test(key)
+      value: (isSensitiveRedactionEnabled() && SECRET_KEY.test(key))
         ? "[REDACTED]"
         : REDIRECT_QUERY_KEY.test(key)
           ? safeRedirectTarget(value, depth)
