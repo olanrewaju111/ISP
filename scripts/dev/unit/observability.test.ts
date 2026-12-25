@@ -92,6 +92,15 @@ describe("structured observability sanitization", () => {
     expect(large.url.fingerprint).toHaveLength(16);
   });
 
+  test("bounds object traversal without materializing every property", () => {
+    const source: Record<string, number> = {};
+    for (let i = 0; i < 150; i++) source["field" + i] = i;
+    const result = sanitizeLogData(source) as Record<string, number>;
+    expect(Object.keys(result)).toHaveLength(100);
+    expect(result.field99).toBe(99);
+    expect(result.field100).toBeUndefined();
+  });
+
   test("redacts inline bearer tokens and key-value credentials", () => {
     process.env.HFX_LOG_REDACT_SENSITIVE = "1";
     const result = sanitizeLogData({ message: "Authorization: Bearer abc.def token=xyz password=hunter2 api_key=key123" }) as any;
@@ -132,7 +141,7 @@ describe("structured observability sanitization", () => {
     const nested = result.location.query[0].value;
     expect(nested.origin).toBe("https://portal.example");
     expect(nested.query.find((item: any) => item.key === "state").value).toBe("ok");
-    expect(nested.query.find((item: any) => item.key === "access_token").value).toBe("[REDACTED]");
+    expect(nested.query.find((item: any) => item.value === "[REDACTED]").key).toBe("[REDACTED_KEY]");
     expect(nested.query.find((item: any) => item.key === "popup").value).toBe("true");
   });
 
@@ -142,10 +151,8 @@ describe("structured observability sanitization", () => {
       url: "https://provider.example/callback?email=person%40example.com&phone=08012345678&mac=AA%3ABB%3ACC%3ADD%3AEE%3AFF&reference=payment-123&state=ready",
     }) as any;
     const values = result.url.query.map((item: any) => [item.key, item.value]);
-    expect(values).toContainEqual(["email", "[REDACTED]"]);
-    expect(values).toContainEqual(["phone", "[REDACTED]"]);
-    expect(values).toContainEqual(["mac", "[REDACTED]"]);
-    expect(values).toContainEqual(["reference", "[REDACTED]"]);
+    expect(values.filter(([key]) => key === "[REDACTED_KEY]")).toHaveLength(4);
+    expect(values.filter(([key, value]) => key === "[REDACTED_KEY]" && value === "[REDACTED]")).toHaveLength(4);
     expect(values).toContainEqual(["state", "ready"]);
   });
 
@@ -155,10 +162,8 @@ describe("structured observability sanitization", () => {
       url: "https://nas.example/login?username=HFXV-1234&callingStationId=AA%3ABB%3ACC%3ADD%3AEE%3AFF&calledStationId=SSID&ipAddress=10.0.0.2&state=ready",
     }) as any;
     const values = result.url.query.map((item: any) => [item.key, item.value]);
-    expect(values).toContainEqual(["username", "[REDACTED]"]);
-    expect(values).toContainEqual(["callingStationId", "[REDACTED]"]);
-    expect(values).toContainEqual(["calledStationId", "[REDACTED]"]);
-    expect(values).toContainEqual(["ipAddress", "[REDACTED]"]);
+    expect(values.filter(([key]) => key === "[REDACTED_KEY]")).toHaveLength(4);
+    expect(values.filter(([key, value]) => key === "[REDACTED_KEY]" && value === "[REDACTED]")).toHaveLength(4);
     expect(values).toContainEqual(["state", "ready"]);
   });
 
@@ -167,10 +172,10 @@ describe("structured observability sanitization", () => {
     const result = sanitizeLogData({
       url: "https://nas.example/login?username=HFXV-1234&state=ready",
     }) as any;
-    const username = result.url.query.find((item: any) => item.key === "username");
-    const state = result.url.query.find((item: any) => item.key === "state");
+    const username = result.url.query[0];
+    const state = result.url.query[1];
     expect(username).toEqual({
-      key: "username",
+      key: "[REDACTED_KEY]",
       value: "[REDACTED]",
       length: null,
       encodedNewline: null,
