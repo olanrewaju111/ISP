@@ -1,0 +1,42 @@
+# Structured observability
+
+The application logger is disabled by default. Enable it per deployment through environment variables; do not put credentials in log configuration.
+
+## Enable in staging
+
+Set the following in the deployment environment or untracked .env file:
+
+    HFX_LOG_ENABLED=1
+    HFX_LOG_LEVEL=debug
+    HFX_LOG_HTTP_ENABLED=1
+    HFX_LOG_DATABASE_ENABLED=1
+    HFX_LOG_PROCESS_ENABLED=1
+    HFX_LOG_CRON_ENABLED=1
+    HFX_LOG_STACKS=0
+    HFX_LOG_SERVICE=myworldconnect-staging
+
+Restart/recreate the application container after changing environment variables. Set HFX_LOG_ENABLED=0 to disable structured application logging. Individual categories can be disabled with their category switch.
+
+## Current instrumentation
+
+- Global Next.js middleware: incoming HTTP method, origin/path, query parameter names and non-sensitive values, content type, and bounded JSON/form field snapshots.
+- Next.js instrumentation: uncaught request/route/render errors.
+- Prisma: query duration, target, SQL fingerprint/length, and parameter byte/count metadata. Raw SQL parameter values are deliberately not logged.
+- Shared logger: structured JSON events, category and severity filtering, URL parsing, duplicate query parameters, nested percent-encoding indicators, redaction, span lifecycle helper, and subprocess lifecycle helper.
+- HotSpot hand-back: detailed diagnostic stages and URL/query snapshots; durable audit trace obeys the global and HotSpot category switches.
+
+## Instrumenting actions, cron jobs, and subprocesses
+
+Wrap a business operation with logSpan from @/lib/observability:
+
+    const result = await logSpan("cron", "voucher-expiry-sweep", { batchSize }, async () => {
+      return runVoucherExpirySweep();
+    });
+
+Use runSubprocess for child processes instead of raw spawn where practical. It records command identity, argument fingerprints, duration, exit code, and output fingerprints/byte counts, but never prints raw arguments or command output.
+
+## Security and retention
+
+Passwords, authorization headers, cookies, tokens, API keys, private/shared secrets, voucher codes, OTPs, CHAP values, signatures, and session identifiers are redacted by key. Do not add secret-bearing fields under innocuous names. SQL parameter values and subprocess output are not written verbatim. Use staging first, restrict log access, configure retention/rotation at the container logging driver or log collector, and avoid enabling stack traces in production unless incident response requires them.
+
+This is an instrumentation foundation, not a claim that every business function, cron handler, external provider, or subprocess has already been wrapped. New code should use logEvent, logSpan, and runSubprocess; remaining legacy flows require incremental instrumentation and verification.
