@@ -40,7 +40,6 @@ export async function POST(req: NextRequest) {
   };
   // Brute-force gate BEFORE verification (see authorize route rationale).
   if (!radiusSecretGate(ip).allowed) {
-    console.warn(JSON.stringify({ event: "RADIUS_ACCOUNTING_TRANSPORT_REJECT", reason: "RATE_LIMITED", sourceIp: ip, correlationId }));
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429, headers });
   }
   if (!verifyRadiusSecret(req.headers.get("x-radius-secret"))) {
@@ -49,7 +48,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401, headers });
   }
   if (!rateLimit(`acct:${ip}`, 12000)) { // 200 accounting events/sec per RADIUS REST caller
-    console.warn(JSON.stringify({ event: "RADIUS_ACCOUNTING_TRANSPORT_REJECT", reason: "ACCOUNTING_RATE_LIMITED", sourceIp: ip, correlationId }));
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many accounting requests" }, { status: 429, headers });
   }
   let body: Record<string, unknown>;
