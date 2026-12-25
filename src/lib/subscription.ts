@@ -338,7 +338,7 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
 
   const newExpiry = computeExpiry(sub.product, base);
   try {
-    const committed = await db.$transaction(async (tx) => {
+    await db.$transaction(async (tx) => {
       if (!isFree && sub.account.wallet) {
         await debitWalletInTx(tx, {
           walletId: sub.account.wallet.id,
