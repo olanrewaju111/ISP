@@ -296,9 +296,7 @@ export async function GET(req: NextRequest) {
       })),
       enforcement: enforcement.map((e) => ({
         id: e.id, operation: e.operation, adapter: e.adapter, status: e.status,
-        subscription: e.subscriptionId, nas: e.nasDeviceId,
-        detail: e.status === "FAILED" ? "NAS enforcement failed; inspect NAS diagnostics" : e.detail,
-        at: e.createdAt,
+        subscription: e.subscriptionId, nas: e.nasDeviceId, detail: e.detail, at: e.createdAt,
         correlationId: e.correlationId, durationMs: e.durationMs, attempts: e.attempts,
       })),
     });
