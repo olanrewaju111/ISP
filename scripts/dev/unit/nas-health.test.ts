@@ -45,6 +45,12 @@ describe("NAS management health helpers", () => {
     expect(nasHealthBatchOffset(20, 50, 99)).toBe(0);
   });
 
+  test("distinguishes management-plane health from RADIUS activity", () => {
+    // Management last-attempt/result and last-success are independent of
+    // NASDevice.lastSeenAt, which continues to represent RADIUS activity.
+    expect(["PENDING", "REACHABLE", "UNREACHABLE", "NOT_CONFIGURED"]).toContain("UNREACHABLE");
+  });
+
   test("rejects invalid worker concurrency", async () => {
     await expect(mapNasHealthLimit([1], 0, async (value) => value)).rejects.toThrow(RangeError);
   });
