@@ -523,11 +523,13 @@ export default function CaptivePortalView() {
       return;
     }
     setBusy(true);
+    const traceId = crypto.randomUUID();
+    const traceHeaders = { "X-MWC-Trace-Id": traceId };
     try {
       const d = await post<Receipt>("/api/hotspot/connect", {
         code: theCode,
         ...(connectionParams ?? {}),
-      });
+      }, traceHeaders);
       setPurchase(null);
       setPayPhase(null);
       savePendingPurchase(null);
@@ -542,7 +544,7 @@ export default function CaptivePortalView() {
           dst: connectionParams.dst,
           chapIdHex: connectionParams?.chapIdHex,
           chapChallengeHex: connectionParams?.chapChallengeHex,
-        });
+        }, traceHeaders);
         const form = document.createElement("form");
         form.method = "POST";
         form.action = handback.actionUrl;
