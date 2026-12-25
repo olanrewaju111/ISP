@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { requestLogMetadata } from "../../../src/lib/http-request-metadata";
 
 describe("bounded HTTP request log metadata", () => {
-  test("does not expose raw path or query values and fingerprints ordinary paths", () => {
+  test("does not expose raw paths or query values", () => {
     const metadata = requestLogMetadata(
       "/reset/secret-token-value",
       new URLSearchParams("email=person%40example.com&nas=BASE-MWC&dst=https%3A%2F%2Fexample.test%2F"),
@@ -11,7 +11,7 @@ describe("bounded HTTP request log metadata", () => {
     expect(metadata).not.toHaveProperty("pathname");
     expect(metadata).not.toHaveProperty("queryValues");
     expect(metadata.pathnameLength).toBe("/reset/secret-token-value".length);
-    expect(metadata.pathnameFingerprint).toMatch(/^[a-f0-9]{16}$/);
+    expect(metadata.pathnameSegmentCount).toBe(2);
     expect(metadata.queryKeys).toEqual(["[REDACTED_KEY]", "nas", "[REDACTED_KEY]"]);
     expect(metadata.contentType).toBe("application/json");
     expect(JSON.stringify(metadata)).not.toContain("person");
@@ -28,10 +28,10 @@ describe("bounded HTTP request log metadata", () => {
     expect(metadata.contentType).toBe("missing");
   });
 
-  test("does not fingerprint oversized paths and classifies arbitrary content types", () => {
+  test("does not expose oversized paths and classifies content types", () => {
     const metadata = requestLogMetadata(`/${"x".repeat(5000)}`, new URLSearchParams(), "application/json; boundary=attacker-data");
     expect(metadata.pathnameOversized).toBe(true);
-    expect(metadata.pathnameFingerprint).toBeNull();
+    expect(metadata.pathnameSegmentCount).toBe(1);
     expect(metadata.contentType).toBe("application/json");
   });
 
