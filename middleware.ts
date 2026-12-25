@@ -19,13 +19,13 @@ function redirectTargetSnapshot(value: string): unknown {
 
 function querySnapshot(url: URL) {
   return [...url.searchParams.entries()].slice(0, 100).map(([key, value]) => ({
-    key,
-    value: SECRET_KEY.test(key)
-      ? "[REDACTED]"
-      : REDIRECT_KEYS.test(key)
-        ? redirectTargetSnapshot(value)
-        : value.slice(0, 2048),
-    length: value.length,
+    key: key.slice(0, 128),
+    // Global middleware is deliberately metadata-only. Route-specific,
+    // allowlisted diagnostics can record safe business context separately.
+    sensitive: SECRET_KEY.test(key),
+    valueType: "string",
+    valueLength: SECRET_KEY.test(key) ? undefined : value.length,
+    redirectTarget: REDIRECT_KEYS.test(key) ? redirectTargetSnapshot(value) : undefined,
     encodedNewline: /%0[ad]/i.test(value),
     nestedEncoding: /%[0-9a-f]{2}/i.test(value),
   }));
@@ -52,24 +52,33 @@ async function requestBodySnapshot(request: NextRequest): Promise<unknown> {
     if (contentType.includes("application/json")) {
       const body = await request.clone().json();
       if (!body || typeof body !== "object" || Array.isArray(body)) return { bodyType: typeof body };
-      return Object.fromEntries(Object.entries(body as Record<string, unknown>).slice(0, 100).map(([key, value]) => [
-        key,
-        SECRET_KEY.test(key) ? "[REDACTED]" : typeof value === "string" ? value.slice(0, 2048) : Array.isArray(value) ? { type: "array", count: value.length } : value && typeof value === "object" ? "[NESTED_OBJECT]" : value,
-      ]));
+      const fields = Object.entries(body as Record<string, unknown>).slice(0, 100).map(([key, value]) => {
+        const sensitive = SECRET_KEY.test(key);
+        return {
+          key: key.slice(0, 128),
+          sensitive,
+          valueType: value === null ? "null" : Array.isArray(value) ? "array" : typeof value,
+          ...(!sensitive && typeof value === "string" ? { valueLength: value.length } : {}),
+          ...(!sensitive && Array.isArray(value) ? { itemCount: value.length } : {}),
+        };
+      });
+      return { fieldCount: Object.keys(body as Record<string, unknown>).length, fields };
     }
     if (contentType.includes("application/x-www-form-urlencoded") || contentType.includes("multipart/form-data")) {
       const form = await request.clone().formData();
-      const values: Record<string, unknown> = {};
-      let count = 0;
+      const fields: Record<string, unknown>[] = [];
       for (const [key, value] of form.entries()) {
-        if (count++ >= 100) break;
-        values[key] = SECRET_KEY.test(key)
-          ? "[REDACTED]"
-          : typeof value === "string"
-            ? value.slice(0, 2048)
-            : { file: true, name: value.name, type: value.type, size: value.size };
+        if (fields.length >= 100) break;
+        const sensitive = SECRET_KEY.test(key);
+        fields.push({
+          key: key.slice(0, 128),
+          sensitive,
+          valueType: typeof value === "string" ? "string" : "file",
+          ...(!sensitive && typeof value === "string" ? { valueLength: value.length } : {}),
+          ...(!sensitive && typeof value !== "string" ? { fileType: value.type, fileSize: value.size } : {}),
+        });
       }
-      return values;
+      return { fieldCount: fields.length, fields };
     }
     return { captured: false, reason: "unsupported_content_type" };
   } catch {
