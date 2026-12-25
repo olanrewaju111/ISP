@@ -62,6 +62,10 @@ jobs:
           bunx prisma generate --schema prisma/schema.prisma
           bunx prisma db push --schema prisma/schema.prisma --accept-data-loss
           bun prisma/seed.ts
+      - name: Verify atomic renewal rollback, concurrency and idempotent replay
+        env:
+          DATABASE_URL: file:./ci-hotspot-recovery.db
+        run: bun scripts/dev/verify-renewal-atomicity.ts
       - name: Run full hotspot recovery, accounting and gateway enforcement integration journeys
         env:
           DATABASE_URL: file:./ci-hotspot-recovery.db
