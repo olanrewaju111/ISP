@@ -100,7 +100,6 @@ export async function POST(req: NextRequest) {
         deduplicated: true,
       }, 200);
     };
-    const existing = await db.payment.findUnique({ where: { idempotencyKey: idem } });
     if (existing) return replay(existing);
 
     // Reference allocation is collision-recovering (sweep round 3): two clerks
