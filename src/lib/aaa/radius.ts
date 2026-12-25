@@ -391,7 +391,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
       after: { reason: "NAS_MISMATCH", nas: req.nasIdentifier.slice(0, 60), boundNas: boundNasCode },
       source: "radius_rest",
       correlationId: req.correlationId ?? newCorrelationId("rad"),
-    });
+    }).catch(() => undefined);
     return { accept: false, reason: "NAS_MISMATCH" };
   }
   if (service.status !== "ACTIVE") return { accept: false, reason: `SERVICE_${service.status}` };
@@ -411,7 +411,7 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
       after: { reason: "BAD_PASSWORD", nas: req.nasIdentifier },
       source: "radius_rest",
       correlationId: req.correlationId ?? newCorrelationId("rad"),
-    });
+    }).catch(() => undefined);
     return { accept: false, reason: "BAD_PASSWORD" };
   }
 
@@ -443,10 +443,10 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
           boundDevice: service.boundDeviceIdentity ?? "",
           attemptedDevice: canonicalMac(req.callingStationId ?? "") ?? "",
           nas: req.nasIdentifier.slice(0, 60),
-          correlationId: req.correlationId ?? newCorrelationId("rad"),
         },
         source: "radius_rest",
-      });
+        correlationId: req.correlationId ?? newCorrelationId("rad"),
+      }).catch(() => undefined);
       return { accept: false, reason: "PPPOE_DEVICE_MISMATCH" };
     }
     if (verdict === "BIND") pppoeBindDevice = canonicalMac(req.callingStationId ?? "");
@@ -487,10 +487,10 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
             username: req.userName.slice(0, 60),
             liveNas: foreignNas.map((n) => n.code).join(",").slice(0, 120),
             attemptedNas: incomingNas?.code ?? req.nasIdentifier.slice(0, 60),
-            correlationId: req.correlationId ?? newCorrelationId("rad"),
           },
           source: "radius_rest",
-        });
+          correlationId: req.correlationId ?? newCorrelationId("rad"),
+        }).catch(() => undefined);
         return { accept: false, reason: "PPPOE_ONLY_ONE" };
       }
     }
@@ -525,10 +525,10 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
           username: req.userName.slice(0, 60),
           device: pppoeBindDevice,
           nas: req.nasIdentifier.slice(0, 60),
-          correlationId: req.correlationId ?? newCorrelationId("rad"),
         },
         source: "radius_rest",
-      });
+        correlationId: req.correlationId ?? newCorrelationId("rad"),
+      }).catch(() => undefined);
     }
   }
 
