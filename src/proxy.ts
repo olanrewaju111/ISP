@@ -75,36 +75,11 @@ export async function proxy(request: NextRequest) {
   // paths, query values, or arbitrary header values supplied by the caller.
   if (/^(1|true|yes|on)$/i.test(process.env.HFX_LOG_ENABLED ?? "false") &&
       /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_HTTP_ENABLED ?? "true")) {
-    const pathname = request.nextUrl.pathname;
-    const queryIterator = request.nextUrl.searchParams.keys();
-    const queryKeys: string[] = [];
-    const seenQueryKeys = new Set<string>();
-    let queryEntriesObserved = 0;
-    let queryEntriesTruncated = false;
-    while (queryEntriesObserved < 100) {
-      const next = queryIterator.next();
-      if (next.done) break;
-      queryEntriesObserved++;
-      const key = next.value;
-      if (seenQueryKeys.has(key) || queryKeys.length >= 50) continue;
-      seenQueryKeys.add(key);
-      // A key name can itself contain caller-supplied PII or arbitrary data.
-      queryKeys.push(
-        /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(key) &&
-        !/(password|passwd|secret|token|voucher|code|email|phone|mobile|msisdn|mac|ip|customer|subscriber|session|auth|credential|reference)/i.test(key)
-          ? key
-          : "[REDACTED_KEY]",
-      );
-    }
-    if (queryEntriesObserved === 100) queryEntriesTruncated = !queryIterator.next().done;
-
-    const rawContentType = request.headers.get("content-type");
-    const mediaType = rawContentType?.split(";", 1)[0].trim().toLowerCase() ?? "";
-    const contentType = !rawContentType
-      ? "missing"
-      : /^(application\/[a-z0-9!#$&^_.+-]+|multipart\/form-data|text\/plain|application\/x-www-form-urlencoded)$/.test(mediaType)
-        ? mediaType
-        : "other";
+    const requestMetadata = requestLogMetadata(
+      request.nextUrl.pathname,
+      request.nextUrl.searchParams,
+      request.headers.get("content-type"),
+    );
 
     console.log(JSON.stringify({
       timestamp: new Date().toISOString(), level: "info", service: process.env.HFX_LOG_SERVICE ?? "myworldconnect",
