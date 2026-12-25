@@ -964,7 +964,7 @@ let portalToken40 = "";
     }).then(async (x) => ({ status: x.status, json: await x.json().catch(() => null) }));
     const afterInvalidCounter = await db.subscription.findUnique({ where: { id: sub.id }, select: { dataUsedMb: true } });
     check("AX-63", "out-of-range unsigned RADIUS counters are rejected without mutating usage",
-      invalidCounter.status === 400 && invalidCounter.json?.anomaly === "COUNTER_INVALID" &&
+      invalidCounter.status === 400 && invalidCounter.json?.error === "COUNTER_INVALID" &&
         afterInvalidCounter?.dataUsedMb === beforeInflation?.dataUsedMb,
       `HTTP ${invalidCounter.status}, anomaly ${invalidCounter.json?.anomaly}, usage before/after ${beforeInflation?.dataUsedMb}/${afterInvalidCounter?.dataUsedMb}`);
   } finally {
