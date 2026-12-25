@@ -51,8 +51,8 @@ function safePathname(pathname: string): string {
 
 function safeOrigin(url: URL): string {
   const host = url.hostname;
-  const isIpv4 = /^(?:\\d{1,3}\\.){3}\\d{1,3}$/.test(host);
-  const isIpv6 = /^\\[[0-9a-f:]+\\]$/i.test(host);
+  const isIpv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host);
+  const isIpv6 = /^\[[0-9a-f:]+\]$/i.test(host);
   const safeHost = isIpv4 || isIpv6 ? "[REDACTED_HOST]" : host;
   return `${url.protocol}//${safeHost}${url.port ? `:${url.port}` : ""}`;
 }
