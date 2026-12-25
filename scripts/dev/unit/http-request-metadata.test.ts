@@ -42,7 +42,7 @@ describe("bounded HTTP request log metadata", () => {
   });
 
   test("bounds content-type inspection for oversized attacker-controlled headers", () => {
-    const metadata = requestLogMetadata("/api", new URLSearchParams(), `application/json${"x".repeat(10000)}`);
+    const metadata = requestLogMetadata("/api", new URLSearchParams(), `application/json ${"x".repeat(10000)}`);
     expect(metadata.contentType).toBe("other");
     expect(JSON.stringify(metadata)).not.toContain("x".repeat(100));
   });
