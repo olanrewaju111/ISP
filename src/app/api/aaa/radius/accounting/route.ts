@@ -158,7 +158,7 @@ export async function POST(req: NextRequest) {
       actor: null,
       action: "RADIUS_ACCOUNTING_EVENT",
       entityType: "RadiusSession",
-      entityId: sessionKey ? `RADIUS-SESSION:${createHash("sha256").update(sessionKey).digest("hex").slice(0, 20)}` : `NAS:${nasIdentifier}`,
+      entityId: sessionKey ? `RADIUS-SESSION:${fingerprintLogValue(sessionKey) ?? correlationId}` : `NAS:${nasIdentifier}`,
       after: {
         statusType,
         username: userName.startsWith("HFXD-") ? "HFXD-••••••••••" : "masked-subscriber",
