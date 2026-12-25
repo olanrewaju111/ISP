@@ -439,7 +439,6 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
         entityType: "Service",
         entityId: service.id,
         after: {
-          username: req.userName.slice(0, 60),
           boundDevice: service.boundDeviceIdentity ?? "",
           attemptedDevice: canonicalMac(req.callingStationId ?? "") ?? "",
           nas: req.nasIdentifier.slice(0, 60),
@@ -484,7 +483,6 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
           entityType: "Service",
           entityId: service.id,
           after: {
-            username: req.userName.slice(0, 60),
             liveNas: foreignNas.map((n) => n.code).join(",").slice(0, 120),
             attemptedNas: incomingNas?.code ?? req.nasIdentifier.slice(0, 60),
           },
@@ -522,7 +520,6 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
         entityType: "Service",
         entityId: service.id,
         after: {
-          username: req.userName.slice(0, 60),
           device: pppoeBindDevice,
           nas: req.nasIdentifier.slice(0, 60),
         },
