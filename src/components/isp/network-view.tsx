@@ -8,6 +8,7 @@ import type { ViewProps } from "@/components/isp/console";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
@@ -422,9 +423,9 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
               <div className="grid grid-cols-2 gap-2">
                 <div><Label className="text-[10px]">API base URL</Label><Input className="h-8" value={deviceForm.apiBaseUri} onChange={(e) => setDeviceForm((f) => ({ ...f, apiBaseUri: e.target.value }))} placeholder="https://10.10.0.1" /></div>
                 <div><Label className="text-[10px]">API username</Label><Input className="h-8" value={deviceForm.apiUsername} onChange={(e) => setDeviceForm((f) => ({ ...f, apiUsername: e.target.value }))} /></div>
-                <div><Label className="text-[10px]">API secret</Label><Input className="h-8" type="password" value={deviceForm.apiSecret} onChange={(e) => setDeviceForm((f) => ({ ...f, apiSecret: e.target.value }))} /></div>
+                <div><Label className="text-[10px]">API secret</Label><PasswordInput className="h-8" value={deviceForm.apiSecret} onChange={(e) => setDeviceForm((f) => ({ ...f, apiSecret: e.target.value }))} /></div>
                 <div><Label className="text-[10px]">CoA UDP port</Label><Input className="h-8" inputMode="numeric" value={deviceForm.coaPort} onChange={(e) => setDeviceForm((f) => ({ ...f, coaPort: e.target.value }))} /></div>
-                <div><Label className="text-[10px]">RADIUS/CoA shared secret</Label><Input className="h-8" type="password" autoComplete="new-password" value={deviceForm.coaSecret} onChange={(e) => setDeviceForm((f) => ({ ...f, coaSecret: e.target.value }))} placeholder={deviceEditId ? (data?.devices.find((d) => d.id === deviceEditId)?.coaConfigured ? "Leave blank to keep current secret" : "Not configured") : ""} /></div>
+                <div><Label className="text-[10px]">RADIUS/CoA shared secret</Label><PasswordInput className="h-8" autoComplete="new-password" value={deviceForm.coaSecret} onChange={(e) => setDeviceForm((f) => ({ ...f, coaSecret: e.target.value }))} placeholder={deviceEditId ? (data?.devices.find((d) => d.id === deviceEditId)?.coaConfigured ? "Leave blank to keep current secret" : "Not configured") : ""} /></div>
                 {deviceEditId ? (
                   <div className="col-span-2 grid gap-2 text-xs">
                     <label className="flex items-center gap-2"><input type="checkbox" checked={clearApiSecret} onChange={(e) => setClearApiSecret(e.target.checked)} /> Clear stored RouterOS API secret</label>
