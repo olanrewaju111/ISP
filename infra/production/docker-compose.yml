@@ -51,6 +51,7 @@ services:
       DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
       REDIS_URL: redis://redis:6379
       NODE_ENV: production
+      HFX_LOG_FINGERPRINT_SECRET: ${HFX_LOG_FINGERPRINT_SECRET:-}
       HFX_LOG_ENABLED: ${HFX_LOG_ENABLED:-false}
       HFX_LOG_REDACT_SENSITIVE: ${HFX_LOG_REDACT_SENSITIVE:-true}
       HFX_LOG_LEVEL: ${HFX_LOG_LEVEL:-info}
