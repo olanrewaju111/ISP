@@ -8,7 +8,7 @@
 // an active code and no internet), and the public plan-board projection.
 import { test, expect, describe } from "bun:test";
 import {
-  normalizeMac, deviceIdentity, safeDst, buildNasRedirect, chilliHandbackTrusted,
+  normalizeMac, macIdentityVariants, deviceIdentity, safeDst, buildNasRedirect, chilliHandbackTrusted,
   classifyVoucher, connectMessage, planBoardRow, voucherDeviceMatches,
 } from "../../../src/lib/hotspot";
 
@@ -26,6 +26,22 @@ describe("normalizeMac", () => {
     expect(normalizeMac("not-a-mac")).toBeNull();
     expect(normalizeMac("aabbccddeee")).toBeNull(); // 11 nibbles
     expect(normalizeMac("zzbbccddeeff")).toBeNull();
+  });
+});
+
+
+describe("macIdentityVariants", () => {
+  test("covers canonical, compact, hyphenated and dotted legacy spellings case-insensitively", () => {
+    expect(macIdentityVariants("aa:bb:cc:dd:ee:ff")).toEqual([
+      "AA:BB:CC:DD:EE:FF", "aa:bb:cc:dd:ee:ff", "AABBCCDDEEFF", "aabbccddeeff",
+      "AA-BB-CC-DD-EE-FF", "aa-bb-cc-dd-ee-ff",
+      "AA.BB.CC.DD.EE.FF", "aa.bb.cc.dd.ee.ff",
+      "AABB.CCDD.EEFF", "aabb.ccdd.eeff",
+    ]);
+  });
+  test("rejects malformed identities without generating broad database candidates", () => {
+    expect(macIdentityVariants("not-a-mac")).toEqual([]);
+    expect(macIdentityVariants(null)).toEqual([]);
   });
 });
 
