@@ -19,6 +19,7 @@
 //   - when rolloverExpiresAt passes, the unconsumed pool remainder forfeits
 //     (runRolloverSweep) — a ROLLOVER_FORFEITED event is written per subscription.
 import { db } from "@/lib/db";
+import type { Prisma } from "@prisma/client";
 import { getNumberSetting } from "@/lib/settings";
 
 export type BillingCycle = "DAILY" | "WEEKLY" | "MONTHLY";
@@ -134,8 +135,10 @@ export async function bankCycleRollover(opts: {
   trigger: "EXPIRY" | "RENEWAL";
   actor: string;
   correlationId?: string;
+  tx?: Prisma.TransactionClient;
 }): Promise<BankOutcome> {
-  const sub = await db.subscription.findUnique({ where: { id: opts.subscriptionId }, include: { product: true } });
+  const client = opts.tx ?? db;
+  const sub = await client.subscription.findUnique({ where: { id: opts.subscriptionId }, include: { product: true } });
   if (!sub) {
     return { bankedMb: 0, carriedMb: 0, rolloverMb: 0, rolloverUsedMb: 0, rolloverExpiresAt: null, reason: "NOT_FOUND" };
   }
@@ -163,7 +166,7 @@ export async function bankCycleRollover(opts: {
     if (opts.trigger === "RENEWAL") {
       // Normalise the pool into the new cycle so grace-period usage keeps its trail.
       if (sub.rolloverMb !== carried || sub.rolloverUsedMb !== 0) {
-        await db.subscription.update({
+        await client.subscription.update({
           where: { id: sub.id },
           data: { rolloverMb: carried, rolloverUsedMb: 0 },
         });
@@ -197,7 +200,7 @@ export async function bankCycleRollover(opts: {
     ? (recompute ? fresh : carried)
     : (recompute ? sub.rolloverUsedMb + fresh : sub.rolloverMb);
 
-  await db.subscription.update({
+  await client.subscription.update({
     where: { id: sub.id },
     data: {
       rolloverMb: poolTotal,
@@ -208,7 +211,7 @@ export async function bankCycleRollover(opts: {
   });
 
   if (fresh > 0) {
-    await db.subscriptionEvent.create({
+    const eventWrite = client.subscriptionEvent.create({
       data: {
         subscriptionId: sub.id,
         event: "ROLLOVER_BANKED",
@@ -217,7 +220,11 @@ export async function bankCycleRollover(opts: {
         note: `Banked ${round1(fresh)} MB unused${carried > 0 ? ` + ${round1(carried)} MB carried` : ""} — usable for ${describeGrace(cycle, graceMs)} until ${deadline.toISOString().slice(0, 16).replace("T", " ")} UTC${sub.product.rolloverMaxMb != null ? ` (cap ${round1(sub.product.rolloverMaxMb)} MB)` : ""}`,
         correlationId: opts.correlationId,
       },
-    }).catch(() => { });
+    });
+    // In a caller-supplied transaction, event persistence is part of the
+    // financial state change and must abort the transaction on failure.
+    if (opts.tx) await eventWrite;
+    else await eventWrite.catch(() => { });
   }
   return { bankedMb: fresh, carriedMb: carried, rolloverMb: poolTotal, rolloverUsedMb: poolUsed, rolloverExpiresAt: deadline };
 }
