@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { fingerprintLogValue, logEvent, sanitizeLogData } from "../../../src/lib/observability";
 
 const original = {
@@ -34,7 +35,7 @@ describe("structured observability sanitization", () => {
     const second = fingerprintLogValue("10.22.32.10");
     expect(first).toHaveLength(16);
     expect(second).toBe(first);
-    expect(first).not.toBe("".padEnd(16, "0"));
+    expect(first).toBe(createHmac("sha256", "a".repeat(64)).update("10.22.32.10").digest("hex").slice(0, 16));
   });
 
   test("keeps authoritative log envelope fields immune to caller overrides", () => {
