@@ -123,7 +123,7 @@ function sanitize(value: unknown, key = "", depth = 0): unknown {
 /** Stable pseudonymous fingerprints are emitted only when a dedicated secret is configured. */
 export function fingerprintLogValue(value: string): string | null {
   const secret = (process.env.HFX_LOG_FINGERPRINT_SECRET ?? "").trim();
-  if (Buffer.byteLength(secret, "utf8") < 32) return null;
+  if (!/^[0-9a-f]{64}$/i.test(secret)) return null;
   return createHmac("sha256", secret).update(value, "utf8").digest("hex").slice(0, 16);
 }
 
