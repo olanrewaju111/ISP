@@ -337,7 +337,6 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
   if (!isFree && !sub.account.wallet) throw new SubError("NO_WALLET", "Customer account has no wallet");
 
   const newExpiry = computeExpiry(sub.product, base);
-  let rollover: Awaited<ReturnType<typeof bankCycleRollover>>;
   try {
     const committed = await db.$transaction(async (tx) => {
       if (!isFree && sub.account.wallet) {
@@ -379,8 +378,49 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
       });
       return banked;
     });
-    rollover = committed;
   } catch (err) {
+    if (err instanceof WalletError && err.code === "INSUFFICIENT_FUNDS") {
+      const [retryMin, maxAttempts, graceHours] = await Promise.all([
+        getNumberSetting("renewal_retry_minutes", 120),
+        getNumberSetting("renewal_max_attempts", 3),
+        getNumberSetting("grace_period_hours", 24),
+      ]);
+      const attempts = sub.renewalAttempts + 1;
+      const limit = Math.max(sub.maxRenewalAttempts, maxAttempts);
+      const exhausted = attempts >= limit;
+      const nextAttempt = new Date(Date.now() + retryMin * 60000);
+      await db.$transaction(async (tx) => {
+        await tx.subscription.update({
+          where: { id: subId },
+          data: {
+            renewalAttempts: attempts,
+            nextRenewalAttemptAt: exhausted ? null : nextAttempt,
+            graceUntilAt: sub.status === "EXPIRED" ? new Date(Date.now() + graceHours * 36e5) : sub.graceUntilAt,
+            ...(exhausted ? { autoRenew: false } : {}),
+          },
+        });
+        await tx.subscriptionEvent.create({
+          data: {
+            subscriptionId: subId, event: "RENEWAL_FAILED", fromStatus: sub.status, toStatus: sub.status,
+            actor: actor?.name ?? "renewal-processor",
+            note: exhausted
+              ? `Insufficient funds — retry limit reached (attempt ${attempts}/${limit}), auto-renew suspended (FR-REN-010)`
+              : `Insufficient funds — next retry ${nextAttempt.toISOString().slice(0, 16).replace("T", " ")} UTC (FR-REN-010)`,
+            correlationId: correlation,
+          },
+        });
+      });
+      await notifyAccount({
+        customerAccountId: sub.customerAccountId,
+        title: "Auto-renewal needs funding",
+        body: `Your ${sub.product.name} renewal requires ₦${(sub.priceAtPurchase / 100).toFixed(0)} but your wallet balance is lower. Fund your wallet to keep your service active.`,
+        template: "RENEWAL_FAILED",
+        relatedType: "SUBSCRIPTION", relatedId: subId,
+        dedupeKey: `REN-FAIL-${subId}-${new Date().toISOString().slice(0, 10)}`,
+        channels: ["IN_APP", "EMAIL"],
+      });
+      return { renewed: false, newExpiry: null, reason: "INSUFFICIENT_FUNDS" };
+    }
     if (err instanceof WalletError && err.code === "DUPLICATE_REFERENCE") {
       const after = await db.subscription.findUnique({ where: { id: subId } });
       if (after?.lastRenewalAt && after.expiryTime && after.expiryTime > (sub.expiryTime ?? new Date(0))) {
