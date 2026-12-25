@@ -298,7 +298,7 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
  * observation that the session is absent. Simulated adapter success is never
  * accepted. Call from a protected scheduler; retries are bounded and escalate.
  */
-export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
+async function runHotspotDisconnectJobProcessorInternal(limit = 25): Promise<{
   claimed: number; confirmed: number; retried: number; escalated: number;
 }> {
   const runId = randomUUID();
@@ -413,6 +413,27 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
   }
   logEvent("info", "worker", "hotspot.disconnect.completed", { runId, durationMs: Date.now() - started, found: jobs.length, ...result });
   return result;
+}
+
+
+/**
+ * Keep failures outside the per-job retry block observable too (e.g. queue
+ * reads, lease claims, or final persistence). Per-job NAS failures are handled
+ * and counted by the processor; infrastructure failures must still propagate.
+ */
+export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
+  claimed: number; confirmed: number; retried: number; escalated: number;
+}> {
+  try {
+    return await runHotspotDisconnectJobProcessorInternal(limit);
+  } catch (error) {
+    logEvent("error", "worker", "hotspot.disconnect.failed", {
+      runId: randomUUID(),
+      requestedLimit: limit,
+      errorName: error instanceof Error ? error.name : "unknown",
+    });
+    throw error;
+  }
 }
 
 export const HOTSPOT_RECOVERY_GENERIC = {
