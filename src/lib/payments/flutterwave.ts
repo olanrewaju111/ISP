@@ -241,7 +241,7 @@ class FlutterwaveAdapter implements PaymentProviderAdapter {
       method: "POST",
       body: JSON.stringify(amountKobo !== undefined ? { amount: amountKobo / 100 } : {}),
     });
-    const detail = String(res.body.message ?? `HTTP ${res.status}`).slice(0, 240);
+    const detail = `Flutterwave refund request returned HTTP ${res.status}`;
     if (res.status >= 500) return { status: "UNKNOWN", reason: detail };
     if (!res.ok || res.body.status !== "success") return { status: "REJECTED", reason: detail };
     const data = (res.body.data ?? {}) as Record<string, unknown>;
