@@ -67,7 +67,7 @@ export async function POST(req: NextRequest) {
     try {
       const u = new URL(raw);
       return {
-        origin: u.origin,
+        origin: safeText(u.origin, 256),
         pathname: safeText(u.pathname, 256),
         ...queryDetails(u),
         hashPresent: Boolean(u.hash),
@@ -82,6 +82,10 @@ export async function POST(req: NextRequest) {
   };
   const urlParts = (raw: string | null) => {
     if (!raw) return null;
+    if (raw.length > 4096) return {
+      parseable: false, oversized: true, length: raw.length,
+      fingerprint: createHash("sha256").update(raw).digest("hex").slice(0, 16),
+    };
     try {
       const u = new URL(raw);
       return {
@@ -100,7 +104,7 @@ export async function POST(req: NextRequest) {
   await trace("REQUEST_RECEIVED", "STARTED", {
     method: req.method,
     requestUrl: describeUrl(req.nextUrl.toString()),
-    requestPath: req.nextUrl.pathname,
+    requestPath: safeText(req.nextUrl.pathname, 256),
     origin: safeText(req.headers.get("origin"), 256),
     referer: (() => {
       const value = req.headers.get("referer");
