@@ -109,7 +109,7 @@ describe("hotspot recovery cryptography and policy", () => {
   test("selects disconnect adapter from each session's own NAS capabilities", () => {
     const coaNas = { coaSecret: "encrypted-coa", apiBaseUri: null, apiUsername: null, apiSecret: null };
     const apiNas = { coaSecret: null, apiBaseUri: "https://10.0.0.2/", apiUsername: "ops", apiSecret: "encrypted-api" };
-    const dualNas = { ...coaNas, ...apiNas };
+    const dualNas = { coaSecret: "encrypted-coa", apiBaseUri: "https://10.0.0.2/", apiUsername: "ops", apiSecret: "encrypted-api" };
     expect(recoverySessionDisconnectAdapter(coaNas, "acct-1")).toBe("RADIUS_COA");
     expect(recoverySessionDisconnectAdapter(coaNas, null)).toBeNull();
     expect(recoverySessionDisconnectAdapter(apiNas, "acct-2")).toBe("MIKROTIK_API");
