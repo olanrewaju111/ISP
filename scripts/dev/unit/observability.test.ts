@@ -32,6 +32,17 @@ describe("structured observability sanitization", () => {
     expect(result.url.query[0].value).toBe("visible");
   });
 
+
+  test("redacts inline bearer tokens and key-value credentials", () => {
+    process.env.HFX_LOG_REDACT_SENSITIVE = "1";
+    const result = sanitizeLogData({ message: "Authorization: Bearer abc.def token=xyz password=hunter2 api_key=key123" }) as any;
+    expect(result.message).not.toContain("abc.def");
+    expect(result.message).not.toContain("xyz");
+    expect(result.message).not.toContain("hunter2");
+    expect(result.message).not.toContain("key123");
+    expect(result.message).toContain("[REDACTED]");
+  });
+
   test("preserves ordinary URL query values and duplicate parameters", () => {
     const result = sanitizeLogData({
       url: "https://gateway.example/login?dst=https%253A%252F%252Fexample.com&popup=true&popup=false",
