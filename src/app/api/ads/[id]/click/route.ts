@@ -20,7 +20,7 @@ const pixelResponse = () => new NextResponse(PIXEL, { headers: { "Content-Type":
 export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const started = Date.now();
   const { id } = await ctx.params;
-  logEvent("info", "http", "incoming.redirect_request", { method: req.method, path: req.nextUrl.pathname, requestUrl: req.nextUrl.toString(), placementId: id });
+  logEvent("info", "http", "incoming.redirect_request", { method: req.method, path: req.nextUrl.pathname, placementId: id });
   const ip = clientIp(req);
   const now = new Date();
   // Per IP+placement: 5 clicks/minute. HMAC the address so Redis does not
