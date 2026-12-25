@@ -73,6 +73,7 @@ services:
       HFX_PORTAL_OTP_PEPPER: ${HFX_PORTAL_OTP_PEPPER:?set HFX_PORTAL_OTP_PEPPER in .env}
       HFX_HOTSPOT_CREDENTIAL_KEY: ${HFX_HOTSPOT_CREDENTIAL_KEY:?set HFX_HOTSPOT_CREDENTIAL_KEY in .env}
       HOTSPOT_ENFORCEMENT_CRON_SECRET: ${HOTSPOT_ENFORCEMENT_CRON_SECRET:?set HOTSPOT_ENFORCEMENT_CRON_SECRET in .env}
+      NAS_HEALTH_CRON_SECRET: ${NAS_HEALTH_CRON_SECRET:-}
       # Distinct salt for the advertising viewer pseudonym (BR-042) — reusing
       # the RADIUS secret across subsystems widens blast radius on rotation.
       # Unset falls back to RADIUS_REST_SECRET (documented behavior).
@@ -288,6 +289,26 @@ services:
       - routeros-vector-data:/var/lib/vector
     ports:
       - "${MWC_SYSLOG_BIND_IP:-127.0.0.1}:5514:5514/udp"
+    restart: unless-stopped
+
+  # Optional private RouterOS management-plane health monitor.
+  # Management-plane reachability is independent of RADIUS activity.
+  nas-health-monitor:
+    profiles: ["nas-monitoring"]
+    image: curlimages/curl:8.12.1
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      NAS_HEALTH_CRON_SECRET: ${NAS_HEALTH_CRON_SECRET:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        printenv NAS_HEALTH_CRON_SECRET | grep -Eq '^[0-9a-fA-F]{64}$' || { echo "NAS_HEALTH_CRON_SECRET must be a 64-character hex secret" >&2; exit 1; }
+        while true; do
+          curl --silent --show-error --fail --max-time 45 --variable %NAS_HEALTH_CRON_SECRET --expand-header 'Authorization: Bearer {{NAS_HEALTH_CRON_SECRET}}' -X POST "http://app:3000/api/cron/nas-health" || echo "NAS_HEALTH_POLL_FAILED"
+          sleep 60
+        done
     restart: unless-stopped
 
 volumes:
