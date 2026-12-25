@@ -36,8 +36,10 @@ async function probeNas(device: NasProbeDevice): Promise<NasHealthProbeResult> {
     );
     if (!response.ok) throw new Error(`RouterOS REST returned HTTP ${response.status}`);
     const payload: unknown = await response.json();
-    const version = payload && typeof payload === "object" && "version" in payload &&
-      typeof payload.version === "string" ? payload.version.slice(0, 80) : null;
+    // RouterOS REST list endpoints may serialize one resource as a one-row array.
+    const resource = Array.isArray(payload) ? payload[0] : payload;
+    const version = resource && typeof resource === "object" && "version" in resource &&
+      typeof resource.version === "string" ? resource.version.slice(0, 80) : null;
     await db.nASDevice.update({
       where: { id: device.id },
       data: { managementLastSeenAt: new Date(), ...(version ? { softwareVersion: version } : {}) },
