@@ -76,7 +76,16 @@ export function fail(error: unknown): NextResponse {
 
 export async function handle(fn: () => Promise<NextResponse>): Promise<NextResponse> {
   const started = Date.now();
-  const requestId = (await headers()).get("x-mwc-trace-id") ?? undefined;
+  // Next's request-scoped headers() is unavailable when handlers are exercised
+  // directly (e.g. unit tests and non-HTTP callers). Observability must never
+  // prevent the handler from running; missing request context simply means no
+  // proxy correlation ID is available.
+  let requestId: string | undefined;
+  try {
+    requestId = (await headers()).get("x-mwc-trace-id") ?? undefined;
+  } catch {
+    requestId = undefined;
+  }
   let response: NextResponse;
   try {
     response = await fn();
