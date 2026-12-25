@@ -34,6 +34,10 @@ export async function POST(req: NextRequest) {
   const correlationId = newCorrelationId("rad-acct");
   const headers = { "X-Correlation-ID": correlationId };
   const reject = async (reason: string, status: number, nasIdentifier = "unknown-nas", extra: Record<string, unknown> = {}) => {
+    logEvent("warn", "radius", "accounting.rejected", {
+      correlationId, reason, status, nasIdentifier,
+      callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16),
+    });
     await audit({
       actor: null, action: "RADIUS_ACCOUNTING_TRANSPORT_REJECT", entityType: "Radius",
       entityId: `NAS:${nasIdentifier}`, after: { reason, callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16), ...extra },
