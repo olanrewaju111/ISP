@@ -82,7 +82,8 @@ export async function handle(fn: () => Promise<NextResponse>): Promise<NextRespo
   // proxy correlation ID is available.
   let requestId: string | undefined;
   try {
-    requestId = (await headers()).get("x-mwc-trace-id") ?? undefined;
+    const candidate = (await headers()).get("x-mwc-trace-id") ?? "";
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(candidate)) requestId = candidate.toLowerCase();
   } catch {
     requestId = undefined;
   }
@@ -92,6 +93,7 @@ export async function handle(fn: () => Promise<NextResponse>): Promise<NextRespo
   } catch (err) {
     response = fail(err);
   }
+  if (requestId) response.headers.set("x-mwc-trace-id", requestId);
   logHttpResponse(response, { requestId, durationMs: Date.now() - started });
   return response;
 }
