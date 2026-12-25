@@ -134,6 +134,14 @@ export async function agentPurchase(opts: {
     ]);
     if (!agent) throw new VoucherError("AGENT_NOT_FOUND", "Agent not found", 404);
     if (agent.status !== "ACTIVE") throw new VoucherError("AGENT_INACTIVE", `Agent status is ${agent.status} — purchases blocked`);
+    // Serialize the purchase with a concurrent suspension. This guarded write
+    // holds the agent row lock until the stock+wallet transaction commits; if
+    // suspension wins first, the conditional claim returns zero.
+    const activeClaim = await tx.agent.updateMany({
+      where: { id: agent.id, status: "ACTIVE" },
+      data: { updatedAt: new Date() },
+    });
+    if (activeClaim.count !== 1) throw new VoucherError("AGENT_INACTIVE", "Agent was suspended while the purchase was being prepared");
     if (!product) throw new VoucherError("PRODUCT_NOT_FOUND", "Product not found", 404);
     if (!product.wholesalePrice) throw new VoucherError("NOT_WHOLESALE_ELIGIBLE", "Product has no wholesale price");
     // TRD 8.4 product eligibility: wholesale stock only moves for ACTIVE products
@@ -313,6 +321,16 @@ export async function agentSellVoucher(opts: {
   // PURCHASED state). The previous read-then-write let two concurrent sales claim
   // the same units and hand identical codes to two different buyers.
   const sale = await db.$transaction(async (tx) => {
+    // Match the suspension transaction's agent-row write. A sale that acquires
+    // this guarded claim commits before suspension; if suspension commits
+    // first, the claim fails and no voucher can be handed out afterward.
+    const activeClaim = await tx.agent.updateMany({
+      where: { id: opts.agentId, status: "ACTIVE" },
+      data: { updatedAt: new Date() },
+    });
+    if (activeClaim.count !== 1) {
+      throw new VoucherError("AGENT_INACTIVE", "Agency was suspended while the sale was being prepared");
+    }
     const claimable = await tx.voucher.findMany({
       where: {
         ownerAgentId: opts.agentId, status: "PURCHASED",
