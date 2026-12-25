@@ -20,6 +20,7 @@ import {
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 import { audit, newCorrelationId } from "@/lib/audit";
+import { isLogEnabled } from "@/lib/observability";
 
 function str(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
@@ -32,6 +33,7 @@ export async function POST(req: NextRequest) {
   const correlationId = suppliedTraceId && /^[a-zA-Z0-9-]{8,80}$/.test(suppliedTraceId)
     ? suppliedTraceId : newCorrelationId("mwc-connect");
   const trace = async (stage: string, outcome: "STARTED" | "PASS" | "FAIL", detail: Record<string, unknown> = {}) => {
+    if (!isLogEnabled("hotspot")) return;
     await audit({
       actor: null, action: "HOTSPOT_CONNECT_TRACE", entityType: "HotspotConnect",
       entityId: correlationId,
@@ -46,7 +48,7 @@ export async function POST(req: NextRequest) {
     method: req.method, path: req.nextUrl.pathname,
     origin: req.headers.get("origin"),
     contentType: req.headers.get("content-type")?.split(";")[0] ?? null,
-    userAgent: (req.headers.get("user-agent") ?? "").slice(0, 240),
+    userAgentFingerprint: createHash("sha256").update(req.headers.get("user-agent") ?? "").digest("hex").slice(0, 16),
   });
   return handle(async () => {
     if (!isTrustedHotspotOrigin(req)) { await trace("ORIGIN_VALIDATION", "FAIL"); throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403); }
