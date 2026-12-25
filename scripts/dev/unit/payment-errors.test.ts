@@ -17,6 +17,18 @@ const unsafeCode = safePaymentInitiationFailure(Object.assign(new Error("raw"), 
 assert.equal(unsafeCode.code, "PROVIDER_ERROR");
 assert.equal(unsafeCode.failureReason, "Payment provider initiation failed (PROVIDER_ERROR)");
 
+const credentialShapedCode = safePaymentInitiationFailure(
+  Object.assign(new Error("raw"), { code: "ABCD1234_SECRET_TOKEN" }),
+);
+assert.equal(credentialShapedCode.code, "PROVIDER_ERROR");
+assert.equal(credentialShapedCode.errorClass, "Error");
+
+const hostileName = safePaymentInitiationFailure({
+  name: "AuthorizationBearerTokenSecret",
+  code: "PROVIDER_REJECTED",
+});
+assert.equal(hostileName.errorClass, "UnknownError");
+
 const unknown = safePaymentInitiationFailure("provider failed");
 assert.equal(unknown.errorClass, "UnknownError");
 assert.equal(unknown.publicMessage.length < 200, true);
