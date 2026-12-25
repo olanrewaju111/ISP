@@ -8,6 +8,7 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { maxNumericSuffix } from "@/lib/sequence";
+import { safePaymentInitiationFailure } from "@/lib/payment-errors";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -132,13 +133,24 @@ export async function POST(req: NextRequest) {
         redirectUrl: body.redirectUrl ? String(body.redirectUrl) : "/",
       });
     } catch (err) {
-      const e = err as Error & { code?: string };
+      const failure = safePaymentInitiationFailure(err);
       await db.payment.update({
         where: { id: payment.id },
-        data: { status: "FAILED", failureReason: e.message.slice(0, 300) },
+        data: { status: "FAILED", failureReason: failure.failureReason },
       });
-      await audit({ actor: user, action: "PAYMENT_INITIATE_FAILED", entityType: "Payment", entityId: payment.id, after: { reference, provider: adapter.code, reason: e.message } });
-      throw new ApiError(e.code ?? "PROVIDER_ERROR", e.message, 502);
+      await audit({
+        actor: user,
+        action: "PAYMENT_INITIATE_FAILED",
+        entityType: "Payment",
+        entityId: payment.id,
+        after: {
+          reference,
+          provider: adapter.code,
+          errorCode: failure.code,
+          errorClass: failure.errorClass,
+        },
+      });
+      throw new ApiError(failure.code, failure.publicMessage, 502);
     }
 
     const updated = await db.payment.update({
