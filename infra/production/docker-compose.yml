@@ -263,6 +263,34 @@ services:
     restart: unless-stopped
 
 
+
+  # Optional RouterOS remote-syslog stack. Loki is bound to host loopback;
+  # Vector's UDP listener defaults to loopback until an operator explicitly
+  # selects the private LAN address via MWC_SYSLOG_BIND_IP.
+  loki:
+    profiles: ["routeros-logging"]
+    image: grafana/loki:3.3.2
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ../observability/loki.yaml:/etc/loki/loki.yaml:ro
+      - routeros-loki-data:/loki
+    ports:
+      - "${MWC_LOKI_BIND_IP:-127.0.0.1}:3100:3100"
+    restart: unless-stopped
+
+  routeros-syslog:
+    profiles: ["routeros-logging"]
+    image: timberio/vector:0.43.1-alpine
+    command: ["--config", "/etc/vector/vector.yaml"]
+    depends_on:
+      - loki
+    volumes:
+      - ../observability/vector.yaml:/etc/vector/vector.yaml:ro
+      - routeros-vector-data:/var/lib/vector
+    ports:
+      - "${MWC_SYSLOG_BIND_IP:-127.0.0.1}:5514:5514/udp"
+    restart: unless-stopped
+
   # Optional private RouterOS REST health monitor. Enable explicitly with
   # --profile nas-monitoring after setting a dedicated 32+ byte secret.
   # Probes ONLINE MikroTik records every 60s; it never changes admin status.
