@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { requestLogMetadata } from "@/lib/http-request-metadata";
 import { NextRequest, NextResponse } from "next/server";
 import { buildContentSecurityPolicy, nasFormActionOrigins } from "@/lib/csp";
 import { getApplicationRootRoute } from "@/lib/host-routing";
@@ -84,13 +85,7 @@ export async function proxy(request: NextRequest) {
     console.log(JSON.stringify({
       timestamp: new Date().toISOString(), level: "info", service: process.env.HFX_LOG_SERVICE ?? "myworldconnect",
       category: "http", event: "request.received", requestId, method: request.method,
-      pathnameLength: pathname.length,
-      pathnameFingerprint: pathname.length <= 4096
-        ? createHash("sha256").update(pathname).digest("hex").slice(0, 16)
-        : null,
-      pathnameOversized: pathname.length > 4096,
-      queryEntriesObserved, queryEntriesTruncated, queryKeys,
-      contentType, durationMs: Date.now() - started,
+      ...requestMetadata, durationMs: Date.now() - started,
     }));
   }
 
