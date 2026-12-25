@@ -162,7 +162,7 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
         newState = "RESTRICTED";
       } else {
         const outcomes = await Promise.all(sessions.map((session) => dispatchEnforcement({
-          subscriptionId, nasDeviceId: session.nasDeviceId,
+          subscriptionId, nasDeviceId: session.nasDeviceId, correlationId: corr,
           operation: "DISCONNECT", adapter: "RADIUS_COA",
           radiusUserName: session.username,
           acctSessionId: session.acctSessionId,
