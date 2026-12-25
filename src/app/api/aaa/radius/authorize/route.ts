@@ -47,7 +47,8 @@ export async function POST(req: NextRequest) {
   }
 
   const started = Date.now();
-  const requestId = req.headers.get("x-mwc-trace-id") ?? undefined;
+  const traceHeader = req.headers.get("x-mwc-trace-id") ?? "";
+  const requestId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(traceHeader) ? traceHeader : undefined;
   const rawUserName = String(body.userName ?? body["User-Name"] ?? body["user-name"] ?? "").trim().slice(0, 128);
   const nasIdentifier = String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60);
   const stationFingerprint = (value: unknown) => {
