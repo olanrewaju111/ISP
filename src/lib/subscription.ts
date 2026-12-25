@@ -2,7 +2,7 @@
 // States: DRAFT → PENDING_PAYMENT → SCHEDULED → ACTIVE → EXPIRED | SUSPENDED | CANCELLED | FAILED
 import { db } from "@/lib/db";
 import { HOTSPOT_WALKIN_CUSTOMER_CODE } from "@/lib/social-bundles";
-import { audit, newCorrelationId } from "@/lib/audit";
+import { audit, auditInTx, newCorrelationId } from "@/lib/audit";
 import { debitWallet, debitWalletInTx, creditWallet, WalletError, notifyAccount } from "@/lib/wallet";
 import { recordEnforcement } from "@/lib/network";
 import { dispatchEnforcement } from "@/lib/gateway";
@@ -340,12 +340,20 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
   try {
     await db.$transaction(async (tx) => {
       if (!isFree && sub.account.wallet) {
-        await debitWalletInTx(tx, {
+        const debit = await debitWalletInTx(tx, {
           walletId: sub.account.wallet.id,
           amount: sub.priceAtPurchase,
           type: "RENEWAL",
           reference: renewRef,
           note: `Renewal ${sub.reference} — ${sub.product.name}`,
+        });
+        await auditInTx(tx, {
+          actor: actor ?? null,
+          action: "WALLET_RENEWAL",
+          entityType: "Wallet",
+          entityId: sub.account.wallet.id,
+          after: { amount: sub.priceAtPurchase, type: "RENEWAL", reference: renewRef, balanceAfter: debit.balanceAfter },
+          correlationId: correlation,
         });
       }
 
