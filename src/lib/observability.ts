@@ -63,7 +63,7 @@ function safeUrl(raw: string, depth = 0): unknown {
     let queryTruncated = false;
     for (const [key, value] of url.searchParams) {
       if (params.length >= MAX_ITEMS) { queryTruncated = true; break; }
-      const sensitive = isSensitiveRedactionEnabled() && SECRET_KEY.test(key);
+      const sensitive = isSensitiveLogKey(key);
       params.push({
         key: sensitive ? "[REDACTED_KEY]" : key.slice(0, 128),
         value: sensitive
@@ -116,6 +116,14 @@ function sanitize(value: unknown, key = "", depth = 0): unknown {
     return out;
   }
   return String(value);
+}
+
+export function isSensitiveLogKey(key: string): boolean {
+  return isSensitiveRedactionEnabled() && SECRET_KEY.test(key);
+}
+
+export function sanitizeUrlForLogs(raw: string | null): unknown {
+  return raw === null ? null : safeUrl(raw);
 }
 
 export function sanitizeLogData(value: unknown): unknown { return sanitize(value); }
