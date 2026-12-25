@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { logEvent, sanitizeLogData } from "../../../src/lib/observability";
+import { fingerprintForLogs, logEvent, sanitizeLogData } from "../../../src/lib/observability";
 
 const original = {
   enabled: process.env.HFX_LOG_ENABLED,
@@ -7,6 +7,7 @@ const original = {
   stacks: process.env.HFX_LOG_STACKS,
   redact: process.env.HFX_LOG_REDACT_SENSITIVE,
   nodeEnv: process.env.NODE_ENV,
+  fingerprintSecret: process.env.HFX_LOG_FINGERPRINT_SECRET,
 };
 
 afterEach(() => {
@@ -20,6 +21,8 @@ afterEach(() => {
   else process.env.HFX_LOG_REDACT_SENSITIVE = original.redact;
   if (original.nodeEnv === undefined) delete process.env.NODE_ENV;
   else process.env.NODE_ENV = original.nodeEnv;
+  if (original.fingerprintSecret === undefined) delete process.env.HFX_LOG_FINGERPRINT_SECRET;
+  else process.env.HFX_LOG_FINGERPRINT_SECRET = original.fingerprintSecret;
 });
 
 describe("structured observability sanitization", () => {
@@ -66,6 +69,18 @@ describe("structured observability sanitization", () => {
     expect(result.url.query[0].value).toBe("visible");
   });
 
+
+  test("uses a dedicated HMAC secret for stable non-reversible log fingerprints", () => {
+    delete process.env.HFX_LOG_FINGERPRINT_SECRET;
+    expect(fingerprintForLogs("subscriber-123")).toBeNull();
+    process.env.HFX_LOG_FINGERPRINT_SECRET = "a".repeat(64);
+    const first = fingerprintForLogs("subscriber-123");
+    const repeat = fingerprintForLogs("subscriber-123");
+    const other = fingerprintForLogs("subscriber-456");
+    expect(first).toHaveLength(16);
+    expect(repeat).toBe(first);
+    expect(other).not.toBe(first);
+  });
 
   test("never permits sensitive redaction to be disabled in production", () => {
     process.env.NODE_ENV = "production";
