@@ -280,7 +280,6 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
   let accountId = "";
   let statuses: number[] = [];
   let finalCount = -1;
-  let probeName: string | null = null;
   try {
     const reg = await call(null, "POST", "/api/mobile/auth/register", {
       name: `Service Cap Probe ${TS}`, email, password: "service-cap-pass-9",
@@ -294,7 +293,6 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
     if (reg.status !== 201 || lr.status !== 200 || !token || !accountId) {
       throw new Error(`fixture setup failed: register=${reg.status}, login=${lr.status}, account=${!!accountId}`);
     }
-    probeName = email;
     for (let i = 0; i < 11; i++) {
       await db.service.create({
         data: {
