@@ -10,10 +10,9 @@ import { db } from "@/lib/db";
  */
 export async function proxy(request: NextRequest) {
   const started = Date.now();
-  const suppliedTraceId = request.headers.get("x-mwc-trace-id");
-  const requestId = suppliedTraceId && /^[a-zA-Z0-9._:-]{8,96}$/.test(suppliedTraceId)
-    ? suppliedTraceId
-    : randomUUID();
+  // Never trust a client-supplied correlation ID: public callers could spoof
+  // another request's trace. Generate an authoritative ID at the edge.
+  const requestId = randomUUID();
   const nonce = Buffer.from(randomUUID()).toString("base64");
   const isDevelopment = process.env.NODE_ENV !== "production";
   let formActionOrigins: string[] = [];
