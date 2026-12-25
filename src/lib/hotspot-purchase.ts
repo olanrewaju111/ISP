@@ -442,6 +442,7 @@ export async function initiatePortalPurchase(opts: {
   // a re-POST dedupe that never existed — documentation now matches behaviour.)
 
   let initiation: ProviderInitiation;
+  let providerInitResponseLost = false;
   try {
     initiation = await adapter.initiate({
       reference,
@@ -486,18 +487,14 @@ export async function initiatePortalPurchase(opts: {
       checkoutUrl: null,
       mode: adapter.configSummary().mode,
     };
-    await audit({
-      actor: null, action: "PORTAL_PURCHASE_INITIATED", entityType: "Payment", entityId: payment.id,
-      after: { reference, provider: adapter.code, providerMode: initiation.mode, providerInitResponseLost: true, correlationId: correlation },
-      source: "captive_portal", correlationId: correlation,
-    }).catch(() => {});
+    providerInitResponseLost = true;
   }
 
   // A fast webhook may already have settled this payment while initiate() returned.
   await persistPortalInitiationResult(payment.id, initiation);
   await audit({
     actor: null, action: "PORTAL_PURCHASE_INITIATED", entityType: "Payment", entityId: payment.id,
-    after: { reference, plan: product.code, amount: chargeKobo, promo: chosenPromo?.code ?? null, provider: adapter.code, providerMode: initiation.mode, device: identity, correlationId: correlation },
+    after: { reference, plan: product.code, amount: chargeKobo, promo: chosenPromo?.code ?? null, provider: adapter.code, providerMode: initiation.mode, providerInitResponseLost, device: identity, correlationId: correlation },
     source: "captive_portal",
   });
 
