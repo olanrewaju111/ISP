@@ -261,6 +261,27 @@ services:
       - "${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"
     restart: unless-stopped
 
+
+  # Optional private RouterOS REST health monitor. Enable explicitly with
+  # --profile nas-monitoring after setting a dedicated 32+ byte secret.
+  # Probes ONLINE MikroTik records every 60s; it never changes admin status.
+  nas-health-monitor:
+    profiles: ["nas-monitoring"]
+    image: curlimages/curl:8.12.1
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      NAS_HEALTH_CRON_SECRET: ${NAS_HEALTH_CRON_SECRET:?set NAS_HEALTH_CRON_SECRET in .env}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          curl --silent --show-error --fail --max-time 45 -X POST -H "Authorization: Bearer ${NAS_HEALTH_CRON_SECRET}" "http://app:3000/api/cron/nas-health" || { rc=$?; echo "NAS_HEALTH_POLL_FAILED curl_exit=$rc"; }
+          sleep 60
+        done
+    restart: unless-stopped
+
 volumes:
   pgdata:
   redisdata:
