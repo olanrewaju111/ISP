@@ -69,14 +69,16 @@ function safeUrl(raw: string, depth = 0): unknown {
 }
 
 function sanitize(value: unknown, key = "", depth = 0): unknown {
-  if (SECRET_KEY.test(key)) return "[REDACTED]";
+  if (isSensitiveRedactionEnabled() && SECRET_KEY.test(key)) return "[REDACTED]";
   if (depth > MAX_DEPTH) return "[MAX_DEPTH]";
   if (value === null || value === undefined || typeof value === "boolean" || typeof value === "number") return value;
   if (typeof value === "string") {
     if (/^(https?:\/\/|\/[^\s]*)/i.test(value) && (value.includes("?") || /^https?:\/\//i.test(value))) return safeUrl(value);
     const clipped = value.slice(0, MAX_STRING);
-    return clipped.replace(/(Bearer\s+)[A-Za-z0-9._~+\/-]+=*/gi, "$1[REDACTED]")
-      .replace(/((?:password|passwd|secret|token|api[_-]?key|authorization)\s*[:=]\s*)[^\s&,;]+/gi, "$1[REDACTED]");
+    return isSensitiveRedactionEnabled()
+      ? clipped.replace(/(Bearer\\s+)[A-Za-z0-9._~+\\/-]+=*/gi, "$1[REDACTED]")
+        .replace(/((?:password|passwd|secret|token|api[_-]?key|authorization)\\s*[:=]\\s*)[^\\s&,;]+/gi, "$1[REDACTED]")
+      : clipped;
   }
   if (value instanceof Error) return { name: value.name, message: sanitize(value.message, "errorMessage", depth + 1), stack: process.env.HFX_LOG_STACKS === "true" ? value.stack?.slice(0, 8000) : undefined };
   if (value instanceof URL) return safeUrl(value.toString());
