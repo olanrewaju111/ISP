@@ -211,7 +211,7 @@ export async function bankCycleRollover(opts: {
   });
 
   if (fresh > 0) {
-    await client.subscriptionEvent.create({
+    const eventWrite = client.subscriptionEvent.create({
       data: {
         subscriptionId: sub.id,
         event: "ROLLOVER_BANKED",
@@ -220,7 +220,11 @@ export async function bankCycleRollover(opts: {
         note: `Banked ${round1(fresh)} MB unused${carried > 0 ? ` + ${round1(carried)} MB carried` : ""} — usable for ${describeGrace(cycle, graceMs)} until ${deadline.toISOString().slice(0, 16).replace("T", " ")} UTC${sub.product.rolloverMaxMb != null ? ` (cap ${round1(sub.product.rolloverMaxMb)} MB)` : ""}`,
         correlationId: opts.correlationId,
       },
-    }).catch(() => { });
+    });
+    // In a caller-supplied transaction, event persistence is part of the
+    // financial state change and must abort the transaction on failure.
+    if (opts.tx) await eventWrite;
+    else await eventWrite.catch(() => { });
   }
   return { bankedMb: fresh, carriedMb: carried, rolloverMb: poolTotal, rolloverUsedMb: poolUsed, rolloverExpiresAt: deadline };
 }
