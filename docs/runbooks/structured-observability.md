@@ -7,6 +7,7 @@ The application logger is disabled by default. Enable it per deployment through 
 Set the following in the deployment environment or untracked .env file:
 
     HFX_LOG_ENABLED=1
+    HFX_LOG_REDACT_SENSITIVE=1
     HFX_LOG_LEVEL=debug
     HFX_LOG_HTTP_ENABLED=1
     HFX_LOG_DATABASE_ENABLED=1
@@ -15,7 +16,7 @@ Set the following in the deployment environment or untracked .env file:
     HFX_LOG_STACKS=0
     HFX_LOG_SERVICE=myworldconnect-staging
 
-Restart/recreate the application container after changing environment variables. Set HFX_LOG_ENABLED=0 to disable structured application logging. Individual categories can be disabled with their category switch.
+Restart/recreate the application container after changing environment variables. Set HFX_LOG_ENABLED=0 to disable structured application logging. Individual categories can be disabled with their category switch. `HFX_LOG_REDACT_SENSITIVE=1` (default) redacts sensitive fields and URL query values. Set it to `0` to disable key-based and inline credential redaction for controlled, isolated troubleshooting only; this can write passwords, tokens, voucher codes, session identifiers, and other sensitive values into logs. Restore `1` immediately afterward and restrict/rotate any logs produced while redaction was off. Restart/recreate the app container after changing it.
 
 ## Current instrumentation
 
