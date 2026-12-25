@@ -32,7 +32,7 @@ export async function POST(req: NextRequest) {
     logEvent("info", "cron", "hotspot-disconnect-reconcile.completed", { runId, limit, durationMs: Date.now() - started, result });
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
-    logEvent("error", "cron", "hotspot-disconnect-reconcile.failed", { runId, limit, durationMs: Date.now() - started, error });
+    logEvent("error", "cron", "hotspot-disconnect-reconcile.failed", { runId, limit, durationMs: Date.now() - started, errorName: error instanceof Error ? error.name : "UNKNOWN" });
     return NextResponse.json({ error: "Disconnect reconciliation temporarily unavailable" }, { status: 503 });
   }
 }
