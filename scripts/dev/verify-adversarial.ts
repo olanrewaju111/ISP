@@ -318,29 +318,55 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
   check("AX-23", "sale to nonexistent buyer account rejected", bad, "BUYER_NOT_FOUND");
 }
 {
-  // near-limit spend from a PREVIOUS month window must not block this month's purchase
+  // near-limit spend from a PREVIOUS month window must not block this month's purchase.
+  // The CI seed agent has a zero prepaid wallet, so provision only the one-unit
+  // test cost and restore the exact wallet/ledger/inventory state in finally.
   const before = { spend: agent.monthlySpendKobo, month: agent.spendMonth };
+  const walletBefore = await db.wallet.findUnique({ where: { agentId: agent.id } });
+  const wallet = walletBefore ?? await db.wallet.create({ data: { agentId: agent.id } });
+  const ledgerBefore = new Set((await db.walletLedger.findMany({ where: { walletId: wallet.id }, select: { id: true } })).map((row) => row.id));
+  const inventoryBefore = await db.agentInventory.findUnique({ where: { agentId_productId: { agentId: agent.id, productId: vProduct.id } } });
+  const testStartedAt = new Date();
+  let purchasedCodes: string[] = [];
   try {
+    await db.wallet.update({ where: { id: wallet.id }, data: { balance: Math.max(wallet.balance, vProduct.wholesalePrice ?? 0) } });
     await db.agent.update({ where: { id: agent.id }, data: { monthlySpendKobo: 499_999_000, spendMonth: "2000-01" } }); // ₦4,999,990 of the ₦5,000,000 limit (fits INT)
     const res = await agentPurchase({ agentId: agent.id, productId: vProduct.id, quantity: 1, actor: ACTOR });
+    purchasedCodes = res.codes;
     const after = await db.agent.findUnique({ where: { id: agent.id } });
     const curMonth = new Date().toISOString().slice(0, 7);
     const resetOk = res.transferred === 1 && after!.spendMonth === curMonth && after!.monthlySpendKobo === (vProduct.wholesalePrice ?? 0);
     check("AX-24", "monthly spend counter resets on month rollover (FR-AGT-007)", resetOk,
       `pre spend ₦${(before.spend / 100).toLocaleString()} (month ${before.month ?? "null"}) -> post ₦${((after!.monthlySpendKobo) / 100).toLocaleString()} (month ${after!.spendMonth})`);
-    // drop the test purchase unit from the snapshot ledger
-    await db.agentInventory.update({
-      where: { agentId_productId: { agentId: agent.id, productId: vProduct.id } },
-      data: { quantity: Math.max(0, (await db.agentInventory.findUnique({ where: { agentId_productId: { agentId: agent.id, productId: vProduct.id } } }))!.quantity - 1) },
-    });
-    const bought = await db.voucher.findFirst({ where: { ownerAgentId: agent.id, productId: vProduct.id, status: "PURCHASED" }, orderBy: { createdAt: "desc" } });
-    if (bought) {
-      await db.voucherTransaction.deleteMany({ where: { voucherId: bought.id, type: "PURCHASED_BY_AGENT", actor: ACTOR.name } });
-      await db.voucher.delete({ where: { id: bought.id } });
-    }
   } finally {
-    // always restore a sane current-month spend regardless of test outcome
-    await db.agent.update({ where: { id: agent.id }, data: { monthlySpendKobo: 21_125_000, spendMonth: new Date().toISOString().slice(0, 7) } });
+    // Restore exactly the state this probe changed; never assume a pre-funded
+    // agent wallet or delete a pre-existing PURCHASED voucher.
+    if (purchasedCodes.length) {
+      const bought = await db.voucher.findMany({ where: { code: { in: purchasedCodes } }, select: { id: true } });
+      const ids = bought.map((row) => row.id);
+      await db.voucherTransaction.deleteMany({ where: { voucherId: { in: ids }, type: "PURCHASED_BY_AGENT" } });
+      await db.voucher.updateMany({
+        where: { id: { in: ids }, status: "PURCHASED", ownerAgentId: agent.id },
+        data: { status: "AVAILABLE", ownerAgentId: null, wholesaleCost: null },
+      });
+    }
+    if (inventoryBefore) {
+      await db.agentInventory.update({
+        where: { id: inventoryBefore.id },
+        data: { quantity: inventoryBefore.quantity, wholesaleCostSnapshot: inventoryBefore.wholesaleCostSnapshot },
+      });
+    } else {
+      await db.agentInventory.deleteMany({ where: { agentId: agent.id, productId: vProduct.id } });
+    }
+    const ledgerAfter = await db.walletLedger.findMany({ where: { walletId: wallet.id }, select: { id: true } });
+    const newLedgerIds = ledgerAfter.map((row) => row.id).filter((id) => !ledgerBefore.has(id));
+    if (newLedgerIds.length) await db.walletLedger.deleteMany({ where: { id: { in: newLedgerIds } } });
+    if (walletBefore) {
+      await db.wallet.update({ where: { id: wallet.id }, data: { balance: walletBefore.balance } });
+    } else {
+      await db.wallet.delete({ where: { id: wallet.id } });
+    }
+    await db.agent.update({ where: { id: agent.id }, data: { monthlySpendKobo: before.spend, spendMonth: before.month } });
   }
 }
 {
