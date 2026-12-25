@@ -70,3 +70,109 @@ local-only trees are deliberately absent:
 
 See `docs/RUNBOOK.md` for per-section gates (tsc / eslint / unit / harness /
 browser rounds) and the adversarial sweep history.
+
+
+## Structured application logs
+
+The structured logger writes one JSON event per line to the application container's stdout/stderr. It is disabled by default. Configure these values in the server's untracked `.env` file (never commit real secrets):
+
+```dotenv
+HFX_LOG_ENABLED=1
+HFX_LOG_REDACT_SENSITIVE=1
+HFX_LOG_LEVEL=debug
+HFX_LOG_HTTP_ENABLED=1
+HFX_LOG_DATABASE_ENABLED=1
+HFX_LOG_PROCESS_ENABLED=1
+HFX_LOG_CRON_ENABLED=1
+HFX_LOG_STACKS=0
+HFX_LOG_SERVICE=myworldconnect
+```
+
+- `HFX_LOG_ENABLED=1` enables structured logging; `0` disables it.
+- `HFX_LOG_LEVEL` accepts `debug`, `info`, `warn`, or `error`.
+- Category switches independently enable HTTP, database, process, and cron events.
+- `HFX_LOG_REDACT_SENSITIVE=1` is the safe default. Setting it to `0` disables sensitive key and inline credential redaction and can expose passwords, tokens, voucher codes, cookies, session identifiers, and other secrets. Use only for tightly controlled troubleshooting, then restore `1` and restrict/rotate logs created during the opt-out.
+- `HFX_LOG_STACKS=1` includes bounded error stack traces. Keep it off in production unless required for incident response.
+
+After changing environment variables, recreate the app container so it receives the new environment:
+
+```bash
+cd /opt/myworldconnect/ISP
+docker compose up -d --force-recreate app
+docker compose ps app
+```
+
+### Read logs
+
+Follow the latest 200 lines and continue streaming:
+
+```bash
+docker compose logs -f --tail=200 app
+```
+
+Include timestamps, or read a recent time window:
+
+```bash
+docker compose logs -f --timestamps --tail=200 app
+docker compose logs --since=1h app
+docker compose logs --since=30m --no-color app
+```
+
+Install `jq` once on Ubuntu/Debian to filter the JSON records:
+
+```bash
+sudo apt-get update && sudo apt-get install -y jq
+```
+
+### Query by category, severity, event, and trace
+
+Docker may prepend metadata to each line, so `jq -R` parses each line independently and ignores non-JSON lines:
+
+```bash
+# HTTP request/response events
+docker compose logs --no-log-prefix app 2>&1 | jq -R 'fromjson? | select(.category == "http")'
+
+# Database query timings and database warnings/errors
+docker compose logs --no-log-prefix app 2>&1 | jq -R 'fromjson? | select(.category == "database")'
+
+# Process and subprocess lifecycle events
+docker compose logs --no-log-prefix app 2>&1 | jq -R 'fromjson? | select(.category == "process")'
+
+# Errors across all categories
+docker compose logs --no-log-prefix app 2>&1 | jq -R 'fromjson? | select(.level == "error")'
+
+# HotSpot-related event names or categories
+docker compose logs --no-log-prefix app 2>&1 | jq -R 'fromjson? | select((.event // "" | ascii_downcase | contains("hotspot")) or (.category // "" | ascii_downcase | contains("hotspot")))'
+
+# Search for a known trace/correlation ID
+TRACE_ID="replace-with-trace-id"
+docker compose logs --no-log-prefix app 2>&1 | jq -R --arg trace "$TRACE_ID" 'fromjson? | select((.traceId // .correlationId // .mwcTraceId // "") == $trace)'
+
+# Compact output for quick triage
+docker compose logs --no-log-prefix app 2>&1 | jq -R 'fromjson? | select(.level == "error") | [.timestamp,.level,.category,.event,.traceId,.correlationId] | @tsv'
+```
+
+For a live filtered stream, add `-f` immediately after `logs`, for example:
+
+```bash
+docker compose logs -f --no-log-prefix --tail=200 app 2>&1 | jq -R 'fromjson? | select(.level == "error")'
+```
+
+### Save and inspect a log window
+
+```bash
+sudo install -d -m 0750 /var/log/myworldconnect
+docker compose logs --no-color --since=24h app | sudo tee /var/log/myworldconnect/app-$(date +%F-%H%M%S).log >/dev/null
+sudo chmod 0640 /var/log/myworldconnect/*.log
+```
+
+The file above is a snapshot of the last 24 hours, not a continuous archive. Configure Docker logging-driver rotation or a central log collector for durable retention. Protect exported logs as sensitive operational data even when redaction is enabled.
+
+### Important interpretation notes
+
+- These are application container logs. FreeRADIUS, reverse proxy, cron sidecars, and host services may write to their own containers or system journal; inspect those separately (for example, `docker compose logs -f freeradius` or `sudo journalctl -u isc-stork-server -f` for the Stork service).
+- Prisma events record query fingerprints, duration, target, and parameter metadata; raw SQL parameter values are intentionally omitted.
+- Not every legacy route, external provider call, worker, cron task, or subprocess is instrumented yet. Absence of an event does not prove the action did not occur.
+- Durable database audit records are distinct from stdout/stderr structured logs. The logger is an operational diagnostic stream, not a replacement for audit history.
+- The logger is not a general-purpose searchable log database. For long-term querying, retention, alerting, and cross-service correlation, forward JSON stdout/stderr to a protected log collector.
+- See [the structured observability runbook](docs/runbooks/structured-observability.md) for instrumentation details and security guidance.
