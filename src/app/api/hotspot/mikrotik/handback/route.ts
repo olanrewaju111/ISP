@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
       `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
   const maskMac = (value: string | null) => value ? value.slice(0, 8) + ":••:••:••" : null;
   const isSensitiveQueryKey = (key: string) =>
-    /(password|passwd|secret|token|authorization|cookie|voucher|(^|[_-])code($|[_-])|chap|credential|api.?key|session)/i.test(key);
+    /(password|passwd|secret|token|authorization|cookie|voucher|(^|[_-])code($|[_-])|chap|credential|api.?key|session|email|e-mail|phone|mobile|msisdn|mac(?:address)?|ip(?:address)?|customer.?id|subscriber.?id|transaction.?id|provider.?ref|reference)/i.test(key);
   const queryDetails = (u: URL) => {
     const entries = [...u.searchParams.entries()];
     return {
@@ -120,7 +120,7 @@ export async function POST(req: NextRequest) {
       throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     }
     const caller = clientIp(req);
-    await trace("CLIENT_CONTEXT", "PASS", { callerIp: caller });
+    await trace("CLIENT_CONTEXT", "PASS", { callerIpFingerprint: createHash("sha256").update(caller).digest("hex").slice(0, 16) });
     await enforceRateLimitStrict(`mikrotik-chap:ip:${caller}`, 6000, 60_000);
 
     let body: Record<string, unknown>;
@@ -148,7 +148,7 @@ export async function POST(req: NextRequest) {
       voucherMasked: code ? code.slice(0, 9) + "••••••••" : null,
       mac: maskMac(mac || null),
       macValid: Boolean(normalizeMac(mac)),
-      clientIp: safeText(ip, 45),
+      clientIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16),
       clientIpValid: isIP(ip) !== 0,
       nas: safeText(nas || null, 60),
       chapIdPresent: Boolean(chapIdHex),
