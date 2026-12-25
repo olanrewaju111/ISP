@@ -388,7 +388,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
         data: { status: "CONFIRMED", resolvedAt: new Date(), lastError: null },
       });
       result.confirmed++;
-      logEvent("info", "worker", "hotspot.disconnect.job_confirmed", { runId, jobId: job.id, adapter: outcome!.adapter });
+      logEvent("info", "worker", "hotspot.disconnect.job_confirmed", { runId, jobId: job.id, adapter: nas?.coaSecret && job.acctSessionId ? "RADIUS_COA" : "MIKROTIK_API" });
       continue;
     }
     const attempts = job.attempts + 1;
