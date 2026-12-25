@@ -14,6 +14,7 @@ import {
   recoveryFailureConsumesAttempt,
   recoveryNasEligible,
   recoveryResendCooldownOpen,
+  recoverySessionDisconnectAdapter,
 } from "../../../src/lib/hotspot-recovery";
 
 describe("hotspot recovery cryptography and policy", () => {
@@ -103,6 +104,17 @@ describe("hotspot recovery cryptography and policy", () => {
     expect(recoveryDeviceMatches("AA:BB:CC:DD:EE:FF", "aa-bb-cc-dd-ee-ff")).toBe(true);
     expect(recoveryDeviceMatches("AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE:00")).toBe(false);
     expect(recoveryDeviceMatches("invalid", "AA:BB:CC:DD:EE:FF")).toBe(false);
+  });
+
+  test("selects disconnect adapter from each session's own NAS capabilities", () => {
+    const coaNas = { coaSecret: "encrypted-coa", apiBaseUri: null, apiUsername: null, apiSecret: null };
+    const apiNas = { coaSecret: null, apiBaseUri: "https://10.0.0.2/", apiUsername: "ops", apiSecret: "encrypted-api" };
+    const dualNas = { coaSecret: "encrypted-coa", apiBaseUri: "https://10.0.0.2/", apiUsername: "ops", apiSecret: "encrypted-api" };
+    expect(recoverySessionDisconnectAdapter(coaNas, "acct-1")).toBe("RADIUS_COA");
+    expect(recoverySessionDisconnectAdapter(coaNas, null)).toBeNull();
+    expect(recoverySessionDisconnectAdapter(apiNas, "acct-2")).toBe("MIKROTIK_API");
+    expect(recoverySessionDisconnectAdapter(dualNas, "acct-3")).toBe("RADIUS_COA");
+    expect(recoverySessionDisconnectAdapter(null, "acct-4")).toBeNull();
   });
 
   test("requires an online MikroTik with a private hotspot address", () => {
