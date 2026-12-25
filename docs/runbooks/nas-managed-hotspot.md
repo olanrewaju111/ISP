@@ -39,6 +39,22 @@ MWC_COMPOSE_FILE=docker-compose.yml \
 The script requires an already-running FreeRADIUS service, snapshots the currently active generated allowlist, renders all ONLINE NAS records, validates the candidate with the running FreeRADIUS image before any restart, and only then restarts the daemon. If rendering, validation or restart fails, it restores the exact pre-run allowlist and attempts to restart FreeRADIUS with that previous configuration. It does not change RouterOS settings or touch host firewall rules. A successful command confirms the container returned to a running state; still inspect the FreeRADIUS startup log and perform a real RADIUS authentication from the changed NAS before treating the change as operationally accepted. For first-time startup, follow the controlled deployment procedure rather than this running-service reconciliation script.
 
 
+## RouterOS management health monitoring
+
+The authenticated `POST /api/cron/nas-health` worker probes ONLINE MikroTik records that have RouterOS REST credentials configured. It calls the pinned, HTTPS-only `/rest/system/resource` endpoint at the exact registered NAS IPv4 address; redirects, DNS aliases, alternate IPs and untrusted TLS certificates are not accepted. Probes run with a bounded concurrency of five and an eight-second request deadline.
+
+A successful probe advances `NASDevice.lastSeenAt` and refreshes `softwareVersion` when RouterOS returns a version. A failed probe emits a privacy-safe warning with a NAS fingerprint and error class. It deliberately does not flip the operator-managed `status` field to OFFLINE: a transient management-plane failure must not automatically remove a NAS from the RADIUS client allowlist or interrupt subscriber service. RADIUS/accounting reachability and RouterOS management reachability are separate signals. NAS records without API credentials are counted as not configured, not reported as reachable.
+
+Enable the optional monitor only after setting a dedicated random secret of at least 32 bytes in the production `.env`:
+
+```sh
+NAS_HEALTH_CRON_SECRET="$(openssl rand -hex 32)"
+# Store the value securely in the deployment .env/secret manager.
+docker compose -f infra/production/docker-compose.yml --profile nas-monitoring up -d nas-health-monitor
+```
+
+The monitor invokes the private application endpoint every 60 seconds. Do not expose the endpoint or RouterOS REST API publicly. Allow the application host to reach each NAS management address only over the private management network, and restrict RouterOS API users to the minimum read-only policy required for `/system/resource`. The health monitor does not test CoA/Disconnect delivery; those require controlled enforcement tests and validated ACKs. NAS rows without RouterOS API configuration still require RADIUS accounting evidence or an explicitly designed vendor-specific probe.
+
 ## NAS source binding, private management and credential encryption
 
 ### Session identity binding
