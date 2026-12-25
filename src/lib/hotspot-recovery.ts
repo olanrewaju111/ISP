@@ -401,7 +401,7 @@ async function runHotspotDisconnectJobProcessorInternal(limit = 25): Promise<{
         throw new Error(outcome.detail || "NAS did not confirm disconnect");
       }
     } catch (error) {
-      failure = (error instanceof Error ? error.message : "Unknown NAS enforcement failure").slice(0, 1000);
+      failure = "NAS enforcement failed; inspect structured worker diagnostics for this job";
     }
     if (!failure) {
       await db.hotspotDisconnectJob.updateMany({
