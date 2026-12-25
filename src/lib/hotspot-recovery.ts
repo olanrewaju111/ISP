@@ -1,4 +1,5 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { logEvent } from "@/lib/observability";
 import { db } from "@/lib/db";
 import { ApiError } from "@/lib/api";
 import { dispatchOtp } from "@/lib/otp-delivery";
@@ -41,6 +42,15 @@ export function recoveryDeviceMatches(storedMac: string, presentedMac: string): 
   const stored = normalizeMac(storedMac);
   const presented = normalizeMac(presentedMac);
   return Boolean(stored && presented && stored === presented);
+}
+
+export function recoverySessionDisconnectAdapter(
+  nas: { coaSecret: string | null; apiBaseUri: string | null; apiUsername: string | null; apiSecret: string | null } | null | undefined,
+  acctSessionId: string | null | undefined,
+): "RADIUS_COA" | "MIKROTIK_API" | null {
+  if (nas?.coaSecret && acctSessionId?.trim()) return "RADIUS_COA";
+  if (nas?.apiBaseUri && nas.apiUsername && nas.apiSecret) return "MIKROTIK_API";
+  return null;
 }
 
 export function recoveryNasEligible(nas: { vendor: string; status: string; hotspotAddress: string | null } | null | undefined): boolean {
@@ -244,7 +254,16 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
     }
 
     for (const session of matchingSessions) {
-      const coaReady = Boolean(nas?.coaSecret && session.acctSessionId);
+      // Each accounting session owns its own NAS. A credential may have
+      // sessions on several routers, so never reuse the first session's NAS
+      // adapter for every disconnect.
+      const sessionNas = session.nasDeviceId ? await db.nASDevice.findUnique({
+        where: { id: session.nasDeviceId },
+        select: { coaSecret: true, apiBaseUri: true, apiUsername: true, apiSecret: true },
+      }) : null;
+      const adapter = recoverySessionDisconnectAdapter(sessionNas, session.acctSessionId);
+      const coaReady = adapter === "RADIUS_COA";
+      const apiReady = adapter === "MIKROTIK_API";
       if (!coaReady && !apiReady) {
         await db.enforcementLog.create({
           data: {
@@ -271,7 +290,7 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
         subscriptionId: session.subscriptionId ?? undefined,
         nasDeviceId: session.nasDeviceId,
         operation: "DISCONNECT",
-        adapter: coaReady ? "RADIUS_COA" : "MIKROTIK_API",
+        adapter: adapter as "RADIUS_COA" | "MIKROTIK_API",
         detail: "Disconnect active session after hotspot reconnect credential revocation",
         correlationId: `hotspot-revoke-${credential.id}-${session.id}`,
         attemptNumber: 1,
@@ -306,6 +325,9 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
 export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
   claimed: number; confirmed: number; retried: number; escalated: number;
 }> {
+  const runId = randomUUID();
+  const started = Date.now();
+  logEvent("info", "worker", "hotspot.disconnect.started", { runId, requestedLimit: limit });
   const now = new Date();
   const staleLeaseBefore = new Date(now.getTime() - 5 * 60_000);
   const jobs = await db.hotspotDisconnectJob.findMany({
@@ -331,7 +353,9 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
     });
     if (claim.count !== 1) continue;
     result.claimed++;
+    logEvent("info", "worker", "hotspot.disconnect.job_claimed", { runId, jobId: job.id, attempt: job.attempts + 1 });
     let failure: string | null = null;
+    let successfulAdapter: string | undefined;
     let enforcementLogPersisted = true;
     try {
       // A prior Disconnect-ACK may have been received just before the worker
@@ -365,6 +389,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
             data: { status: "CONFIRMED", resolvedAt: new Date(), lastError: null },
           });
           result.confirmed++;
+          logEvent("info", "worker", "hotspot.disconnect.job_confirmed", { runId, jobId: job.id, evidence: "accounting_stop" });
           continue;
         }
       }
@@ -374,6 +399,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
       }) : null;
       let outcome: Awaited<ReturnType<typeof dispatchEnforcement>>;
       if (nas?.coaSecret && job.acctSessionId && job.nasDeviceId) {
+        successfulAdapter = "RADIUS_COA";
         outcome = await dispatchEnforcement({
           subscriptionId: job.subscriptionId ?? undefined, nasDeviceId: job.nasDeviceId,
           operation: "DISCONNECT", adapter: "RADIUS_COA",
@@ -383,6 +409,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
           attemptNumber: job.attempts + 1,
         });
       } else if (nas?.apiBaseUri && nas.apiUsername && nas.apiSecret && job.nasDeviceId) {
+        successfulAdapter = "MIKROTIK_API";
         outcome = await dispatchEnforcement({
           subscriptionId: job.subscriptionId ?? undefined, nasDeviceId: job.nasDeviceId,
           operation: "DISCONNECT", adapter: "MIKROTIK_API",
@@ -398,8 +425,10 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
       if (outcome.status !== "SUCCESS" || outcome.adapter === "SIMULATED") {
         throw new Error(outcome.detail || "NAS did not confirm disconnect");
       }
-    } catch (error) {
-      failure = (error instanceof Error ? error.message : "Unknown NAS enforcement failure").slice(0, 1000);
+    } catch {
+      // Do not persist arbitrary transport/provider exception messages; they
+      // can contain NAS URLs, subscriber identifiers or response fragments.
+      failure = "NAS enforcement failed; inspect structured worker diagnostics for this job";
     }
     if (!failure) {
       await db.hotspotDisconnectJob.updateMany({
@@ -411,6 +440,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
         },
       });
       result.confirmed++;
+      logEvent("info", "worker", "hotspot.disconnect.job_confirmed", { runId, jobId: job.id, adapter: successfulAdapter ?? "unknown" });
       continue;
     }
     const attempts = job.attempts + 1;
@@ -425,7 +455,12 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
       },
     });
     if (escalated) result.escalated++; else result.retried++;
+    logEvent(escalated ? "error" : "warn", "worker", escalated ? "hotspot.disconnect.job_escalated" : "hotspot.disconnect.job_retry_scheduled", {
+      runId, jobId: job.id, attempt: attempts, maxAttempts: job.maxAttempts,
+      errorName: "EnforcementFailure", nextAttemptInMinutes: delayMinutes,
+    });
   }
+  logEvent("info", "worker", "hotspot.disconnect.completed", { runId, durationMs: Date.now() - started, found: jobs.length, ...result });
   return result;
 }
 
