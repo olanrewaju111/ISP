@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { safePaymentInitiationFailure, safeRefundOutcomeReason } from "@/lib/payment-errors";
 import { promoFailureAudit } from "@/lib/promo-audit";
 import { processorAuditSummary } from "@/lib/processor-audit";
+import { safeProviderRequestId } from "@/lib/provider-log-metadata";
 
 const providerError = Object.assign(
   new Error("Provider rejected request for saheed@example.com: https://gateway.invalid/?token=secret"),
@@ -70,3 +71,13 @@ assert.equal(processorSummary.accounting.anomalyCount, 2);
 assert.equal("anomalies" in processorSummary.accounting, false);
 assert.ok(!JSON.stringify(processorSummary).includes("SESSION_PRIVATE_ID"));
 console.log("promo and processor audit privacy tests passed");
+
+const fallbackRequestId = "server-correlation-id";
+const validTraceId = "550e8400-e29b-41d4-a716-446655440000";
+assert.equal(safeProviderRequestId(validTraceId, fallbackRequestId), validTraceId);
+assert.equal(safeProviderRequestId(validTraceId.toUpperCase(), fallbackRequestId), validTraceId);
+assert.equal(safeProviderRequestId("customer@example.com", fallbackRequestId), fallbackRequestId);
+assert.equal(safeProviderRequestId("x".repeat(4096), fallbackRequestId), fallbackRequestId);
+assert.equal(safeProviderRequestId("trace-id\\nforged", fallbackRequestId), fallbackRequestId);
+assert.equal(safeProviderRequestId(null, fallbackRequestId), fallbackRequestId);
+console.log("provider request ID privacy tests passed");
