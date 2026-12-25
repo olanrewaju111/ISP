@@ -30,5 +30,5 @@ sinks:
       codec: json
     labels:
       source: "routeros"
-      severity: "{{ severity_name }}"
-      facility: "{{ facility_name }}"
+      # Keep severity/facility in the JSON event body, never as Loki labels.
+      # Syslog fields are untrusted; labeling them would permit cardinality abuse.
