@@ -44,7 +44,7 @@ function safeRedirectTarget(raw: string, depth: number): unknown {
 function safePathname(pathname: string): string {
   return pathname.split("/").map((segment) => {
     if (!segment) return segment;
-    if (segment.length > 64 || /@/.test(segment) || /^\d{5,}$/.test(segment) || /^[0-9a-f-]{16,}$/i.test(segment) || /^[0-9a-f]{12}$/i.test(segment)) return "[REDACTED_SEGMENT]";
+    if (segment.length > 64 || /@/.test(segment) || /^\d{5,}$/.test(segment) || /^(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/i.test(segment) || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(segment) || /^[0-9a-f-]{16,}$/i.test(segment) || /^[0-9a-f]{12}$/i.test(segment)) return "[REDACTED_SEGMENT]";
     return segment.slice(0, 64);
   }).join("/");
 }
