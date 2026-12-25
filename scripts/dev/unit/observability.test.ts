@@ -103,6 +103,25 @@ describe("structured observability sanitization", () => {
     expect(values).toContainEqual(["state", "ready"]);
   });
 
+  test("does not retain length or encoding metadata for redacted URL values", () => {
+    process.env.HFX_LOG_REDACT_SENSITIVE = "1";
+    const result = sanitizeLogData({
+      url: "https://nas.example/login?username=HFXV-1234&state=ready",
+    }) as any;
+    const username = result.url.query.find((item: any) => item.key === "username");
+    const state = result.url.query.find((item: any) => item.key === "state");
+    expect(username).toEqual({
+      key: "username",
+      value: "[REDACTED]",
+      length: null,
+      encodedNewline: null,
+      doubleEncoded: null,
+    });
+    expect(state.length).toBe(5);
+    expect(state.encodedNewline).toBe(false);
+    expect(state.doubleEncoded).toBe(false);
+  });
+
   test("encodes malformed URLs as fingerprints, not raw values", () => {
     const result = sanitizeLogData({ url: "https://bad host.test/?dst=private" }) as { url: { value: string; fingerprint: string } };
     expect(result.url.value).toBe("[UNPARSEABLE_URL]");
