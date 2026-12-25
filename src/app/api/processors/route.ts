@@ -5,6 +5,7 @@ import { requirePermission, handle, ok } from "@/lib/api";
 import { runAllProcessors } from "@/lib/processors";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
+import { processorAuditSummary } from "@/lib/processor-audit";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -29,7 +30,7 @@ export async function POST(req: NextRequest) {
     const report = await runAllProcessors();
     await audit({
       actor: null, action: "PROCESSOR_CYCLE_RUN", entityType: "System", entityId: "processors",
-      after: report as unknown as Record<string, unknown>, source: "operations",
+      after: processorAuditSummary(report), source: "operations",
       correlationId: report.correlationId,
     });
     return ok(report);
