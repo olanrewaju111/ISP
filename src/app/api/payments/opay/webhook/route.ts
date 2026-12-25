@@ -13,13 +13,33 @@ import { opayAdapter } from "@/lib/payments/opay";
 import { settlePayment } from "@/lib/payments/settle";
 import { notifyAccount } from "@/lib/wallet";
 import { logEvent } from "@/lib/observability";
+import { readBoundedRawText } from "@/lib/bounded-raw-body";
+import { RequestBodyTooLargeError } from "@/lib/bounded-json";
 
 export async function POST(req: NextRequest) {
   const started = Date.now();
   const correlationId = newCorrelationId("opay");
   const requestId = req.headers.get("x-mwc-trace-id") ?? undefined;
   logEvent("info", "provider", "opay.webhook.received", { requestId, correlationId });
-  const rawBody = await req.text();
+  let rawBody: string;
+  try {
+    // Provider callbacks are small JSON documents; cap allocation while preserving
+    // the exact UTF-8 text used by the signature verifier.
+    rawBody = await readBoundedRawText(req, 64 * 1024);
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) {
+      logEvent("warn", "provider", "opay.webhook.body_too_large", { requestId, correlationId, durationMs: Date.now() - started });
+      return NextResponse.json(
+        { ok: false, error: { code: "PAYLOAD_TOO_LARGE", message: "Webhook payload exceeds the 64 KiB limit" } },
+        { status: 413 },
+      );
+    }
+    logEvent("warn", "provider", "opay.webhook.body_invalid", { requestId, correlationId, durationMs: Date.now() - started });
+    return NextResponse.json(
+      { ok: false, error: { code: "INVALID_PAYLOAD", message: "Webhook payload is not valid UTF-8" } },
+      { status: 400 },
+    );
+  }
 
   const headers: Record<string, string> = {};
   req.headers.forEach((v, k) => {
