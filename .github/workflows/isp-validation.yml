@@ -150,9 +150,9 @@ jobs:
           if [ "$RADIUS_READY" != "1" ]; then docker logs isp-validation-freeradius; exit 1; fi
 
           bun scripts/dev/verify-register-to-portal.ts
-          bun scripts/dev/verify-pppoe-connection.ts
           bun scripts/dev/verify-otp-delivery.ts
           bun scripts/dev/verify-nas-wiring.ts
+          bun scripts/dev/verify-pppoe-connection.ts
           python3 scripts/dev/adhoc/verify-ad-crud.py
           python3 scripts/dev/adhoc/verify-ad-upload-audit.py
       - name: Prepare isolated PostgreSQL advertising concurrency database
