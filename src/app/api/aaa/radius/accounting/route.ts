@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
   const correlationId = newCorrelationId("rad-acct");
   const requestId = req.headers.get("x-mwc-trace-id") ?? undefined;
   const ip = clientIp(req);
-  logEvent("info", "radius", "accounting.request_received", { requestId, correlationId, callerIp: ip, contentType: req.headers.get("content-type"), userAgent: req.headers.get("user-agent") });
+  logEvent("info", "radius", "accounting.request_received", { requestId, correlationId, callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16), contentType: req.headers.get("content-type"), userAgentFingerprint: createHash("sha256").update(req.headers.get("user-agent") ?? "").digest("hex").slice(0, 16) });
   // Brute-force gate BEFORE verification (see authorize route rationale).
   if (!radiusSecretGate(ip).allowed) {
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429 });
@@ -129,7 +129,7 @@ export async function POST(req: NextRequest) {
       actor: null,
       action: "RADIUS_ACCOUNTING_EVENT",
       entityType: "RadiusSession",
-      entityId: sessionKey || `NAS:${nasIdentifier}`,
+      entityId: sessionKey ? `RADIUS-SESSION:${createHash("sha256").update(sessionKey).digest("hex").slice(0, 20)}` : `NAS:${nasIdentifier}`,
       after: {
         statusType,
         username: userName.startsWith("HFXD-") ? "HFXD-••••••••••" : "masked-subscriber",
