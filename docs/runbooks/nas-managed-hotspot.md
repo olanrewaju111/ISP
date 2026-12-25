@@ -39,6 +39,55 @@ MWC_COMPOSE_FILE=docker-compose.yml \
 The script requires an already-running FreeRADIUS service, snapshots the currently active generated allowlist, renders all ONLINE NAS records, validates the candidate with the running FreeRADIUS image before any restart, and only then restarts the daemon. If rendering, validation or restart fails, it restores the exact pre-run allowlist and attempts to restart FreeRADIUS with that previous configuration. It does not change RouterOS settings or touch host firewall rules. A successful command confirms the container returned to a running state; still inspect the FreeRADIUS startup log and perform a real RADIUS authentication from the changed NAS before treating the change as operationally accepted. For first-time startup, follow the controlled deployment procedure rather than this running-service reconciliation script.
 
 
+## RouterOS remote syslog collection
+
+The optional `routeros-logging` Compose profile runs Vector as a private UDP syslog receiver and Loki as the local log store. Loki's HTTP query port is bound to host loopback by default; Vector's UDP listener is also loopback-only until the operator explicitly binds it to the private server-side NAS network address. No public ingress is required.
+
+Set the server's private interface address in the deployment `.env` (replace the example with the actual interface address):
+
+```dotenv
+MWC_SYSLOG_BIND_IP=<private-server-ip>
+# Keep Loki query access local to the server:
+MWC_LOKI_BIND_IP=127.0.0.1
+```
+
+Start the profile:
+
+```sh
+docker compose -f infra/production/docker-compose.yml --profile routeros-logging up -d loki routeros-syslog
+```
+
+Before configuring routers, add a host firewall rule allowing UDP destination port 5514 only from the exact registered NAS source IP addresses. Do not allow the entire subscriber VLAN, general LAN, or the public Internet. RouterOS remote syslog uses UDP and does not encrypt or authenticate messages; keep it on a trusted management network and treat received messages as untrusted input. Loki is unauthenticated inside the Compose network, so do not publish its port on a non-loopback address or expose it through the reverse proxy.
+
+Example RouterOS commands (apply to one router at a time, after the server listener and firewall rule are ready):
+
+```routeros
+/system logging action add name=mwc-remote target=remote remote=<private-server-ip> remote-port=5514 bsd-syslog=yes
+/system logging add topics=critical action=mwc-remote
+/system logging add topics=error action=mwc-remote
+/system logging add topics=warning action=mwc-remote
+/system logging add topics=radius action=mwc-remote
+/system logging add topics=hotspot action=mwc-remote
+/system logging add topics=ppp action=mwc-remote
+/system logging add topics=account action=mwc-remote
+/system logging add topics=interface action=mwc-remote
+```
+
+Do not blindly add the broad `info` topic on a busy router; it can create substantial log volume. Check existing `/system logging` rules first to avoid duplicate forwarding. Vector labels events with the observed source IP, RouterOS hostname/identity, facility and severity. Use the NAS database's registered `ipAddress` to map source IP to the immutable NAS code.
+
+Query recent RouterOS messages locally on the server:
+
+```sh
+curl -G --silent http://127.0.0.1:3100/loki/api/v1/query_range \
+  --data-urlencode 'query={source="routeros",nas_ip="<registered-nas-ip>"}' \
+  --data-urlencode 'limit=100' \
+  --data-urlencode 'direction=BACKWARD' \
+  --data-urlencode "start=$(date -u -d '1 hour ago' +%s%N)" \
+  --data-urlencode "end=$(date -u +%s%N)"
+```
+
+Use short retention and protected backups for the Loki volume; RouterOS messages may contain subscriber identifiers and device addresses. Confirm collection with a controlled router log event and verify the source IP/identity labels before relying on it. Syslog receipt is not proof of RADIUS accounting delivery or CoA success; correlate it with the application's RADIUS and EnforcementLog records.
+
 ## RouterOS management health monitoring
 
 The authenticated `POST /api/cron/nas-health` worker probes ONLINE MikroTik records that have RouterOS REST credentials configured. It calls the pinned, HTTPS-only `/rest/system/resource` endpoint at the exact registered NAS IPv4 address; redirects, DNS aliases, alternate IPs and untrusted TLS certificates are not accepted. Probes run with a bounded concurrency of five and an eight-second request deadline.
