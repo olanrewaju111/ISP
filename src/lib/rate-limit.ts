@@ -104,7 +104,11 @@ export async function rateLimitAsync(key: string, limit: number, windowMs = 60_0
       redisBrokenUntil = now + 30_000;
       if (!redisWarned) {
         redisWarned = true;
-        console.warn(`[rate-limit] Redis store unavailable (${err instanceof Error ? err.message : "error"}) — using in-process buckets for 30s`);
+        // Redis client errors can embed connection URLs or endpoint details.
+        // Keep the operational signal without serializing provider/client text.
+        console.warn("[rate-limit] Redis store unavailable; using in-process buckets for 30s", {
+          errorName: err instanceof Error ? err.name : "UNKNOWN",
+        });
       }
     }
   }
