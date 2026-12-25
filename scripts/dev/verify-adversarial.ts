@@ -326,6 +326,11 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
   const wallet = walletBefore ?? await db.wallet.create({ data: { agentId: agent.id } });
   const ledgerBefore = new Set((await db.walletLedger.findMany({ where: { walletId: wallet.id }, select: { id: true } })).map((row) => row.id));
   const inventoryBefore = await db.agentInventory.findUnique({ where: { agentId_productId: { agentId: agent.id, productId: vProduct.id } } });
+  const centralVoucherBefore = await db.voucher.findFirst({
+    where: { productId: vProduct.id, status: "AVAILABLE", ownerAgentId: null },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, code: true, wholesaleCost: true, soldAt: true, soldToAccount: true },
+  });
   let purchasedCodes: string[] = [];
   try {
     await db.wallet.update({ where: { id: wallet.id }, data: { balance: Math.max(wallet.balance, vProduct.wholesalePrice ?? 0) } });
@@ -344,10 +349,21 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
       const bought = await db.voucher.findMany({ where: { code: { in: purchasedCodes } }, select: { id: true } });
       const ids = bought.map((row) => row.id);
       await db.voucherTransaction.deleteMany({ where: { voucherId: { in: ids }, type: "PURCHASED_BY_AGENT" } });
-      await db.voucher.updateMany({
-        where: { id: { in: ids }, status: "PURCHASED", ownerAgentId: agent.id },
-        data: { status: "AVAILABLE", ownerAgentId: null, wholesaleCost: null },
-      });
+      for (const row of bought) {
+        if (!centralVoucherBefore || row.id !== centralVoucherBefore.id) {
+          throw new Error("AX-24 cleanup could not match the purchased central voucher snapshot");
+        }
+        await db.voucher.update({
+          where: { id: row.id },
+          data: {
+            status: "AVAILABLE",
+            ownerAgent: { disconnect: true },
+            wholesaleCost: centralVoucherBefore.wholesaleCost,
+            soldAt: centralVoucherBefore.soldAt,
+            soldToAccount: centralVoucherBefore.soldToAccount,
+          },
+        });
+      }
     }
     if (inventoryBefore) {
       await db.agentInventory.update({
