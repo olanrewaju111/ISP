@@ -695,11 +695,13 @@ model FupEvent {
   subscriptionId String?
   type        String // THRESHOLD_NOTIFIED | ENFORCEMENT_REQUESTED | ENFORCEMENT_APPLIED | ENFORCEMENT_FAILED | RESTORED | EXCEPTION (BR-037)
   detail      String?
+  correlationId String?
   createdAt   DateTime @default(now())
 
   policy FUPPolicy? @relation(fields: [policyId], references: [id])
 
   @@index([type])
+  @@index([correlationId])
 }
 
 // ============================================================
