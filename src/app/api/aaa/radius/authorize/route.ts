@@ -43,16 +43,27 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "BAD_JSON", message: "Body must be a JSON object" }, { status: 400, headers });
   }
 
-  const decision = await authorizeRadius({
-    userName: String(body.userName ?? body["User-Name"] ?? body["user-name"] ?? "").trim().slice(0, 128),
-    password: String(body.password ?? body["Cleartext-Password"] ?? body["Password"] ?? "").slice(0, 128),
-    authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
-    nasIdentifier: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60),
-    radiusSourceIp: body.radiusSourceIp ? String(body.radiusSourceIp).slice(0, 45) : undefined,
-    calledStationId: body.calledStationId ? String(body.calledStationId).slice(0, 64) : undefined,
-    callingStationId: body.callingStationId ? String(body.callingStationId).slice(0, 64) : undefined,
-    correlationId,
-  });
+  let decision: Awaited<ReturnType<typeof authorizeRadius>>;
+  try {
+    decision = await authorizeRadius({
+      userName: String(body.userName ?? body["User-Name"] ?? body["user-name"] ?? "").trim().slice(0, 128),
+      password: String(body.password ?? body["Cleartext-Password"] ?? body["Password"] ?? "").slice(0, 128),
+      authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
+      nasIdentifier: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60),
+      radiusSourceIp: body.radiusSourceIp ? String(body.radiusSourceIp).slice(0, 45) : undefined,
+      calledStationId: body.calledStationId ? String(body.calledStationId).slice(0, 64) : undefined,
+      callingStationId: body.callingStationId ? String(body.callingStationId).slice(0, 64) : undefined,
+      correlationId,
+    });
+  } catch (error) {
+    console.error(JSON.stringify({
+      event: "RADIUS_AUTH_PROCESSING_FAILURE",
+      correlationId,
+      sourceIp: ip,
+      message: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+    }));
+    return NextResponse.json({ error: "PROCESSING", message: "Authorization could not be processed" }, { status: 500, headers });
+  }
 
   if (!decision.accept) {
     // Full forensic detail goes to the audit trail; the HTTP body returns a
