@@ -122,10 +122,15 @@ describe("structured observability sanitization", () => {
   test("redacts opaque tokens in absolute URLs, including named recovery paths", () => {
     const recovery = sanitizeLogData({ url: "https://portal.example/reset/secret-token-value" }) as any;
     const opaque = sanitizeLogData({ url: "https://portal.example/resources/Qx7nP4vR8sT2mK9wL3aB6cD1eF5gH0jU" }) as any;
+    const shortOpaque = sanitizeLogData({ url: "https://portal.example/resources/AbC9xY7pQ2mN4vR8sT6uW1" }) as any;
+    const encodedOpaque = sanitizeLogData({ url: "https://portal.example/resources/AbC9xY7pQ2mN4vR8sT6uW%31" }) as any;
     expect(recovery.url.pathname).toBe("/reset/[REDACTED_SEGMENT]");
     expect(opaque.url.pathname).toBe("/resources/[REDACTED_SEGMENT]");
+    expect(shortOpaque.url.pathname).toBe("/resources/[REDACTED_SEGMENT]");
+    expect(encodedOpaque.url.pathname).toBe("/resources/[REDACTED_SEGMENT]");
     expect(JSON.stringify({ recovery, opaque })).not.toContain("secret-token-value");
-    expect(JSON.stringify({ recovery, opaque })).not.toContain("Qx7nP4vR8sT2mK9wL3aB6cD1eF5gH0jU");
+    expect(JSON.stringify({ recovery, opaque, shortOpaque, encodedOpaque })).not.toContain("Qx7nP4vR8sT2mK9wL3aB6cD1eF5gH0jU");
+    expect(JSON.stringify({ shortOpaque, encodedOpaque })).not.toContain("AbC9xY7pQ2mN4vR8sT6uW1");
   });
 
   test("bounds object traversal without materializing every property", () => {
