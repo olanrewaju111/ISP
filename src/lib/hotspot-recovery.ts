@@ -154,7 +154,7 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
   if (!usernames.length) return { disconnected: 0, pending: 0 };
   const credentials = await db.hotspotReconnectCredential.findMany({
     where: { username: { in: usernames } },
-    select: { username: true, deviceMac: true, nasDeviceId: true, subscriptionId: true, lastUsedAt: true },
+    select: { id: true, username: true, deviceMac: true, nasDeviceId: true, subscriptionId: true, lastUsedAt: true },
   });
   const sessions = await db.radiusSession.findMany({
     where: { username: { in: usernames } },
