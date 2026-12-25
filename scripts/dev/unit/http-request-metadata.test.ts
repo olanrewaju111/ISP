@@ -35,6 +35,12 @@ describe("bounded HTTP request log metadata", () => {
     expect(metadata.contentType).toBe("application/json");
   });
 
+  test("bounds content-type inspection for oversized attacker-controlled headers", () => {
+    const metadata = requestLogMetadata("/api", new URLSearchParams(), `application/json${"x".repeat(10000)}`);
+    expect(metadata.contentType).toBe("other");
+    expect(JSON.stringify(metadata)).not.toContain("x".repeat(100));
+  });
+
   test("redacts suspicious and malformed query key names", () => {
     const metadata = requestLogMetadata("/api", new URLSearchParams("token=abc&1234567890=value&safe-key=ok"), "application/octet-stream");
     expect(metadata.queryKeys).toEqual(["[REDACTED_KEY]", "[REDACTED_KEY]", "safe-key"]);
