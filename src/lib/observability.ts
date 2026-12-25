@@ -146,3 +146,17 @@ export function runSubprocess(
     });
   });
 }
+
+
+export function logHttpResponse(response: Response, context: Record<string, unknown> = {}): void {
+  const location = response.headers.get("location");
+  logEvent("info", "http", "response.completed", {
+    ...context,
+    status: response.status,
+    redirected: response.redirected || (response.status >= 300 && response.status < 400),
+    redirectLocation: location,
+    contentType: response.headers.get("content-type"),
+    cacheControl: response.headers.get("cache-control"),
+    durationMs: typeof context.durationMs === "number" ? context.durationMs : undefined,
+  });
+}
