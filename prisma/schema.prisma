@@ -726,6 +726,7 @@ model NASDevice {
   coaPort          Int      @default(3799) // RADIUS CoA UDP port
   coaSecret        String? // shared secret for CoA-Request/ACK with this NAS
   lastSeenAt       DateTime?
+  managementLastSeenAt DateTime? // last successful RouterOS management-plane probe; distinct from RADIUS lastSeenAt
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
