@@ -34,7 +34,9 @@ describe("macIdentityVariants", () => {
   test("covers canonical, compact, hyphenated and dotted legacy spellings case-insensitively", () => {
     expect(macIdentityVariants("aa:bb:cc:dd:ee:ff")).toEqual([
       "AA:BB:CC:DD:EE:FF", "aa:bb:cc:dd:ee:ff", "AABBCCDDEEFF", "aabbccddeeff",
-      "AA-BB-CC-DD-EE-FF", "aa-bb-cc-dd-ee-ff", "AA.BB.CC.DD.EE.FF", "aa.bb.cc.dd.ee.ff",
+      "AA-BB-CC-DD-EE-FF", "aa-bb-cc-dd-ee-ff",
+      "AA.BB.CC.DD.EE.FF", "aa.bb.cc.dd.ee.ff",
+      "AABB.CCDD.EEFF", "aabb.ccdd.eeff",
     ]);
   });
   test("rejects malformed identities without generating broad database candidates", () => {
