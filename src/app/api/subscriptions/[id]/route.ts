@@ -63,7 +63,10 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
         if (!Object.prototype.hasOwnProperty.call(body, "expectedExpiryTime")) {
           throw new ApiError("VALIDATION", "The subscription expiry observed by the client is required for renewal", 400);
         }
-        const expectedExpiryTime = body.expectedExpiryTime === null ? null : new Date(String(body.expectedExpiryTime));
+        if (body.expectedExpiryTime !== null && typeof body.expectedExpiryTime !== "string") {
+          throw new ApiError("VALIDATION", "expectedExpiryTime must be an ISO date string or null", 400);
+        }
+        const expectedExpiryTime = body.expectedExpiryTime === null ? null : new Date(body.expectedExpiryTime);
         if (expectedExpiryTime && Number.isNaN(expectedExpiryTime.getTime())) {
           throw new ApiError("VALIDATION", "expectedExpiryTime must be a valid ISO date or null", 400);
         }
