@@ -106,6 +106,14 @@ services:
       DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
       REDIS_URL: redis://redis:6379
       NODE_ENV: production
+      HFX_LOG_ENABLED: ${HFX_LOG_ENABLED:-false}
+      HFX_LOG_LEVEL: ${HFX_LOG_LEVEL:-info}
+      HFX_LOG_HTTP_ENABLED: ${HFX_LOG_HTTP_ENABLED:-true}
+      HFX_LOG_DATABASE_ENABLED: ${HFX_LOG_DATABASE_ENABLED:-true}
+      HFX_LOG_PROCESS_ENABLED: ${HFX_LOG_PROCESS_ENABLED:-true}
+      HFX_LOG_CRON_ENABLED: ${HFX_LOG_CRON_ENABLED:-true}
+      HFX_LOG_STACKS: ${HFX_LOG_STACKS:-false}
+      HFX_LOG_SERVICE: myworldconnect-app
       # Secure cookies are the production default; set false only for an explicitly HTTP-only deployment.
       AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-true}"
       HFX_EXPOSE_OTP_IN_RESPONSE: ""   # OTP echo auto-off in production — keep it off
