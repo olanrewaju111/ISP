@@ -8,6 +8,7 @@
 // Missing adapter credentials are a hard failure. A log row is not proof that
 // the NAS enforced anything; lab verification must configure a real simulator.
 import { db } from "@/lib/db";
+import { safeEnforcementErrorClass } from "@/lib/enforcement-errors";
 import { buildSocialRuleset, socialRuleComment } from "@/lib/social-bundles";
 import { fetchPinnedNasHttp } from "@/lib/pinned-http";
 import { decryptNasSecret } from "@/lib/nas-credentials";
@@ -763,7 +764,8 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     }
   } catch (err) {
     outcome.status = "FAILED";
-    outcome.detail = `${opts.detail ?? opts.operation} — ${err instanceof Error ? err.message : "gateway error"}`;
+    const errorClass = safeEnforcementErrorClass(err);
+    outcome.detail = `${opts.operation} enforcement failed (${errorClass}); inspect NAS diagnostics`;
   }
 
   // Deliberately outside the enforcement try/catch. If audit persistence fails
