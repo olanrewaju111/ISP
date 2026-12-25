@@ -439,10 +439,25 @@ export async function initiatePortalPurchase(opts: {
     throw Object.assign(new Error("Payment provider is unavailable right now — try again shortly"), { code: e.code ?? "PROVIDER_ERROR", status: 502 });
   }
 
-  await db.payment.update({
-    where: { id: payment.id },
+  // The provider may deliver its verified webhook before initiate() returns.
+  // Never let this slower initiation response downgrade a payment that has
+  // already reached SUCCESSFUL/FAILED/EXPIRED/REVERSED through settlement.
+  const pending = await db.payment.updateMany({
+    where: { id: payment.id, status: "INITIATED" },
     data: { providerRef: initiation.providerRef, checkoutUrl: initiation.checkoutUrl ?? null, status: "PENDING" },
   });
+  if (pending.count !== 1) {
+    const current = await db.payment.findUnique({
+      where: { id: payment.id },
+      select: { status: true, providerRef: true },
+    });
+    if (!current) throw Object.assign(new Error("Payment disappeared after provider initiation"), { code: "PAYMENT_NOT_FOUND", status: 409 });
+    // A webhook/worker won the race. Preserve its state and provider evidence.
+    // An unexpected non-terminal state is surfaced rather than overwritten.
+    if (!["SUCCESSFUL", "FAILED", "EXPIRED", "REVERSED", "PENDING"].includes(current.status)) {
+      throw Object.assign(new Error(`Payment entered unexpected state ${current.status} after provider initiation`), { code: "PAYMENT_STATE_CONFLICT", status: 409 });
+    }
+  }
   await audit({
     actor: null, action: "PORTAL_PURCHASE_INITIATED", entityType: "Payment", entityId: payment.id,
     after: { reference, plan: product.code, amount: chargeKobo, promo: chosenPromo?.code ?? null, provider: adapter.code, providerMode: initiation.mode, device: identity, correlationId: correlation },
