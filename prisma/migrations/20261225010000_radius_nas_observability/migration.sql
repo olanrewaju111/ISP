@@ -6,3 +6,6 @@ CREATE INDEX "RadiusAccounting_correlationId_idx" ON "RadiusAccounting"("correla
 ALTER TABLE "EnforcementLog" ADD COLUMN "correlationId" TEXT;
 ALTER TABLE "EnforcementLog" ADD COLUMN "durationMs" INTEGER;
 CREATE INDEX "EnforcementLog_correlationId_idx" ON "EnforcementLog"("correlationId");
+
+ALTER TABLE "FupEvent" ADD COLUMN "correlationId" TEXT;
+CREATE INDEX "FupEvent_correlationId_idx" ON "FupEvent"("correlationId");
