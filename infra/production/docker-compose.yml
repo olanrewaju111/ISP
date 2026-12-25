@@ -262,8 +262,38 @@ services:
       - "${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"
     restart: unless-stopped
 
+
+  # Optional RouterOS remote-syslog stack. Both endpoints remain private:
+  # Loki query access is loopback-only; UDP ingress binds only to the
+  # operator-selected private NAS management interface.
+  loki:
+    profiles: ["routeros-logging"]
+    image: grafana/loki:3.3.2
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ../observability/loki.yaml:/etc/loki/loki.yaml:ro
+      - routeros-loki-data:/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    restart: unless-stopped
+
+  routeros-syslog:
+    profiles: ["routeros-logging"]
+    image: timberio/vector:0.43.1-alpine
+    command: ["--config", "/etc/vector/vector.yaml"]
+    depends_on:
+      - loki
+    volumes:
+      - ../observability/vector.yaml:/etc/vector/vector.yaml:ro
+      - routeros-vector-data:/var/lib/vector
+    ports:
+      - "${MWC_SYSLOG_BIND_IP:-127.0.0.1}:5514:5514/udp"
+    restart: unless-stopped
+
 volumes:
   pgdata:
   redisdata:
 
   aduploads:
+  routeros-loki-data:
+  routeros-vector-data:
