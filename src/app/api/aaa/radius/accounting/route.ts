@@ -3,7 +3,6 @@
 // idempotent, out-of-order tolerant; FR-RAD-011: octets + gigaword counters).
 // Authenticated by the RADIUS_REST_SECRET shared secret (X-RADIUS-SECRET header).
 import { NextRequest, NextResponse } from "next/server";
-import { createHash } from "node:crypto";
 import { fingerprintForLogs, logEvent } from "@/lib/observability";
 import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
 import { ingestAccounting, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure, type RadiusAccountingPayload } from "@/lib/aaa/radius";
