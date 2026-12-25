@@ -73,29 +73,36 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     // different credentials while only the last one remains valid. The audit
     // event commits atomically with the credential change so an audit outage
     // cannot turn a successful rotation into an ambiguous HTTP 500.
-    await db.$transaction(async (tx) => {
-      const changed = await tx.service.updateMany({
-        where: { id: service.id, customerAccountId: auth.account.id, radiusSecret: service.radiusSecret },
-        data: { radiusSecret: secret },
-      });
-      if (changed.count !== 1) {
+    try {
+      await db.$transaction(async (tx) => {
+        const changed = await tx.service.updateMany({
+          where: { id: service.id, customerAccountId: auth.account.id, radiusSecret: service.radiusSecret },
+          data: { radiusSecret: secret },
+        });
+        if (changed.count !== 1) {
+          throw new ApiError("CONFLICT", "Credentials changed during this request. Reload the service and try again.", 409);
+        }
+        await tx.auditLog.create({
+          data: {
+            actorType: "CUSTOMER", actorId: null, actorName: auth.portalUser.email,
+            action: "PPPOE_CREDENTIALS_ROTATED", entityType: "Service", entityId: service.id,
+            afterJson: JSON.stringify({
+              serviceCode: service.code,
+              identity: service.networkIdentity,
+              hadPreviousSecret: Boolean(service.radiusSecret),
+              bindingUntouched: Boolean(service.boundDeviceIdentity) || undefined,
+              note: "dial-in secret replaced from the customer portal; BR-043 device binding untouched",
+            }),
+            source: "customer_app",
+          },
+        });
+      }, process.env.DATABASE_URL?.startsWith("file:") ? undefined : { isolationLevel: "Serializable" });
+    } catch (error) {
+      if ((error as { code?: string }).code === "P2034") {
         throw new ApiError("CONFLICT", "Credentials changed during this request. Reload the service and try again.", 409);
       }
-      await tx.auditLog.create({
-        data: {
-          actorType: "CUSTOMER", actorId: null, actorName: auth.portalUser.email,
-          action: "PPPOE_CREDENTIALS_ROTATED", entityType: "Service", entityId: service.id,
-          afterJson: JSON.stringify({
-            serviceCode: service.code,
-            identity: service.networkIdentity,
-            hadPreviousSecret: Boolean(service.radiusSecret),
-            bindingUntouched: Boolean(service.boundDeviceIdentity) || undefined,
-            note: "dial-in secret replaced from the customer portal; BR-043 device binding untouched",
-          }),
-          source: "customer_app",
-        },
-      });
-    }, process.env.DATABASE_URL?.startsWith("file:") ? undefined : { isolationLevel: "Serializable" });
+      throw error;
+    }
     return ok({ password: secret });
   });
 }
