@@ -1,6 +1,6 @@
 import { PrismaClient } from '@prisma/client'
 import { createHash } from 'node:crypto'
-import { logEvent } from '@/lib/observability'
+import { isLogEnabled, logEvent } from '@/lib/observability'
 
 const globalForPrisma = globalThis as unknown as {
   __hfxPrisma?: PrismaClient
@@ -42,6 +42,9 @@ export const db = globalForPrisma.__hfxPrisma ?? makeClient()
 if (!globalForPrisma.__hfxPrismaObservabilityBound) {
   const eventClient = db as unknown as { $on(event: "query", callback: (event: { params: string; duration: number; target: string; query: string }) => void): void; $on(event: "error" | "warn", callback: (event: { message: string; target: string }) => void): void };
   eventClient.$on("query", (event) => {
+    // Query events can be high-volume. Do not hash SQL or parse parameter
+    // payloads unless debug database logging is explicitly enabled.
+    if (!isLogEnabled("database") || (process.env.HFX_LOG_LEVEL ?? "info").toLowerCase() !== "debug") return;
     const params = event.params ?? "";
     logEvent("debug", "database", "prisma.query", {
       durationMs: event.duration,
