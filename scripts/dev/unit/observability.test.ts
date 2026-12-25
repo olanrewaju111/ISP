@@ -24,6 +24,17 @@ afterEach(() => {
   else process.env.NODE_ENV = original.nodeEnv;
   if (original.fingerprintSecret === undefined) delete process.env.HFX_LOG_FINGERPRINT_SECRET;
   else process.env.HFX_LOG_FINGERPRINT_SECRET = original.fingerprintSecret;
+  test("preserves only known bounded display query values", () => {
+    const result = sanitizeLogData({
+      url: "https://portal.example/callback?popup=true&page=12&campaign=customer-123&state=ready",
+    }) as any;
+    expect(result.url.query.find((item: any) => item.key === "popup").value).toBe("true");
+    expect(result.url.query.find((item: any) => item.key === "page").value).toBe("12");
+    expect(result.url.query.find((item: any) => item.key === "[REDACTED_KEY]" && item.value === "[REDACTED]").value).toBe("[REDACTED]");
+    expect(JSON.stringify(result)).not.toContain("customer-123");
+    expect(JSON.stringify(result)).not.toContain("ready");
+  });
+
 });
 
 describe("structured observability sanitization", () => {
