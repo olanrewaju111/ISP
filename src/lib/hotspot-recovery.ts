@@ -331,6 +331,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
     result.claimed++;
     logEvent("info", "worker", "hotspot.disconnect.job_claimed", { runId, jobId: job.id, attempt: job.attempts + 1 });
     let failure: string | null = null;
+    let successfulAdapter: "RADIUS_COA" | "MIKROTIK_API" | undefined;
     try {
       // A prior Disconnect-ACK may have been received just before the worker
       // crashed. If the corresponding accounting session is now STOPPED, treat
@@ -360,6 +361,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
       }) : null;
       let outcome: Awaited<ReturnType<typeof dispatchEnforcement>>;
       if (nas?.coaSecret && job.acctSessionId && job.nasDeviceId) {
+        successfulAdapter = "RADIUS_COA";
         outcome = await dispatchEnforcement({
           subscriptionId: job.subscriptionId ?? undefined, nasDeviceId: job.nasDeviceId,
           operation: "DISCONNECT", adapter: "RADIUS_COA",
@@ -367,6 +369,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
           detail: `Refund ${job.sourceReference}: retry hotspot Disconnect-Request`,
         });
       } else if (nas?.apiBaseUri && nas.apiUsername && nas.apiSecret && job.nasDeviceId) {
+        successfulAdapter = "MIKROTIK_API";
         outcome = await dispatchEnforcement({
           subscriptionId: job.subscriptionId ?? undefined, nasDeviceId: job.nasDeviceId,
           operation: "DISCONNECT", adapter: "MIKROTIK_API",
@@ -388,7 +391,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
         data: { status: "CONFIRMED", resolvedAt: new Date(), lastError: null },
       });
       result.confirmed++;
-      logEvent("info", "worker", "hotspot.disconnect.job_confirmed", { runId, jobId: job.id, adapter: nas?.coaSecret && job.acctSessionId ? "RADIUS_COA" : "MIKROTIK_API" });
+      logEvent("info", "worker", "hotspot.disconnect.job_confirmed", { runId, jobId: job.id, adapter: successfulAdapter ?? "unknown" });
       continue;
     }
     const attempts = job.attempts + 1;
