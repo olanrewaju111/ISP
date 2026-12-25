@@ -90,7 +90,7 @@ export async function POST(req: NextRequest) {
         uamip: str(body.uamip, 45),
         uamport: str(body.uamport, 5),
       });
-      await trace("VOUCHER_AND_NAS_VALIDATION", "PASS", { outcome: result.outcome, reconnected: result.reconnected, subscriptionReferenceFingerprint: createHash("sha256").update(result.subscriptionReference).digest("hex").slice(0, 16), redirectAdapter: result.redirect.adapter, redirectUrlPresent: Boolean(result.redirect.url) });
+      await trace("VOUCHER_AND_NAS_VALIDATION", "PASS", { outcome: result.outcome, reconnected: result.reconnected, subscriptionReferenceFingerprint: result.subscriptionReference ? createHash("sha256").update(result.subscriptionReference).digest("hex").slice(0, 16) : null, redirectAdapter: result.redirect.adapter, redirectUrlPresent: Boolean(result.redirect.url) });
     } catch (error) {
       // Count only failed voucher attempts. Never pre-block a valid redemption
       // because someone else exhausted a shared-IP/code bucket; a legitimate
