@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE, getSessionUser, type SessionUser } from "@/lib/auth";
 import { assertPermission as assertPerm } from "@/lib/rbac";
+import { logHttpResponse } from "@/lib/observability";
 
 export class ApiError extends Error {
   status: number;
@@ -73,11 +74,15 @@ export function fail(error: unknown): NextResponse {
 }
 
 export async function handle(fn: () => Promise<NextResponse>): Promise<NextResponse> {
+  const started = Date.now();
+  let response: NextResponse;
   try {
-    return await fn();
+    response = await fn();
   } catch (err) {
-    return fail(err);
+    response = fail(err);
   }
+  logHttpResponse(response, { durationMs: Date.now() - started });
+  return response;
 }
 
 export function num(v: string | null, dflt: number): number {
