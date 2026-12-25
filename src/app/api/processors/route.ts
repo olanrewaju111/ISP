@@ -31,7 +31,11 @@ export async function POST(req: NextRequest) {
       actor: null, action: "PROCESSOR_CYCLE_RUN", entityType: "System", entityId: "processors",
       after: report as unknown as Record<string, unknown>, source: "operations",
       correlationId: report.correlationId,
-    });
+    }).catch(() => console.error(JSON.stringify({
+      event: "PROCESSOR_AUDIT_WRITE_FAILED",
+      action: "PROCESSOR_CYCLE_RUN",
+      correlationId: report.correlationId,
+    })));
     return ok(report);
   });
 }

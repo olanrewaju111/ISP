@@ -99,6 +99,7 @@ export type RadiusAuthorizeRequest = {
   radiusSourceIp?: string;
   calledStationId?: string;
   callingStationId?: string; // subscriber CPE MAC — hotspot flows AND the BR-043 PPPoE device binding
+  correlationId?: string;
 };
 
 export type RadiusAuthorizeDecision = {
@@ -233,6 +234,20 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
   }
   if (requestingNas && !radiusSourceMatches(requestingNas.ipAddress, req.radiusSourceIp, process.env.NODE_ENV !== "test")) {
     return { accept: false, reason: "NAS_SOURCE_IP_MISMATCH" };
+  }
+  if (requestingNas) {
+    // A verified RADIUS packet proves the NAS is reachable even when the
+    // subscriber is rejected later for credentials or entitlement reasons.
+    await db.nASDevice.updateMany({
+      where: { id: requestingNas.id },
+      data: { lastSeenAt: new Date() },
+    }).catch((error) => console.warn(JSON.stringify({
+      event: "NAS_LAST_SEEN_UPDATE_FAILED",
+      source: "RADIUS_AUTH",
+      nasDeviceId: requestingNas.id,
+      correlationId: req.correlationId ?? null,
+      message: error instanceof Error ? error.message.slice(0, 160) : "unknown",
+    })));
   }
 
   // --- Revocable hotspot reconnect credential path -------------------------
@@ -381,8 +396,8 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
       entityId: service.id,
       after: { reason: "NAS_MISMATCH", nas: req.nasIdentifier.slice(0, 60), boundNas: boundNasCode },
       source: "radius_rest",
-      correlationId: newCorrelationId("rad"),
-    });
+      correlationId: req.correlationId ?? newCorrelationId("rad"),
+    }).catch(() => undefined);
     return { accept: false, reason: "NAS_MISMATCH" };
   }
   if (service.status !== "ACTIVE") return { accept: false, reason: `SERVICE_${service.status}` };
@@ -401,8 +416,8 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
       entityId: service.id,
       after: { reason: "BAD_PASSWORD", nas: req.nasIdentifier },
       source: "radius_rest",
-      correlationId: newCorrelationId("rad"),
-    });
+      correlationId: req.correlationId ?? newCorrelationId("rad"),
+    }).catch(() => undefined);
     return { accept: false, reason: "BAD_PASSWORD" };
   }
 
@@ -430,14 +445,13 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
         entityType: "Service",
         entityId: service.id,
         after: {
-          username: req.userName.slice(0, 60),
           boundDevice: service.boundDeviceIdentity ?? "",
           attemptedDevice: canonicalMac(req.callingStationId ?? "") ?? "",
           nas: req.nasIdentifier.slice(0, 60),
-          correlationId: newCorrelationId("rad"),
         },
         source: "radius_rest",
-      });
+        correlationId: req.correlationId ?? newCorrelationId("rad"),
+      }).catch(() => undefined);
       return { accept: false, reason: "PPPOE_DEVICE_MISMATCH" };
     }
     if (verdict === "BIND") pppoeBindDevice = canonicalMac(req.callingStationId ?? "");
@@ -475,13 +489,12 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
           entityType: "Service",
           entityId: service.id,
           after: {
-            username: req.userName.slice(0, 60),
             liveNas: foreignNas.map((n) => n.code).join(",").slice(0, 120),
             attemptedNas: incomingNas?.code ?? req.nasIdentifier.slice(0, 60),
-            correlationId: newCorrelationId("rad"),
           },
           source: "radius_rest",
-        });
+          correlationId: req.correlationId ?? newCorrelationId("rad"),
+        }).catch(() => undefined);
         return { accept: false, reason: "PPPOE_ONLY_ONE" };
       }
     }
@@ -513,13 +526,12 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
         entityType: "Service",
         entityId: service.id,
         after: {
-          username: req.userName.slice(0, 60),
           device: pppoeBindDevice,
           nas: req.nasIdentifier.slice(0, 60),
-          correlationId: newCorrelationId("rad"),
         },
         source: "radius_rest",
-      });
+        correlationId: req.correlationId ?? newCorrelationId("rad"),
+      }).catch(() => undefined);
     }
   }
 
@@ -668,6 +680,7 @@ export type RadiusAccountingPayload = {
   calledStationId?: string;
   callingStationId?: string;
   reportedAt?: Date;
+  correlationId?: string;
 };
 
 /** Compare the packet source with the exact configured RADIUS source address. */
@@ -682,14 +695,23 @@ export function radiusSourceMatches(configured: string, observed: string | undef
 }
 
 /** Resolve only a pre-registered NAS. Accounting must never provision trust. */
-async function resolveNas(identifier: string, sourceIp?: string) {
+async function resolveNas(identifier: string, sourceIp?: string, correlationId?: string) {
   if (!identifier) return null;
   const nas = await db.nASDevice.findUnique({ where: { code: identifier } });
   if (!nas) return null;
   if (!radiusSourceMatches(nas.ipAddress, sourceIp, process.env.NODE_ENV !== "test")) return null;
 
   // Update liveness only after the observed UDP source has been verified.
-  await db.nASDevice.update({ where: { id: nas.id }, data: { lastSeenAt: new Date() } });
+  // A liveness-write failure must not discard an otherwise valid accounting
+  // packet; the packet/session write path will report its own persistence error.
+  await db.nASDevice.updateMany({ where: { id: nas.id }, data: { lastSeenAt: new Date() } })
+    .catch((error) => console.warn(JSON.stringify({
+      event: "NAS_LAST_SEEN_UPDATE_FAILED",
+      source: "RADIUS_ACCOUNTING",
+      nasDeviceId: nas.id,
+      correlationId: correlationId ?? null,
+      message: error instanceof Error ? error.message.slice(0, 160) : "unknown",
+    })));
   return nas;
 }
 /** Estimate NAS event time from RFC 2866 Acct-Delay-Time, capped to one day. */
@@ -712,12 +734,12 @@ export async function ingestAccounting(p: RadiusAccountingPayload): Promise<{ pr
   if (p.reportedAt && !Number.isFinite(p.reportedAt.getTime())) {
     return { processed: false, anomaly: "REPORTED_AT_INVALID" };
   }
-  const corr = newCorrelationId("rad");
+  const corr = p.correlationId ?? newCorrelationId("rad");
   const eventReportedAt = p.reportedAt ?? accountingReportedAt(new Date(), p.acctDelayTimeSec);
   // Defensive length caps — rlm_rest payloads are attacker-shapeable once the
   // secret leaks; unbounded strings poison rows and logs (adversarial sweep).
   if (!p.statusType || !p.nasIdentifier) return { processed: false, anomaly: "VALIDATION" };
-  const nas = await resolveNas(p.nasIdentifier.slice(0, 60), p.radiusSourceIp);
+  const nas = await resolveNas(p.nasIdentifier.slice(0, 60), p.radiusSourceIp, corr);
   if (!nas) return { processed: false, anomaly: "UNKNOWN_NAS" };
   // Once administratively disabled, a NAS may send its final STOP/Accounting-Off
   // but cannot create or refresh sessions by continuing to send Start/Interim.

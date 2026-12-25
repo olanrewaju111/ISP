@@ -695,11 +695,13 @@ model FupEvent {
   subscriptionId String?
   type        String // THRESHOLD_NOTIFIED | ENFORCEMENT_REQUESTED | ENFORCEMENT_APPLIED | ENFORCEMENT_FAILED | RESTORED | EXCEPTION (BR-037)
   detail      String?
+  correlationId String?
   createdAt   DateTime @default(now())
 
   policy FUPPolicy? @relation(fields: [policyId], references: [id])
 
   @@index([type])
+  @@index([correlationId])
 }
 
 // ============================================================
@@ -792,12 +794,14 @@ model RadiusAccounting {
   reportedAt    DateTime
   processed     Boolean  @default(true)
   anomaly       String? // OUT_OF_ORDER | MISSING_STOP | COUNTER_RESET
+  correlationId String?
   createdAt     DateTime @default(now())
 
   session RadiusSession @relation(fields: [sessionId], references: [id])
 
   @@unique([acctUniqueId, eventType, reportedAt])
   @@index([sessionId])
+  @@index([correlationId])
 }
 
 // FR-GW-006: record enforcement requests and outcomes
@@ -810,10 +814,13 @@ model EnforcementLog {
   adapter        String // MIKROTIK_API | OPNSENSE_API | RADIUS_COA (BR-025)
   detail         String?
   attempts       Int      @default(0)
+  correlationId  String?
+  durationMs     Int?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
   @@index([status])
+  @@index([correlationId])
 }
 
 // Durable hotspot disconnect work. Financial refund confirmation is separate

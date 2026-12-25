@@ -1,5 +1,6 @@
 // Audit helper (SRS §12) — actor, action, timestamp, target, before/after, correlation
 
+import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import type { SessionUser } from "@/lib/auth";
 import type { Prisma } from "@prisma/client";
@@ -49,8 +50,8 @@ export async function audit(opts: AuditOptions): Promise<void> {
   await db.auditLog.create({ data: auditData(opts) });
 }
 
-let corrCounter = 0;
-
 export function newCorrelationId(prefix = "corr"): string {
-  return `${prefix}-${Date.now().toString(36)}-${(++corrCounter).toString(36)}`;
+  // Process-local counters collide across replicas/restarts. UUID-backed IDs
+  // remain unique when RADIUS, workers and API requests run on different nodes.
+  return `${prefix}-${randomUUID()}`;
 }

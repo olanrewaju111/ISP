@@ -154,11 +154,11 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
   if (!usernames.length) return { disconnected: 0, pending: 0 };
   const credentials = await db.hotspotReconnectCredential.findMany({
     where: { username: { in: usernames } },
-    select: { username: true, deviceMac: true, nasDeviceId: true, subscriptionId: true, lastUsedAt: true },
+    select: { id: true, username: true, deviceMac: true, nasDeviceId: true, subscriptionId: true, lastUsedAt: true },
   });
   const sessions = await db.radiusSession.findMany({
     where: { username: { in: usernames } },
-    select: { username: true, subscriptionId: true, nasDeviceId: true, acctSessionId: true, status: true },
+    select: { id: true, username: true, subscriptionId: true, nasDeviceId: true, acctSessionId: true, status: true },
   });
   let disconnected = 0;
   let pending = 0;
@@ -205,6 +205,8 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
           adapter: "MIKROTIK_API",
           detail: "Disconnect recently authorized hotspot device after credential revocation",
           disconnectTarget: { kind: "HOTSPOT_MAC", value: credential.deviceMac },
+          correlationId: `hotspot-revoke-${credential.id}`,
+          attemptNumber: 1,
         });
         if (outcome.status === "SUCCESS" && outcome.adapter !== "SIMULATED") disconnected++;
         else {
@@ -225,6 +227,8 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
             adapter: "RADIUS_COA",
             status: "FAILED",
             attempts: 1,
+            correlationId: `hotspot-revoke-${credential.id}`,
+            durationMs: 0,
             detail: "Credential was recently used but Accounting-Start is not present and no RouterOS API adapter is configured.",
           },
         });
@@ -269,6 +273,8 @@ export async function disconnectHotspotCredentialSessions(usernames: string[]): 
         operation: "DISCONNECT",
         adapter: coaReady ? "RADIUS_COA" : "MIKROTIK_API",
         detail: "Disconnect active session after hotspot reconnect credential revocation",
+        correlationId: `hotspot-revoke-${credential.id}-${session.id}`,
+        attemptNumber: 1,
         radiusUserName: coaReady ? session.username : undefined,
         acctSessionId: coaReady ? session.acctSessionId ?? undefined : undefined,
         disconnectTarget: coaReady
@@ -326,6 +332,7 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
     if (claim.count !== 1) continue;
     result.claimed++;
     let failure: string | null = null;
+    let enforcementLogPersisted = true;
     try {
       // A prior Disconnect-ACK may have been received just before the worker
       // crashed. If the corresponding accounting session is now STOPPED, treat
@@ -340,6 +347,19 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
           select: { id: true },
         });
         if (stopped) {
+          await db.enforcementLog.create({
+            data: {
+              subscriptionId: job.subscriptionId,
+              nasDeviceId: job.nasDeviceId,
+              operation: "DISCONNECT",
+              adapter: "RADIUS_ACCOUNTING",
+              status: "SUCCESS",
+              detail: "Accounting-Stop confirmed the session ended; duplicate Disconnect-Request suppressed",
+              attempts: job.attempts + 1,
+              correlationId: `hotspot-disconnect-${job.id}`,
+              durationMs: 0,
+            },
+          });
           await db.hotspotDisconnectJob.updateMany({
             where: { id: job.id, status: "PROCESSING" },
             data: { status: "CONFIRMED", resolvedAt: new Date(), lastError: null },
@@ -359,6 +379,8 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
           operation: "DISCONNECT", adapter: "RADIUS_COA",
           radiusUserName: job.username, acctSessionId: job.acctSessionId,
           detail: `Refund ${job.sourceReference}: retry hotspot Disconnect-Request`,
+          correlationId: `hotspot-disconnect-${job.id}`,
+          attemptNumber: job.attempts + 1,
         });
       } else if (nas?.apiBaseUri && nas.apiUsername && nas.apiSecret && job.nasDeviceId) {
         outcome = await dispatchEnforcement({
@@ -366,10 +388,13 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
           operation: "DISCONNECT", adapter: "MIKROTIK_API",
           disconnectTarget: { kind: "HOTSPOT_USERNAME", value: job.username },
           detail: `Refund ${job.sourceReference}: retry RouterOS HotSpot disconnect`,
+          correlationId: `hotspot-disconnect-${job.id}`,
+          attemptNumber: job.attempts + 1,
         });
       } else {
         throw new Error("No real NAS disconnect adapter or matching live-session identifier is configured");
       }
+      enforcementLogPersisted = outcome.logPersisted !== false;
       if (outcome.status !== "SUCCESS" || outcome.adapter === "SIMULATED") {
         throw new Error(outcome.detail || "NAS did not confirm disconnect");
       }
@@ -379,7 +404,11 @@ export async function runHotspotDisconnectJobProcessor(limit = 25): Promise<{
     if (!failure) {
       await db.hotspotDisconnectJob.updateMany({
         where: { id: job.id, status: "PROCESSING" },
-        data: { status: "CONFIRMED", resolvedAt: new Date(), lastError: null },
+        data: {
+          status: "CONFIRMED",
+          resolvedAt: new Date(),
+          lastError: enforcementLogPersisted ? null : "NAS confirmed disconnect, but EnforcementLog persistence failed; inspect ENFORCEMENT_LOG_PERSISTENCE_FAILED server event.",
+        },
       });
       result.confirmed++;
       continue;

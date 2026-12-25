@@ -8,6 +8,7 @@
 // Missing adapter credentials are a hard failure. A log row is not proof that
 // the NAS enforced anything; lab verification must configure a real simulator.
 import { db } from "@/lib/db";
+import { newCorrelationId } from "@/lib/audit";
 import { buildSocialRuleset, socialRuleComment } from "@/lib/social-bundles";
 import { fetchPinnedNasHttp } from "@/lib/pinned-http";
 import { decryptNasSecret } from "@/lib/nas-credentials";
@@ -41,6 +42,10 @@ export type EnforcementDispatch = {
   /** SOCIAL_SCOPE_*: the app-set-bound address list and its app keys. */
   socialListName?: string;
   socialApps?: string[];
+  /** Links the attempt to the calling API request or durable worker job. */
+  correlationId?: string;
+  /** Durable worker retry number (1-based); direct calls default to 1. */
+  attemptNumber?: number;
 };
 
 // ---------------------------------------------------------------- RADIUS CoA (RFC 5176)
@@ -256,8 +261,9 @@ async function mikrotikFetch(
       }
 
       if (!res.ok) {
-        const detail = typeof body === "string" ? body : JSON.stringify(body);
-        throw new Error(`RouterOS REST ${method} ${path} failed HTTP ${res.status}${detail ? `: ${detail.slice(0, 300)}` : ""}`);
+        // RouterOS error bodies are not trusted for logging: some firmware
+        // versions echo request fields. Keep the status/path, never the body.
+        throw new Error(`RouterOS REST ${method} ${path} failed HTTP ${res.status}`);
       }
 
       return { ok: true, status: res.status, body };
@@ -584,7 +590,7 @@ async function mikrotikRemoveSocialRuleset(device: Parameters<typeof mikrotikFet
 }
 
 // ---------------------------------------------------------------- dispatch
-export type DispatchOutcome = { status: "SUCCESS" | "FAILED"; adapter: string; detail: string; attempts: number };
+export type DispatchOutcome = { status: "SUCCESS" | "FAILED"; adapter: string; detail: string; attempts: number; correlationId?: string; durationMs?: number; logPersisted?: boolean };
 
 /**
  * Attempt real gateway enforcement against the NAS device, then record the
@@ -594,11 +600,16 @@ export type DispatchOutcome = { status: "SUCCESS" | "FAILED"; adapter: string; d
  */
 
 export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<DispatchOutcome> {
+  const startedAt = Date.now();
+  const suppliedCorrelationId = opts.correlationId?.trim();
+  const correlationId = (suppliedCorrelationId || newCorrelationId("gw")).slice(0, 128);
+  const requestedAttempt = opts.attemptNumber ?? 1;
+  const attemptNumber = Number.isFinite(requestedAttempt) ? Math.max(1, Math.trunc(requestedAttempt)) : 1;
   let outcome: DispatchOutcome = {
     status: "FAILED",
     adapter: "UNCONFIGURED",
     detail: opts.detail ?? opts.operation,
-    attempts: 1,
+    attempts: attemptNumber,
   };
 
   try {
@@ -766,20 +777,51 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     outcome.detail = `${opts.detail ?? opts.operation} — ${err instanceof Error ? err.message : "gateway error"}`;
   }
 
-  // Deliberately outside the enforcement try/catch. If audit persistence fails
-  // after a NAS action, surface that separately; callers must not blindly retry
-  // an operation whose network outcome may already have succeeded.
-  await db.enforcementLog.create({
-    data: {
-      subscriptionId: opts.subscriptionId ?? null,
-      nasDeviceId: opts.nasDeviceId ?? null,
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  if (outcome.status === "SUCCESS" && opts.nasDeviceId) {
+    // A verified control-plane exchange is also evidence that the NAS is
+    // reachable; do not make a liveness-write failure mask the enforcement result.
+    await db.nASDevice.updateMany({
+      where: { id: opts.nasDeviceId },
+      data: { lastSeenAt: new Date() },
+    }).catch((error) => console.warn(JSON.stringify({
+      event: "NAS_LAST_SEEN_UPDATE_FAILED",
+      source: "ENFORCEMENT",
+      nasDeviceId: opts.nasDeviceId,
+      correlationId,
+      message: error instanceof Error ? error.message.slice(0, 160) : "unknown",
+    })));
+  }
+
+  // A log-write failure must not turn a successful NAS action into a retryable
+  // network failure. Return the real enforcement outcome and expose the missing
+  // durable log explicitly; the structured server event carries the same ID.
+  let logPersisted = true;
+  try {
+    await db.enforcementLog.create({
+      data: {
+        subscriptionId: opts.subscriptionId ?? null,
+        nasDeviceId: opts.nasDeviceId ?? null,
+        operation: opts.operation,
+        adapter: outcome.adapter,
+        detail: outcome.detail.slice(0, 2000),
+        status: outcome.status,
+        attempts: outcome.attempts,
+        correlationId,
+        durationMs,
+      },
+    });
+  } catch (error) {
+    logPersisted = false;
+    console.error(JSON.stringify({
+      event: "ENFORCEMENT_LOG_PERSISTENCE_FAILED",
+      correlationId,
       operation: opts.operation,
       adapter: outcome.adapter,
-      detail: outcome.detail,
-      status: outcome.status,
-      attempts: outcome.attempts,
-    },
-  });
+      enforcementStatus: outcome.status,
+      message: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+    }));
+  }
 
-  return outcome;
+  return { ...outcome, correlationId, durationMs, logPersisted };
 }

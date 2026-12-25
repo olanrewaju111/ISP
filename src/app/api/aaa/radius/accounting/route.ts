@@ -28,16 +28,27 @@ function pick(body: Record<string, unknown>, ...keys: string[]): unknown {
 
 export async function POST(req: NextRequest) {
   const ip = clientIp(req);
+  const correlationId = newCorrelationId("rad-acct");
+  const headers = { "X-Correlation-ID": correlationId };
+  const reject = async (reason: string, status: number, nasIdentifier = "unknown-nas", extra: Record<string, unknown> = {}) => {
+    await audit({
+      actor: null, action: "RADIUS_ACCOUNTING_TRANSPORT_REJECT", entityType: "Radius",
+      entityId: `NAS:${nasIdentifier}`, after: { reason, sourceIp: ip, ...extra },
+      source: "radius_rest", correlationId,
+    }).catch(() => console.error(JSON.stringify({ event: "RADIUS_AUDIT_WRITE_FAILED", correlationId, action: "RADIUS_ACCOUNTING_TRANSPORT_REJECT" })));
+    return NextResponse.json({ ok: false, error: reason, correlationId }, { status, headers });
+  };
   // Brute-force gate BEFORE verification (see authorize route rationale).
   if (!radiusSecretGate(ip).allowed) {
-    return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429 });
+    return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429, headers });
   }
   if (!verifyRadiusSecret(req.headers.get("x-radius-secret"))) {
     noteRadiusSecretFailure(ip);
-    return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401 });
+    console.warn(JSON.stringify({ event: "RADIUS_ACCOUNTING_TRANSPORT_REJECT", reason: "BAD_SHARED_SECRET", sourceIp: ip, correlationId }));
+    return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401, headers });
   }
   if (!rateLimit(`acct:${ip}`, 12000)) { // 200 accounting events/sec per RADIUS REST caller
-    return NextResponse.json({ error: "RATE_LIMITED", message: "Too many accounting requests" }, { status: 429 });
+    return NextResponse.json({ error: "RATE_LIMITED", message: "Too many accounting requests" }, { status: 429, headers });
   }
   let body: Record<string, unknown>;
   try {
@@ -45,7 +56,7 @@ export async function POST(req: NextRequest) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
     body = parsed as Record<string, unknown>;
   } catch {
-    return NextResponse.json({ error: "BAD_JSON", message: "Body must be a JSON object" }, { status: 400 });
+    return reject("BAD_JSON", 400);
   }
 
   const statusRaw = String(pick(body, "statusType", "Acct-Status-Type", "acct-status-type") ?? "").toUpperCase();
@@ -64,14 +75,14 @@ export async function POST(req: NextRequest) {
             : null;
 
   if (!statusType) {
-    return NextResponse.json({ ok: false, error: "VALIDATION", message: "Unsupported Acct-Status-Type" }, { status: 400 });
+    return reject("UNSUPPORTED_ACCT_STATUS_TYPE", 400, String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas").slice(0, 60));
   }
 
   const sessionKey = String(pick(body, "sessionKey", "Acct-Unique-Session-Id", "Acct-Session-Id", "acct-session-id") ?? "");
   const userName = String(pick(body, "userName", "User-Name", "user-name") ?? "");
   const isLifecycleEvent = statusType === "ACCOUNTING_ON" || statusType === "ACCOUNTING_OFF";
   if (!isLifecycleEvent && (!sessionKey || !userName)) {
-    return NextResponse.json({ ok: false, error: "VALIDATION", message: "sessionKey and userName are required" }, { status: 400 });
+    return reject("SESSION_KEY_OR_USERNAME_REQUIRED", 400, String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas").slice(0, 60), { statusType });
   }
 
   const nasIdentifier = String(pick(body, "nasIdentifier", "NAS-Identifier", "nas-identifier") ?? "unknown-nas");
@@ -91,7 +102,7 @@ export async function POST(req: NextRequest) {
     [pick(body, "acctDelayTimeSec", "Acct-Delay-Time"), 86400],
   ] as const;
   if (rawCounters.some(([value, max]) => invalidUnsigned(value, max))) {
-    return NextResponse.json({ processed: false, anomaly: "COUNTER_INVALID" }, { status: 400 });
+    return reject("COUNTER_INVALID", 400, nasIdentifier, { statusType });
   }
 
   const payload: RadiusAccountingPayload = {
@@ -113,6 +124,7 @@ export async function POST(req: NextRequest) {
     acctDelayTimeSec: n(pick(body, "acctDelayTimeSec", "Acct-Delay-Time"), 86400),
     calledStationId: pick(body, "calledStationId", "Called-Station-Id") ? String(pick(body, "calledStationId", "Called-Station-Id")).slice(0, 64) : undefined,
     callingStationId: pick(body, "callingStationId", "Calling-Station-Id") ? String(pick(body, "callingStationId", "Calling-Station-Id")).slice(0, 64) : undefined,
+    correlationId,
   };
 
   try {
@@ -131,8 +143,8 @@ export async function POST(req: NextRequest) {
         sessionId: result.sessionId ?? null,
       },
       source: "radius_rest",
-      correlationId: newCorrelationId("rad-acct"),
-    }).catch(() => undefined);
+      correlationId,
+    }).catch(() => console.error(JSON.stringify({ event: "RADIUS_AUDIT_WRITE_FAILED", correlationId, action: "RADIUS_ACCOUNTING_EVENT" })));
     // A bounded serializable retry exhaustion is transient and no accounting
     // event was committed. Return 503 (not an acknowledged 200) so FreeRADIUS /
     // the NAS can retry the same cumulative snapshot. Persisted anomalies and
@@ -140,15 +152,15 @@ export async function POST(req: NextRequest) {
     if (result.anomaly === "CONCURRENT_ACCOUNTING_UPDATE") {
       return NextResponse.json({ ok: false, ...result, retryable: true }, {
         status: 503,
-        headers: { "Retry-After": "2" },
+        headers: { ...headers, "Retry-After": "2" },
       });
     }
-    return NextResponse.json({ ok: true, ...result });
+    return NextResponse.json({ ok: true, ...result, correlationId }, { headers });
   } catch (err) {
     // PII redaction: log only the error class, never the payload (usernames, framed IPs)
     // into server logs (adversarial sweep finding).
     const e = err as { code?: string; message?: string };
-    console.error("[radius-accounting] processing failure", e?.code ?? "UNKNOWN", typeof e?.message === "string" ? e.message.slice(0, 160) : "");
-    return NextResponse.json({ ok: false, error: "PROCESSING", message: "Accounting event could not be processed" }, { status: 500 });
+    console.error(JSON.stringify({ event: "RADIUS_ACCOUNTING_PROCESSING_FAILURE", correlationId, code: e?.code ?? "UNKNOWN", message: typeof e?.message === "string" ? e.message.slice(0, 160) : "" }));
+    return NextResponse.json({ ok: false, error: "PROCESSING", message: "Accounting event could not be processed", correlationId }, { status: 500, headers });
   }
 }

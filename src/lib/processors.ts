@@ -1,7 +1,7 @@
 // Background processor runner — Operations console trigger
 // All processors are idempotent (FR-SUB-007, FR-REN-007, FR-RAD-008).
 import { db } from "@/lib/db";
-import { newCorrelationId, audit } from "@/lib/audit";
+import { newCorrelationId, audit, auditInTx } from "@/lib/audit";
 import { runActivationProcessor, runRenewalProcessor, runExpiryProcessor } from "@/lib/subscription";
 import { simulateAccountingTick } from "@/lib/network";
 import { runFupSweep } from "@/lib/fup";
@@ -37,44 +37,73 @@ async function expireStalePayments(correlationId: string): Promise<{ expired: nu
   for (const p of stale) {
     // Guarded terminal write: a verified webhook that landed between the fetch and
     // this update must win over the sweep (never expire a payment the provider settled).
-    const done = await db.payment.updateMany({
-      where: { id: p.id, status: { in: ["INITIATED", "PENDING"] } },
-      data: { status: "EXPIRED", failureReason: "Payment window elapsed" },
+    const done = await db.$transaction(async (tx) => {
+      const changed = await tx.payment.updateMany({
+        where: { id: p.id, status: { in: ["INITIATED", "PENDING"] } },
+        data: { status: "EXPIRED", failureReason: "Payment window elapsed" },
+      });
+      if (changed.count !== 1) return 0;
+      await auditInTx(tx, {
+        actor: null, action: "PAYMENT_EXPIRED", entityType: "Payment", entityId: p.id,
+        before: { status: p.status }, after: { status: "EXPIRED", reason: "PAYMENT_WINDOW_ELAPSED" },
+        source: "processor", correlationId,
+      });
+      return changed.count;
     });
-    expired += done.count;
+    expired += done;
     // Sweep round 3: an expired portal purchase releases its initiation-time
     // stock reservation — otherwise a stale RESERVED unit quietly shrinks the
     // sellable central stock until the voucher itself expires. The walk-in
     // promo redemption reserved with it frees up the same way.
-    if (done.count === 1 && p.purpose.startsWith("VOUCHER_PURCHASE")) {
+    if (done === 1 && p.purpose.startsWith("VOUCHER_PURCHASE")) {
       const { releasePortalReservation, releaseWalkinReservation } = await import("@/lib/hotspot-purchase");
-      await releasePortalReservation(p.reference).catch(() => {});
-      await releaseWalkinReservation(p.reference).catch(() => {});
+      const [portalRelease, walkinRelease] = await Promise.allSettled([
+        releasePortalReservation(p.reference),
+        releaseWalkinReservation(p.reference),
+      ]);
+      for (const [kind, result] of [["PORTAL", portalRelease], ["WALKIN", walkinRelease]] as const) {
+        if (result.status === "rejected") {
+          const error = result.reason instanceof Error ? result.reason.message.slice(0, 200) : "reservation release failed";
+          await audit({
+            actor: null, action: "PAYMENT_RESERVATION_RELEASE_FAILED", entityType: "Payment", entityId: p.id,
+            after: { reference: p.reference, reservationType: kind, error },
+            source: "processor", correlationId,
+          }).catch(() => console.error(JSON.stringify({ event: "PROCESSOR_AUDIT_WRITE_FAILED", correlationId, paymentId: p.id, reservationType: kind })));
+          console.error(JSON.stringify({ event: "PAYMENT_RESERVATION_RELEASE_FAILED", correlationId, paymentId: p.id, reservationType: kind, error }));
+        }
+      }
     }
   }
-  void correlationId;
   return { expired };
 }
 
 /** FR-VCH-011: expire vouchers past their expiry date (central + agent-owned). */
-async function expireStaleVouchers(): Promise<{ expired: number }> {
+async function expireStaleVouchers(correlationId: string): Promise<{ expired: number }> {
   const stale = await db.voucher.findMany({
     where: { status: { in: ["AVAILABLE", "RESERVED", "PURCHASED", "ASSIGNED"] }, expiresAt: { lt: new Date() } },
-    select: { id: true },
+    select: { id: true, status: true },
   });
   let expired = 0;
   for (const v of stale) {
-    // Guarded: a redemption claim that committed between the fetch and this update
-    // must win — never overwrite REDEEMED back to EXPIRED (corrupts the audit trail).
-    const done = await db.voucher.updateMany({
-      where: { id: v.id, status: { in: ["AVAILABLE", "RESERVED", "PURCHASED", "ASSIGNED"] } },
-      data: { status: "EXPIRED" },
+    // The status transition, voucher transaction and audit row are atomic. A
+    // concurrent redemption claim still wins through the guarded status update.
+    const changed = await db.$transaction(async (tx) => {
+      const done = await tx.voucher.updateMany({
+        where: { id: v.id, status: { in: ["AVAILABLE", "RESERVED", "PURCHASED", "ASSIGNED"] } },
+        data: { status: "EXPIRED" },
+      });
+      if (done.count === 0) return false;
+      await tx.voucherTransaction.create({
+        data: { voucherId: v.id, type: "EXPIRED", actor: "system", note: "Expiry sweep (FR-VCH-011)" },
+      });
+      await auditInTx(tx, {
+        actor: null, action: "VOUCHER_EXPIRED", entityType: "Voucher", entityId: v.id,
+        before: { status: v.status }, after: { status: "EXPIRED" },
+        source: "processor", correlationId,
+      });
+      return true;
     });
-    if (done.count === 0) continue;
-    await db.voucherTransaction.create({
-      data: { voucherId: v.id, type: "EXPIRED", actor: "system", note: "Expiry sweep (FR-VCH-011)" },
-    });
-    expired += done.count;
+    if (changed) expired++;
   }
   return { expired };
 }
@@ -161,31 +190,54 @@ async function runReportMaterialisation(correlationId: string): Promise<{ snapsh
   const integrity = await buildFinanceIntegrity();
   await db.reportSnapshot.create({ data: { key: "AGENTS_LEAGUE", payload: JSON.stringify({ at: now, kpis: league.kpis, leagueTable: league.leagueTable, exceptions: league.exceptions }), createdBy: "processor" } });
   await db.reportSnapshot.create({ data: { key: "FINANCE_INTEGRITY", payload: JSON.stringify({ at: now, ...integrity }), createdBy: "processor" } });
-  void correlationId;
+  await audit({
+    actor: null, action: "REPORT_SNAPSHOTS_MATERIALISED", entityType: "ReportSnapshot", entityId: correlationId,
+    after: { keys: ["AGENTS_LEAGUE", "FINANCE_INTEGRITY"], count: 2 },
+    source: "processor", correlationId,
+  }).catch(() => console.error(JSON.stringify({ event: "PROCESSOR_AUDIT_WRITE_FAILED", correlationId, action: "REPORT_SNAPSHOTS_MATERIALISED" })));
   return { snapshots: 2 };
 }
 
 export async function runAllProcessors(): Promise<ProcessorReport> {
   const correlationId = newCorrelationId("ops");
-  // Sequential execution: SQLite serialises writes, concurrent processor chains
-  // contend for the single writer lock (P1008 timeouts under Promise.all).
-  const activation = await runActivationProcessor(correlationId);
-  const renewal = await runRenewalProcessor(correlationId);
-  const expiry = await runExpiryProcessor(correlationId);
-  const accounting = await simulateAccountingTick(correlationId);
-  const fup = await runFupSweep(correlationId);
-  const paymentExpiry = await expireStalePayments(correlationId);
-  const voucherExpiry = await expireStaleVouchers();
-  // Rollover grace sweep — after expiry banking so freshly banked balances are untouched
-  // and only pools whose configured grace deadline has passed forfeit (FR-ROL).
-  const rolloverSweep = await runRolloverSweep(correlationId);
-  const ticketSla = await runTicketSlaSweep(correlationId);
-  const adCampaignSweep = await runAdCampaignSweep(correlationId);
-  let reportMaterialisation = { snapshots: 0 };
   try {
-    reportMaterialisation = await runReportMaterialisation(correlationId);
+    // Sequential execution: SQLite serialises writes, concurrent processor chains
+    // contend for the single writer lock (P1008 timeouts under Promise.all).
+    const activation = await runActivationProcessor(correlationId);
+    const renewal = await runRenewalProcessor(correlationId);
+    const expiry = await runExpiryProcessor(correlationId);
+    const accounting = await simulateAccountingTick(correlationId);
+    const fup = await runFupSweep(correlationId);
+    const paymentExpiry = await expireStalePayments(correlationId);
+    const voucherExpiry = await expireStaleVouchers(correlationId);
+    // Rollover grace sweep — after expiry banking so freshly banked balances are untouched
+    // and only pools whose configured grace deadline has passed forfeit (FR-ROL).
+    const rolloverSweep = await runRolloverSweep(correlationId);
+    const ticketSla = await runTicketSlaSweep(correlationId);
+    const adCampaignSweep = await runAdCampaignSweep(correlationId);
+    let reportMaterialisation = { snapshots: 0 };
+    try {
+      reportMaterialisation = await runReportMaterialisation(correlationId);
+    } catch (err) {
+      const message = err instanceof Error ? err.message.slice(0, 200) : "unknown";
+      console.error(JSON.stringify({ event: "REPORT_MATERIALISATION_FAILED", correlationId, message }));
+      await audit({
+        actor: null, action: "REPORT_MATERIALISATION_FAILED", entityType: "ReportSnapshot", entityId: correlationId,
+        after: { message }, source: "processor", correlationId,
+      }).catch(() => console.error(JSON.stringify({ event: "PROCESSOR_AUDIT_WRITE_FAILED", correlationId, action: "REPORT_MATERIALISATION_FAILED" })));
+    }
+    const report = { correlationId, activation, renewal, expiry, accounting, fup, paymentExpiry, voucherExpiry, rolloverSweep, ticketSla, reportMaterialisation, adCampaignSweep };
+    await audit({
+      actor: null, action: "PROCESSOR_RUN_COMPLETED", entityType: "ProcessorRun", entityId: correlationId,
+      after: report, source: "processor", correlationId,
+    }).catch(() => console.error(JSON.stringify({ event: "PROCESSOR_AUDIT_WRITE_FAILED", correlationId, action: "PROCESSOR_RUN_COMPLETED" })));
+    return report;
   } catch (err) {
-    console.error("[processors] report materialisation failed", err);
+    await audit({
+      actor: null, action: "PROCESSOR_RUN_FAILED", entityType: "ProcessorRun", entityId: correlationId,
+      after: { error: err instanceof Error ? err.message.slice(0, 240) : "unknown" },
+      source: "processor", correlationId,
+    }).catch(() => console.error(JSON.stringify({ event: "PROCESSOR_AUDIT_WRITE_FAILED", correlationId, action: "PROCESSOR_RUN_FAILED" })));
+    throw err;
   }
-  return { correlationId, activation, renewal, expiry, accounting, fup, paymentExpiry, voucherExpiry, rolloverSweep, ticketSla, reportMaterialisation, adCampaignSweep };
 }

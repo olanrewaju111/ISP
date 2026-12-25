@@ -38,9 +38,12 @@ type Data = {
   accounting: {
     id: string; eventType: string; acctUniqueId: string; session: string; username: string;
     subscription?: string; downMb: number; upMb: number; sessionTimeSec: number;
-    reportedAt: string; anomaly?: string;
+    reportedAt: string; anomaly?: string; correlationId?: string | null;
   }[];
-  enforcement: { id: string; operation: string; adapter: string; status: string; subscription?: string; nas?: string; detail?: string; at: string }[];
+  enforcement: {
+    id: string; operation: string; adapter: string; status: string; subscription?: string; nas?: string;
+    detail?: string; at: string; correlationId?: string | null; durationMs?: number | null; attempts: number;
+  }[];
 };
 
 export function NetworkView({ me, runProcessors }: ViewProps) {
@@ -245,7 +248,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
                     <p><span className="text-muted-foreground">RADIUS IP:</span> {d.ipAddress}</p>
                     <p><span className="text-muted-foreground">HotSpot:</span> {d.hotspotAddress ?? "Not configured"}</p>
                     <p><span className="text-muted-foreground">SW:</span> {d.softwareVersion ?? "—"}</p>
-                    <p><span className="text-muted-foreground">Last seen:</span> {d.lastSeenAt ? fmtDateTime(d.lastSeenAt) : "—"}</p>
+                    <p><span className="text-muted-foreground">Last verified contact:</span> {d.lastSeenAt ? fmtDateTime(d.lastSeenAt) : "—"}</p>
                   </div>
                   <div className="mt-2 flex flex-wrap gap-1">
                     {Object.entries(d.capabilities ?? {}).map(([k, v]) => (
@@ -349,6 +352,7 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
                       <div className="min-w-0">
                         <p><span className={`font-medium ${a.eventType === "START" ? "text-emerald-700" : a.eventType === "STOP" ? "text-slate-500" : "text-sky-700"}`}>{a.eventType}</span> <span className="text-muted-foreground">{a.session}</span></p>
                         <p className="text-[10px] text-muted-foreground">{a.username} · {gb(a.downMb + a.upMb)} total{a.anomaly ? ` · ${a.anomaly}` : ""}</p>
+                        {a.correlationId ? <p className="truncate text-[9px] text-muted-foreground">CID {a.correlationId}</p> : null}
                       </div>
                       <span className="shrink-0 text-[10px] text-muted-foreground">{fmtDateTime(a.reportedAt)}</span>
                     </li>
@@ -365,6 +369,9 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
                       <div className="min-w-0">
                         <p><span className="font-medium text-slate-700">{e.operation.replace(/_/g, " ")}</span> <span className="text-muted-foreground">via {e.adapter}</span></p>
                         <p className="truncate text-[10px] text-muted-foreground">{e.detail ?? e.subscription ?? "—"}</p>
+                        <p className="truncate text-[9px] text-muted-foreground">
+                          {e.correlationId ? `CID ${e.correlationId}` : "No correlation ID"} · attempt {e.attempts} · {e.durationMs == null ? "—" : `${e.durationMs}ms`}
+                        </p>
                       </div>
                       <div className="shrink-0 text-right">
                         <StatusBadge status={e.status} className="text-[10px]" />

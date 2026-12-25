@@ -8,7 +8,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
+import { audit, newCorrelationId } from "@/lib/audit";
 import { isPrivateIpv4 } from "@/lib/url-guard";
 import { fetchPinnedNasHttp } from "@/lib/pinned-http";
 import { encryptNasSecret, decryptNasSecret } from "@/lib/nas-credentials";
@@ -292,10 +292,12 @@ export async function GET(req: NextRequest) {
         session: a.session.sessionKey, username: a.session.username, subscription: a.session.subscription?.reference,
         downMb: +a.outputOctetsMb.toFixed(1), upMb: +a.inputOctetsMb.toFixed(1),
         sessionTimeSec: a.sessionTimeSec, reportedAt: a.reportedAt, anomaly: a.anomaly,
+        correlationId: a.correlationId,
       })),
       enforcement: enforcement.map((e) => ({
         id: e.id, operation: e.operation, adapter: e.adapter, status: e.status,
         subscription: e.subscriptionId, nas: e.nasDeviceId, detail: e.detail, at: e.createdAt,
+        correlationId: e.correlationId, durationMs: e.durationMs, attempts: e.attempts,
       })),
     });
   });
@@ -491,6 +493,7 @@ export async function POST(req: NextRequest) {
 
     if (action === "TEST_DEVICE") {
       // Adapter reachability probe — verifies credentials WITHOUT exposing them.
+      const correlationId = newCorrelationId("nas-test");
       const device = await db.nASDevice.findUnique({ where: { id: String(body.deviceId ?? "") } });
       if (!device) throw new ApiError("NOT_FOUND", "NAS device not found", 404);
       if (device.vendor === "MIKROTIK" && device.apiBaseUri && device.apiUsername && device.apiSecret) {
@@ -506,32 +509,67 @@ export async function POST(req: NextRequest) {
             signal: AbortSignal.timeout(8000),
           });
           const info = res.ok ? (await res.json().catch(() => ({}))) as Record<string, unknown> : {};
-          await audit({ actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id, after: { ok: res.ok, http: res.status } });
+          if (res.ok) {
+            await db.nASDevice.updateMany({ where: { id: device.id }, data: { lastSeenAt: new Date() } }).catch((error) => {
+              console.warn(JSON.stringify({
+                event: "NAS_LAST_SEEN_UPDATE_FAILED",
+                source: "NAS_DEVICE_TEST",
+                nasDeviceId: device.id,
+                correlationId,
+                message: error instanceof Error ? error.message.slice(0, 160) : "unknown",
+              }));
+            });
+          }
+          await audit({
+            actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id,
+            after: { ok: res.ok, http: res.status, state: res.ok ? "REACHABLE" : "UNREACHABLE", adapter: "MIKROTIK_API" },
+            source: "network_console", correlationId,
+          }).catch(() => console.error(JSON.stringify({ event: "NAS_AUDIT_WRITE_FAILED", action: "NAS_DEVICE_TEST", correlationId })));
           return ok({
             reachable: res.ok,
             configured: true,
             state: res.ok ? "REACHABLE" : "UNREACHABLE",
             adapter: "MIKROTIK_API",
+            correlationId,
             detail: res.ok ? `RouterOS REST answered — RouterOS ${String(info.version ?? "?")} on ${device.code}` : `HTTP ${res.status} from RouterOS REST`,
           });
         } catch (err) {
-          return ok({ reachable: false, configured: true, state: "UNREACHABLE", adapter: "MIKROTIK_API", detail: `Unreachable: ${err instanceof Error ? err.message : "error"}` });
+          const error = err instanceof Error ? err.message.slice(0, 240) : "error";
+          await audit({
+            actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id,
+            after: { ok: false, state: "UNREACHABLE", adapter: "MIKROTIK_API", error },
+            source: "network_console", correlationId,
+          }).catch(() => console.error(JSON.stringify({ event: "NAS_AUDIT_WRITE_FAILED", action: "NAS_DEVICE_TEST", correlationId })));
+          console.warn(JSON.stringify({ event: "NAS_DEVICE_TEST_FAILED", nasDeviceId: device.id, correlationId, error }));
+          return ok({ reachable: false, configured: true, state: "UNREACHABLE", adapter: "MIKROTIK_API", correlationId, detail: `Unreachable: ${error}` });
         }
       }
       if (device.coaSecret) {
+        await audit({
+          actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id,
+          after: { ok: null, state: "CONFIGURED_NOT_PROBED", adapter: "RADIUS_COA", coaHost: device.ipAddress, coaPort: device.coaPort },
+          source: "network_console", correlationId,
+        }).catch(() => console.error(JSON.stringify({ event: "NAS_AUDIT_WRITE_FAILED", action: "NAS_DEVICE_TEST", correlationId })));
         return ok({
           reachable: null,
           configured: true,
           state: "CONFIGURED_NOT_PROBED",
           adapter: "RADIUS_COA",
+          correlationId,
           detail: `RADIUS CoA credentials are configured for ${device.ipAddress}:${device.coaPort}. This safe probe does not send a live CoA/Disconnect packet; actual ACK validation occurs during a controlled enforcement test.`,
         });
       }
+      await audit({
+        actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id,
+        after: { ok: false, state: "NOT_CONFIGURED", adapter: "LOG_ONLY" },
+        source: "network_console", correlationId,
+      }).catch(() => console.error(JSON.stringify({ event: "NAS_AUDIT_WRITE_FAILED", action: "NAS_DEVICE_TEST", correlationId })));
       return ok({
         reachable: false,
         configured: false,
         state: "NOT_CONFIGURED",
         adapter: "LOG_ONLY",
+        correlationId,
         detail: "No RouterOS API credentials or RADIUS CoA secret are saved. No live gateway command can be sent. Edit this NAS and configure RouterOS REST (base URL, username, secret) or a matching RADIUS CoA secret.",
       });
     }
