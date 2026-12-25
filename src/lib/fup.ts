@@ -2,7 +2,6 @@
 // States: NOT_APPLICABLE | NORMAL | APPROACHING | THRESHOLD_REACHED | ENFORCEMENT_PENDING | RESTRICTED | RESTORED | EXCEPTION_APPLIED
 import { db } from "@/lib/db";
 import { newCorrelationId } from "@/lib/audit";
-import { recordEnforcement } from "@/lib/enforcement";
 import { dispatchEnforcement } from "@/lib/gateway";
 
 export function periodKeyFor(policy: { period: string }, ref: Date = new Date()): string {
@@ -79,7 +78,7 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
     if (pct >= t && !newNotified.includes(t)) {
       newNotified.push(t);
       await db.fupEvent.create({
-        data: { policyId: policy.id, subscriptionId, type: t >= 100 ? "THRESHOLD_NOTIFIED" : "THRESHOLD_NOTIFIED", detail: `${t}% of ${policy.code} reached (${usedMb.toFixed(0)} MB of ${policy.thresholdMb} MB)`, createdAt: new Date() },
+        data: { policyId: policy.id, subscriptionId, correlationId: corr, type: t >= 100 ? "THRESHOLD_NOTIFIED" : "THRESHOLD_NOTIFIED", detail: `${t}% of ${policy.code} reached (${usedMb.toFixed(0)} MB of ${policy.thresholdMb} MB)`, createdAt: new Date() },
       });
       // BR-036: FUP notifications at 50/75/90/100 — 90%+ escalates to SMS via the
       // delivery engine (real provider when TERMII_API_KEY is set, honest FAILED row otherwise).
@@ -121,7 +120,7 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
       });
       if (sessions.length === 0) {
         await db.fupEvent.create({ data: {
-          policyId: policy.id, subscriptionId, type: "ENFORCEMENT_DEFERRED",
+          policyId: policy.id, subscriptionId, correlationId: corr, type: "ENFORCEMENT_DEFERRED",
           detail: "No active RADIUS sessions. FUP restriction is applied to the next authorization; no live CoA was sent.",
           createdAt: new Date(),
         } });
@@ -130,7 +129,7 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
         newState = "RESTRICTED";
       } else {
         const outcomes = await Promise.all(sessions.map((session) => dispatchEnforcement({
-          subscriptionId, nasDeviceId: session.nasDeviceId,
+          subscriptionId, nasDeviceId: session.nasDeviceId, correlationId: corr,
           operation: "COA_SPEED_CHANGE", adapter: "RADIUS_COA",
           downloadKbps: policy.postSpeedKbps,
           uploadKbps: policy.postSpeedKbps,
@@ -141,7 +140,7 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
         })));
         for (const applied of outcomes) {
           await db.fupEvent.create({ data: {
-            policyId: policy.id, subscriptionId,
+            policyId: policy.id, subscriptionId, correlationId: corr,
             type: applied.status === "FAILED" ? "ENFORCEMENT_FAILED" : "ENFORCEMENT_APPLIED",
             detail: `${applied.adapter}: ${applied.detail}`, createdAt: new Date(),
           } });
@@ -156,7 +155,7 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
       });
       if (sessions.length === 0) {
         await db.fupEvent.create({ data: {
-          policyId: policy.id, subscriptionId, type: "ENFORCEMENT_DEFERRED",
+          policyId: policy.id, subscriptionId, correlationId: corr, type: "ENFORCEMENT_DEFERRED",
           detail: "No active RADIUS sessions. BLOCK is enforced on the next authorization; no live Disconnect-Request was sent.",
           createdAt: new Date(),
         } });
@@ -172,7 +171,7 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
         })));
         for (const applied of outcomes) {
           await db.fupEvent.create({ data: {
-            policyId: policy.id, subscriptionId,
+            policyId: policy.id, subscriptionId, correlationId: corr,
             type: applied.status === "FAILED" ? "ENFORCEMENT_FAILED" : "ENFORCEMENT_APPLIED",
             detail: `${applied.adapter}: ${applied.detail}`, createdAt: new Date(),
           } });
@@ -184,7 +183,7 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
   // Restoration on reset/new cycle
   if (pct < 50 && (counter.state === "RESTRICTED")) {
     newState = "RESTORED";
-    await db.fupEvent.create({ data: { policyId: policy.id, subscriptionId, type: "RESTORED", detail: "Usage below threshold after cycle reset", createdAt: new Date() } });
+    await db.fupEvent.create({ data: { policyId: policy.id, subscriptionId, correlationId: corr, type: "RESTORED", detail: "Usage below threshold after cycle reset", createdAt: new Date() } });
   }
 
   await db.fUPCounter.update({
