@@ -246,7 +246,7 @@ export async function POST(req: NextRequest) {
       status: 200,
       responseFields: Object.keys(responseData),
       actionUrl: urlParts(actionUrl),
-      usernameMasked: code.slice(0, 9) + "••••••••",
+      usernameFingerprint: createHash("sha256").update(code).digest("hex").slice(0, 16),
       passwordReturned: true,
       passwordLogged: false,
       dst: describeUrl(dst),
