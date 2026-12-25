@@ -6,7 +6,7 @@ import { NextRequest } from "next/server";
 import { handle, ok, ApiError } from "@/lib/api";
 import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
+import { auditInTx } from "@/lib/audit";
 
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   return handle(async () => {
@@ -24,27 +24,50 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       throw new ApiError("VALIDATION", "Auto-renewal can only be changed for active or scheduled subscriptions", 400);
     }
 
-    // Guarded claim (sweep round 3): the plain update let two concurrent toggles
-    // last-write-win; the row must still carry the observed autoRenew value.
-    const flipped = await db.subscription.updateMany({
-      where: { id: sub.id, autoRenew: sub.autoRenew, status: sub.status },
-      data: { autoRenew: body.enabled },
-    });
-    if (flipped.count === 0) throw new ApiError("CONCURRENT_MODIFICATION", "Auto-renew was just changed elsewhere — reload and retry", 409);
-    const updated = await db.subscription.findUnique({ where: { id: sub.id }, select: { id: true, reference: true, autoRenew: true } });
+    // The compare-and-swap, lifecycle event and audit row must commit together.
+    // Otherwise an audit outage can return HTTP 500 after the preference changed.
+    let updated: { id: string; reference: string; autoRenew: boolean } | null = null;
+    try {
+      updated = await db.$transaction(async (tx) => {
+        const flipped = await tx.subscription.updateMany({
+          where: { id: sub.id, autoRenew: sub.autoRenew, status: sub.status },
+          data: { autoRenew: body.enabled },
+        });
+        if (flipped.count !== 1) {
+          throw new ApiError("CONCURRENT_MODIFICATION", "Auto-renew was just changed elsewhere — reload and retry", 409);
+        }
+        await tx.subscriptionEvent.create({
+          data: {
+            subscriptionId: sub.id,
+            event: "AUTO_RENEW_CHANGE",
+            fromStatus: sub.status,
+            toStatus: sub.status,
+            actor: caller.portalUser.email,
+            note: body.enabled ? "Auto-renewal enabled via customer app" : "Auto-renewal disabled via customer app",
+            correlationId: null,
+          },
+        });
+        await auditInTx(tx, {
+          actor: null,
+          action: "AUTO_RENEW_CHANGE",
+          entityType: "Subscription",
+          entityId: sub.id,
+          before: { autoRenew: sub.autoRenew },
+          after: { autoRenew: body.enabled, by: caller.portalUser.email },
+          source: "customer_app",
+        });
+        return tx.subscription.findUnique({
+          where: { id: sub.id },
+          select: { id: true, reference: true, autoRenew: true },
+        });
+      }, process.env.DATABASE_URL?.startsWith("file:") ? undefined : { isolationLevel: "Serializable" });
+    } catch (error) {
+      if ((error as { code?: string }).code === "P2034") {
+        throw new ApiError("CONCURRENT_MODIFICATION", "Auto-renew was just changed elsewhere — reload and retry", 409);
+      }
+      throw error;
+    }
     if (!updated) throw new ApiError("NOT_FOUND", "Subscription not found", 404);
-    await db.subscriptionEvent.create({
-      data: { subscriptionId: sub.id, event: "AUTO_RENEW_CHANGE", fromStatus: sub.status, toStatus: sub.status, actor: caller.portalUser.email, note: body.enabled ? "Auto-renewal enabled via customer app" : "Auto-renewal disabled via customer app", correlationId: null },
-    });
-    await audit({
-      actor: null,
-      action: "AUTO_RENEW_CHANGE",
-      entityType: "Subscription",
-      entityId: sub.id,
-      before: { autoRenew: sub.autoRenew },
-      after: { autoRenew: body.enabled, by: caller.portalUser.email },
-      source: "customer_app",
-    });
 
     // UI-UX 6.9 explanation contract
     return ok({
