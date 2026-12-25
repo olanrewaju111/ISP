@@ -28,7 +28,12 @@ export function requestLogMetadata(
     if (next.done) break;
     queryEntriesObserved++;
     const key = next.value;
-    if (seenQueryKeys.has(key) || queryKeys.length >= MAX_QUERY_KEYS) continue;
+    if (queryKeys.length >= MAX_QUERY_KEYS) continue;
+    if (key.length > 64) {
+      queryKeys.push("[REDACTED_KEY]");
+      continue;
+    }
+    if (seenQueryKeys.has(key)) continue;
     seenQueryKeys.add(key);
     queryKeys.push(
       /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(key) && !SENSITIVE_QUERY_KEY.test(key)
