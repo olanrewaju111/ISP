@@ -24,6 +24,24 @@ the running dev stack on 2026-11-17; results are in
   confirmation; **refuses** real Flutterwave payments (`WEBHOOK_ONLY` guard,
   FR-PAY-003: staff buttons can never forge provider money).
 
+### Webhook request-body bounds
+
+Both public provider callback handlers (OPay and Flutterwave) cap the raw request
+body at **64 KiB** before signature verification. The reader enforces the limit
+while streaming, cancels an oversized stream, and decodes UTF-8 strictly. It does
+not JSON-parse and re-serialize the body before passing it to the provider
+signature verifier.
+
+- HTTP 413 (`PAYLOAD_TOO_LARGE`): body exceeds 64 KiB; no signature verification
+  or payment processing occurs.
+- HTTP 400 (`INVALID_PAYLOAD`): body is not valid UTF-8; no payment processing
+  occurs.
+- Signature failures continue to return HTTP 401.
+- Provider callbacks that pass signature verification retain the existing
+  server-to-server verification, reconciliation, idempotency and settlement
+  flow. Do not raise the limit without checking provider payload requirements
+  and the application's memory budget.
+
 ### What you must do to go live
 
 1. Dashboard → Settings → API on Flutterwave; copy the **secret key**

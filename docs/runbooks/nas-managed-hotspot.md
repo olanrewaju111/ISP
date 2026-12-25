@@ -39,11 +39,91 @@ MWC_COMPOSE_FILE=docker-compose.yml \
 The script requires an already-running FreeRADIUS service, snapshots the currently active generated allowlist, renders all ONLINE NAS records, validates the candidate with the running FreeRADIUS image before any restart, and only then restarts the daemon. If rendering, validation or restart fails, it restores the exact pre-run allowlist and attempts to restart FreeRADIUS with that previous configuration. It does not change RouterOS settings or touch host firewall rules. A successful command confirms the container returned to a running state; still inspect the FreeRADIUS startup log and perform a real RADIUS authentication from the changed NAS before treating the change as operationally accepted. For first-time startup, follow the controlled deployment procedure rather than this running-service reconciliation script.
 
 
+## RouterOS remote syslog collection
+
+The optional `routeros-logging` Compose profile runs Vector as a private UDP syslog receiver and Loki as the local log store. Loki's HTTP query port is bound to host loopback by default; Vector's UDP listener is also loopback-only until the operator explicitly binds it to the private server-side NAS network address. No public ingress is required.
+
+Set the server's private interface address in the deployment `.env` (replace the example with the actual interface address):
+
+```dotenv
+MWC_SYSLOG_BIND_IP=<private-server-ip>
+# Keep Loki query access local to the server:
+Loki is fixed to host loopback (`127.0.0.1:3100`); do not expose or override that binding.
+```
+
+Start the profile:
+
+```sh
+docker compose -f infra/production/docker-compose.yml --profile routeros-logging up -d loki routeros-syslog
+```
+
+Before configuring routers, add a host firewall rule allowing UDP destination port 5514 only from the exact registered NAS source IP addresses. Do not allow the entire subscriber VLAN, general LAN, or the public Internet.
+
+Install the persistent allowlist policy after Docker is running (from the repository root). Use the server's actual private interface IP and comma-separated exact NAS source IPs; the installer validates both and requires interactive confirmation:
+
+```sh
+sudo env MWC_SYSLOG_BIND_IPV4=<private-server-ip> \
+  MWC_SYSLOG_NAS_IPV4S=<nas-ip-1,nas-ip-2> \
+  bash scripts/security/install-routeros-syslog-firewall.sh
+```
+
+Set `MWC_SYSLOG_BIND_IP` in the production `.env` to the same private server IP before starting the Compose profile. The firewall installer creates a dedicated INPUT and DOCKER-USER allowlist and persists it through systemd. Review the generated unit and rules on the host after installation.
+ RouterOS remote syslog uses UDP and does not encrypt or authenticate messages; keep it on a trusted management network and treat received messages as untrusted input. Loki is unauthenticated inside the Compose network, so do not publish its port on a non-loopback address or expose it through the reverse proxy.
+
+Example RouterOS commands (apply to one router at a time, after the server listener and firewall rule are ready):
+
+```routeros
+/system logging action add name=mwc-remote target=remote remote=<private-server-ip> remote-port=5514 bsd-syslog=yes
+/system logging add topics=critical action=mwc-remote
+/system logging add topics=error action=mwc-remote
+/system logging add topics=warning action=mwc-remote
+/system logging add topics=radius action=mwc-remote
+/system logging add topics=hotspot action=mwc-remote
+/system logging add topics=ppp action=mwc-remote
+/system logging add topics=account action=mwc-remote
+/system logging add topics=interface action=mwc-remote
+```
+
+Do not blindly add the broad `info` topic on a busy router; it can create substantial log volume. Check existing `/system logging` rules first to avoid duplicate forwarding. Vector stores the observed source IP, RouterOS identity, facility and severity as JSON event fields. Loki labels are intentionally static (`source=routeros`) to prevent high-cardinality label injection. Query with `{source="routeros"} | json | nas_source_ip="<registered-nas-ip>"` and map the JSON source IP to the immutable NAS code.
+
+Query recent RouterOS messages locally on the server:
+
+```sh
+curl -G --silent http://127.0.0.1:3100/loki/api/v1/query_range \
+  --data-urlencode 'query={source="routeros",nas_ip="<registered-nas-ip>"}' \
+  --data-urlencode 'limit=100' \
+  --data-urlencode 'direction=BACKWARD' \
+  --data-urlencode "start=$(date -u -d '1 hour ago' +%s%N)" \
+  --data-urlencode "end=$(date -u +%s%N)"
+```
+
+Use short retention and protected backups for the Loki volume; RouterOS messages may contain subscriber identifiers and device addresses. Confirm collection with a controlled router log event and verify the source IP/identity labels before relying on it. Syslog receipt is not proof of RADIUS accounting delivery or CoA success; correlate it with the application's RADIUS and EnforcementLog records.
+
+## RouterOS management health monitoring
+
+The authenticated `POST /api/cron/nas-health` worker probes ONLINE MikroTik records that have RouterOS REST credentials configured. It calls the pinned, HTTPS-only `/rest/system/resource` endpoint at the exact registered NAS IPv4 address; redirects, DNS aliases, alternate IPs and untrusted TLS certificates are not accepted. Probes run with a bounded concurrency of five and an eight-second request deadline.
+
+A successful probe advances `NASDevice.managementLastSeenAt` and refreshes `softwareVersion` when RouterOS returns a version. The existing `NASDevice.lastSeenAt` remains the RADIUS authentication activity timestamp; the two signals are intentionally stored and displayed separately. A failed probe emits a privacy-safe warning with a NAS fingerprint and error class. It deliberately does not flip the operator-managed `status` field to OFFLINE: a transient management-plane failure must not automatically remove a NAS from the RADIUS client allowlist or interrupt subscriber service. RADIUS/accounting reachability and RouterOS management reachability are separate signals. NAS records without API credentials are counted as not configured, not reported as reachable.
+
+Enable the optional monitor only after setting a dedicated random secret of at least 32 bytes in the production `.env`:
+
+```sh
+NAS_HEALTH_CRON_SECRET="$(openssl rand -hex 32)"
+# Store the value securely in the deployment .env/secret manager.
+docker compose -f infra/production/docker-compose.yml --profile nas-monitoring up -d nas-health-monitor
+```
+
+The monitor invokes the private application endpoint every 60 seconds. Do not expose the endpoint or RouterOS REST API publicly. Allow the application host to reach each NAS management address only over the private management network, and restrict RouterOS API users to the minimum read-only policy required for `/system/resource`. The health monitor does not test CoA/Disconnect delivery; those require controlled enforcement tests and validated ACKs. NAS rows without RouterOS API configuration still require RADIUS accounting evidence or an explicitly designed vendor-specific probe.
+
 ## NAS source binding, private management and credential encryption
 
 ### Session identity binding
 
 For an existing accounting session, NAS identity, subscriber/service ownership and the first observed Calling-Station-Id are immutable bindings. A later packet that changes the MAC is quarantined as `CALLING_STATION_MISMATCH`; it cannot rewrite the session's device identity or redirect a targeted CoA/Disconnect. Correct the NAS session lifecycle and start a fresh session rather than editing the historical binding.
+
+### Public portal request bounds
+
+The public voucher-connect and MikroTik CHAP hand-back endpoints accept JSON objects up to 16 KiB. The limit is enforced while reading the request stream, not only from the caller-supplied `Content-Length` header; larger bodies receive HTTP 413. Keep the RouterOS hand-back fields compact (voucher code, MAC, client IP, NAS code, CHAP ID/challenge and optional destination URL). Audit traces retain bounded metadata only: at most 20 query entries, 256 characters per non-sensitive query value, and 40 parameter names. Do not increase these limits without reviewing the database audit-write cost and confirming the RouterOS template's actual payload requirements.
 
 ### Voucher attempt throttling
 

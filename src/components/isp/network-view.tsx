@@ -28,7 +28,7 @@ type Data = {
     id: string; code: string; name: string; vendor: string; model?: string; softwareVersion?: string;
     ipAddress: string; hotspotAddress?: string | null; site: string; status: string; capabilities: any; interimIntervalSec: number;
     apiBaseUri?: string | null; apiUsername?: string | null; coaPort: number; apiConfigured: boolean; coaConfigured: boolean;
-    lastSeenAt?: string; services: number; activeSessions: number; policies: number;
+    lastSeenAt?: string; managementLastSeenAt?: string | null; services: number; activeSessions: number; policies: number;
   }[];
   policies: { id: string; name: string; nas?: string; productCode?: string; downloadKbps: number; uploadKbps: number; priority: number; status: string }[];
   sessions: {
@@ -249,7 +249,8 @@ export function NetworkView({ me, runProcessors }: ViewProps) {
                     <p><span className="text-muted-foreground">RADIUS IP:</span> {d.ipAddress}</p>
                     <p><span className="text-muted-foreground">HotSpot:</span> {d.hotspotAddress ?? "Not configured"}</p>
                     <p><span className="text-muted-foreground">SW:</span> {d.softwareVersion ?? "—"}</p>
-                    <p><span className="text-muted-foreground">Last verified contact:</span> {d.lastSeenAt ? fmtDateTime(d.lastSeenAt) : "—"}</p>
+                    <p><span className="text-muted-foreground">Last RADIUS activity:</span> {d.lastSeenAt ? fmtDateTime(d.lastSeenAt) : "—"}</p>
+                    <p><span className="text-muted-foreground">Last RouterOS management probe:</span> {d.managementLastSeenAt ? fmtDateTime(d.managementLastSeenAt) : "—"}</p>
                   </div>
                   <div className="mt-2 flex flex-wrap gap-1">
                     {Object.entries(d.capabilities ?? {}).map(([k, v]) => (

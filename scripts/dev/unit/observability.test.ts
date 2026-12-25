@@ -113,9 +113,10 @@ describe("structured observability sanitization", () => {
     expect(pathResult.url.pathname).toBe("/reset/[REDACTED_SEGMENT]");
     const networkPath = sanitizeLogData({ url: "https://example.test/devices/AA:BB:CC:DD:EE:FF/10.0.0.2" }) as any;
     expect(networkPath.url.pathname).toBe("/devices/[REDACTED_SEGMENT]/[REDACTED_SEGMENT]");
+    delete process.env.HFX_LOG_FINGERPRINT_SECRET;
     const large = sanitizeLogData({ url: `https://example.test/?q=${"x".repeat(5000)}` }) as any;
     expect(large.url.value).toBe("[URL_TOO_LARGE]");
-    expect(large.url.fingerprint).toHaveLength(16);
+    expect(large.url.fingerprint).toBeNull();
   });
 
   test("bounds object traversal without materializing every property", () => {
@@ -157,7 +158,7 @@ describe("structured observability sanitization", () => {
     expect(result.password).toBe("[REDACTED]");
     expect(result.nested.authorization).toBe("[REDACTED]");
     expect(result.nested.otp).toBe("[REDACTED]");
-    expect(result.url.query[0].value).toBe("ready");
+    expect(result.url.query[0].value).toBe("[REDACTED]");
     expect(result.url.query[1].value).toBe("[REDACTED]");
   });
 
@@ -166,7 +167,7 @@ describe("structured observability sanitization", () => {
     const result = sanitizeLogData({ location: `https://nas.example/login?dst=${destination}` }) as any;
     const nested = result.location.query[0].value;
     expect(nested.origin).toBe("https://portal.example");
-    expect(nested.query.find((item: any) => item.key === "state").value).toBe("ok");
+    expect(nested.query.find((item: any) => item.key === "[REDACTED_KEY]" && item.value === "[REDACTED]").value).toBe("[REDACTED]");
     expect(nested.query.find((item: any) => item.value === "[REDACTED]").key).toBe("[REDACTED_KEY]");
     expect(nested.query.find((item: any) => item.key === "popup").value).toBe("true");
   });
@@ -177,9 +178,8 @@ describe("structured observability sanitization", () => {
       url: "https://provider.example/callback?email=person%40example.com&phone=08012345678&mac=AA%3ABB%3ACC%3ADD%3AEE%3AFF&reference=payment-123&state=ready",
     }) as any;
     const values = result.url.query.map((item: any) => [item.key, item.value]);
-    expect(values.filter(([key]) => key === "[REDACTED_KEY]")).toHaveLength(4);
-    expect(values.filter(([key, value]) => key === "[REDACTED_KEY]" && value === "[REDACTED]")).toHaveLength(4);
-    expect(values).toContainEqual(["state", "ready"]);
+    expect(values.filter(([key]) => key === "[REDACTED_KEY]")).toHaveLength(5);
+    expect(values.filter(([key, value]) => key === "[REDACTED_KEY]" && value === "[REDACTED]")).toHaveLength(5);
   });
 
   test("redacts subscriber and network identifiers from diagnostic URLs", () => {
@@ -188,9 +188,8 @@ describe("structured observability sanitization", () => {
       url: "https://nas.example/login?username=HFXV-1234&callingStationId=AA%3ABB%3ACC%3ADD%3AEE%3AFF&calledStationId=SSID&ipAddress=10.0.0.2&state=ready",
     }) as any;
     const values = result.url.query.map((item: any) => [item.key, item.value]);
-    expect(values.filter(([key]) => key === "[REDACTED_KEY]")).toHaveLength(4);
-    expect(values.filter(([key, value]) => key === "[REDACTED_KEY]" && value === "[REDACTED]")).toHaveLength(4);
-    expect(values).toContainEqual(["state", "ready"]);
+    expect(values.filter(([key]) => key === "[REDACTED_KEY]")).toHaveLength(5);
+    expect(values.filter(([key, value]) => key === "[REDACTED_KEY]" && value === "[REDACTED]")).toHaveLength(5);
   });
 
   test("does not retain length or encoding metadata for redacted URL values", () => {
@@ -207,14 +206,19 @@ describe("structured observability sanitization", () => {
       encodedNewline: null,
       doubleEncoded: null,
     });
-    expect(state.length).toBe(5);
-    expect(state.encodedNewline).toBe(false);
-    expect(state.doubleEncoded).toBe(false);
+    expect(state).toEqual({ key: "[REDACTED_KEY]", value: "[REDACTED]", length: null, encodedNewline: null, doubleEncoded: null });
   });
 
-  test("encodes malformed URLs as fingerprints, not raw values", () => {
-    const result = sanitizeLogData({ url: "https://bad host.test/?dst=private" }) as { url: { value: string; fingerprint: string } };
+  test("encodes malformed URLs without exposing reversible unkeyed fingerprints", () => {
+    delete process.env.HFX_LOG_FINGERPRINT_SECRET;
+    const result = sanitizeLogData({ url: "https://bad host.test/?dst=private" }) as { url: { value: string; fingerprint: string | null } };
     expect(result.url.value).toBe("[UNPARSEABLE_URL]");
-    expect(result.url.fingerprint).toHaveLength(16);
+    expect(result.url.fingerprint).toBeNull();
+  });
+
+  test("does not expose relative redirect paths without query strings", () => {
+    const result = sanitizeLogData({ location: "/reset/secret-token-value" }) as any;
+    expect(result.location.value).toBe("[UNPARSEABLE_URL]");
+    expect(JSON.stringify(result)).not.toContain("secret-token-value");
   });
 });

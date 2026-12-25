@@ -270,7 +270,7 @@ export async function GET(req: NextRequest) {
         apiConfigured: Boolean(d.apiBaseUri && d.apiUsername && d.apiSecret),
         coaConfigured: Boolean(d.coaSecret),
         capabilities: JSON.parse(d.capabilitiesJson || "{}"),
-        interimIntervalSec: d.interimIntervalSec, lastSeenAt: d.lastSeenAt,
+        interimIntervalSec: d.interimIntervalSec, lastSeenAt: d.lastSeenAt, managementLastSeenAt: d.managementLastSeenAt,
         services: d._count.services,
         activeSessions: activeSessionCounts.find((count) => count.nasDeviceId === d.id)?._count ?? 0,
         policies: d._count.gatewayPolicies,
@@ -296,7 +296,9 @@ export async function GET(req: NextRequest) {
       })),
       enforcement: enforcement.map((e) => ({
         id: e.id, operation: e.operation, adapter: e.adapter, status: e.status,
-        subscription: e.subscriptionId, nas: e.nasDeviceId, detail: e.detail, at: e.createdAt,
+        subscription: e.subscriptionId, nas: e.nasDeviceId,
+        detail: e.status === "FAILED" ? "NAS enforcement failed; inspect NAS diagnostics" : e.detail,
+        at: e.createdAt,
         correlationId: e.correlationId, durationMs: e.durationMs, attempts: e.attempts,
       })),
     });

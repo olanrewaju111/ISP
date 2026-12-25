@@ -11,6 +11,7 @@
 // Fixed-window semantics and verdicts are identical in both stores.
 import { NextRequest } from "next/server";
 import { RedisClient } from "@/lib/resp";
+import { logEvent } from "@/lib/observability";
 
 export type RateVerdict = { ok: boolean; retryAfterSec: number; remaining: number };
 
@@ -104,7 +105,13 @@ export async function rateLimitAsync(key: string, limit: number, windowMs = 60_0
       redisBrokenUntil = now + 30_000;
       if (!redisWarned) {
         redisWarned = true;
-        console.warn(`[rate-limit] Redis store unavailable (${err instanceof Error ? err.message : "error"}) — using in-process buckets for 30s`);
+        // Redis client errors can embed connection URLs or endpoint details.
+        // Keep the operational signal without serializing provider/client text.
+        logEvent("warn", "security", "rate_limit.redis_fallback", {
+          fallback: "in_process",
+          retryAfterSeconds: 30,
+          errorClass: err instanceof Error ? "Error" : "UNKNOWN",
+        });
       }
     }
   }
@@ -179,7 +186,7 @@ export async function enforceRateLimitStrict(key: string, limit: number, windowM
     redisBrokenUntil = now + 30_000;
     if (!redisWarned) {
       redisWarned = true;
-      console.warn("[rate-limit] Redis unavailable on a security-sensitive endpoint; failing closed for 30s");
+      logEvent("error", "security", "rate_limit.redis_unavailable", { action: "fail_closed", retryAfterSeconds: 30 });
     }
     throw Object.assign(new Error("Rate-limit service is temporarily unavailable"), {
       code: "RATE_LIMIT_UNAVAILABLE",

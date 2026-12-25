@@ -6,14 +6,13 @@ This optional stack collects MikroTik RouterOS remote syslog into local Loki usi
 - Vector receives UDP/5514 only on the explicitly selected private server interface.
 - Loki HTTP query access binds to host loopback (127.0.0.1:3100). Do not publish it on a LAN/public interface or expose it through the reverse proxy.
 - RouterOS syslog uses unauthenticated, unencrypted UDP. Use a trusted management network and exact-source host firewall allowlisting.
-- Loki labels are limited to static source plus low-cardinality severity/facility. Router identity and source IP remain JSON fields, not labels, to avoid high-cardinality label injection.
+- Loki labels use only the static `source=routeros` value. Router identity, source IP, severity and facility remain JSON fields, not labels, to avoid high-cardinality label injection.
 - Messages are untrusted and may contain subscriber identifiers, device addresses, or other operational data. Restrict access and retention.
 
 ## Configure and start
-Set the real private server address and keep Loki loopback-only in the deployment .env:
+Set the real private server address in the deployment .env. Loki is hard-bound to host loopback (`127.0.0.1:3100`) in Compose and has no override variable:
 
     MWC_SYSLOG_BIND_IP=10.22.32.10
-    MWC_LOKI_BIND_IP=127.0.0.1
 
 Replace the example address with the actual interface address. Start the optional profile:
 
