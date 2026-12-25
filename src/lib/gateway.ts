@@ -783,7 +783,13 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     await db.nASDevice.updateMany({
       where: { id: opts.nasDeviceId },
       data: { lastSeenAt: new Date() },
-    }).catch(() => undefined);
+    }).catch((error) => console.warn(JSON.stringify({
+      event: "NAS_LAST_SEEN_UPDATE_FAILED",
+      source: "ENFORCEMENT",
+      nasDeviceId: opts.nasDeviceId,
+      correlationId,
+      message: error instanceof Error ? error.message.slice(0, 160) : "unknown",
+    })));
   }
 
   // A log-write failure must not turn a successful NAS action into a retryable
