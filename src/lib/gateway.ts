@@ -600,8 +600,10 @@ export type DispatchOutcome = { status: "SUCCESS" | "FAILED"; adapter: string; d
 
 export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<DispatchOutcome> {
   const startedAt = Date.now();
-  const correlationId = String(opts.correlationId ?? newCorrelationId("gw")).slice(0, 128);
-  const attemptNumber = Math.max(1, Math.trunc(opts.attemptNumber ?? 1));
+  const suppliedCorrelationId = opts.correlationId?.trim();
+  const correlationId = (suppliedCorrelationId || newCorrelationId("gw")).slice(0, 128);
+  const requestedAttempt = opts.attemptNumber ?? 1;
+  const attemptNumber = Number.isFinite(requestedAttempt) ? Math.max(1, Math.trunc(requestedAttempt)) : 1;
   let outcome: DispatchOutcome = {
     status: "FAILED",
     adapter: "UNCONFIGURED",
