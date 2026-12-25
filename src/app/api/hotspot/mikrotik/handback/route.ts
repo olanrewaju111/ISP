@@ -195,7 +195,7 @@ export async function POST(req: NextRequest) {
       await trace("VOUCHER_AND_NAS_REVALIDATION", "PASS", {
         outcome: verified.outcome,
         reconnected: verified.reconnected,
-        subscriptionReference: verified.subscriptionReference,
+        subscriptionReferenceFingerprint: createHash("sha256").update(verified.subscriptionReference).digest("hex").slice(0, 16),
         redirectAdapter: verified.redirect.adapter,
         redirectUrl: describeUrl(verified.redirect.url ?? null),
       });
