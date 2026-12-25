@@ -4,10 +4,27 @@ const SECRET_KEY = /(authorization|cookie|password|passwd|secret|token|api.?key|
 
 const REDIRECT_KEYS = /^(dst|redirect|redirect_uri|redirect_url|return|returnto|return_url|next|continue|callback|target|url|goto|origin)$/i;
 
+function redirectTargetSnapshot(value: string): unknown {
+  let candidate = value;
+  for (let i = 0; i < 2 && /%[0-9a-f]{2}/i.test(candidate); i++) {
+    try { candidate = decodeURIComponent(candidate); } catch { break; }
+  }
+  try {
+    const target = new URL(candidate);
+    return { origin: target.origin, pathname: target.pathname, query: querySnapshot(target) };
+  } catch {
+    return { parseable: false, length: value.length };
+  }
+}
+
 function querySnapshot(url: URL) {
   return [...url.searchParams.entries()].slice(0, 100).map(([key, value]) => ({
     key,
-    value: SECRET_KEY.test(key) ? "[REDACTED]" : value.slice(0, 2048),
+    value: SECRET_KEY.test(key)
+      ? "[REDACTED]"
+      : REDIRECT_KEYS.test(key)
+        ? redirectTargetSnapshot(value)
+        : value.slice(0, 2048),
     length: value.length,
     encodedNewline: /%0[ad]/i.test(value),
     nestedEncoding: /%[0-9a-f]{2}/i.test(value),
@@ -69,20 +86,7 @@ export async function middleware(request: NextRequest) {
     .slice(0, 40)
     .map(([key, value]) => ({
       key,
-      // Do not log an entire redirect URL as a scalar: it may embed secrets
-      // in its own query string. Emit a structured, recursively redacted view.
-      value: SECRET_KEY.test(key) ? "[REDACTED]" : (() => {
-        let candidate = value;
-        for (let i = 0; i < 2 && /%[0-9a-f]{2}/i.test(candidate); i++) {
-          try { candidate = decodeURIComponent(candidate); } catch { break; }
-        }
-        try {
-          const target = new URL(candidate);
-          return { origin: target.origin, pathname: target.pathname, query: querySnapshot(target) };
-        } catch {
-          return { parseable: false, length: value.length, fingerprint: value.length ? value.slice(0, 0) : "" };
-        }
-      })(),
+      value: SECRET_KEY.test(key) ? "[REDACTED]" : redirectTargetSnapshot(value),
       length: value.length,
       encodedNewline: /%0[ad]/i.test(value),
       nestedEncoding: /%[0-9a-f]{2}/i.test(value),
