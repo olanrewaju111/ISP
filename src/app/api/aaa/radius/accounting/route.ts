@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
   logEvent("info", "radius", "accounting.request_received", {
     requestId, correlationId,
     callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16),
-    contentType: req.headers.get("content-type"),
+    contentType: (req.headers.get("content-type") ?? "").split(";")[0].slice(0, 80),
     userAgentFingerprint: createHash("sha256").update(req.headers.get("user-agent") ?? "").digest("hex").slice(0, 16),
   });
   let body: Record<string, unknown>;
