@@ -1,6 +1,6 @@
 const MAX_QUERY_ENTRIES = 100;
 const MAX_QUERY_KEYS = 50;
-const SENSITIVE_QUERY_KEY = /(password|passwd|secret|token|voucher|code|email|phone|mobile|msisdn|mac|ip|customer|subscriber|session|auth|credential|reference)/i;
+const SENSITIVE_QUERY_KEY = /(password|passwd|secret|token|voucher|code|email|phone|mobile|msisdn|mac|ip|customer|subscriber|session|auth|credential|reference|url|uri|dst|redirect|return|callback|target)/i;
 
 export type RequestLogMetadata = {
   pathnameLength: number;
