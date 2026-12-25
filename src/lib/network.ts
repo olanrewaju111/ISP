@@ -95,7 +95,8 @@ export async function processAccountingEvent(opts: {
               outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
               sessionTimeSec: opts.sessionTimeSec,
               reportedAt,
-              processed: false,
+              correlationId: corr,
+processed: false,
               anomaly: "SESSION_TIME_REGRESSION",
             },
           });
@@ -123,7 +124,8 @@ export async function processAccountingEvent(opts: {
               outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
               sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec,
               reportedAt,
-              processed: false,
+              correlationId: corr,
+processed: false,
               anomaly: "COUNTER_RESET_UNCONFIRMED",
             },
           });
@@ -169,7 +171,8 @@ export async function processAccountingEvent(opts: {
               outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
               sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec,
               reportedAt,
-              processed: false,
+              correlationId: corr,
+processed: false,
               anomaly: "OUT_OF_ORDER",
             },
           });
@@ -192,7 +195,8 @@ export async function processAccountingEvent(opts: {
             outputOctetsMb: opts.outputOctetsMb ?? session.outputOctetsMb,
             sessionTimeSec: opts.sessionTimeSec ?? session.sessionTimeSec,
             reportedAt,
-            processed: true,
+            correlationId: corr,
+processed: true,
             anomaly: anomaly ?? null,
           },
         });
