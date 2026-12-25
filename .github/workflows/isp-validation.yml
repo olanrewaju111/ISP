@@ -62,6 +62,7 @@ jobs:
           bunx prisma generate --schema prisma/schema.prisma
           bunx prisma db push --schema prisma/schema.prisma --accept-data-loss
           bun prisma/seed.ts
+          bun scripts/dev/mobile-attach-demo.ts
       - name: Run full hotspot recovery, accounting and gateway enforcement integration journeys
         env:
           DATABASE_URL: file:./ci-hotspot-recovery.db
