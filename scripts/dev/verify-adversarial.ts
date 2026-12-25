@@ -153,6 +153,116 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
   check("AX-10", "AGENT purchase for another agent -> 403 (BR-016)", r.status === 403, `HTTP ${r.status}`);
 }
 {
+  const r = await call(AGENT, "GET", "/api/customers?pageSize=10");
+  check("AX-64", "AGENT cannot enumerate the global customer directory", r.status === 403,
+    `HTTP ${r.status} — customers.read remains staff-only`);
+}
+{
+  const account = await db.customerAccount.findFirst();
+  const r = await call(AGENT, "POST", "/api/vouchers", {
+    action: "AGENT_SELL", agentId: (await db.agent.findFirst({ where: { code: "AG-001" } }))!.id,
+    productId: (await db.product.findFirst({ where: { wholesalePrice: { not: null } } }))!.id, quantity: 1, buyerAccountId: account!.id,
+  });
+  check("AX-65", "AGENT cannot bind a retail sale to an arbitrary customer account", r.status === 403,
+    `HTTP ${r.status} — customer account association is privileged staff-only`);
+}
+{
+  // AX-66: suspension is a transaction boundary for agent trading, but must
+  // not invalidate a voucher that was already sold to a customer.
+  const agent = await db.agent.findFirst({ where: { code: "AG-001" } });
+  const product = await db.product.findFirst({ where: { wholesalePrice: { not: null }, status: "ACTIVE" }, orderBy: { wholesalePrice: "asc" } });
+  const service = await db.service.findFirst({ where: { status: "ACTIVE" }, orderBy: { createdAt: "asc" } });
+  const agentWallet = agent ? await db.wallet.findUnique({ where: { agentId: agent.id } }) : null;
+  if (!agent || !product || !service || !agentWallet) {
+    check("AX-66", "agent suspension blocks new trades but preserves already-sold voucher redemption", false, "missing agent/product/service/prepaid wallet fixture");
+  } else {
+    const inventoryBefore = await db.agentInventory.findUnique({ where: { agentId_productId: { agentId: agent.id, productId: product.id } } });
+    const centralBefore = await db.voucher.findMany({
+      where: { productId: product.id, status: "AVAILABLE", ownerAgentId: null },
+      orderBy: { createdAt: "asc" }, take: 2,
+      select: { id: true, code: true, wholesaleCost: true, soldAt: true, soldToAccount: true, redeemedAt: true },
+    });
+    const ledgerIdsBefore = (await db.walletLedger.findMany({ where: { walletId: agentWallet.id }, select: { id: true } })).map((row) => row.id);
+    const walletBalanceBefore = agentWallet.balance;
+    const agentBefore = { status: agent.status, monthlySpendKobo: agent.monthlySpendKobo, spendMonth: agent.spendMonth };
+    let voucherIds: string[] = [];
+    let redeemedSubscriptionId: string | null = null;
+    let sellBlocked = false;
+    let purchaseBlocked = false;
+    let soldVoucherRedeemed = false;
+    try {
+      if (centralBefore.length !== 2) throw new Error("AX-66 requires two central vouchers");
+      const purchase = await agentPurchase({ agentId: agent.id, productId: product.id, quantity: 2, actor: null });
+      const [soldCode, heldCode] = purchase.codes;
+      voucherIds = centralBefore.map((v) => v.id);
+      await agentSellVoucher({ agentId: agent.id, voucherCode: soldCode, actor: null });
+      const soldVoucher = await db.voucher.findUniqueOrThrow({ where: { code: soldCode } });
+      await db.agent.update({ where: { id: agent.id }, data: { status: "SUSPENDED" } });
+      sellBlocked = await expectErr(
+        () => agentSellVoucher({ agentId: agent.id, voucherCode: heldCode, actor: null }),
+        "AGENT_INACTIVE",
+      );
+      purchaseBlocked = await expectErr(
+        () => agentPurchase({ agentId: agent.id, productId: product.id, quantity: 1, actor: null }),
+        "AGENT_INACTIVE",
+      );
+      const redeemed = await redeemVoucher({ code: soldCode, serviceId: service.id, actor: null });
+      const subscription = await db.subscription.findFirst({ where: { voucherId: soldVoucher.id } });
+      redeemedSubscriptionId = subscription?.id ?? null;
+      const currentVoucher = await db.voucher.findUnique({ where: { id: soldVoucher.id } });
+      soldVoucherRedeemed = !!redeemed && currentVoucher?.status === "REDEEMED" && subscription?.status === "ACTIVE";
+      check(
+        "AX-66",
+        "suspended agent cannot buy/sell, but previously sold voucher remains redeemable",
+        sellBlocked && purchaseBlocked && soldVoucherRedeemed,
+        `sell blocked=${sellBlocked}; purchase blocked=${purchaseBlocked}; sold voucher status=${currentVoucher?.status ?? "missing"}; subscription=${subscription?.status ?? "missing"}`,
+      );
+    } catch (error) {
+      check("AX-66", "suspended agent cannot buy/sell, but previously sold voucher remains redeemable", false,
+        error instanceof Error ? error.message : String(error));
+    } finally {
+      await db.agent.update({ where: { id: agent.id }, data: agentBefore });
+      if (redeemedSubscriptionId) {
+        await db.notification.deleteMany({ where: { relatedId: redeemedSubscriptionId } });
+        await db.subscriptionEvent.deleteMany({ where: { subscriptionId: redeemedSubscriptionId } });
+        await db.subscription.deleteMany({ where: { id: redeemedSubscriptionId } });
+      }
+      if (voucherIds.length) {
+        await db.voucherTransaction.deleteMany({ where: { voucherId: { in: voucherIds } } });
+        for (const prior of centralBefore) {
+          await db.voucher.update({
+            where: { id: prior.id },
+            data: {
+              status: "AVAILABLE",
+              ownerAgent: { disconnect: true },
+              wholesaleCost: prior.wholesaleCost,
+              soldAt: prior.soldAt,
+              soldToAccount: prior.soldToAccount,
+              redeemedAt: prior.redeemedAt,
+            },
+          });
+        }
+      }
+      if (inventoryBefore) {
+        await db.agentInventory.update({
+          where: { agentId_productId: { agentId: agent.id, productId: product.id } },
+          data: {
+            quantity: inventoryBefore.quantity,
+            quantitySold: inventoryBefore.quantitySold,
+            wholesaleCostSnapshot: inventoryBefore.wholesaleCostSnapshot,
+          },
+        });
+      } else {
+        await db.agentInventory.deleteMany({ where: { agentId: agent.id, productId: product.id } });
+      }
+      const ledgerIdsAfter = (await db.walletLedger.findMany({ where: { walletId: agentWallet.id }, select: { id: true } })).map((row) => row.id);
+      const newLedgerIds = ledgerIdsAfter.filter((id) => !ledgerIdsBefore.includes(id));
+      if (newLedgerIds.length) await db.walletLedger.deleteMany({ where: { id: { in: newLedgerIds } } });
+      await db.wallet.update({ where: { id: agentWallet.id }, data: { balance: walletBalanceBefore } });
+    }
+  }
+}
+{
   const t = await db.supportTicket.findFirst();
   const r = await call(SUPPORT_MGR, "PATCH", `/api/support/${t!.id}`, { action: "SET_PRIORITY", priority: "WHENEVER" });
   check("AX-11", "support SET_PRIORITY rejects invalid value", r.status === 400, `HTTP ${r.status}`);
@@ -396,29 +506,70 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
   check("AX-23", "sale to nonexistent buyer account rejected", bad, "BUYER_NOT_FOUND");
 }
 {
-  // near-limit spend from a PREVIOUS month window must not block this month's purchase
+  // near-limit spend from a PREVIOUS month window must not block this month's purchase.
+  // The CI seed agent has a zero prepaid wallet, so provision only the one-unit
+  // test cost and restore the exact wallet/ledger/inventory state in finally.
   const before = { spend: agent.monthlySpendKobo, month: agent.spendMonth };
+  const walletBefore = await db.wallet.findUnique({ where: { agentId: agent.id } });
+  const wallet = walletBefore ?? await db.wallet.create({ data: { agentId: agent.id } });
+  const ledgerBefore = new Set((await db.walletLedger.findMany({ where: { walletId: wallet.id }, select: { id: true } })).map((row) => row.id));
+  const inventoryBefore = await db.agentInventory.findUnique({ where: { agentId_productId: { agentId: agent.id, productId: vProduct.id } } });
+  const centralVoucherBefore = await db.voucher.findFirst({
+    where: { productId: vProduct.id, status: "AVAILABLE", ownerAgentId: null },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, code: true, wholesaleCost: true, soldAt: true, soldToAccount: true },
+  });
+  let purchasedCodes: string[] = [];
   try {
+    await db.wallet.update({ where: { id: wallet.id }, data: { balance: Math.max(wallet.balance, vProduct.wholesalePrice ?? 0) } });
     await db.agent.update({ where: { id: agent.id }, data: { monthlySpendKobo: 499_999_000, spendMonth: "2000-01" } }); // ₦4,999,990 of the ₦5,000,000 limit (fits INT)
     const res = await agentPurchase({ agentId: agent.id, productId: vProduct.id, quantity: 1, actor: ACTOR });
+    purchasedCodes = res.codes;
     const after = await db.agent.findUnique({ where: { id: agent.id } });
-    const curMonth = new Date().toISOString().slice(0, 7);
+    const curMonth = new Date(Date.now() + 60 * 60_000).toISOString().slice(0, 7); // Lagos UTC+1 month boundary
     const resetOk = res.transferred === 1 && after!.spendMonth === curMonth && after!.monthlySpendKobo === (vProduct.wholesalePrice ?? 0);
     check("AX-24", "monthly spend counter resets on month rollover (FR-AGT-007)", resetOk,
       `pre spend ₦${(before.spend / 100).toLocaleString()} (month ${before.month ?? "null"}) -> post ₦${((after!.monthlySpendKobo) / 100).toLocaleString()} (month ${after!.spendMonth})`);
-    // drop the test purchase unit from the snapshot ledger
-    await db.agentInventory.update({
-      where: { agentId_productId: { agentId: agent.id, productId: vProduct.id } },
-      data: { quantity: Math.max(0, (await db.agentInventory.findUnique({ where: { agentId_productId: { agentId: agent.id, productId: vProduct.id } } }))!.quantity - 1) },
-    });
-    const bought = await db.voucher.findFirst({ where: { ownerAgentId: agent.id, productId: vProduct.id, status: "PURCHASED" }, orderBy: { createdAt: "desc" } });
-    if (bought) {
-      await db.voucherTransaction.deleteMany({ where: { voucherId: bought.id, type: "PURCHASED_BY_AGENT", actor: ACTOR.name } });
-      await db.voucher.delete({ where: { id: bought.id } });
-    }
   } finally {
-    // always restore a sane current-month spend regardless of test outcome
-    await db.agent.update({ where: { id: agent.id }, data: { monthlySpendKobo: 21_125_000, spendMonth: new Date().toISOString().slice(0, 7) } });
+    // Restore exactly the state this probe changed; never assume a pre-funded
+    // agent wallet or delete a pre-existing PURCHASED voucher.
+    if (purchasedCodes.length) {
+      const bought = await db.voucher.findMany({ where: { code: { in: purchasedCodes } }, select: { id: true } });
+      const ids = bought.map((row) => row.id);
+      await db.voucherTransaction.deleteMany({ where: { voucherId: { in: ids }, type: "PURCHASED_BY_AGENT" } });
+      for (const row of bought) {
+        if (!centralVoucherBefore || row.id !== centralVoucherBefore.id) {
+          throw new Error("AX-24 cleanup could not match the purchased central voucher snapshot");
+        }
+        await db.voucher.update({
+          where: { id: row.id },
+          data: {
+            status: "AVAILABLE",
+            ownerAgent: { disconnect: true },
+            wholesaleCost: centralVoucherBefore.wholesaleCost,
+            soldAt: centralVoucherBefore.soldAt,
+            soldToAccount: centralVoucherBefore.soldToAccount,
+          },
+        });
+      }
+    }
+    if (inventoryBefore) {
+      await db.agentInventory.update({
+        where: { id: inventoryBefore.id },
+        data: { quantity: inventoryBefore.quantity, wholesaleCostSnapshot: inventoryBefore.wholesaleCostSnapshot },
+      });
+    } else {
+      await db.agentInventory.deleteMany({ where: { agentId: agent.id, productId: vProduct.id } });
+    }
+    const ledgerAfter = await db.walletLedger.findMany({ where: { walletId: wallet.id }, select: { id: true } });
+    const newLedgerIds = ledgerAfter.map((row) => row.id).filter((id) => !ledgerBefore.has(id));
+    if (newLedgerIds.length) await db.walletLedger.deleteMany({ where: { id: { in: newLedgerIds } } });
+    if (walletBefore) {
+      await db.wallet.update({ where: { id: wallet.id }, data: { balance: walletBefore.balance } });
+    } else {
+      await db.wallet.delete({ where: { id: wallet.id } });
+    }
+    await db.agent.update({ where: { id: agent.id }, data: { monthlySpendKobo: before.spend, spendMonth: before.month } });
   }
 }
 {
@@ -460,12 +611,13 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
   const failed = await db.payment.create({ data: { reference: `PAY-AX28-${TS}`, status: "FAILED", provider: "MOCK", amount: 100_000, customerAccountId: acct!.id, walletId: acct!.wallet!.id, initiatedAt: new Date(), failureReason: "fixture" } });
   const ghost = await db.payment.create({ data: { reference: `PAY-AX29-${TS}`, status: "SUCCESSFUL", provider: "MOCK", amount: 100_000, customerAccountId: acct!.id, walletId: acct!.wallet!.id, initiatedAt: new Date(), confirmedAt: new Date() } });
   try {
-    const r1 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: failed.id, reason: "adversarial probe" });
-    const r2 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: ghost.id, reason: "adversarial probe" });
-    const rejected = (s: number) => s >= 400 && s < 500;
-    check("AX-28", "refunding a FAILED payment is refused (no money was captured)", rejected(r1.status),
+    const r1 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: failed.id, reason: "adversarial probe", destination: "WALLET", idempotencyKey: `ax28-refund-${TS}` });
+    const r2 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: ghost.id, reason: "adversarial probe", destination: "WALLET", idempotencyKey: `ax29-refund-${TS}` });
+    check("AX-28", "refunding a FAILED payment is refused before any wallet credit (INVALID_STATUS)",
+      r1.status === 409 && r1.json?.error?.code === "INVALID_STATUS",
       `HTTP ${r1.status} ${JSON.stringify(r1.json?.error ?? "")}`);
-    check("AX-29", "refunding a SUCCESSFUL payment with no settlement ledger row is refused", rejected(r2.status),
+    check("AX-29", "refunding a SUCCESSFUL payment without committed funding ledger is refused",
+      r2.status === 409 && r2.json?.error?.code === "SETTLEMENT_LEDGER_INTEGRITY",
       `HTTP ${r2.status} ${JSON.stringify(r2.json?.error ?? "")}`);
   } finally {
     await db.payment.delete({ where: { id: failed.id } });
@@ -520,33 +672,37 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
   }
 }
 {
-  // AX-34: concurrent/duplicate refunds double-credited the wallet — the refund
-  // gate is now an ATOMIC CLAIM (SUCCESSFUL -> REFUNDED conditional update) taken
-  // before any credit; the second refund must 409 and the wallet is credited once.
+  // AX-34: duplicate requests with the same idempotency key must replay the
+  // committed refund without issuing a second wallet credit.
   const acct = await db.customerAccount.findFirst({ include: { wallet: true } });
   const wallet = acct!.wallet!;
   const before = (await db.wallet.findUnique({ where: { id: wallet.id } }))!.balance;
   const paid = await db.payment.create({ data: { reference: `PAY-AX34-${TS}`, status: "SUCCESSFUL", provider: "MOCK", amount: 100_000, customerAccountId: acct!.id, walletId: wallet.id, initiatedAt: new Date(), confirmedAt: new Date() } });
   await db.walletLedger.create({ data: { walletId: wallet.id, direction: "CREDIT", amount: 100_000, balanceAfter: before, type: "FUNDING", reference: `FUND-${paid.reference}`, note: "ax34 fixture" } });
   try {
-    const r1 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: paid.id, reason: "double-refund probe" });
-    const r2 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: paid.id, reason: "double-refund probe" });
+    const idem = `ax34-refund-${TS}`;
+    const r1 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: paid.id, amountNaira: 500, reason: "double-refund probe", destination: "WALLET", idempotencyKey: idem });
+    const r2 = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: paid.id, amountNaira: 500, reason: "double-refund probe", destination: "WALLET", idempotencyKey: idem });
     const after = (await db.wallet.findUnique({ where: { id: wallet.id } }))!.balance;
-    const refundRows = await db.walletLedger.count({ where: { reference: { startsWith: `REF-${paid.reference}` } } });
-    check("AX-34", "double refund refused by atomic claim — wallet credited exactly once",
-      r1.status === 201 && r2.status >= 400 && r2.status < 500 && refundRows === 1 && after - before === 100_000,
-      `refund HTTP ${r1.status}, repeat HTTP ${r2.status} (claimed/status-gated), REF rows ${refundRows}, balance delta ${after - before} kobo`);
+    const refundRef = r1.json?.data?.refund?.reference;
+    const refundRows = refundRef ? await db.walletLedger.count({ where: { reference: `REFUND-${refundRef}` } }) : 0;
+    check("AX-34", "same refund idempotency key replays without a second wallet credit",
+      r1.status === 201 && r2.status === 200 && r2.json?.data?.deduplicated === true && refundRows === 1 && after - before === 50_000,
+      `refund HTTP ${r1.status}, replay HTTP ${r2.status}, REFUND rows ${refundRows}, balance delta ${after - before} kobo`);
   } finally {
     // neutralise: refund row(s), settlement fixture row, payment, wallet balance.
     // The FUND- fixture row is a LEDGER-ONLY artifact (balance never moved when it was
     // created), so the balance correction must be the probe's ACTUAL delta, not the
     // ledger-row sum — decrementing the row sum once drained 100_000 kobo per run.
-    const refs = await db.walletLedger.findMany({ where: { OR: [{ reference: `FUND-${paid.reference}` }, { reference: { startsWith: `REF-${paid.reference}` } }] } });
+    const refs = await db.walletLedger.findMany({ where: { OR: [{ reference: `FUND-${paid.reference}` }, { note: { contains: paid.reference } }] } });
     await db.walletLedger.deleteMany({ where: { id: { in: refs.map((r) => r.id) } } });
     const wNow = await db.wallet.findUnique({ where: { id: wallet.id } });
     const drift = (wNow?.balance ?? before) - before;
     if (drift > 0) await db.wallet.update({ where: { id: wallet.id }, data: { balance: { decrement: drift } } });
     else if (drift < 0) await db.wallet.update({ where: { id: wallet.id }, data: { balance: { increment: -drift } } });
+    const refundIds = (await db.refund.findMany({ where: { paymentId: paid.id }, select: { id: true } })).map((row) => row.id);
+    await db.refundEvent.deleteMany({ where: { refundId: { in: refundIds } } });
+    await db.refund.deleteMany({ where: { id: { in: refundIds } } });
     await db.payment.delete({ where: { id: paid.id } });
   }
 }
@@ -556,13 +712,14 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
   const acct = await db.customerAccount.findFirst({ include: { wallet: true } });
   const wallet = acct!.wallet!;
   const before = (await db.wallet.findUnique({ where: { id: wallet.id } }))!.balance;
-  const paid = await db.payment.create({ data: { reference: `PAY-AX35-${TS}`, status: "SUCCESSFUL", provider: "MOCK", amount: 100_000, customerAccountId: acct!.id, walletId: wallet.id, initiatedAt: new Date(), confirmedAt: new Date() } });
+  const paid = await db.payment.create({ data: { reference: `PAY-AX35-${TS}`, status: "SUCCESSFUL", provider: "MOCK", amount: 100_000, refundedAmount: 60_000, customerAccountId: acct!.id, walletId: wallet.id, initiatedAt: new Date(), confirmedAt: new Date() } });
   await db.walletLedger.create({ data: { walletId: wallet.id, direction: "CREDIT", amount: 100_000, balanceAfter: before, type: "FUNDING", reference: `FUND-${paid.reference}`, note: "ax35 fixture" } });
   await db.walletLedger.create({ data: { walletId: wallet.id, direction: "CREDIT", amount: 60_000, balanceAfter: before + 60_000, type: "REFUND", reference: `REF-${paid.reference}-${TS}legacy`, note: "ax35 legacy partial refund" } });
   try {
-    const r = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: paid.id, reason: "cap probe" });
-    check("AX-35", "refund beyond Σ prior refunds is capped (VALIDATION)", r.status === 400 && String(r.json?.error?.message ?? "").includes("cap"),
-      `HTTP ${r.status} ${JSON.stringify(r.json?.error?.message ?? "")}`);
+    const r = await call(FINANCE, "POST", "/api/payments/refund", { paymentId: paid.id, amountNaira: 500, reason: "cap probe", destination: "WALLET", idempotencyKey: `ax35-refund-${TS}` });
+    check("AX-35", "refund beyond the remaining captured amount is capped (REFUND_CAP_EXCEEDED)",
+      r.status === 409 && r.json?.error?.code === "REFUND_CAP_EXCEEDED",
+      `HTTP ${r.status} ${JSON.stringify(r.json?.error ?? "")}`);
   } finally {
     // Fixture rows (FUND-, legacy REF-) never touched the balance and the capped refund
     // was refused, so the true delta is 0 — correct the balance by the ACTUAL delta,
@@ -621,35 +778,35 @@ let portalToken40 = "";
   check("AX-37", "wallet fund above the ₦1,000,000 cap is a clean 422", r === 422 || r === 400, `HTTP ${r}`);
 }
 {
-  // AX-38: register per-EMAIL bucket — XFF rotation previously defeated the
+  // AX-38: register per-EMAIL bucket — client-IP rotation previously defeated the
   // per-IP limit and scripted registration minted unlimited identities.
   const email = `reg.bomb.${TS}@heedfx.ng`;
   let last = 0, got429 = 0;
   for (let i = 0; i < 6; i++) {
     const r = await fetch(`${BASE}/api/mobile/auth/register`, {
-      method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": `10.77.${i}.1` },
+      method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": `10.77.${i}.1` },
       body: JSON.stringify({ name: "Reg Bomb", email, password: "reg-bomb-77" }),
     });
     last = r.status;
     if (r.status === 429) got429++;
   }
-  check("AX-38", "register is rate limited per account (XFF-rotation-proof)", got429 >= 1 && last === 429,
+  check("AX-38", "register is rate limited per account (client-IP-rotation-proof)", got429 >= 1 && last === 429,
     `${got429} of 6 attempts hit 429 (final HTTP ${last})`);
 }
 {
   // AX-39: password reset per-ACCOUNT bucket — each hit used to OVERWRITE the
-  // victim's pending code (reset-bombing channel via spoofable XFF).
+  // victim's pending code (reset-bombing channel via spoofable client-IP headers).
   const email = `reset.bomb.${TS}@heedfx.ng`;
   let last = 0, got429 = 0;
   for (let i = 0; i < 5; i++) {
     const r = await fetch(`${BASE}/api/mobile/auth/reset`, {
-      method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": `10.78.${i}.1` },
+      method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": `10.78.${i}.1` },
       body: JSON.stringify({ email }),
     });
     last = r.status;
     if (r.status === 429) got429++;
   }
-  check("AX-39", "password reset is rate limited per account (XFF-rotation-proof)", got429 >= 1 && last === 429,
+  check("AX-39", "password reset is rate limited per account (client-IP-rotation-proof)", got429 >= 1 && last === 429,
     `${got429} of 5 attempts hit 429 (final HTTP ${last})`);
 }
 {
@@ -657,9 +814,16 @@ let portalToken40 = "";
   // session previously survived the credential change (14-day sessions).
   const email = `reset.revoke.${TS}@heedfx.ng`;
   const reg = await call(null, "POST", "/api/mobile/auth/register", { name: "Revoke Probe", email, password: "old-pass-77" });
+  const registrationCode = reg.json?.data?.devVerificationCode;
+  const registrationVerify = registrationCode
+    ? await call(null, "POST", "/api/mobile/auth/verify", { email, code: registrationCode })
+    : { status: 0, json: null };
   const lr = await call(null, "POST", "/api/mobile/auth/login", { email, password: "old-pass-77" });
   const tokenA = lr.json?.data?.token ?? "";
-  const resetReq = await call(null, "POST", "/api/mobile/auth/reset", { email });
+  const resetReq = await fetch(`${BASE}/api/mobile/auth/reset`, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": "10.93.0.40" },
+    body: JSON.stringify({ email }),
+  }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }));
   const code = resetReq.json?.data?.devVerificationCode;
   let verifyOk = 0, oldSessionStatus = 0;
   if (code && tokenA) {
@@ -680,8 +844,8 @@ let portalToken40 = "";
     await db.customer.delete({ where: { id: probeUser.account.customerId } });
   }
   check("AX-40", "password reset revokes all live sessions (old token dead)",
-    reg.status === 201 && verifyOk === 200 && oldSessionStatus === 401,
-    `register ${reg.status}, verify ${verifyOk}, old-token /home HTTP ${oldSessionStatus}`);
+    reg.status === 201 && registrationVerify.status === 200 && lr.status === 200 && !!tokenA && !!code && verifyOk === 200 && oldSessionStatus === 401,
+    `register ${reg.status}, contact verify ${registrationVerify.status}, login ${lr.status}, reset ${resetReq.status} code=${!!code}, reset verify ${verifyOk}, old-token /home HTTP ${oldSessionStatus}`);
 }
 {
   // AX-41: notifications POST with an abusive ids payload — a multi-megabyte
@@ -754,7 +918,7 @@ let portalToken40 = "";
     // AX-43: NAS binding — correct credentials replayed from a DIFFERENT known NAS rejected
     const wrongNas = await fetch(`${BASE}/api/aaa/radius/authorize`, {
       method: "POST", headers: { ...authHeaders, "X-Forwarded-For": "10.90.0.1" },
-      body: JSON.stringify({ userName: service.networkIdentity, password: "radius-pw-9", nasIdentifier: nasDecoy.code }),
+      body: JSON.stringify({ userName: service.networkIdentity, password: "radius-pw-9", nasIdentifier: nasDecoy.code, radiusSourceIp: nasDecoy.ipAddress }),
     }).then(async (x) => ({ status: x.status, json: await x.json().catch(() => null) }));
     const auditRow = await db.auditLog.findFirst({ where: { action: "RADIUS_AUTH_REJECT", afterJson: { contains: "NAS_MISMATCH" }, createdAt: { gte: new Date(Date.now() - 60_000) } } });
     // AX-44: generic reject body — no SERVICE_*/VOUCHER_* oracle in the HTTP response
@@ -772,12 +936,12 @@ let portalToken40 = "";
     // Acct-Input-Gigawords. Reject the entire snapshot before session/usage mutation.
     const start = await fetch(`${BASE}/api/aaa/radius/accounting`, {
       method: "POST", headers: { ...authHeaders, "X-Forwarded-For": "10.90.0.3" },
-      body: JSON.stringify({ statusType: "START", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity, nasIdentifier: nasBound.code, inputOctets: 1000, outputOctets: 1000, sessionTimeSec: 5 }),
+      body: JSON.stringify({ statusType: "START", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity, nasIdentifier: nasBound.code, radiusSourceIp: nasBound.ipAddress, inputOctets: 1000, outputOctets: 1000, sessionTimeSec: 5 }),
     }).then((x) => x.status);
     const beforeInflation = await db.subscription.findUnique({ where: { id: sub.id }, select: { dataUsedMb: true } });
     const inflated = await fetch(`${BASE}/api/aaa/radius/accounting`, {
       method: "POST", headers: { ...authHeaders, "X-Forwarded-For": "10.90.0.3" },
-      body: JSON.stringify({ statusType: "INTERIM", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity, nasIdentifier: nasBound.code, inputGigawords: 2000000000, inputOctets: 0, outputGigawords: 0, outputOctets: 0, sessionTimeSec: 60 }),
+      body: JSON.stringify({ statusType: "INTERIM", sessionKey: `ax-sess-${TS}`, userName: service.networkIdentity, nasIdentifier: nasBound.code, radiusSourceIp: nasBound.ipAddress, inputGigawords: 2000000000, inputOctets: 0, outputGigawords: 0, outputOctets: 0, sessionTimeSec: 60 }),
     }).then(async (x) => ({ status: x.status, json: await x.json().catch(() => null) }));
     const after = await db.subscription.findUnique({ where: { id: sub.id }, select: { dataUsedMb: true } });
     const sessionAfterInflation = await db.radiusSession.findUnique({
@@ -870,10 +1034,11 @@ let portalToken40 = "";
   const shortcut = await call(MARKETING, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: campId, status: "LIVE" });
   const selfApprove = await call(MARKETING, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: campId, status: "APPROVED" });
   const secondApprove = await call(SUPER, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: campId, status: "APPROVED" });
+  const placementApprove = await call(SUPER, "POST", "/api/advertising", { action: "SET_PLACEMENT_STATUS", placementId, status: "ACTIVE" });
   const goLive = await call(SUPER, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: campId, status: "LIVE" });
-  check("AX-48", "four-eyes: creator cannot approve/go-live; PENDING_APPROVAL never serves",
-    !beforeServable && shortcut.status === 400 && selfApprove.status === 409 && String(selfApprove.json?.error?.message ?? "").includes("SELF_APPROVAL_FORBIDDEN") && secondApprove.status === 200 && goLive.status === 200,
-    `PENDING->LIVE HTTP ${shortcut.status}, self-approve HTTP ${selfApprove.status} SELF_APPROVAL_FORBIDDEN, second reviewer approve/live HTTP ${secondApprove.status}/${goLive.status}, placement not servable before approval`);
+  check("AX-48", "four-eyes: creator cannot approve/go-live; campaign and placement require independent approval",
+    !beforeServable && shortcut.status === 400 && selfApprove.status === 409 && String(selfApprove.json?.error?.message ?? "").includes("SELF_APPROVAL_FORBIDDEN") && secondApprove.status === 200 && placementApprove.status === 200 && goLive.status === 200,
+    `campaign approve HTTP ${secondApprove.status}, placement approve HTTP ${placementApprove.status}, go-live HTTP ${goLive.status}; creator self-approval HTTP ${selfApprove.status}`);
 
   // customer portal session (separate credential space from staff)
   async function mobileLogin(): Promise<string> {
@@ -881,7 +1046,9 @@ let portalToken40 = "";
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: "demo.customer@heedfx.test", password: "demo-pass-2026", deviceLabel: "verify-adversarial" }),
     });
-    return (res.headers.get("set-cookie") ?? "").split(";")[0];
+    const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0];
+    if (res.status !== 200 || !cookie) console.log(`      mobile demo login diagnostic: HTTP ${res.status} ${JSON.stringify(await res.json().catch(() => null))}`);
+    return cookie;
   }
   const custCookie = await mobileLogin();
   const portal = await db.customerPortalUser.findUnique({ where: { email: "demo.customer@heedfx.test" } });
@@ -910,7 +1077,7 @@ let portalToken40 = "";
   const serve1 = await call(null, "GET", "/api/ads/serve", undefined, custCookie);
   const servedId = serve1.json?.data?.ad?.placementId ?? "";
   const counterAfterServe = servedId ? ((await db.advertisementPlacement.findUnique({ where: { id: servedId } }))?.impressions ?? -1) : -1;
-  const pixel = await fetch(`${BASE}/api/ads/${servedId}`, { headers: { "X-Forwarded-For": "10.87.0.1" } });
+  const pixel = await fetch(`${BASE}/api/ads/${servedId}`, { headers: { Cookie: custCookie, "X-Real-IP": "10.87.0.1" } });
   const counterAfterPixel = servedId ? ((await db.advertisementPlacement.findUnique({ where: { id: servedId } }))?.impressions ?? -1) : -1;
   const pixelEvt = servedId ? await db.adImpression.findFirst({ where: { placementId: servedId }, orderBy: { createdAt: "desc" } }) : null;
   // targeting gate: only a HOTSPOT-targeted campaign stays LIVE; viewer is RESIDENTIAL
@@ -920,8 +1087,10 @@ let portalToken40 = "";
     startsAt: new Date(Date.now() - 864e5).toISOString(), targeting: { customerTypes: ["HOTSPOT"] },
   });
   const camp2Id = camp2Res.json?.data?.campaign?.id;
-  await call(MARKETING, "POST", "/api/advertising", { action: "CREATE_PLACEMENT", campaignId: camp2Id, name: `AX Hotspot Tile ${TS}`, surface: "CUSTOMER_APP", creativeTitle: "Hotspot only" });
+  const camp2PlacementRes = await call(MARKETING, "POST", "/api/advertising", { action: "CREATE_PLACEMENT", campaignId: camp2Id, name: `AX Hotspot Tile ${TS}`, surface: "CUSTOMER_APP", creativeTitle: "Hotspot only" });
+  const camp2PlacementId = camp2PlacementRes.json?.data?.placement?.id;
   await call(SUPER, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: camp2Id, status: "APPROVED" });
+  await call(SUPER, "POST", "/api/advertising", { action: "SET_PLACEMENT_STATUS", placementId: camp2PlacementId, status: "ACTIVE" });
   await call(SUPER, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: camp2Id, status: "LIVE" });
   await call(SUPER, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: campId, status: "PAUSED" });
   const targetedServe = await call(null, "GET", "/api/ads/serve", undefined, custCookie);
