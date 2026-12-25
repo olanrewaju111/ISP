@@ -28,6 +28,7 @@ Restart/recreate the application container after changing environment variables.
 - HotSpot hand-back and connect: selected diagnostic stages are written to the audit trail only when structured logging and the HotSpot category are enabled. URL/query snapshots redact credential and personal-identifier query keys; caller IPs and subscription references are fingerprinted. User-agent values are fingerprinted, not stored raw.
 - RADIUS authorize/accounting: correlated request, parsed lifecycle attributes, processing outcome, anomaly and duration events. Usernames, session identifiers, caller/source IPs, and user-agent values are fingerprinted or masked rather than logged raw.
 - NAS health monitor: authenticated scheduled RouterOS REST probes for ONLINE MikroTik devices with management credentials. Success updates `NASDevice.lastSeenAt` and observed RouterOS version; failures emit NAS-fingerprinted warning events without changing the operator-managed ONLINE/OFFLINE status. This is management-plane health, not proof of RADIUS or CoA reachability.
+- RouterOS remote syslog: optional Vector UDP receiver forwards private-network RouterOS messages into local Loki storage. Events are labeled with observed source IP, router identity, facility and severity. This is a separate appliance telemetry stream; UDP syslog is unauthenticated/unencrypted and must be firewalled to exact NAS source IPs. Loki query access is loopback-only by default.
 
 ## AAA infrastructure and RouterOS coverage boundaries
 
