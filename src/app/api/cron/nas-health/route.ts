@@ -52,7 +52,7 @@ async function probeNas(device: {
       typeof payload.version === "string" ? payload.version.slice(0, 80) : null;
     await db.nASDevice.update({
       where: { id: device.id },
-      data: { lastSeenAt: new Date(), ...(version ? { softwareVersion: version } : {}) },
+      data: { managementLastSeenAt: new Date(), ...(version ? { softwareVersion: version } : {}) },
     });
     return "REACHABLE";
   } catch (error) {
