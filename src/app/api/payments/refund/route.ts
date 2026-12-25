@@ -177,21 +177,6 @@ export async function POST(req: NextRequest) {
       where: { id: paymentId },
     });
     if (!payment) throw new ApiError("NOT_FOUND", "Payment not found", 404);
-    const captured = payment.capturedAmount ?? (payment.status === "SUCCESSFUL" ? payment.amount : 0);
-    const isCapturedMismatch = payment.status === "FAILED" && payment.capturedAmount !== null;
-    if (payment.status !== "SUCCESSFUL" && !isCapturedMismatch) {
-      throw new ApiError("INVALID_STATUS", "Only successful payments or verified captured-amount mismatches can be refunded", 409);
-    }
-    if (!Number.isSafeInteger(captured) || captured <= 0 || captured > MAX_KOBO) {
-      throw new ApiError("CAPTURE_NOT_VERIFIED", "No valid captured amount is recorded; manual provider reconciliation is required", 409);
-    }
-
-    const availableCapture = remainingRefundableKobo(captured, payment.refundedAmount, payment.refundReservedAmount);
-    if (availableCapture === null) throw new ApiError("REFUND_TOTALS_INVALID", "Refund totals exceed or invalidate the captured amount", 409);
-    const amount = body.amountNaira === undefined ? availableCapture : money2dp(body.amountNaira);
-    if (amount === null || !Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_KOBO) {
-      throw new ApiError("VALIDATION", "Refund amount must be a positive amount with at most 2 decimal places");
-    }
     const idem = `refund:${payment.id}:${idempotencyKey}`;
     const existing = await db.refund.findUnique({ where: { idempotencyKey: idem }, include: { events: { orderBy: { createdAt: "asc" } } } });
     if (existing) {
@@ -227,6 +212,21 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    const captured = payment.capturedAmount ?? (payment.status === "SUCCESSFUL" ? payment.amount : 0);
+    const isCapturedMismatch = payment.status === "FAILED" && payment.capturedAmount !== null;
+    if (payment.status !== "SUCCESSFUL" && !isCapturedMismatch) {
+      throw new ApiError("INVALID_STATUS", "Only successful payments or verified captured-amount mismatches can be refunded", 409);
+    }
+    if (!Number.isSafeInteger(captured) || captured <= 0 || captured > MAX_KOBO) {
+      throw new ApiError("CAPTURE_NOT_VERIFIED", "No valid captured amount is recorded; manual provider reconciliation is required", 409);
+    }
+
+    const availableCapture = remainingRefundableKobo(captured, payment.refundedAmount, payment.refundReservedAmount);
+    if (availableCapture === null) throw new ApiError("REFUND_TOTALS_INVALID", "Refund totals exceed or invalidate the captured amount", 409);
+    const amount = body.amountNaira === undefined ? availableCapture : money2dp(body.amountNaira);
+    if (amount === null || !Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_KOBO) {
+      throw new ApiError("VALIDATION", "Refund amount must be a positive amount with at most 2 decimal places");
+    }
     const isPortalSale = payment.purpose.startsWith("VOUCHER_PURCHASE:");
     const remainingCapture = availableCapture;
     if ((isPortalSale || isCapturedMismatch) && (destination !== "ORIGINAL_METHOD" || amount !== remainingCapture)) {
