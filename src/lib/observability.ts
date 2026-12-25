@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 
 type LogLevel = "debug" | "info" | "warn" | "error";
 type LogData = Record<string, unknown>;
@@ -118,6 +118,13 @@ function sanitize(value: unknown, key = "", depth = 0): unknown {
     return out;
   }
   return String(value);
+}
+
+/** Stable pseudonymous fingerprints are emitted only when a dedicated secret is configured. */
+export function fingerprintLogValue(value: string): string | null {
+  const secret = (process.env.HFX_LOG_FINGERPRINT_SECRET ?? "").trim();
+  if (Buffer.byteLength(secret, "utf8") < 32) return null;
+  return createHmac("sha256", secret).update(value, "utf8").digest("hex").slice(0, 16);
 }
 
 export function sanitizeLogData(value: unknown): unknown { return sanitize(value); }
