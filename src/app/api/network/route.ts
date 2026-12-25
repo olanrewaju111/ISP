@@ -270,7 +270,7 @@ export async function GET(req: NextRequest) {
         apiConfigured: Boolean(d.apiBaseUri && d.apiUsername && d.apiSecret),
         coaConfigured: Boolean(d.coaSecret),
         capabilities: JSON.parse(d.capabilitiesJson || "{}"),
-        interimIntervalSec: d.interimIntervalSec, lastSeenAt: d.lastSeenAt,
+        interimIntervalSec: d.interimIntervalSec, lastSeenAt: d.lastSeenAt, managementLastSeenAt: d.managementLastSeenAt,
         services: d._count.services,
         activeSessions: activeSessionCounts.find((count) => count.nasDeviceId === d.id)?._count ?? 0,
         policies: d._count.gatewayPolicies,
