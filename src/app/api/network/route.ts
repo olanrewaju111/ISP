@@ -510,7 +510,15 @@ export async function POST(req: NextRequest) {
           });
           const info = res.ok ? (await res.json().catch(() => ({}))) as Record<string, unknown> : {};
           if (res.ok) {
-            await db.nASDevice.updateMany({ where: { id: device.id }, data: { lastSeenAt: new Date() } });
+            await db.nASDevice.updateMany({ where: { id: device.id }, data: { lastSeenAt: new Date() } }).catch((error) => {
+              console.warn(JSON.stringify({
+                event: "NAS_LAST_SEEN_UPDATE_FAILED",
+                source: "NAS_DEVICE_TEST",
+                nasDeviceId: device.id,
+                correlationId,
+                message: error instanceof Error ? error.message.slice(0, 160) : "unknown",
+              }));
+            });
           }
           await audit({
             actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id,
