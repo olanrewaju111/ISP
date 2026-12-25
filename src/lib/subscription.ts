@@ -257,24 +257,30 @@ export async function activateSubscriptionInternal(subId: string, activationTime
   // carry the status we validated; a lost race re-reads — if a concurrent
   // activation won, idempotent success; otherwise the state moved somewhere we
   // must not override.
-  const done = await db.subscription.updateMany({
-    where: { id: subId, status: sub.status },
-    data: {
-      status: "ACTIVE",
-      activationTime,
-      expiryTime: expiry,
-      fupState: sub.product.fupPolicyId ? "NORMAL" : "NOT_APPLICABLE",
-      renewalAttempts: 0,
-    },
+  const activated = await db.$transaction(async (tx) => {
+    const done = await tx.subscription.updateMany({
+      where: { id: subId, status: sub.status },
+      data: {
+        status: "ACTIVE",
+        activationTime,
+        expiryTime: expiry,
+        fupState: sub.product.fupPolicyId ? "NORMAL" : "NOT_APPLICABLE",
+        renewalAttempts: 0,
+      },
+    });
+    if (done.count !== 1) return false;
+    // Lifecycle history is part of the state transition. If event persistence
+    // fails, the ACTIVE write rolls back and the processor can safely retry.
+    await tx.subscriptionEvent.create({
+      data: { subscriptionId: subId, event: "ACTIVATED", fromStatus: sub.status, toStatus: "ACTIVE", actor: actor?.name ?? "system", note: `Valid until ${expiry.toISOString().slice(0, 10)}`, correlationId },
+    });
+    return true;
   });
-  if (done.count === 0) {
+  if (!activated) {
     const now = await db.subscription.findUnique({ where: { id: subId }, select: { status: true } });
     if (now?.status === "ACTIVE") return; // concurrent activation won — idempotent no-op
     throw new SubError("CONCURRENT_MODIFICATION", `Subscription state moved to ${now?.status ?? "?"} during activation`);
   }
-  await db.subscriptionEvent.create({
-    data: { subscriptionId: subId, event: "ACTIVATED", fromStatus: sub.status, toStatus: "ACTIVE", actor: actor?.name ?? "system", note: `Valid until ${expiry.toISOString().slice(0, 10)}`, correlationId },
-  });
   await audit({ actor, action: "SUBSCRIPTION_ACTIVATE", entityType: "Subscription", entityId: subId, before: { status: sub.status }, after: { status: "ACTIVE", expiry }, correlationId });
 
   // HotSpot service profiles are carried in the RADIUS Access-Accept on
@@ -541,11 +547,25 @@ export async function runRenewalProcessor(correlationId?: string): Promise<{ att
     },
     take: 50,
   });
-  let renewed = 0, failed = 0;
-  for (const sub of due) {
-    const result = await renewSubscription(sub.id, null, { correlationId: corr });
-    if (result.renewed) renewed++; else failed++;
-  }
+  let renewed = 0, failed = 0, attempted = 0;
+  const processOne = async (sub: { id: string; reference: string }) => {
+    attempted++;
+    try {
+      const result = await renewSubscription(sub.id, null, { correlationId: corr });
+      if (result.renewed) renewed++; else failed++;
+    } catch (error) {
+      // A bad record or transient provider/database error must not abort the
+      // remaining renewal batch or prevent later processor stages from running.
+      failed++;
+      console.error("[renewal-processor] subscription renewal failed", {
+        subscriptionId: sub.id,
+        reference: sub.reference,
+        correlationId: corr,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  for (const sub of due) await processOne(sub);
   // Grace pass: expired auto-renew subscriptions inside their grace window retry on schedule
   const grace = await db.subscription.findMany({
     where: {
@@ -556,10 +576,8 @@ export async function runRenewalProcessor(correlationId?: string): Promise<{ att
   });
   for (const sub of grace) {
     if (sub.renewalAttempts >= sub.maxRenewalAttempts) continue;
-    const result = await renewSubscription(sub.id, null, { correlationId: corr });
-    if (result.renewed) renewed++; else failed++;
+    await processOne(sub);
   }
-  const attempted = due.length + grace.length;
   if (attempted) await audit({ actor: null, action: "PROCESSOR_RENEWAL_RUN", entityType: "System", entityId: "renewal-processor", after: { attempted, renewed, failed, graceRetries: grace.length }, correlationId: corr });
   return { attempted, renewed, failed };
 }
