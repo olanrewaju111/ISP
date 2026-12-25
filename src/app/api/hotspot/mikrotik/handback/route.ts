@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
       `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
   const fingerprintMac = (value: string | null) => value ? createHash("sha256").update(value.toUpperCase()).digest("hex").slice(0, 16) : null;
   const isSensitiveQueryKey = (key: string) =>
-    /(password|passwd|secret|token|authorization|cookie|voucher|(^|[_-])code($|[_-])|chap|credential|api.?key|session|email|e-mail|phone|mobile|msisdn|mac(?:address)?|ip(?:address)?|customer.?id|subscriber.?id|transaction.?id|provider.?ref|reference|user.?name|username|calling.?station|called.?station)/i.test(key);
+    /(password|passwd|secret|token|authorization|cookie|voucher|(^|[_-])code($|[_-])|chap|credential|api.?key|session|email|e-mail|phone|mobile|msisdn|mac(?:address)?|ip(?:address)?|customer.?id|subscriber.?id|transaction.?id|provider.?ref|reference|user.?name|username|calling.?station|called.?station|dst|url|uri|redirect|return.?url|callback.?url|target)/i.test(key);
   const queryDetails = (u: URL) => {
     const entries = [...u.searchParams.entries()];
     return {
