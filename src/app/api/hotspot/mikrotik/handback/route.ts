@@ -8,6 +8,7 @@ import { safeBrowsingTarget } from "@/lib/portal-url";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 import { audit, newCorrelationId } from "@/lib/audit";
+import { isLogEnabled } from "@/lib/observability";
 
 /**
  * Public RouterOS hand-back endpoint. Trace URL composition and request context
@@ -18,6 +19,7 @@ export async function POST(req: NextRequest) {
   const correlationId = suppliedTraceId && /^[a-zA-Z0-9-]{8,80}$/.test(suppliedTraceId)
     ? suppliedTraceId : newCorrelationId("mwc-handback");
   const trace = async (stage: string, outcome: "STARTED" | "PASS" | "FAIL", detail: Record<string, unknown> = {}) => {
+    if (!isLogEnabled("hotspot")) return;
     await audit({
       actor: null,
       action: "HOTSPOT_MIKROTIK_HANDBACK_TRACE",
