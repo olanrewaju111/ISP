@@ -20,13 +20,13 @@ Restart/recreate the application container after changing environment variables.
 
 ## Current instrumentation
 
-- Global Next.js middleware: incoming HTTP method, origin/path, all query parameter names and non-sensitive values, detected redirect parameters (`dst`, `redirect`, `return`, `next`, `continue`, `callback`, `target`, `url`, etc.), parsed nested redirect targets, referer URL, content type, and bounded JSON/form field snapshots.
-- Outgoing redirects: central `handle()` response logging captures status and `Location` for API routes using the shared handler; the ad click 302 route logs its redirect target explicitly. Redirect URLs are passed through the shared sanitizer.
-- Next.js instrumentation: uncaught request/route/render errors.
-- Prisma: query duration, target, SQL fingerprint/length, and parameter byte/count metadata. Raw SQL parameter values are deliberately not logged.
-- Shared logger: structured JSON events, category and severity filtering, URL parsing, duplicate query parameters, nested percent-encoding indicators, redaction, span lifecycle helper, and subprocess lifecycle helper.
-- HotSpot hand-back: detailed diagnostic stages and URL/query snapshots; durable audit trace obeys the global and HotSpot category switches.
-- RADIUS accounting: correlated request, parsed lifecycle attributes, processing outcome, anomaly and duration events; usernames and session identifiers are fingerprinted rather than logged raw.
+- Global Next.js 16 Proxy: server-generated request trace ID, HTTP method, pathname, query count and query-key names, content type, and proxy duration. It does not log query values, request bodies, referer values, or headers wholesale. The client-supplied trace header is overwritten before the route receives it.
+- Outgoing redirects: central `handle()` response logging captures status and a sanitized `Location` for API routes using the shared handler. Direct handlers log only where explicitly instrumented; the ad click 302 uses the same sanitized response logger.
+- Next.js instrumentation: uncaught request/route/render error class and route context; raw request headers and error messages are not emitted.
+- Prisma: query duration, target, SQL fingerprint/length, and parameter byte/count metadata. Raw SQL and parameter values are deliberately not logged; warning/error message content is represented by a fingerprint and length.
+- Shared logger: structured JSON events, category and severity filtering, URL parsing, duplicate query parameters, nested percent-encoding indicators, key/inline credential redaction, span lifecycle helper, and subprocess lifecycle helper. Keep redaction enabled.
+- HotSpot hand-back and connect: selected diagnostic stages are written to the audit trail only when structured logging and the HotSpot category are enabled. URL/query snapshots redact credential and personal-identifier query keys; caller IPs and subscription references are fingerprinted. User-agent values are fingerprinted, not stored raw.
+- RADIUS authorize/accounting: correlated request, parsed lifecycle attributes, processing outcome, anomaly and duration events. Usernames, session identifiers, caller/source IPs, and user-agent values are fingerprinted or masked rather than logged raw.
 
 ## Instrumenting actions, cron jobs, and subprocesses
 
