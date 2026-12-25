@@ -1,0 +1,36 @@
+data_dir: /var/lib/vector
+
+sources:
+  routeros_syslog:
+    type: syslog
+    mode: udp
+    address: 0.0.0.0:5514
+    max_length: 102400
+
+transforms:
+  normalize_routeros:
+    type: remap
+    inputs:
+      - routeros_syslog
+    source: |
+      .nas_source_ip = to_string(.source_ip) ?? "unknown"
+      .router_identity = to_string(.hostname) ?? to_string(.host) ?? "unknown"
+      .severity_name = to_string(.severity) ?? "unknown"
+      .facility_name = to_string(.facility) ?? "unknown"
+      .message = to_string(.message) ?? ""
+      .source = "routeros"
+
+sinks:
+  loki:
+    type: loki
+    inputs:
+      - normalize_routeros
+    endpoint: http://loki:3100
+    encoding:
+      codec: json
+    labels:
+      source: "{{ source }}"
+      nas_ip: "{{ nas_source_ip }}"
+      router: "{{ router_identity }}"
+      severity: "{{ severity_name }}"
+      facility: "{{ facility_name }}"
