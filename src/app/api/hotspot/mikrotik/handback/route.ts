@@ -145,7 +145,7 @@ export async function POST(req: NextRequest) {
     await trace("REQUEST_PARAMETERS", "PASS", {
       parameterNames: Object.keys(body).sort(),
       voucherPresent: Boolean(code),
-      voucherMasked: code ? code.slice(0, 9) + "••••••••" : null,
+      voucherFingerprint: code ? createHash("sha256").update(code).digest("hex").slice(0, 16) : null,
       macFingerprint: fingerprintMac(mac || null),
       macValid: Boolean(normalizeMac(mac)),
       clientIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16),
