@@ -12,6 +12,7 @@ import { settlePayment } from "@/lib/payments/settle";
 import { getAdapter } from "@/lib/payments";
 import { notifyAccount } from "@/lib/wallet";
 import { logEvent } from "@/lib/observability";
+import { safeRefundOutcomeReason } from "@/lib/payment-errors";
 import { readBoundedRawText } from "@/lib/bounded-raw-body";
 import { RequestBodyTooLargeError } from "@/lib/bounded-json";
 
@@ -179,6 +180,7 @@ export async function POST(req: NextRequest) {
       } catch (error) {
         outcome = { status: "UNKNOWN", reason: "Provider refund outcome is unknown; reconciliation is required" };
       }
+      const safeReason = safeRefundOutcomeReason(outcome.status);
       await db.$transaction(async (tx) => {
         const current = await tx.refund.findUnique({ where: { id: refund!.id } });
         if (!current || current.status !== "UNKNOWN") return;
@@ -189,18 +191,18 @@ export async function POST(req: NextRequest) {
         });
         if (claimed.count !== 1) return;
         if (outcome.status === "REJECTED") {
-          await tx.refund.update({ where: { id: current.id }, data: { failureReason: outcome.reason ?? "Provider rejected refund" } });
+          await tx.refund.update({ where: { id: current.id }, data: { failureReason: safeReason } });
         } else {
           await tx.refund.update({
             where: { id: current.id },
-            data: { providerRef: outcome.providerRef ?? current.providerRef, submittedAt: outcome.status === "SUBMITTED" ? new Date() : null, failureReason: outcome.reason ?? null },
+            data: { providerRef: outcome.providerRef ?? current.providerRef, submittedAt: outcome.status === "SUBMITTED" ? new Date() : null, failureReason: outcome.status === "UNKNOWN" ? safeReason : null },
           });
         }
         await tx.refundEvent.create({
           data: {
             refundId: current.id,
             eventType: outcome.status === "SUBMITTED" ? "PROVIDER_SUBMITTED" : outcome.status === "UNKNOWN" ? "PROVIDER_OUTCOME_UNKNOWN" : "MANUAL_REVIEW_REQUIRED",
-            source: "FLW_WEBHOOK", detail: outcome.reason ?? "Provider refund request processed",
+            source: "FLW_WEBHOOK", detail: safeReason,
             providerRef: outcome.providerRef ?? current.providerRef, correlationId,
           },
         });
