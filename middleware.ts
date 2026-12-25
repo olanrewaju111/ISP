@@ -80,7 +80,10 @@ async function requestBodySnapshot(request: NextRequest): Promise<unknown> {
 export async function middleware(request: NextRequest) {
   const started = Date.now();
   const url = request.nextUrl;
-  const requestId = request.headers.get("x-mwc-trace-id") ?? crypto.randomUUID();
+  const suppliedTraceId = request.headers.get("x-mwc-trace-id");
+  const requestId = suppliedTraceId && /^[a-zA-Z0-9._:-]{8,96}$/.test(suppliedTraceId)
+    ? suppliedTraceId
+    : crypto.randomUUID();
   const redirectParameters = [...url.searchParams.entries()]
     .filter(([key]) => REDIRECT_KEYS.test(key))
     .slice(0, 40)
@@ -113,7 +116,9 @@ export async function middleware(request: NextRequest) {
     userAgent: request.headers.get("user-agent")?.slice(0, 300),
     body,
   });
-  const response = NextResponse.next();
+  const forwardedHeaders = new Headers(request.headers);
+  forwardedHeaders.set("x-mwc-trace-id", requestId);
+  const response = NextResponse.next({ request: { headers: forwardedHeaders } });
   response.headers.set("x-mwc-trace-id", requestId);
   response.headers.set("server-timing", `mwc;desc="request middleware";dur=${Date.now() - started}`);
   return response;
