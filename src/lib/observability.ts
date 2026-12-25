@@ -57,10 +57,15 @@ function safeRedirectTarget(raw: string, depth: number): unknown {
   return safeUrl(candidate, depth + 1);
 }
 
+const PATH_SECRET_MARKER = /^(?:reset|password-reset|token|session|auth|login|claim|voucher|recovery|verify|verification|invite|magic-link|device-rebind)$/i;
+
 function safePathname(pathname: string): string {
-  return pathname.split("/").map((segment) => {
+  const segments = pathname.split("/");
+  return segments.map((segment, index) => {
     if (!segment) return segment;
-    if (segment.length > 64 || /@/.test(segment) || /^\d{5,}$/.test(segment) || /^(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/i.test(segment) || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(segment) || /^[0-9a-f-]{16,}$/i.test(segment) || /^[0-9a-f]{12}$/i.test(segment)) return "[REDACTED_SEGMENT]";
+    const followsSecretMarker = PATH_SECRET_MARKER.test(segments[index - 1] ?? "");
+    const opaqueToken = /^[A-Za-z0-9_-]{32,}$/.test(segment);
+    if (followsSecretMarker || opaqueToken || segment.length > 64 || /@/.test(segment) || /^\d{5,}$/.test(segment) || /^(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/i.test(segment) || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(segment) || /^[0-9a-f-]{16,}$/i.test(segment) || /^[0-9a-f]{12}$/i.test(segment)) return "[REDACTED_SEGMENT]";
     return segment.slice(0, 64);
   }).join("/");
 }
