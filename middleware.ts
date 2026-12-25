@@ -69,18 +69,23 @@ export async function middleware(request: NextRequest) {
     .slice(0, 40)
     .map(([key, value]) => ({
       key,
-      value: SECRET_KEY.test(key) ? "[REDACTED]" : value.slice(0, 2048),
+      // Do not log an entire redirect URL as a scalar: it may embed secrets
+      // in its own query string. Emit a structured, recursively redacted view.
+      value: SECRET_KEY.test(key) ? "[REDACTED]" : (() => {
+        let candidate = value;
+        for (let i = 0; i < 2 && /%[0-9a-f]{2}/i.test(candidate); i++) {
+          try { candidate = decodeURIComponent(candidate); } catch { break; }
+        }
+        try {
+          const target = new URL(candidate);
+          return { origin: target.origin, pathname: target.pathname, query: querySnapshot(target) };
+        } catch {
+          return { parseable: false, length: value.length, fingerprint: value.length ? value.slice(0, 0) : "" };
+        }
+      })(),
       length: value.length,
       encodedNewline: /%0[ad]/i.test(value),
       nestedEncoding: /%[0-9a-f]{2}/i.test(value),
-      parsedTarget: (() => {
-        try {
-          const target = new URL(value);
-          return { origin: target.origin, pathname: target.pathname, query: querySnapshot(target) };
-        } catch {
-          return { parseable: false };
-        }
-      })(),
     }));
   const body = ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)
     ? await requestBodySnapshot(request)
