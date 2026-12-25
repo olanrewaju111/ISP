@@ -589,7 +589,7 @@ async function mikrotikRemoveSocialRuleset(device: Parameters<typeof mikrotikFet
 }
 
 // ---------------------------------------------------------------- dispatch
-export type DispatchOutcome = { status: "SUCCESS" | "FAILED"; adapter: string; detail: string; attempts: number; correlationId?: string; durationMs?: number };
+export type DispatchOutcome = { status: "SUCCESS" | "FAILED"; adapter: string; detail: string; attempts: number; correlationId?: string; durationMs?: number; logPersisted?: boolean };
 
 /**
  * Attempt real gateway enforcement against the NAS device, then record the
@@ -786,22 +786,35 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     }).catch(() => undefined);
   }
 
-  // Deliberately outside the enforcement try/catch. If log persistence fails
-  // after a NAS action, surface that separately; callers must not blindly replay
-  // an operation whose network outcome may already have succeeded.
-  await db.enforcementLog.create({
-    data: {
-      subscriptionId: opts.subscriptionId ?? null,
-      nasDeviceId: opts.nasDeviceId ?? null,
+  // A log-write failure must not turn a successful NAS action into a retryable
+  // network failure. Return the real enforcement outcome and expose the missing
+  // durable log explicitly; the structured server event carries the same ID.
+  let logPersisted = true;
+  try {
+    await db.enforcementLog.create({
+      data: {
+        subscriptionId: opts.subscriptionId ?? null,
+        nasDeviceId: opts.nasDeviceId ?? null,
+        operation: opts.operation,
+        adapter: outcome.adapter,
+        detail: outcome.detail.slice(0, 2000),
+        status: outcome.status,
+        attempts: outcome.attempts,
+        correlationId,
+        durationMs,
+      },
+    });
+  } catch (error) {
+    logPersisted = false;
+    console.error(JSON.stringify({
+      event: "ENFORCEMENT_LOG_PERSISTENCE_FAILED",
+      correlationId,
       operation: opts.operation,
       adapter: outcome.adapter,
-      detail: outcome.detail.slice(0, 2000),
-      status: outcome.status,
-      attempts: outcome.attempts,
-      correlationId,
-      durationMs,
-    },
-  });
+      enforcementStatus: outcome.status,
+      message: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+    }));
+  }
 
-  return { ...outcome, correlationId, durationMs };
+  return { ...outcome, correlationId, durationMs, logPersisted };
 }
