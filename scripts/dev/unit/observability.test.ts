@@ -4,6 +4,7 @@ import { sanitizeLogData } from "../../../src/lib/observability";
 const original = {
   enabled: process.env.HFX_LOG_ENABLED,
   stacks: process.env.HFX_LOG_STACKS,
+  redact: process.env.HFX_LOG_REDACT_SENSITIVE,
 };
 
 afterEach(() => {
@@ -11,9 +12,26 @@ afterEach(() => {
   else process.env.HFX_LOG_ENABLED = original.enabled;
   if (original.stacks === undefined) delete process.env.HFX_LOG_STACKS;
   else process.env.HFX_LOG_STACKS = original.stacks;
+  if (original.redact === undefined) delete process.env.HFX_LOG_REDACT_SENSITIVE;
+  else process.env.HFX_LOG_REDACT_SENSITIVE = original.redact;
 });
 
 describe("structured observability sanitization", () => {
+  test("keeps sensitive redaction enabled by default", () => {
+    delete process.env.HFX_LOG_REDACT_SENSITIVE;
+    const result = sanitizeLogData({ password: "hidden", url: "https://example.test/?access_token=hidden" }) as any;
+    expect(result.password).toBe("[REDACTED]");
+    expect(result.url.query[0].value).toBe("[REDACTED]");
+  });
+
+  test("allows explicit redaction opt-out for controlled diagnostics", () => {
+    process.env.HFX_LOG_REDACT_SENSITIVE = "0";
+    const result = sanitizeLogData({ password: "visible", authorization: "Bearer visible-token", url: "https://example.test/?access_token=visible" }) as any;
+    expect(result.password).toBe("visible");
+    expect(result.authorization).toBe("Bearer visible-token");
+    expect(result.url.query[0].value).toBe("visible");
+  });
+
   test("preserves ordinary URL query values and duplicate parameters", () => {
     const result = sanitizeLogData({
       url: "https://gateway.example/login?dst=https%253A%252F%252Fexample.com&popup=true&popup=false",
