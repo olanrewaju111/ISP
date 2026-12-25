@@ -4,7 +4,7 @@
 // Authenticated by the RADIUS_REST_SECRET shared secret (X-RADIUS-SECRET header).
 import { NextRequest, NextResponse } from "next/server";
 import { createHash } from "node:crypto";
-import { logEvent } from "@/lib/observability";
+import { fingerprintForLogs, logEvent } from "@/lib/observability";
 import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
 import { ingestAccounting, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure, type RadiusAccountingPayload } from "@/lib/aaa/radius";
 import { clientIp } from "@/lib/rate-limit";
@@ -36,11 +36,11 @@ export async function POST(req: NextRequest) {
   const reject = async (reason: string, status: number, nasIdentifier = "unknown-nas", extra: Record<string, unknown> = {}) => {
     logEvent("warn", "radius", "accounting.rejected", {
       correlationId, reason, status, nasIdentifier,
-      callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16),
+      callerIpFingerprint: fingerprintForLogs(ip),
     });
     await audit({
       actor: null, action: "RADIUS_ACCOUNTING_TRANSPORT_REJECT", entityType: "Radius",
-      entityId: `NAS:${nasIdentifier}`, after: { reason, callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16), ...extra },
+      entityId: `NAS:${nasIdentifier}`, after: { reason, callerIpFingerprint: fingerprintForLogs(ip), ...extra },
       source: "radius_rest", correlationId,
     }).catch(() => console.error(JSON.stringify({ event: "RADIUS_AUDIT_WRITE_FAILED", correlationId, action: "RADIUS_ACCOUNTING_TRANSPORT_REJECT" })));
     return NextResponse.json({ ok: false, error: reason, correlationId }, { status, headers });
@@ -51,7 +51,7 @@ export async function POST(req: NextRequest) {
   }
   if (!verifyRadiusSecret(req.headers.get("x-radius-secret"))) {
     noteRadiusSecretFailure(ip);
-    logEvent("warn", "radius", "accounting.transport_rejected", { reason: "BAD_SHARED_SECRET", callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16), correlationId });
+    logEvent("warn", "radius", "accounting.transport_rejected", { reason: "BAD_SHARED_SECRET", callerIpFingerprint: fingerprintForLogs(ip), correlationId });
     return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401, headers });
   }
   if (!rateLimit(`acct:${ip}`, 12000)) { // 200 accounting events/sec per RADIUS REST caller
@@ -62,9 +62,9 @@ export async function POST(req: NextRequest) {
   const requestId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(traceHeader) ? traceHeader : undefined;
   logEvent("info", "radius", "accounting.request_received", {
     requestId, correlationId,
-    callerIpFingerprint: createHash("sha256").update(ip).digest("hex").slice(0, 16),
+    callerIpFingerprint: fingerprintForLogs(ip),
     contentType: (req.headers.get("content-type") ?? "").split(";")[0].slice(0, 80),
-    userAgentFingerprint: createHash("sha256").update(req.headers.get("user-agent") ?? "").digest("hex").slice(0, 16),
+    userAgentFingerprint: fingerprintForLogs(req.headers.get("user-agent") ?? ""),
   });
   let body: Record<string, unknown>;
   try {
@@ -107,8 +107,8 @@ export async function POST(req: NextRequest) {
   );
   logEvent("info", "radius", "accounting.payload_parsed", {
     requestId, correlationId, statusType, nasIdentifier,
-    usernameFingerprint: userName ? createHash("sha256").update(userName).digest("hex").slice(0, 16) : null,
-    sessionFingerprint: sessionKey ? createHash("sha256").update(sessionKey).digest("hex").slice(0, 16) : null,
+    usernameFingerprint: userName ? fingerprintForLogs(userName) : null,
+    sessionFingerprint: sessionKey ? fingerprintForLogs(sessionKey) : null,
     fieldNames, fieldNamesTruncated: Object.keys(body).length > 40,
   });
   const invalidUnsigned = (value: unknown, max: number) => {
