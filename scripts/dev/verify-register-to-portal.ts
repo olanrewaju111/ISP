@@ -622,6 +622,19 @@ try {
   });
   const cleanupAccountId = capUser?.account.id ?? capAccountId;
   if (cleanupAccountId) {
+    const cleanupServices = await db.service.findMany({
+      where: { customerAccountId: cleanupAccountId },
+      select: { id: true },
+    });
+    if (cleanupServices.length) {
+      await db.auditLog.deleteMany({
+        where: {
+          action: "SERVICE_CREATE",
+          entityType: "Service",
+          entityId: { in: cleanupServices.map((service) => service.id) },
+        },
+      });
+    }
     await db.service.deleteMany({ where: { customerAccountId: cleanupAccountId } });
   }
   if (capUser) {
