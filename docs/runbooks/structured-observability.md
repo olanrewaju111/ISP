@@ -19,11 +19,13 @@ Restart/recreate the application container after changing environment variables.
 
 ## Current instrumentation
 
-- Global Next.js middleware: incoming HTTP method, origin/path, query parameter names and non-sensitive values, content type, and bounded JSON/form field snapshots.
+- Global Next.js middleware: incoming HTTP method, origin/path, all query parameter names and non-sensitive values, detected redirect parameters (`dst`, `redirect`, `return`, `next`, `continue`, `callback`, `target`, `url`, etc.), parsed nested redirect targets, referer URL, content type, and bounded JSON/form field snapshots.
+- Outgoing redirects: central `handle()` response logging captures status and `Location` for API routes using the shared handler; the ad click 302 route logs its redirect target explicitly. Redirect URLs are passed through the shared sanitizer.
 - Next.js instrumentation: uncaught request/route/render errors.
 - Prisma: query duration, target, SQL fingerprint/length, and parameter byte/count metadata. Raw SQL parameter values are deliberately not logged.
 - Shared logger: structured JSON events, category and severity filtering, URL parsing, duplicate query parameters, nested percent-encoding indicators, redaction, span lifecycle helper, and subprocess lifecycle helper.
 - HotSpot hand-back: detailed diagnostic stages and URL/query snapshots; durable audit trace obeys the global and HotSpot category switches.
+- RADIUS accounting: correlated request, parsed lifecycle attributes, processing outcome, anomaly and duration events; usernames and session identifiers are fingerprinted rather than logged raw.
 
 ## Instrumenting actions, cron jobs, and subprocesses
 
