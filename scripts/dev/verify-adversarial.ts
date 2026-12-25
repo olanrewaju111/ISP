@@ -322,18 +322,17 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
   } catch (error) {
     console.error("AX-67 fixture/probe error:", error instanceof Error ? error.message : String(error));
   } finally {
-    if (accountId) {
-      await db.service.deleteMany({ where: { customerAccountId: accountId } });
-      const portalUser = await db.customerPortalUser.findUnique({
-        where: { email }, include: { account: { select: { id: true, customerId: true } } },
-      });
-      if (portalUser) {
-        await db.customerSession.deleteMany({ where: { portalUserId: portalUser.id } });
-        await db.customerPortalUser.delete({ where: { id: portalUser.id } });
-        await db.wallet.deleteMany({ where: { customerAccountId: portalUser.account.id } });
-        await db.customerAccount.delete({ where: { id: portalUser.account.id } });
-        await db.customer.delete({ where: { id: portalUser.account.customerId } });
-      }
+    const portalUser = await db.customerPortalUser.findUnique({
+      where: { email }, include: { account: { select: { id: true, customerId: true } } },
+    });
+    const cleanupAccountId = portalUser?.account.id ?? accountId;
+    if (cleanupAccountId) await db.service.deleteMany({ where: { customerAccountId: cleanupAccountId } });
+    if (portalUser) {
+      await db.customerSession.deleteMany({ where: { portalUserId: portalUser.id } });
+      await db.customerPortalUser.delete({ where: { id: portalUser.id } });
+      await db.wallet.deleteMany({ where: { customerAccountId: portalUser.account.id } });
+      await db.customerAccount.delete({ where: { id: portalUser.account.id } });
+      await db.customer.delete({ where: { id: portalUser.account.customerId } });
     }
   }
   const succeeded = statuses.filter((status) => status === 201).length;
