@@ -5,7 +5,7 @@ type LogLevel = "debug" | "info" | "warn" | "error";
 type LogData = Record<string, unknown>;
 
 const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
-const SECRET_KEY = /(authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api.?key|private.?key|shared.?secret|credential|voucher|(^|[_-])code($|[_-])|otp|chap|signature|session|refresh.?token|access.?token|payment.?reference)/i;
+const SECRET_KEY = /(authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api.?key|private.?key|shared.?secret|credential|voucher|(^|[_-])code($|[_-])|otp|chap|signature|session|refresh.?token|access.?token|payment.?reference|email|e-mail|phone|mobile|msisdn|user.?name|username|calling.?station|called.?station|mac(?:address)?|ip(?:address)?|customer.?id|subscriber.?id|transaction.?id|provider.?ref|reference)/i;
 const MAX_DEPTH = 8;
 
 /** Redaction is fail-closed: only an explicit false-like value disables it. */
