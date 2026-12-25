@@ -28,6 +28,17 @@ Restart/recreate the application container after changing environment variables.
 - HotSpot hand-back and connect: selected diagnostic stages are written to the audit trail only when structured logging and the HotSpot category are enabled. URL/query snapshots redact credential and personal-identifier query keys; caller IPs and subscription references are fingerprinted. User-agent values are fingerprinted, not stored raw.
 - RADIUS authorize/accounting: correlated request, parsed lifecycle attributes, processing outcome, anomaly and duration events. Usernames, session identifiers, caller/source IPs, and user-agent values are fingerprinted or masked rather than logged raw.
 
+## AAA infrastructure and RouterOS coverage boundaries
+
+The application-side RADIUS events above cover requests that reach the platform authorize/accounting REST endpoints. They do not replace FreeRADIUS daemon logs or RouterOS appliance logs.
+
+- FreeRADIUS emits daemon operational output to container stdout. Authentication request detail logging is disabled in `infra/freeradius/etc/radiusd.conf` (`auth`, `auth_badpass`, and `auth_goodpass` are all off) so failed credentials and raw request attributes are not copied into daemon logs. The platform's correlated, fingerprinted authorize/accounting events are the primary per-request audit trail. Keep FreeRADIUS startup, configuration, socket, REST-upstream, and daemon failure output available to operators.
+- NAS management coverage is application-side: NAS records, source-IP validation, per-device credential rendering/reconciliation, and associated administrative/audit actions. This is not continuous NAS health telemetry. A NAS marked ONLINE in the database is an administrative state, not proof that the router is reachable or currently exchanging RADIUS packets.
+- RouterOS-side event coverage is not yet end-to-end. The repository's MikroTik integration configures the HotSpot hand-back and RADIUS integration, but does not currently provide a managed RouterOS remote-syslog receiver, RouterOS log ingestion pipeline, or central visibility into local router events such as RADIUS timeouts, CoA/Disconnect outcomes, interface/link changes, reboots, or system errors. Those events must currently be inspected on the router itself unless an external syslog facility is configured separately.
+- The production Compose stack does not bundle a central log collector or define durable log retention. Container stdout visibility depends on the Docker logging driver/host operations. Configure rotation, retention, access control, alerting, and backup at the host/platform layer before production.
+
+Do not describe RADIUS/NAS/MikroTik observability as complete until RouterOS remote logging and a real-device test prove that router events arrive, retain their NAS identity and timestamps, and can be correlated with the application and FreeRADIUS request/session identifiers.
+
 ## Instrumenting actions, cron jobs, and subprocesses
 
 Wrap a business operation with logSpan from @/lib/observability:
