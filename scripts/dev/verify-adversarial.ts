@@ -326,8 +326,30 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
       where: { email }, include: { account: { select: { id: true, customerId: true } } },
     });
     const cleanupAccountId = portalUser?.account.id ?? accountId;
-    if (cleanupAccountId) await db.service.deleteMany({ where: { customerAccountId: cleanupAccountId } });
+    if (cleanupAccountId) {
+      const fixtureServices = await db.service.findMany({
+        where: { customerAccountId: cleanupAccountId },
+        select: { id: true },
+      });
+      if (fixtureServices.length) {
+        await db.auditLog.deleteMany({
+          where: {
+            action: "SERVICE_CREATE",
+            entityType: "Service",
+            entityId: { in: fixtureServices.map((service) => service.id) },
+          },
+        });
+      }
+      await db.service.deleteMany({ where: { customerAccountId: cleanupAccountId } });
+    }
     if (portalUser) {
+      await db.auditLog.deleteMany({
+        where: {
+          entityType: "CustomerPortalUser",
+          entityId: portalUser.id,
+          action: { in: ["PORTAL_REGISTER", "PORTAL_LOGIN"] },
+        },
+      });
       await db.customerSession.deleteMany({ where: { portalUserId: portalUser.id } });
       await db.customerPortalUser.delete({ where: { id: portalUser.id } });
       await db.wallet.deleteMany({ where: { customerAccountId: portalUser.account.id } });
