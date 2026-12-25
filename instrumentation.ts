@@ -6,13 +6,13 @@ function emit(level: "info" | "error", event: string, data: Record<string, unkno
   const httpEnabled = /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_HTTP_ENABLED ?? "true");
   if (!enabled || (event.startsWith("request.") && !httpEnabled)) return;
   const record = {
+    ...data,
     timestamp: new Date().toISOString(),
     level,
     service: process.env.HFX_LOG_SERVICE ?? "myworldconnect",
     environment: process.env.NODE_ENV ?? "development",
     category: event.startsWith("request.") ? "http" : "runtime",
     event,
-    ...data,
   };
   const line = JSON.stringify(record);
   if (level === "error") console.error(line);
@@ -36,9 +36,13 @@ export function onRequestError(error: Error, request: {
   routeType: string;
   renderSource?: string;
 }) {
+  const suppliedTraceId = request.headers["x-mwc-trace-id"];
+  const requestId = suppliedTraceId && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(suppliedTraceId)
+    ? suppliedTraceId : undefined;
   emit("error", "request.unhandled_error", {
+    requestId,
     method: request.method,
-    path: request.path,
+    pathLength: request.path.length,
     routerKind: context.routerKind,
     routePath: context.routePath,
     routeType: context.routeType,
