@@ -62,6 +62,8 @@ jobs:
           bunx prisma generate --schema prisma/schema.prisma
           bunx prisma db push --schema prisma/schema.prisma --accept-data-loss
           bun prisma/seed.ts
+          bun scripts/dev/mobile-attach-demo.ts
+          bun scripts/dev/seed-agent-wallets.ts
       - name: Verify atomic renewal rollback, concurrency and idempotent replay
         env:
           DATABASE_URL: file:./ci-hotspot-recovery.db
@@ -158,6 +160,7 @@ jobs:
           bun scripts/dev/verify-nas-wiring.ts
           python3 scripts/dev/adhoc/verify-ad-crud.py
           python3 scripts/dev/adhoc/verify-ad-upload-audit.py
+          bun scripts/dev/verify-adversarial.ts
       - name: Prepare isolated PostgreSQL advertising concurrency database
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_advertising?schema=public
