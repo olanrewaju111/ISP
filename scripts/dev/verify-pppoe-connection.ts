@@ -215,7 +215,7 @@ try {
 
   // ------------------------------------------------ 5. the session surfaces in the connection block
   const sessionKey = `br047-sess-${TS}`;
-  await radLab(["acct", USER, "start"], { RADIUS_LAB_SESSION: sessionKey });
+  await radLab(["acct", USER, "start"], { RADIUS_LAB_SESSION: sessionKey, RADIUS_LAB_CALLING_STATION_ID: MAC_A });
   const acctAudit = await db.auditLog.findFirst({
     where: { action: "RADIUS_ACCOUNTING_EVENT", entityId: sessionKey },
     orderBy: { createdAt: "desc" }, select: { afterJson: true },
