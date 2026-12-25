@@ -43,7 +43,7 @@ export function requestLogMetadata(
     queryEntriesTruncated = !queryIterator.next().done;
   }
 
-  const mediaType = rawContentType?.split(";", 1)[0].trim().toLowerCase() ?? "";
+  const mediaType = rawContentType?.slice(0, 128).split(";", 1)[0].trim().toLowerCase() ?? "";
   const contentType = !rawContentType
     ? "missing"
     : /^(application\/[a-z0-9!#$&^_.+-]+|multipart\/form-data|text\/plain|application\/x-www-form-urlencoded)$/.test(mediaType)
