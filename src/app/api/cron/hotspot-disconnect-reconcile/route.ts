@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
   const runId = randomUUID();
   logEvent("info", "cron", "hotspot-disconnect-reconcile.started", { runId, method: req.method, path: req.nextUrl.pathname });
   const secret = process.env.HOTSPOT_ENFORCEMENT_CRON_SECRET ?? "";
-  const supplied = req.headers.get("authorization")?.replace(/^Bearer\\s+/i, "") ?? "";
+  const supplied = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
   const suppliedBytes = Buffer.from(supplied, "utf8");
   const secretBytes = Buffer.from(secret, "utf8");
   if (secretBytes.length < 32 || suppliedBytes.length !== secretBytes.length ||
