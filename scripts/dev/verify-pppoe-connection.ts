@@ -190,6 +190,13 @@ try {
 
   // ------------------------------------------------ 4. the rotated secret works on the REAL RADIUS rail (BR-043 integration intact)
   const firstUse = await radLab(["auth", USER, secret1!, MAC_A]);
+  if (!firstUse.accept) {
+    const rejectAudit = await db.auditLog.findFirst({
+      where: { action: "RADIUS_AUTH_REJECT", entityType: "Radius", entityId: service.id, createdAt: { gte: new Date(Date.now() - 120_000) } },
+      orderBy: { createdAt: "desc" }, select: { afterJson: true },
+    });
+    console.log(`${stamp()} RADIUS reject diagnostic (no credential material): ${rejectAudit?.afterJson ?? "no matching reject audit"}`);
+  }
   check("dial-in with the rotated secret + CPE MAC → Access-Accept (BR-043 first use binds)",
     firstUse.accept, { reply: firstUse.out });
   const boundRow = await db.service.findUnique({ where: { id: service.id }, select: { boundDeviceIdentity: true } });
