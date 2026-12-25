@@ -507,7 +507,7 @@ if (!ACTOR || !agent || !vProduct) { console.log("missing fixture agent/product"
     // The FUND- fixture row is a LEDGER-ONLY artifact (balance never moved when it was
     // created), so the balance correction must be the probe's ACTUAL delta, not the
     // ledger-row sum — decrementing the row sum once drained 100_000 kobo per run.
-    const refs = await db.walletLedger.findMany({ where: { OR: [{ reference: `FUND-${paid.reference}` }, { reference: { startsWith: `REF-${paid.reference}` } }] } });
+    const refs = await db.walletLedger.findMany({ where: { OR: [{ reference: `FUND-${paid.reference}` }, { note: { contains: paid.reference } }] } });
     await db.walletLedger.deleteMany({ where: { id: { in: refs.map((r) => r.id) } } });
     const wNow = await db.wallet.findUnique({ where: { id: wallet.id } });
     const drift = (wNow?.balance ?? before) - before;
@@ -626,7 +626,10 @@ let portalToken40 = "";
   const reg = await call(null, "POST", "/api/mobile/auth/register", { name: "Revoke Probe", email, password: "old-pass-77" });
   const lr = await call(null, "POST", "/api/mobile/auth/login", { email, password: "old-pass-77" });
   const tokenA = lr.json?.data?.token ?? "";
-  const resetReq = await call(null, "POST", "/api/mobile/auth/reset", { email });
+  const resetReq = await fetch(`${BASE}/api/mobile/auth/reset`, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.93.0.40" },
+    body: JSON.stringify({ email }),
+  }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }));
   const code = resetReq.json?.data?.devVerificationCode;
   let verifyOk = 0, oldSessionStatus = 0;
   if (code && tokenA) {
