@@ -25,7 +25,7 @@ import { ensureWalkinProvision, HOTSPOT_WALKIN_CUSTOMER_CODE, deviceIdentity } f
 import { flutterwaveAdapter } from "@/lib/payments/flutterwave";
 import { mockAdapter } from "@/lib/payments/simulated";
 import { maxNumericSuffix } from "@/lib/sequence";
-import type { PaymentProviderAdapter } from "@/lib/payments/types";
+import type { PaymentProviderAdapter, ProviderInitiation } from "@/lib/payments/types";
 import { portalRefundAccessState } from "@/lib/payments/refund-lifecycle";
 import {
   isWalkinPromo, walkinConfigOf, evaluateWalkinEligibility, bestWalkinPromo,
@@ -142,6 +142,30 @@ export function verifyPurchaseToken(idempotencyKey: string | null | undefined, t
 
 export function newPurchaseToken(): string {
   return randomBytes(16).toString("hex");
+}
+
+/**
+ * Persist provider checkout metadata without regressing a payment that a fast
+ * verified webhook has already settled. The INITIATED -> PENDING transition is
+ * a compare-and-set; terminal states always win over the slower initiate call.
+ */
+export async function persistPortalInitiationResult(
+  paymentId: string,
+  initiation: { providerRef?: string | null; checkoutUrl?: string | null },
+  paymentClient: typeof db.payment = db.payment,
+): Promise<string> {
+  const claimed = await paymentClient.updateMany({
+    where: { id: paymentId, status: "INITIATED" },
+    data: { providerRef: initiation.providerRef ?? null, checkoutUrl: initiation.checkoutUrl ?? null, status: "PENDING" },
+  });
+  if (claimed.count === 1) return "PENDING";
+
+  const current = await paymentClient.findUnique({ where: { id: paymentId }, select: { status: true } });
+  if (!current) throw Object.assign(new Error("Payment disappeared after provider initiation"), { code: "PAYMENT_NOT_FOUND", status: 409 });
+  if (!["SUCCESSFUL", "FAILED", "EXPIRED", "REVERSED", "PENDING"].includes(current.status)) {
+    throw Object.assign(new Error(`Payment entered unexpected state ${current.status} after provider initiation`), { code: "PAYMENT_STATE_CONFLICT", status: 409 });
+  }
+  return current.status;
 }
 
 // ------------------------------------------------------------------ initiation
@@ -417,7 +441,8 @@ export async function initiatePortalPurchase(opts: {
   // FUND-<ref>/activation unique rows. (Sweep round 3: the old comment claimed
   // a re-POST dedupe that never existed — documentation now matches behaviour.)
 
-  let initiation;
+  let initiation: ProviderInitiation;
+  let providerInitResponseLost = false;
   try {
     initiation = await adapter.initiate({
       reference,
@@ -429,23 +454,47 @@ export async function initiatePortalPurchase(opts: {
     });
   } catch (err) {
     const e = err as Error & { code?: string };
-    await db.payment.update({ where: { id: payment.id }, data: { status: "FAILED", failureReason: e.message.slice(0, 300) } });
-    await releaseReservationById(reservedVoucherId, `Payment ${refGuard(reference)} failed at provider initiation — unit returned to stock`).catch(() => {}); // provider never took the money — the unit goes back to stock
-    if (reservedPromo) await releaseWalkinRedemption(reference).catch(() => {}); // the redemption frees up with the stock unit
-    await audit({
-      actor: null, action: "PORTAL_PURCHASE_INITIATE_FAILED", entityType: "Payment", entityId: payment.id,
-      after: { reference, provider: adapter.code, reason: e.message }, source: "captive_portal", correlationId: correlation,
+    // A provider timeout is ambiguous: a verified webhook may already have
+    // settled the payment even though initiate() failed to return. Only mark
+    // FAILED if this request still owns the INITIATED state.
+    const failed = await db.payment.updateMany({
+      where: { id: payment.id, status: "INITIATED" },
+      data: { status: "FAILED", failureReason: e.message.slice(0, 300) },
     });
-    throw Object.assign(new Error("Payment provider is unavailable right now — try again shortly"), { code: e.code ?? "PROVIDER_ERROR", status: 502 });
+    if (failed.count === 1) {
+      await releaseReservationById(reservedVoucherId, `Payment ${refGuard(reference)} failed at provider initiation — unit returned to stock`).catch(() => {});
+      if (reservedPromo) await releaseWalkinRedemption(reference).catch(() => {});
+      await audit({
+        actor: null, action: "PORTAL_PURCHASE_INITIATE_FAILED", entityType: "Payment", entityId: payment.id,
+        after: { reference, provider: adapter.code, reason: e.message }, source: "captive_portal", correlationId: correlation,
+      });
+      throw Object.assign(new Error("Payment provider is unavailable right now — try again shortly"), { code: e.code ?? "PROVIDER_ERROR", status: 502 });
+    }
+
+    const current = await db.payment.findUnique({ where: { id: payment.id }, select: { status: true, providerRef: true } });
+    if (current?.status !== "SUCCESSFUL") {
+      if (current?.status === "FAILED" || current?.status === "EXPIRED") {
+        await releaseReservationById(reservedVoucherId, `Payment ${refGuard(reference)} did not settle — unit returned to stock`).catch(() => {});
+        if (reservedPromo) await releaseWalkinRedemption(reference).catch(() => {});
+      }
+      throw Object.assign(new Error("Payment provider outcome is being reconciled — retry the purchase status check"), { code: "PROVIDER_OUTCOME_UNKNOWN", status: 409 });
+    }
+
+    // Return the token and reference so the buyer can poll the already-settled
+    // payment and recover the voucher even though the provider HTTP call timed out.
+    initiation = {
+      providerRef: current.providerRef ?? "",
+      checkoutUrl: null,
+      mode: adapter.configSummary().mode,
+    };
+    providerInitResponseLost = true;
   }
 
-  await db.payment.update({
-    where: { id: payment.id },
-    data: { providerRef: initiation.providerRef, checkoutUrl: initiation.checkoutUrl ?? null, status: "PENDING" },
-  });
+  // A fast webhook may already have settled this payment while initiate() returned.
+  await persistPortalInitiationResult(payment.id, initiation);
   await audit({
     actor: null, action: "PORTAL_PURCHASE_INITIATED", entityType: "Payment", entityId: payment.id,
-    after: { reference, plan: product.code, amount: chargeKobo, promo: chosenPromo?.code ?? null, provider: adapter.code, providerMode: initiation.mode, device: identity, correlationId: correlation },
+    after: { reference, plan: product.code, amount: chargeKobo, promo: chosenPromo?.code ?? null, provider: adapter.code, providerMode: initiation.mode, providerInitResponseLost, device: identity, correlationId: correlation },
     source: "captive_portal",
   });
 
