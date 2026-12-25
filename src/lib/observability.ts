@@ -10,7 +10,7 @@ const MAX_DEPTH = 8;
 const MAX_ITEMS = 100;
 const MAX_STRING = 4096;
 
-function enabled(): boolean {
+export function isLogEnabled(category = "runtime"): boolean {
   return /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_ENABLED ?? "false");
 }
 
@@ -70,7 +70,7 @@ function sanitize(value: unknown, key = "", depth = 0): unknown {
 }
 
 export function logEvent(level: LogLevel, category: string, event: string, data: LogData = {}): void {
-  if (!enabled() || !categoryEnabled(category) || LEVELS[level] < threshold()) return;
+  if (!isLogEnabled(category) || LEVELS[level] < threshold()) return;
   const record = {
     timestamp: new Date().toISOString(),
     level,
