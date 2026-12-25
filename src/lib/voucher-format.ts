@@ -33,10 +33,18 @@ export function formatVoucherCodeInputWithCaret(
   const normalizedBeforeCaret = value.slice(0, rawCaret).toUpperCase().replace(/[^A-Z0-9]/g, "").length;
   const charactersBeforeCaret = Math.min(normalizedBeforeCaret, 16);
 
+  const separatorsBeforeCaret = (value.slice(0, rawCaret).match(/-/g) ?? []).length;
   let caret = 0;
-  let seen = 0;
-  while (caret < formatted.length && seen < charactersBeforeCaret) {
-    if (formatted[caret] !== "-") seen++;
+  let seenCharacters = 0;
+  let seenSeparators = 0;
+  while (caret < formatted.length) {
+    if (formatted[caret] === "-") {
+      if (seenSeparators >= separatorsBeforeCaret) break;
+      seenSeparators++;
+    } else {
+      if (seenCharacters >= charactersBeforeCaret) break;
+      seenCharacters++;
+    }
     caret++;
   }
   return { value: formatted, caret };
