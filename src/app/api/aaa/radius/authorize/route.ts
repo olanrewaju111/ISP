@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { authorizeRadius, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure } from "@/lib/aaa/radius";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { clientIp } from "@/lib/rate-limit";
+import { logEvent } from "@/lib/observability";
 
 function callerIp(req: NextRequest): string {
   return clientIp(req);
@@ -37,6 +38,7 @@ export async function POST(req: NextRequest) {
   }
 
   const correlationId = newCorrelationId("mwc-radius-auth");
+  const requestId = req.headers.get("x-mwc-trace-id") ?? undefined;
   const rawUserName = String(body.userName ?? body["User-Name"] ?? body["user-name"] ?? "").trim().slice(0, 128);
   const nasIdentifier = String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60);
   const maskStation = (value: unknown) => {
@@ -46,6 +48,7 @@ export async function POST(req: NextRequest) {
   const usernameFingerprint = rawUserName
     ? createHash("sha256").update(rawUserName).digest("hex").slice(0, 16)
     : null;
+  logEvent("info", "radius", "authorize.request_authenticated", { requestId, correlationId, callerIp: ip, nasIdentifier, authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP", usernameFingerprint, usernamePresent: Boolean(rawUserName) });
   await audit({
     actor: null, action: "RADIUS_AUTH_REQUEST", entityType: "Radius",
     entityId: correlationId,
@@ -72,6 +75,7 @@ export async function POST(req: NextRequest) {
   });
 
   if (!decision.accept) {
+    logEvent("warn", "radius", "authorize.rejected", { requestId, correlationId, reasonCode: decision.reason ?? "REJECT", durationMs: undefined });
     // Full forensic detail goes to the audit trail; the HTTP body returns a
     // GENERIC reject so the endpoint cannot be used as a subscriber/voucher
     // status oracle (adversarial sweep: SERVICE_SUSPENDED vs UNKNOWN_USER etc.
@@ -87,6 +91,7 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json({ error: "REJECT", message: "Access denied" }, { status: 401 });
   }
+  logEvent("info", "radius", "authorize.accepted", { requestId, correlationId, sessionTimeout: decision.reply?.["Session-Timeout"] ?? null });
   // rlm_rest parses the 200 body as a flat attribute map; list-qualified names
   // ("control:<attr>", "reply:<attr>") place each value in the right packet list.
   await audit({
