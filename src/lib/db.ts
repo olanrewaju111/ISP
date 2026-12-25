@@ -38,7 +38,8 @@ function makeClient(): PrismaClient {
 export const db = globalForPrisma.__hfxPrisma ?? makeClient()
 
 // Record query fingerprints/timings only; never persist raw SQL parameters.
-db.$on("query", (event) => {
+const eventClient = db as unknown as { $on(event: "query", callback: (event: { params: string; duration: number; target: string; query: string }) => void): void; $on(event: "error" | "warn", callback: (event: { message: string; target: string }) => void): void };
+eventClient.$on("query", (event) => {
   const params = event.params ?? "";
   logEvent("debug", "database", "prisma.query", {
     durationMs: event.duration,
@@ -52,7 +53,7 @@ db.$on("query", (event) => {
     })(),
   });
 });
-db.$on("error", (event) => logEvent("error", "database", "prisma.error", { message: event.message, target: event.target }));
-db.$on("warn", (event) => logEvent("warn", "database", "prisma.warn", { message: event.message, target: event.target }));
+eventClient.$on("error", (event) => logEvent("error", "database", "prisma.error", { message: event.message, target: event.target }));
+eventClient.$on("warn", (event) => logEvent("warn", "database", "prisma.warn", { message: event.message, target: event.target }));
 
 if (process.env.NODE_ENV !== "production") globalForPrisma.__hfxPrisma = db
