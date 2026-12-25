@@ -46,17 +46,20 @@ function safeUrl(raw: string, depth = 0): unknown {
   try {
     const url = new URL(raw);
     const entries = [...url.searchParams.entries()];
-    const params = entries.slice(0, MAX_ITEMS).map(([key, value]) => ({
-      key: key.slice(0, 128),
-      value: (isSensitiveRedactionEnabled() && SECRET_KEY.test(key))
-        ? "[REDACTED]"
-        : REDIRECT_QUERY_KEY.test(key)
-          ? safeRedirectTarget(value, depth)
-          : value.slice(0, 1024),
-      length: value.length,
-      encodedNewline: /%0[ad]/i.test(value),
-      doubleEncoded: /%[0-9a-f]{2}/i.test(value),
-    }));
+    const params = entries.slice(0, MAX_ITEMS).map(([key, value]) => {
+      const sensitive = isSensitiveRedactionEnabled() && SECRET_KEY.test(key);
+      return {
+        key: key.slice(0, 128),
+        value: sensitive
+          ? "[REDACTED]"
+          : REDIRECT_QUERY_KEY.test(key)
+            ? safeRedirectTarget(value, depth)
+            : value.slice(0, 1024),
+        length: sensitive ? null : value.length,
+        encodedNewline: sensitive ? null : /%0[ad]/i.test(value),
+        doubleEncoded: sensitive ? null : /%[0-9a-f]{2}/i.test(value),
+      };
+    });
     return {
       origin: url.origin,
       pathname: url.pathname.slice(0, 1024),
