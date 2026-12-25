@@ -3,6 +3,7 @@
 // retain their reservation until independently reconciled as CONFIRMED/FAILED.
 import { randomBytes } from "node:crypto";
 import { NextRequest } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { requirePermission, handle, ok, ApiError, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
 import { auditInTx, audit } from "@/lib/audit";
@@ -13,6 +14,28 @@ import { remainingRefundableKobo } from "@/lib/payments/refund-lifecycle";
 const MAX_KOBO = 2_147_483_647;
 function eventData(refundId: string, eventType: string, actorId: string | null, source: string, detail?: string, providerRef?: string) {
   return { refundId, eventType, actorId, source, detail: detail?.slice(0, 500) ?? null, providerRef: providerRef ?? null };
+}
+
+async function syncRefundedPaymentStatus(tx: Prisma.TransactionClient, paymentId: string): Promise<void> {
+  // The amount increment is atomic, but a plain read-then-write status update
+  // can still regress REFUNDED to SUCCESSFUL when partial refunds reconcile
+  // concurrently. CAS the exact aggregate observed and retry on a newer total.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const totals = await tx.payment.findUnique({
+      where: { id: paymentId },
+      select: { status: true, refundedAmount: true, capturedAmount: true, amount: true },
+    });
+    if (!totals) throw new ApiError("NOT_FOUND", "Payment disappeared during refund status synchronization", 404);
+    const nextStatus = totals.refundedAmount >= (totals.capturedAmount ?? totals.amount)
+      ? "REFUNDED"
+      : totals.status === "FAILED" ? "FAILED" : "SUCCESSFUL";
+    const changed = await tx.payment.updateMany({
+      where: { id: paymentId, status: totals.status, refundedAmount: totals.refundedAmount },
+      data: { status: nextStatus },
+    });
+    if (changed.count === 1) return;
+  }
+  throw new ApiError("REFUND_STATUS_CONFLICT", "Payment refund totals changed repeatedly; retry reconciliation", 409);
 }
 
 function refundPayload(refund: {
@@ -147,14 +170,7 @@ export async function POST(req: NextRequest) {
           where: { id: current.id },
           data: { refundedAmount: { increment: amount }, refundReservedAmount: { decrement: amount } },
         });
-        const totals = await tx.payment.findUnique({
-          where: { id: current.id }, select: { refundedAmount: true, capturedAmount: true, amount: true },
-        });
-        if (!totals) throw new ApiError("NOT_FOUND", "Payment disappeared during wallet refund", 404);
-        const nextStatus = totals.refundedAmount >= (totals.capturedAmount ?? totals.amount)
-          ? "REFUNDED"
-          : current.status === "FAILED" ? "FAILED" : "SUCCESSFUL";
-        await tx.payment.update({ where: { id: current.id }, data: { status: nextStatus } });
+        await syncRefundedPaymentStatus(tx, current.id);
         await tx.refund.update({ where: { id: refund.id }, data: { status: "CONFIRMED", confirmedAt: new Date() } });
         await tx.refundEvent.create({ data: eventData(refund.id, "WALLET_CREDITED", user.userId, "WALLET_LEDGER", `Ledger REFUND-${refund.reference}; balanceAfter=${credit.balanceAfter}`) });
       } else if (!providerCanSubmit) {
