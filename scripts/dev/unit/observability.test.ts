@@ -6,6 +6,7 @@ const original = {
   httpEnabled: process.env.HFX_LOG_HTTP_ENABLED,
   stacks: process.env.HFX_LOG_STACKS,
   redact: process.env.HFX_LOG_REDACT_SENSITIVE,
+  nodeEnv: process.env.NODE_ENV,
 };
 
 afterEach(() => {
@@ -17,6 +18,8 @@ afterEach(() => {
   else process.env.HFX_LOG_STACKS = original.stacks;
   if (original.redact === undefined) delete process.env.HFX_LOG_REDACT_SENSITIVE;
   else process.env.HFX_LOG_REDACT_SENSITIVE = original.redact;
+  if (original.nodeEnv === undefined) delete process.env.NODE_ENV;
+  else process.env.NODE_ENV = original.nodeEnv;
 });
 
 describe("structured observability sanitization", () => {
@@ -54,7 +57,8 @@ describe("structured observability sanitization", () => {
     expect(result.url.query[0].value).toBe("[REDACTED]");
   });
 
-  test("allows explicit redaction opt-out for controlled diagnostics", () => {
+  test("allows explicit redaction opt-out only outside production", () => {
+    process.env.NODE_ENV = "test";
     process.env.HFX_LOG_REDACT_SENSITIVE = "0";
     const result = sanitizeLogData({ password: "visible", authorization: "Bearer visible-token", url: "https://example.test/?access_token=visible" }) as any;
     expect(result.password).toBe("visible");
@@ -62,6 +66,31 @@ describe("structured observability sanitization", () => {
     expect(result.url.query[0].value).toBe("visible");
   });
 
+
+  test("never permits sensitive redaction to be disabled in production", () => {
+    process.env.NODE_ENV = "production";
+    process.env.HFX_LOG_REDACT_SENSITIVE = "0";
+    const result = sanitizeLogData({ password: "must-not-escape", url: "https://example.test/?access_token=must-not-escape" }) as any;
+    expect(result.password).toBe("[REDACTED]");
+    expect(result.url.query[0].value).toBe("[REDACTED]");
+  });
+
+  test("bounds URL query enumeration and redacts sensitive parameter names", () => {
+    const params = new URLSearchParams();
+    for (let i = 0; i < 110; i++) params.append(i === 0 ? "email" : "k", String(i));
+    const result = sanitizeLogData({ url: `https://example.test/path?${params.toString()}` }) as any;
+    expect(result.url.query).toHaveLength(100);
+    expect(result.url.queryTruncated).toBe(true);
+    expect(result.url.query[0].key).toBe("[REDACTED_KEY]");
+  });
+
+  test("redacts dynamic path segments and fingerprints oversized URLs", () => {
+    const pathResult = sanitizeLogData({ url: "https://example.test/reset/12345678901234567890" }) as any;
+    expect(pathResult.url.pathname).toBe("/reset/[REDACTED_SEGMENT]");
+    const large = sanitizeLogData({ url: `https://example.test/?q=${"x".repeat(5000)}` }) as any;
+    expect(large.url.value).toBe("[URL_TOO_LARGE]");
+    expect(large.url.fingerprint).toHaveLength(16);
+  });
 
   test("redacts inline bearer tokens and key-value credentials", () => {
     process.env.HFX_LOG_REDACT_SENSITIVE = "1";
