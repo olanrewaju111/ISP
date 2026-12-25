@@ -21,6 +21,7 @@ import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { isLogEnabled } from "@/lib/observability";
+import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
 
 function str(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
@@ -46,8 +47,8 @@ export async function POST(req: NextRequest) {
   const voucherFingerprint = (value: string) => value ? createHash("sha256").update(value).digest("hex").slice(0, 16) : null;
   await trace("REQUEST_RECEIVED", "STARTED", {
     method: req.method, path: req.nextUrl.pathname,
-    origin: req.headers.get("origin"),
-    contentType: req.headers.get("content-type")?.split(";")[0] ?? null,
+    origin: req.headers.get("origin")?.slice(0, 256) ?? null,
+    contentType: req.headers.get("content-type")?.slice(0, 128).split(";")[0] ?? null,
     userAgentFingerprint: createHash("sha256").update(req.headers.get("user-agent") ?? "").digest("hex").slice(0, 16),
   });
   return handle(async () => {
@@ -61,12 +62,20 @@ export async function POST(req: NextRequest) {
     // limits per device and per voucher instead of throttling every subscriber
     // behind the same public address.
     await enforceRateLimitStrict(`hotspot-conn:ip:${ip}`, 6000, 60_000);
-    const parsed = await req.json().catch(() => null);
-    const body = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
+    let body: Record<string, unknown> = {};
+    try {
+      body = await readJsonObject(req, 16 * 1024);
+    } catch (error) {
+      if (error instanceof RequestBodyTooLargeError) {
+        await trace("JSON_BODY", "FAIL", { reason: "body_too_large", maxBytes: 16 * 1024 });
+        throw new ApiError("PAYLOAD_TOO_LARGE", "Request body exceeds the 16 KiB limit", 413);
+      }
+      // Preserve the existing invalid-JSON behavior: malformed/non-object
+      // input proceeds as an empty object and fails normal voucher validation.
+      await trace("JSON_BODY", "FAIL", { reason: "invalid_json_or_non_object" });
+    }
     const code = (str(body.code, 32) ?? "").toUpperCase();
-    await trace("REQUEST_PARAMETERS", "PASS", { parameterNames: Object.keys(body).sort(), voucherPresent: Boolean(code), voucherFingerprint: voucherFingerprint(code), macPresent: Boolean(body.mac), nasFingerprint: typeof body.nas === "string" && body.nas.trim() ? createHash("sha256").update(body.nas.trim().slice(0, 60).toUpperCase()).digest("hex").slice(0, 16) : null, clientIpPresent: Boolean(body.ip), dstPresent: Boolean(body.dst), dstLength: typeof body.dst === "string" ? body.dst.length : 0, chapIdPresent: Boolean(body.chapIdHex), chapChallengePresent: Boolean(body.chapChallengeHex) });
+    await trace("REQUEST_PARAMETERS", "PASS", { parameterNames: Object.keys(body).sort().slice(0, 40).map((key) => key.slice(0, 64)), parameterNamesTruncated: Object.keys(body).length > 40, voucherPresent: Boolean(code), voucherFingerprint: voucherFingerprint(code), macPresent: Boolean(body.mac), nasFingerprint: typeof body.nas === "string" && body.nas.trim() ? createHash("sha256").update(body.nas.trim().slice(0, 60).toUpperCase()).digest("hex").slice(0, 16) : null, clientIpPresent: Boolean(body.ip), dstPresent: Boolean(body.dst), dstLength: typeof body.dst === "string" ? body.dst.length : 0, chapIdPresent: Boolean(body.chapIdHex), chapChallengePresent: Boolean(body.chapChallengeHex) });
     const voucherKey = createHash("sha256").update(code).digest("hex");
     const mac = str(body.mac, 40) ?? "";
     const nas = str(body.nas, 60);
