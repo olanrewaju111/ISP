@@ -142,7 +142,7 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
           await db.fupEvent.create({ data: {
             policyId: policy.id, subscriptionId, correlationId: corr,
             type: applied.status === "FAILED" ? "ENFORCEMENT_FAILED" : "ENFORCEMENT_APPLIED",
-            detail: `${applied.adapter}: ${applied.detail}`, createdAt: new Date(),
+            detail: `${applied.adapter}: ${applied.detail}${applied.logPersisted === false ? " | EnforcementLog persistence failed; inspect server event" : ""}`, createdAt: new Date(),
           } });
         }
         // A partial failure keeps the counter pending so the next sweep retries.
@@ -173,7 +173,7 @@ export async function evaluateFup(subscriptionId: string, correlationId?: string
           await db.fupEvent.create({ data: {
             policyId: policy.id, subscriptionId, correlationId: corr,
             type: applied.status === "FAILED" ? "ENFORCEMENT_FAILED" : "ENFORCEMENT_APPLIED",
-            detail: `${applied.adapter}: ${applied.detail}`, createdAt: new Date(),
+            detail: `${applied.adapter}: ${applied.detail}${applied.logPersisted === false ? " | EnforcementLog persistence failed; inspect server event" : ""}`, createdAt: new Date(),
           } });
         }
         if (outcomes.every((applied) => applied.status === "SUCCESS")) newState = "RESTRICTED";
