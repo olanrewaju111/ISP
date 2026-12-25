@@ -29,8 +29,6 @@ sinks:
     encoding:
       codec: json
     labels:
-      source: "{{ source }}"
-      nas_ip: "{{ nas_source_ip }}"
-      router: "{{ router_identity }}"
+      source: "routeros"
       severity: "{{ severity_name }}"
       facility: "{{ facility_name }}"
