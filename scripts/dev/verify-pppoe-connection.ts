@@ -301,6 +301,8 @@ try {
   const secret2: string | undefined = rotate2.body?.data?.password;
   check("second rotation succeeds (within caps) and differs from the first",
     rotate2.status === 200 && typeof secret2 === "string" && secret2 !== secret1, secret2);
+  // Let the just-issued credential settle before racing duplicate submissions.
+  await new Promise((r) => setTimeout(r, 2_100));
   // Two simultaneous rotations must not return two credentials while only
   // one remains active. Exactly one compare-and-swap wins; the other is 409.
   const concurrentRotations = await Promise.all([17, 18].map((n) =>
