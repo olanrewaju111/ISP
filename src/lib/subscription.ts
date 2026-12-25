@@ -406,9 +406,12 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
       const limit = Math.max(sub.maxRenewalAttempts, maxAttempts);
       const exhausted = attempts >= limit;
       const nextAttempt = new Date(Date.now() + retryMin * 60000);
-      await db.$transaction(async (tx) => {
-        await tx.subscription.update({
-          where: { id: subId },
+      const retryRecorded = await db.$transaction(async (tx) => {
+        // The debit can fail after another concurrent request has already
+        // renewed the subscription. Never write a stale retry schedule/event
+        // onto that newer cycle.
+        const changed = await tx.subscription.updateMany({
+          where: { id: subId, status: sub.status, expiryTime: sub.expiryTime },
           data: {
             renewalAttempts: attempts,
             nextRenewalAttemptAt: exhausted ? null : nextAttempt,
@@ -416,6 +419,7 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
             ...(exhausted ? { autoRenew: false } : {}),
           },
         });
+        if (changed.count !== 1) return false;
         await tx.subscriptionEvent.create({
           data: {
             subscriptionId: subId, event: "RENEWAL_FAILED", fromStatus: sub.status, toStatus: sub.status,
@@ -426,7 +430,15 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
             correlationId: correlation,
           },
         });
+        return true;
       });
+      if (!retryRecorded) {
+        const after = await db.subscription.findUnique({ where: { id: subId } });
+        if (after?.status === "ACTIVE" && after.expiryTime && after.expiryTime > (sub.expiryTime ?? new Date(0))) {
+          return { renewed: true, newExpiry: after.expiryTime, reason: "ALREADY_RENEWED" };
+        }
+        throw new SubError("CONCURRENT_MODIFICATION", "Subscription changed while recording an insufficient-funds retry");
+      }
       await notifyAccount({
         customerAccountId: sub.customerAccountId,
         title: "Auto-renewal needs funding",
