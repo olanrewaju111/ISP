@@ -58,7 +58,7 @@ done
 }
 
 bucket_status() {
-  wget --spider -S "http://127.0.0.1:8888/buckets/$SEAWEEDFS_S3_BUCKET/" 2>&1 |
+  wget -S -O /dev/null "http://127.0.0.1:8888/buckets/$SEAWEEDFS_S3_BUCKET/" 2>&1 |
     sed -n 's/.*HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p' | tail -n 1
 }
 BUCKET_STATUS="$(bucket_status || true)"
