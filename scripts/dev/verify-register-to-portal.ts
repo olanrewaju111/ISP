@@ -58,7 +58,7 @@ if (!agentToken) { console.log("no staff session cookie"); process.exit(1); }
 const agentApi = async (path: string, body?: unknown) => {
   const res = await fetch(`${BASE}${path}`, {
     method: body ? "POST" : "GET",
-    headers: { "content-type": "application/json", Cookie: `hfx_session=${agentToken}` },
+    headers: { "content-type": "application/json", Cookie: `hfx_session=${agentToken}`, ...(body ? { origin: BASE } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
