@@ -54,8 +54,6 @@ services:
     environment:
       SEAWEEDFS_S3_ACCESS_KEY: ${SEAWEEDFS_S3_ACCESS_KEY:?set SEAWEEDFS_S3_ACCESS_KEY in .env}
       SEAWEEDFS_S3_SECRET_KEY: ${SEAWEEDFS_S3_SECRET_KEY:?set SEAWEEDFS_S3_SECRET_KEY in .env}
-      SEAWEEDFS_BOOTSTRAP_ACCESS_KEY: ${SEAWEEDFS_BOOTSTRAP_ACCESS_KEY:?set SEAWEEDFS_BOOTSTRAP_ACCESS_KEY in .env}
-      SEAWEEDFS_BOOTSTRAP_SECRET_KEY: ${SEAWEEDFS_BOOTSTRAP_SECRET_KEY:?set SEAWEEDFS_BOOTSTRAP_SECRET_KEY in .env}
       SEAWEEDFS_S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
       WEED_ADMIN_PASSWORD: ${SEAWEEDFS_ADMIN_PASSWORD:?set SEAWEEDFS_ADMIN_PASSWORD in .env}
       WEED_JWT_FILER_SIGNING_KEY: ${SEAWEEDFS_FILER_SIGNING_KEY:?set SEAWEEDFS_FILER_SIGNING_KEY in .env}
@@ -65,7 +63,7 @@ services:
     networks:
       - seaweedfs-backend
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8888/readyz >/dev/null 2>&1 && wget -q -O- http://127.0.0.1:9333/cluster/healthz >/dev/null 2>&1 && (wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -Eq 'HTTP/[0-9.]+ [2-4][0-9]{2}')"]
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8888/readyz >/dev/null 2>&1 && wget -q -O- http://127.0.0.1:8888/buckets/${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}/ >/dev/null 2>&1 && wget -q -O- http://127.0.0.1:9333/cluster/healthz >/dev/null 2>&1 && (wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -Eq 'HTTP/[0-9.]+ [2-4][0-9]{2}')"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -94,8 +92,6 @@ services:
 
   # Explicitly invoked, isolated migration runner. It mounts legacy creatives
   # read-only and is excluded from the normal application startup.
-  # One-shot bucket bootstrap uses a separate, bucket-scoped Admin identity.
-  # The application never receives this credential.
   seaweedfs-init:
     image: ${SEAWEEDFS_BOOTSTRAP_IMAGE:-amazon/aws-cli:2.27.0}
     depends_on:
@@ -139,8 +135,6 @@ services:
         condition: service_healthy
       seaweedfs-s3-proxy:
         condition: service_healthy
-      seaweedfs-init:
-        condition: service_completed_successfully
     volumes:
       - aduploads:/app/public/uploads/ads:ro
     networks:
@@ -221,8 +215,6 @@ services:
         condition: service_healthy
       seaweedfs-s3-proxy:
         condition: service_healthy
-      seaweedfs-init:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:3000/api/health >/dev/null 2>&1 || exit 1"]
       interval: 15s
