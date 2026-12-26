@@ -37,6 +37,40 @@ jobs:
         run: npm install --global npm@11.21.3 --no-audit --no-fund
       - name: Install locked dependencies
         run: npm ci
+      - name: Report complete npm dependency audit
+        if: always()
+        continue-on-error: true
+        run: |
+          npm audit --json > "$RUNNER_TEMP/npm-audit.json" || true
+          node <<'NODE'
+          const fs = require("node:fs");
+          const reportPath = process.env.RUNNER_TEMP + "/npm-audit.json";
+          const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+          const summary = report.metadata?.vulnerabilities ?? {};
+          const rows = Object.entries(report.vulnerabilities ?? {}).map(([name, item]) => ({
+            name,
+            severity: item.severity,
+            direct: item.isDirect,
+            range: item.range,
+            fix: item.fixAvailable,
+            advisories: (item.via ?? []).filter(v => typeof v === "object").map(v => ({
+              title: v.title, url: v.url, range: v.range, cvss: v.cvss?.score
+            }))
+          }));
+          const lines = [
+            "## npm dependency security audit",
+            "",
+            `Totals: ${summary.total ?? "unknown"} vulnerabilities — ${summary.critical ?? 0} critical, ${summary.high ?? 0} high, ${summary.moderate ?? 0} moderate, ${summary.low ?? 0} low.`,
+            "",
+            "| Package | Severity | Direct | Affected range | Fix available | Advisory |",
+            "|---|---|---:|---|---|---|",
+            ...rows.map(r => `| ${r.name} | ${r.severity} | ${r.direct ? "yes" : "no"} | ${r.range ?? "—"} | ${r.fix === true ? "yes" : r.fix === false ? "no" : JSON.stringify(r.fix)} | ${r.advisories.map(a => a.url ? "[details](" + a.url + ")" : a.title).join(", ") || "—"} |`)
+          ];
+          const output = lines.join("\n");
+          console.log(output);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, output + "\n");
+          fs.writeFileSync("/tmp/npm-audit-report.json", JSON.stringify({ summary, rows }, null, 2));
+          NODE
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
