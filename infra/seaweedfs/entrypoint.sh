@@ -3,20 +3,29 @@ set -eu
 
 : "${SEAWEEDFS_S3_ACCESS_KEY:?SEAWEEDFS_S3_ACCESS_KEY is required}"
 : "${SEAWEEDFS_S3_SECRET_KEY:?SEAWEEDFS_S3_SECRET_KEY is required}"
+: "${SEAWEEDFS_BOOTSTRAP_ACCESS_KEY:?SEAWEEDFS_BOOTSTRAP_ACCESS_KEY is required}"
+: "${SEAWEEDFS_BOOTSTRAP_SECRET_KEY:?SEAWEEDFS_BOOTSTRAP_SECRET_KEY is required}"
 : "${SEAWEEDFS_S3_BUCKET:?SEAWEEDFS_S3_BUCKET is required}"
 : "${WEED_ADMIN_PASSWORD:?WEED_ADMIN_PASSWORD is required}"
 : "${WEED_JWT_FILER_SIGNING_KEY:?WEED_JWT_FILER_SIGNING_KEY is required}"
 
-# The application identity is restricted to object operations on one bucket.
-# Bucket provisioning is performed locally by this storage service.
-printf '%s' "$SEAWEEDFS_S3_ACCESS_KEY" | grep -Eq '^[0-9a-fA-F]{40}$' || {
-  echo "SEAWEEDFS_S3_ACCESS_KEY must be 40 hexadecimal characters" >&2
-  exit 1
-}
-printf '%s' "$SEAWEEDFS_S3_SECRET_KEY" | grep -Eq '^[0-9a-fA-F]{64}$' || {
-  echo "SEAWEEDFS_S3_SECRET_KEY must be 64 hexadecimal characters" >&2
-  exit 1
-}
+# The runtime application identity can only read/write/list objects in the
+# advertising bucket. A separate short-lived Compose init service receives
+# the bucket-scoped Admin identity to provision the bucket through S3.
+for key in SEAWEEDFS_S3_ACCESS_KEY SEAWEEDFS_BOOTSTRAP_ACCESS_KEY; do
+  eval "value=\$$key"
+  printf '%s' "$value" | grep -Eq '^[0-9a-fA-F]{40}$' || {
+    echo "$key must be 40 hexadecimal characters" >&2
+    exit 1
+  }
+done
+for key in SEAWEEDFS_S3_SECRET_KEY SEAWEEDFS_BOOTSTRAP_SECRET_KEY; do
+  eval "value=\$$key"
+  printf '%s' "$value" | grep -Eq '^[0-9a-fA-F]{64}$' || {
+    echo "$key must be 64 hexadecimal characters" >&2
+    exit 1
+  }
+done
 printf '%s' "$SEAWEEDFS_S3_BUCKET" | grep -Eq '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$' || {
   echo "SEAWEEDFS_S3_BUCKET is invalid" >&2
   exit 1
@@ -30,11 +39,13 @@ mkdir -p /run/seaweedfs
 sed \
   -e "s/__SEAWEEDFS_S3_ACCESS_KEY__/$SEAWEEDFS_S3_ACCESS_KEY/g" \
   -e "s/__SEAWEEDFS_S3_SECRET_KEY__/$SEAWEEDFS_S3_SECRET_KEY/g" \
+  -e "s/__SEAWEEDFS_BOOTSTRAP_ACCESS_KEY__/$SEAWEEDFS_BOOTSTRAP_ACCESS_KEY/g" \
+  -e "s/__SEAWEEDFS_BOOTSTRAP_SECRET_KEY__/$SEAWEEDFS_BOOTSTRAP_SECRET_KEY/g" \
   -e "s/__SEAWEEDFS_S3_BUCKET__/$SEAWEEDFS_S3_BUCKET/g" \
   /etc/seaweedfs/s3.config.json.template > /run/seaweedfs/s3.config.json
 chmod 600 /run/seaweedfs/s3.config.json
 
-weed mini -dir=/data -admin.port=12646 -webdav=false -bucket="$SEAWEEDFS_S3_BUCKET" -s3.autoCreateBucket=true -s3.config=/run/seaweedfs/s3.config.json &
+weed mini -dir=/data -admin.port=12646 -webdav=false -bucket="$SEAWEEDFS_S3_BUCKET" -s3.autoCreateBucket=false -s3.config=/run/seaweedfs/s3.config.json &
 WEED_PID=$!
 cleanup() {
   kill "$WEED_PID" 2>/dev/null || true
@@ -59,23 +70,6 @@ for i in $(seq 1 60); do
 done
 [ "$FILER_READY" = "1" ] || {
   echo "SeaweedFS filer did not become ready" >&2
-  exit 1
-}
-echo "SeaweedFS filer readiness passed; waiting for the configured S3 bucket" >&2
-bucket_exists() {
-  wget -q -T 2 -O /dev/null "http://127.0.0.1:8888/buckets/$SEAWEEDFS_S3_BUCKET/" 2>/dev/null
-}
-BUCKET_READY=0
-for i in $(seq 1 60); do
-  if bucket_exists; then
-    BUCKET_READY=1
-    echo "SeaweedFS bucket ready: $SEAWEEDFS_S3_BUCKET" >&2
-    break
-  fi
-  sleep 1
-done
-[ "$BUCKET_READY" = "1" ] || {
-  echo "SeaweedFS bucket $SEAWEEDFS_S3_BUCKET was not provisioned by weed mini startup" >&2
   exit 1
 }
 
