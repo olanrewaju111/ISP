@@ -56,7 +56,7 @@ are optional and degrade honestly.
 
 ### Advertising object storage (SeaweedFS)
 
-Both Compose stacks start a private SeaweedFS S3-compatible service on the internal Docker network. The initial topology is a single node with persistent `seaweedfs-data`; no SeaweedFS ports are published on the host. New advertising uploads are stored in the `mwc-ad-creatives` bucket by default and served through the app at `/api/ads/creative/<generated-key>`. S3 credentials remain server-side.
+Both Compose stacks start a private SeaweedFS S3-compatible service on the internal Docker network. The initial topology is a single node with persistent `seaweedfs-data`; no SeaweedFS ports are published on the host. New advertising uploads are stored in the `mwc-ad-creatives` bucket by default and served through the app at `/api/ads/creative/<generated-key>`. S3 credentials remain server-side. A startup script writes a mode-0600 S3 IAM config that grants the application only bucket-scoped `Read`, `Write` and `List` actions; the app credential has no SeaweedFS `Admin` permission. The separate admin password protects the storage administration interface.
 
 Generate independent storage credentials before running Compose:
 
