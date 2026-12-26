@@ -57,10 +57,17 @@ done
   exit 1
 }
 
-# Create the bucket through the local filer shell. SeaweedFS 4.59 includes
-# the idempotency fix for s3.bucket.create on an existing bucket.
-printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" |
-  SHELL_MASTER=127.0.0.1:9333 SHELL_FILER=127.0.0.1:8888 weed shell
+# Use a read-only bucket metadata probe first; only create when absent. This
+# avoids rewriting existing bucket metadata on storage container restarts.
+if printf 's3.bucket.lifecycle.fastpath -name %s\n' "$SEAWEEDFS_S3_BUCKET" |
+  weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 >/dev/null 2>&1; then
+  echo "SeaweedFS bucket already exists: $SEAWEEDFS_S3_BUCKET"
+else
+  printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" |
+    weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888
+  printf 's3.bucket.lifecycle.fastpath -name %s\n' "$SEAWEEDFS_S3_BUCKET" |
+    weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 >/dev/null
+fi
 
 S3_READY=0
 for i in $(seq 1 60); do
