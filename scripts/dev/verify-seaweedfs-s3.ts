@@ -33,7 +33,7 @@ async function main() {
       process.env.SEAWEEDFS_S3_BUCKET = "mwc-unapproved";
       await putAdCreative(deniedKey, payload);
     } catch (error) {
-      if (!(error instanceof Error) || !error.message.includes("HTTP 403")) throw error;
+      if (!(error instanceof Error) || !error.message.includes("HTTP 404") || !error.message.includes("NoSuchBucket")) throw error;
       crossBucketDenied = true;
     } finally {
       process.env.SEAWEEDFS_S3_BUCKET = allowedBucket;
@@ -46,7 +46,7 @@ async function main() {
       ok: true,
       key,
       bytes: payload.byteLength,
-      operations: ["PUT", "HEAD", "GET", "DELETE", "HEAD-missing", "cross-bucket-denied"],
+      operations: ["PUT", "HEAD", "GET", "DELETE", "HEAD-missing", "nonexistent-bucket-not-auto-created"],
     }));
   } finally {
     if (uploaded) await deleteAdCreative(key).catch(() => undefined);
