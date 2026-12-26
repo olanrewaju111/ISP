@@ -76,7 +76,7 @@ jobs:
             advisories: collectAdvisories(item),
             via: (item.via ?? []).filter(v => typeof v === "string")
           }));
-          const safe = value => String(value ?? "—").replace(/[|\\r\\n]/g, " ");
+          const safe = value => String(value ?? "—").replace(/[|\r\n]/g, " ");
           const lines = [
             "## npm dependency security audit",
             "",
