@@ -25,6 +25,40 @@ def main():
     login, status = api(op, "/api/auth/login", {"email": "adebayo.ogundimu@heedfx.ng", "password": "demo123"})
     assert status == 200 and login.get("ok"), ("admin login", status, login)
 
+    def upload_probe(payload, filename="probe.png", content_type="image/png"):
+        boundary = "----MWCAdUploadAudit" + uuid.uuid4().hex
+        body = (
+            (f"--{boundary}\r\n"
+             f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+             f"Content-Type: {content_type}\r\n\r\n").encode()
+            + payload
+            + f"\r\n--{boundary}--\r\n".encode()
+        )
+        request = urllib.request.Request(
+            BASE + "/api/ads/upload",
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Origin": BASE},
+        )
+        try:
+            with op.open(request) as response:
+                raw, code = response.read(), response.status
+        except urllib.error.HTTPError as error:
+            raw, code = error.read(), error.code
+        try:
+            return json.loads(raw), code
+        except (ValueError, TypeError):
+            raise AssertionError(("upload endpoint returned non-JSON response", code, raw[:200]))
+
+    # Negative security regressions: do not trust MIME declarations, signatures,
+    # or a small declared payload when the actual multipart body exceeds the cap.
+    spoofed, spoofed_status = upload_probe(b"not an image payload", "fake.png", "image/png")
+    assert spoofed_status == 400, ("MIME/signature spoof must be rejected", spoofed_status, spoofed)
+    malformed, malformed_status = upload_probe(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
+    assert malformed_status == 400, ("malformed image must be rejected", malformed_status, malformed)
+    oversized, oversized_status = upload_probe(b"\x89PNG\r\n\x1a\n" + b"0" * (2 * 1024 * 1024))
+    assert oversized_status == 400, ("payload above 2 MB must be rejected", oversized_status, oversized)
+    print("PASS ad upload rejects MIME spoofing, malformed image data and payloads above 2 MB")
+
     boundary = "----MWCAdUploadAudit" + uuid.uuid4().hex
     body = (
         (f"--{boundary}\r\n"
