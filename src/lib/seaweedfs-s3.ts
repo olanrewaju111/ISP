@@ -133,6 +133,9 @@ export function isSeaweedFsStorageEnabled(): boolean {
 }
 
 export async function putAdCreative(key: string, bytes: Uint8Array): Promise<void> {
+  if (bytes.byteLength > MAX_CREATIVE_BYTES) {
+    throw new Error("SeaweedFS creative exceeds the supported 2 MiB size limit");
+  }
   const response = await requestObject("PUT", key, bytes, "image/webp");
   if (!response) throw new Error("SeaweedFS did not confirm the creative upload");
 }
