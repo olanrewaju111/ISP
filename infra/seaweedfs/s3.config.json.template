@@ -11,8 +11,7 @@
       "actions": [
         "Read:__SEAWEEDFS_S3_BUCKET__",
         "Write:__SEAWEEDFS_S3_BUCKET__",
-        "List:__SEAWEEDFS_S3_BUCKET__",
-        "Admin:__SEAWEEDFS_S3_BUCKET__"
+        "List:__SEAWEEDFS_S3_BUCKET__"
       ]
     }
   ]
