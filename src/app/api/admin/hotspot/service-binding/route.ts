@@ -97,7 +97,7 @@ export async function POST(req: NextRequest) {
     const message = error instanceof Error ? error.message : "";
     if (message === "IDENTITY_CONFLICT") return fail("IDENTITY_CONFLICT", 409);
     if (message === "STATE_CHANGED") return fail("STATE_CHANGED", 409);
-    console.error("[hotspot-service-remediation] transaction failed", message.slice(0, 100));
+    console.error("[hotspot-service-remediation] transaction failed", error instanceof Error ? error.name : "UNKNOWN");
     return fail("REMEDIATION_FAILED", 500);
   }
   return NextResponse.json({ ok: true, serviceId: sub.serviceId, subscriptionReference: reference, nasCode: nas.code,

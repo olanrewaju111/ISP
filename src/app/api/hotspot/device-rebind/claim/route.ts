@@ -130,7 +130,7 @@ export async function POST(req: NextRequest) {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {
-    console.error("[hotspot-device-rebind-claim] failed", error instanceof Error ? error.message.slice(0, 120) : "UNKNOWN");
+    console.error("[hotspot-device-rebind-claim] failed", error instanceof Error ? error.name : "UNKNOWN");
     return fail("RECOVERY_UNAVAILABLE", 503);
   }
 }
