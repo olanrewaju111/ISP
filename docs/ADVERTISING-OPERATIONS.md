@@ -53,6 +53,7 @@ Required in both Compose stacks:
 - `SEAWEEDFS_S3_ACCESS_KEY` — independent application access key.
 - `SEAWEEDFS_S3_SECRET_KEY` — independent application secret.
 - `SEAWEEDFS_ADMIN_PASSWORD` — SeaweedFS admin password.
+- `SEAWEEDFS_FILER_SIGNING_KEY` — independent 256-bit signing key; Compose maps it to `WEED_JWT_FILER_SIGNING_KEY` to require admin Bearer authentication for filer IAM gRPC.
 - `SEAWEEDFS_S3_BUCKET` — defaults to `mwc-ad-creatives`.
 - `SEAWEEDFS_IMAGE` — defaults to the pinned `chrislusf/seaweedfs:4.59_full` release.
 - `SEAWEEDFS_PROXY_IMAGE` — defaults to `nginx:1.28-alpine`.
