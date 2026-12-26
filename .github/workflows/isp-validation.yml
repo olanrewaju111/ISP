@@ -47,24 +47,44 @@ jobs:
           const reportPath = process.env.RUNNER_TEMP + "/npm-audit.json";
           const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
           const summary = report.metadata?.vulnerabilities ?? {};
+          function collectAdvisories(item, seen = new Set()) {
+            const advisories = [];
+            for (const entry of item.via ?? []) {
+              if (typeof entry === "string") {
+                if (seen.has(entry)) continue;
+                seen.add(entry);
+                const nested = report.vulnerabilities?.[entry];
+                if (nested) advisories.push(...collectAdvisories(nested, seen));
+                else advisories.push({ title: entry, url: null, range: null, cvss: null });
+              } else if (entry && typeof entry === "object") {
+                advisories.push({
+                  title: entry.title ?? entry.name ?? "Unspecified advisory",
+                  url: entry.url ?? null,
+                  range: entry.range ?? null,
+                  cvss: entry.cvss?.score ?? null
+                });
+              }
+            }
+            return advisories;
+          }
           const rows = Object.entries(report.vulnerabilities ?? {}).map(([name, item]) => ({
             name,
             severity: item.severity,
             direct: item.isDirect,
             range: item.range,
             fix: item.fixAvailable,
-            advisories: (item.via ?? []).filter(v => typeof v === "object").map(v => ({
-              title: v.title, url: v.url, range: v.range, cvss: v.cvss?.score
-            }))
+            advisories: collectAdvisories(item),
+            via: (item.via ?? []).filter(v => typeof v === "string")
           }));
+          const safe = value => String(value ?? "—").replace(/[|\r\n]/g, " ");
           const lines = [
             "## npm dependency security audit",
             "",
             `Totals: ${summary.total ?? "unknown"} vulnerabilities — ${summary.critical ?? 0} critical, ${summary.high ?? 0} high, ${summary.moderate ?? 0} moderate, ${summary.low ?? 0} low.`,
             "",
-            "| Package | Severity | Direct | Affected range | Fix available | Advisory |",
-            "|---|---|---:|---|---|---|",
-            ...rows.map(r => `| ${r.name} | ${r.severity} | ${r.direct ? "yes" : "no"} | ${r.range ?? "—"} | ${r.fix === true ? "yes" : r.fix === false ? "no" : JSON.stringify(r.fix)} | ${r.advisories.map(a => a.url ? "[details](" + a.url + ")" : a.title).join(", ") || "—"} |`)
+            "| Package | Severity | Direct | Affected range | Fix available | Via | Advisory / CVSS |",
+            "|---|---|---:|---|---|---|---|",
+            ...rows.map(r => `| ${safe(r.name)} | ${safe(r.severity)} | ${r.direct ? "yes" : "no"} | ${safe(r.range)} | ${safe(r.fix === true ? "yes" : r.fix === false ? "no" : JSON.stringify(r.fix))} | ${safe(r.via.join(", "))} | ${r.advisories.map(a => (a.url ? "[details](" + a.url + ")" : safe(a.title)) + (a.cvss != null ? " (CVSS " + safe(a.cvss) + ")" : "")).join(", ") || "—"} |`)
           ];
           const output = lines.join("\n");
           console.log(output);
