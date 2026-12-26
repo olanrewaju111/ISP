@@ -69,6 +69,17 @@ describe("SeaweedFS S3 adapter", () => {
     expect(capturedRedirect).toBe("error");
   });
 
+  test("rejects oversized writes before making a network request", async () => {
+    let called = false;
+    globalThis.fetch = (async () => {
+      called = true;
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+    await expect(putAdCreative(key, new Uint8Array(2 * 1024 * 1024 + 1)))
+      .rejects.toThrow("exceeds the supported 2 MiB size limit");
+    expect(called).toBe(false);
+  });
+
   test("GET returns object bytes and treats a missing key as absent", async () => {
     globalThis.fetch = (async () => new Response(new Uint8Array([7, 8, 9]), { status: 200 })) as typeof fetch;
     expect(Array.from((await getAdCreative(key)) ?? [])).toEqual([7, 8, 9]);
