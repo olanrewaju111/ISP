@@ -63,16 +63,57 @@ done
   exit 1
 }
 
+# Provision the advertising bucket from the trusted SeaweedFS control plane.
+# Do not grant Admin to the app identity: its scoped Read/Write/List policy
+# cannot create buckets. weed shell may print errors but exit 0, so verify the
+# result by listing filer metadata after the create command.
+read_buckets() {
+  local output
+  if ! output="$(printf 's3.bucket.list\\n' | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)"; then
+    printf '%s\\n' "$output" >&2
+    return 1
+  fi
+  if printf '%s\\n' "$output" | grep -qi 'error:'; then
+    printf '%s\\n' "$output" >&2
+    return 1
+  fi
+  printf '%s\\n' "$output"
+}
+bucket_exists() {
+  printf '%s\\n' "$1" | awk -v bucket="$SEAWEEDFS_S3_BUCKET" '
+    $1 == bucket { found = 1 }
+    END { exit(found ? 0 : 1) }
+  '
+}
+BUCKETS="$(read_buckets)" || {
+  echo "SeaweedFS could not list buckets before provisioning" >&2
+  exit 1
+}
+if ! bucket_exists "$BUCKETS"; then
+  CREATE_OUTPUT="$(printf 's3.bucket.create -name %s\\n' "$SEAWEEDFS_S3_BUCKET" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)" || {
+    printf '%s\\n' "$CREATE_OUTPUT" >&2
+    exit 1
+  }
+  if printf '%s\\n' "$CREATE_OUTPUT" | grep -qi 'error:'; then
+    printf '%s\\n' "$CREATE_OUTPUT" >&2
+    exit 1
+  fi
+fi
 BUCKET_READY=0
-for i in $(seq 1 60); do
-  if wget -q -O /dev/null "http://127.0.0.1:8888/buckets/$SEAWEEDFS_S3_BUCKET/" 2>/dev/null; then
+for i in $(seq 1 30); do
+  BUCKETS="$(read_buckets)" || {
+    echo "SeaweedFS filer shell could not verify bucket provisioning" >&2
+    exit 1
+  }
+  if bucket_exists "$BUCKETS"; then
     BUCKET_READY=1
+    echo "SeaweedFS bucket ready: $SEAWEEDFS_S3_BUCKET" >&2
     break
   fi
   sleep 1
 done
 [ "$BUCKET_READY" = "1" ] || {
-  echo "SeaweedFS bucket $SEAWEEDFS_S3_BUCKET was not created by weed mini startup" >&2
+  echo "SeaweedFS bucket $SEAWEEDFS_S3_BUCKET was not provisioned" >&2
   exit 1
 }
 
