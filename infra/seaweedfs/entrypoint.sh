@@ -35,6 +35,17 @@ sed \
   /etc/seaweedfs/s3.config.json.template > /run/seaweedfs/s3.config.json
 chmod 600 /run/seaweedfs/s3.config.json
 
+# Force every SeaweedFS component started by `weed mini` to load the same
+# filer JWT key. Environment overrides are also supplied by Compose, but an
+# explicit runtime security.toml makes the security boundary deterministic
+# across bundled mini sub-processes and image versions.
+cat > /run/seaweedfs/security.toml <<EOF
+[jwt.filer_signing]
+key = "$WEED_JWT_FILER_SIGNING_KEY"
+EOF
+chmod 600 /run/seaweedfs/security.toml
+cd /run/seaweedfs
+
 weed mini -dir=/data -admin.port=12646 -webdav=false -bucket="$SEAWEEDFS_S3_BUCKET" -s3.autoCreateBucket=false -s3.config=/run/seaweedfs/s3.config.json &
 WEED_PID=$!
 cleanup() {
