@@ -707,6 +707,7 @@ banner("10. payment initiation idempotency intent and concurrent replay");
         headers: {
           "content-type": "application/json",
           cookie: `hfx_session=${staffCookie}`,
+          origin: BASE,
         },
         body: JSON.stringify({ accountId, amountNaira, provider: "MOCK", idempotencyKey }),
       });
