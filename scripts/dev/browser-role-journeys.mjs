@@ -137,7 +137,7 @@ try {
   await page.locator("#portal-email").fill(email);
   await page.locator("#portal-password").fill("StrongPass!2026");
   await page.getByRole("button", { name: /Sign in/ }).click();
-  await page.getByRole("button", { name: "Services" }).waitFor({ timeout: 15000 });
+  await page.getByRole("button", { name: "Services & usage", exact: true }).waitFor({ timeout: 15000 });
   const customerHome = await browserApi("/api/mobile/home");
   assert.equal(customerHome.status, 200);
   const customerJson = customerHome.body;
