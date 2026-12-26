@@ -116,13 +116,13 @@ jobs:
           DATABASE_URL: file:./ci-seaweedfs-migration.db
         run: |
           set -Eeuo pipefail
-          NETWORK="isp-seaweedfs-smoke-\${GITHUB_RUN_ID}"
-          CONTAINER="isp-validation-seaweedfs-\${GITHUB_RUN_ID}"
-          PROXY="\${CONTAINER}-proxy"
-          DATA_VOLUME="isp-seaweedfs-data-\${GITHUB_RUN_ID}"
-          RESTORE_VOLUME="isp-seaweedfs-restored-\${GITHUB_RUN_ID}"
-          BACKUP_ARCHIVE="$RUNNER_TEMP/seaweedfs-data-\${GITHUB_RUN_ID}.tar.gz"
-          RESTORE_MANIFEST="$RUNNER_TEMP/seaweedfs-restore-\${GITHUB_RUN_ID}.json"
+          NETWORK="isp-seaweedfs-smoke-${GITHUB_RUN_ID}"
+          CONTAINER="isp-validation-seaweedfs-${GITHUB_RUN_ID}"
+          PROXY="${CONTAINER}-proxy"
+          DATA_VOLUME="isp-seaweedfs-data-${GITHUB_RUN_ID}"
+          RESTORE_VOLUME="isp-seaweedfs-restored-${GITHUB_RUN_ID}"
+          BACKUP_ARCHIVE="$RUNNER_TEMP/seaweedfs-data.tar.gz"
+          RESTORE_MANIFEST="$RUNNER_TEMP/seaweedfs-restore-${GITHUB_RUN_ID}.json"
           cleanup() {
             rc=$?
             if [ "$rc" -ne 0 ]; then
