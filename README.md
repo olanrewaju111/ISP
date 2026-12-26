@@ -64,6 +64,7 @@ Generate independent storage credentials before running Compose:
 openssl rand -hex 20  # SEAWEEDFS_S3_ACCESS_KEY
 openssl rand -hex 32  # SEAWEEDFS_S3_SECRET_KEY
 openssl rand -hex 32  # SEAWEEDFS_ADMIN_PASSWORD
+openssl rand -hex 32  # SEAWEEDFS_FILER_SIGNING_KEY
 ```
 
 Set those values in the protected `.env` file together with `SEAWEEDFS_S3_BUCKET=mwc-ad-creatives`. The default images are pinned to `chrislusf/seaweedfs:4.59_full` and `nginx:1.28-alpine`; override `SEAWEEDFS_IMAGE` or `SEAWEEDFS_PROXY_IMAGE` only after reviewing and testing an upgrade. The app connects to the internal S3-only gateway at `http://seaweedfs-s3-proxy:8333`; the gateway forwards to SeaweedFS on the private backend network.
