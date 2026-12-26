@@ -33,7 +33,7 @@ describe("staff logout HTTP handler", () => {
     });
     const response = await post(new NextRequest("http://localhost/api/auth/logout", {
       method: "POST",
-      headers: { cookie: "hfx_session=staff-token" },
+      headers: { cookie: "hfx_session=staff-token", origin: "http://localhost" },
     }));
     expect(response.status).toBe(500);
     expect(response.headers.get("set-cookie")).toBeNull();
