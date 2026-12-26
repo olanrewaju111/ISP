@@ -208,9 +208,9 @@ jobs:
           docker run --rm --network host -e PGPASSWORD=ci postgres:16-alpine createdb -h 127.0.0.1 -U ci "$BACKUP_DB"
           DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/$BACKUP_DB" bunx prisma db push --schema prisma/schema.postgres.prisma --skip-generate
           docker run --rm --network host -e PGPASSWORD=ci postgres:16-alpine psql -h 127.0.0.1 -U ci -d "$BACKUP_DB" -v ON_ERROR_STOP=1 <<SQL
-          INSERT INTO "Advertiser" ("id", "name") VALUES ('ci-seaweedfs-advertiser-${GITHUB_RUN_ID}', 'SeaweedFS recovery fixture');
-          INSERT INTO "AdvertisingCampaign" ("id", "advertiserId", "name") VALUES ('ci-seaweedfs-campaign-${GITHUB_RUN_ID}', 'ci-seaweedfs-advertiser-${GITHUB_RUN_ID}', 'SeaweedFS recovery fixture');
-          INSERT INTO "AdvertisementPlacement" ("id", "campaignId", "surface", "name", "creativeImageUrl") VALUES ('ci-seaweedfs-placement-${GITHUB_RUN_ID}', 'ci-seaweedfs-campaign-${GITHUB_RUN_ID}', 'CAPTIVE_PORTAL', 'SeaweedFS recovery fixture', '/api/ads/creative/$RESTORE_KEY');
+          INSERT INTO "Advertiser" ("id", "name") VALUES ('ci-seaweedfs-advertiser', 'SeaweedFS recovery fixture');
+          INSERT INTO "AdvertisingCampaign" ("id", "advertiserId", "name") VALUES ('ci-seaweedfs-campaign', 'ci-seaweedfs-advertiser', 'SeaweedFS recovery fixture');
+          INSERT INTO "AdvertisementPlacement" ("id", "campaignId", "surface", "name", "creativeImageUrl") VALUES ('ci-seaweedfs-placement', 'ci-seaweedfs-campaign', 'CAPTIVE_PORTAL', 'SeaweedFS recovery fixture', '/api/ads/creative/$RESTORE_KEY');
           SQL
           docker run --rm --network host -e PGPASSWORD=ci -v "$RUNNER_TEMP:/backup" postgres:16-alpine \
             pg_dump -h 127.0.0.1 -U ci -d "$BACKUP_DB" -Fc -f /backup/seaweedfs-postgres.dump
@@ -240,8 +240,10 @@ jobs:
           docker run --rm --network host -e PGPASSWORD=ci postgres:16-alpine createdb -h 127.0.0.1 -U ci "$RESTORED_DB"
           docker run --rm --network host -e PGPASSWORD=ci -v "$RUNNER_TEMP:/backup:ro" postgres:16-alpine \
             pg_restore -h 127.0.0.1 -U ci -d "$RESTORED_DB" --no-owner --role=ci /backup/seaweedfs-postgres.dump
-          RESTORED_CREATIVE_URL="$(docker run --rm --network host -e PGPASSWORD=ci postgres:16-alpine psql -h 127.0.0.1 -U ci -d "$RESTORED_DB" -Atc "SELECT \"creativeImageUrl\" FROM \"AdvertisementPlacement\" WHERE \"id\" = 'ci-seaweedfs-placement-${GITHUB_RUN_ID}'")"
-          test "$RESTORED_CREATIVE_URL" = "/api/ads/creative/$RESTORE_KEY" || { echo "Restored PostgreSQL creative reference does not match the SeaweedFS backup fixture"; exit 1; }
+          RESTORED_PLACEMENT_COUNT="$(docker run --rm --network host -e PGPASSWORD=ci postgres:16-alpine psql -h 127.0.0.1 -U ci -d "$RESTORED_DB" -Atc "SELECT count(*) FROM \"AdvertisementPlacement\" WHERE \"id\" = 'ci-seaweedfs-placement'")"
+          RESTORED_CREATIVE_URL="$(docker run --rm --network host -e PGPASSWORD=ci postgres:16-alpine psql -h 127.0.0.1 -U ci -d "$RESTORED_DB" -Atc "SELECT \"creativeImageUrl\" FROM \"AdvertisementPlacement\" WHERE \"id\" = 'ci-seaweedfs-placement'")"
+          printf 'Restored placement count=%s creative URL=%s expected key=%s\n' "$RESTORED_PLACEMENT_COUNT" "$RESTORED_CREATIVE_URL" "$RESTORE_KEY"
+          test "$RESTORED_PLACEMENT_COUNT" = "1" && test "$RESTORED_CREATIVE_URL" = "/api/ads/creative/$RESTORE_KEY" || { echo "Restored PostgreSQL creative reference does not match the SeaweedFS backup fixture"; exit 1; }
           docker rm "$CONTAINER" >/dev/null
           docker run -d --name "$CONTAINER" --network "$NETWORK" --network-alias seaweedfs --entrypoint /bin/sh \
             -e SEAWEEDFS_S3_ACCESS_KEY="$SEAWEEDFS_S3_ACCESS_KEY" \
