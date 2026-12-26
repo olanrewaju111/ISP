@@ -58,36 +58,34 @@ done
 }
 
 # Provision the bucket through the private filer shell, not the application's
-# S3 credentials. Check the filer path first: s3.bucket.create is not safe to
-# repeat because it can replace existing bucket metadata.
-bucket_probe() {
-  local response status
-  response="$(wget -S -O /dev/null "http://127.0.0.1:8888/buckets/$SEAWEEDFS_S3_BUCKET/" 2>&1 || true)"
-  status="$(printf '%s\n' "$response" | sed -n 's/.*HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)"
-  printf '%s' "$status"
+# S3 credentials. weed shell can exit 0 even when a command fails, so verify
+# persisted state with s3.bucket.list. Never repeat create against an existing
+# bucket: s3.bucket.create can replace existing bucket metadata.
+bucket_exists() {
+  printf '%s\n' "$1" | awk -v bucket="$SEAWEEDFS_S3_BUCKET" '
+    $1 == bucket { found = 1 }
+    END { exit(found ? 0 : 1) }
+  '
 }
-BUCKET_STATUS="$(bucket_probe)"
-case "$BUCKET_STATUS" in
-  200)
-    echo "SeaweedFS bucket already exists: $SEAWEEDFS_S3_BUCKET"
-    ;;
-  404)
-    if ! printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" |
-      weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888; then
-      echo "SeaweedFS bucket creation failed" >&2
-      exit 1
-    fi
-    BUCKET_STATUS="$(bucket_probe)"
-    [ "$BUCKET_STATUS" = "200" ] || {
-      echo "SeaweedFS bucket creation could not be verified (HTTP $BUCKET_STATUS)" >&2
-      exit 1
-    }
-    ;;
-  *)
-    echo "Could not determine SeaweedFS bucket state (HTTP $BUCKET_STATUS)" >&2
-    exit 1
-    ;;
-esac
+BUCKETS="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 2>/dev/null || true)"
+if ! bucket_exists "$BUCKETS"; then
+  echo "Creating SeaweedFS bucket: $SEAWEEDFS_S3_BUCKET"
+  printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" |
+    weed shell -master=127.0.0.1:9333
+fi
+BUCKET_READY=0
+for i in $(seq 1 30); do
+  BUCKETS="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 2>/dev/null || true)"
+  if bucket_exists "$BUCKETS"; then
+    BUCKET_READY=1
+    break
+  fi
+  sleep 1
+done
+[ "$BUCKET_READY" = "1" ] || {
+  echo "SeaweedFS bucket could not be verified after bootstrap" >&2
+  exit 1
+}
 
 S3_READY=0
 for i in $(seq 1 60); do
