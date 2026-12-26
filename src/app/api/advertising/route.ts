@@ -81,14 +81,21 @@ async function guardCreativeImageUrl(raw: string): Promise<string> {
   if (!localPath && !objectPath) {
     throw new ApiError("VALIDATION", "creativeImageUrl must be a platform upload path — upload the banner using the creative upload control");
   }
-  try {
-    if (objectPath) {
-      if (!isSeaweedFsStorageEnabled() || !(await headAdCreative(objectPath[1]))) throw new Error("object missing or storage disabled");
-    } else {
-      await access(path.join(process.cwd(), "public", trimmed.slice(1)));
+  if (objectPath) {
+    if (!isSeaweedFsStorageEnabled()) {
+      throw new ApiError("VALIDATION", "SeaweedFS creative storage is not enabled — upload the banner again");
     }
-  } catch {
-    throw new ApiError("VALIDATION", "the uploaded banner is no longer available — upload it again before saving");
+    // A genuine 404 is a validation failure; storage/network errors must
+    // propagate as server failures instead of being misreported as bad input.
+    if (!(await headAdCreative(objectPath[1]))) {
+      throw new ApiError("VALIDATION", "the uploaded banner is no longer available — upload it again before saving");
+    }
+  } else {
+    try {
+      await access(path.join(process.cwd(), "public", trimmed.slice(1)));
+    } catch {
+      throw new ApiError("VALIDATION", "the uploaded banner is no longer available — upload it again before saving");
+    }
   }
   return trimmed;
 }
