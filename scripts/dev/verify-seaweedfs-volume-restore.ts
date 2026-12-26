@@ -24,7 +24,7 @@ const payload = new Uint8Array(
 );
 
 async function createFixture() {
-  const key = "ad-5eaweedf5bacce001.webp";
+  const key = "ad-5ea1eedf5bacce01.webp";
   await putAdCreative(key, payload);
   const manifest: Manifest = {
     key,
