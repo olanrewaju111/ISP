@@ -34,7 +34,7 @@ sed \
   /etc/seaweedfs/s3.config.json.template > /run/seaweedfs/s3.config.json
 chmod 600 /run/seaweedfs/s3.config.json
 
-weed mini -dir=/data -admin.port=12646 -webdav=false -bucket="$SEAWEEDFS_S3_BUCKET" -s3.config=/run/seaweedfs/s3.config.json &
+weed mini -dir=/data -admin.port=12646 -webdav=false -bucket="$SEAWEEDFS_S3_BUCKET" -s3.autoCreateBucket=true -s3.config=/run/seaweedfs/s3.config.json &
 WEED_PID=$!
 cleanup() {
   kill "$WEED_PID" 2>/dev/null || true
@@ -61,45 +61,13 @@ done
   echo "SeaweedFS filer did not become ready" >&2
   exit 1
 }
-echo "SeaweedFS filer readiness passed; checking bucket metadata" >&2
-
-read_buckets() {
-  local output
-  if ! output="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)"; then
-    printf '%s\n' "$output" >&2
-    return 1
-  fi
-  if printf '%s\n' "$output" | grep -qi 'error:'; then
-    printf '%s\n' "$output" >&2
-    return 1
-  fi
-  printf '%s\n' "$output"
-}
+echo "SeaweedFS filer readiness passed; waiting for the configured S3 bucket" >&2
 bucket_exists() {
-  printf '%s\n' "$1" | awk -v bucket="$SEAWEEDFS_S3_BUCKET" '
-    $1 == bucket { found = 1 }
-    END { exit(found ? 0 : 1) }
-  '
+  wget -q --timeout=2 -O /dev/null "http://127.0.0.1:8888/buckets/$SEAWEEDFS_S3_BUCKET/" 2>/dev/null
 }
-
-BUCKETS="$(read_buckets)" || {
-  echo "SeaweedFS filer shell could not list buckets" >&2
-  exit 1
-}
-echo "SeaweedFS bucket inventory before bootstrap: $BUCKETS" >&2
-if ! bucket_exists "$BUCKETS"; then
-  echo "Provisioning SeaweedFS bucket: $SEAWEEDFS_S3_BUCKET" >&2
-  CREATE_OUTPUT="$(printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1 || true)"
-  printf '%s\n' "$CREATE_OUTPUT" >&2
-fi
-
 BUCKET_READY=0
 for i in $(seq 1 60); do
-  BUCKETS="$(read_buckets)" || {
-    echo "SeaweedFS filer shell could not verify bucket provisioning" >&2
-    exit 1
-  }
-  if bucket_exists "$BUCKETS"; then
+  if bucket_exists; then
     BUCKET_READY=1
     echo "SeaweedFS bucket ready: $SEAWEEDFS_S3_BUCKET" >&2
     break
@@ -107,7 +75,7 @@ for i in $(seq 1 60); do
   sleep 1
 done
 [ "$BUCKET_READY" = "1" ] || {
-  echo "SeaweedFS bucket $SEAWEEDFS_S3_BUCKET is missing after provisioning" >&2
+  echo "SeaweedFS bucket $SEAWEEDFS_S3_BUCKET was not provisioned by weed mini startup" >&2
   exit 1
 }
 
