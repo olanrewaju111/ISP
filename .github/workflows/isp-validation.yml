@@ -170,6 +170,17 @@ jobs:
             -e AWS_DEFAULT_REGION="$SEAWEEDFS_S3_REGION" \
             -e AWS_EC2_METADATA_DISABLED=true \
             amazon/aws-cli:2.27.0 s3api create-bucket --endpoint-url http://seaweedfs-s3-proxy:8333 --bucket mwc-unapproved
+          if output="$(docker run --rm --network "$NETWORK" \
+            -e AWS_ACCESS_KEY_ID="$SEAWEEDFS_S3_ACCESS_KEY" \
+            -e AWS_SECRET_ACCESS_KEY="$SEAWEEDFS_S3_SECRET_KEY" \
+            -e AWS_DEFAULT_REGION="$SEAWEEDFS_S3_REGION" \
+            -e AWS_EC2_METADATA_DISABLED=true \
+            amazon/aws-cli:2.27.0 s3api create-bucket --endpoint-url http://seaweedfs-s3-proxy:8333 --bucket mwc-app-must-not-create 2>&1)"; then
+            echo "Application identity unexpectedly created an S3 bucket"; exit 1
+          fi
+          printf '%s' "$output" | grep -qi 'AccessDenied' || {
+            echo "Expected AccessDenied when app identity attempts CreateBucket: $output"; exit 1
+          }
           bun scripts/dev/verify-seaweedfs-s3.ts
           bunx prisma generate --schema prisma/schema.prisma
           bunx prisma db push --schema prisma/schema.prisma --accept-data-loss
