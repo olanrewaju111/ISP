@@ -44,8 +44,9 @@ services:
     restart: unless-stopped
 
   # Single-node SeaweedFS S3 endpoint for the initial deployment.
-  # Keep every SeaweedFS port private to the Compose network; only the app
-  # receives S3 credentials. Scale out with additional volume/filer nodes
+  # Keep every SeaweedFS port private to the Compose network. The app receives
+  # only its bucket-scoped credential; bootstrap/admin keys stay in this service.
+  # Scale out with additional volume/filer nodes
   # before using this as a multi-host storage cluster.
   seaweedfs:
     image: ${SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.59_full}
