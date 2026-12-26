@@ -142,7 +142,7 @@ Run against the deployed QA/prelaunch candidate with provider **test** keys and 
 - [ ] Exercise sandbox refund lifecycle separately: accepted/submitted is not proof of a completed refund; reconcile final provider status before marking funds returned.
 - [ ] Confirm the customer wallet, payment history, finance console and any purchased voucher/subscription agree after success, failure and replay.
 
-Use the existing payment verification harness (where available) for deterministic local tests, then run real provider sandbox transactions to validate external checkout, webhook delivery and provider status APIs. Unit tests and mocked webhooks do not replace provider sandbox acceptance.
+Repository test-coverage caveat: `scripts/dev/unit/opay.test.ts` covers OPay's pure payload/signature helpers, but there is no dedicated Flutterwave provider unit-test file in the current unit suite. `scripts/dev/verify-payments.sh` is a legacy, non-canonical harness: it creates a simulated payment and changes a seeded wallet balance, so run it only against a disposable local/dev database after inspecting its fixture assumptions. It does not complete a real Flutterwave or OPay sandbox transaction. `scripts/dev/verify-flw-live-path.ts` is a historical placeholder-key request-path probe, not sandbox acceptance. The canonical unit gate is `bun run test:unit`; then run real provider sandbox transactions to validate external checkout, webhook delivery and provider status APIs. Unit tests and mocked webhooks do not replace provider sandbox acceptance.
 
 ### Production activation and operational requirements
 
