@@ -13,6 +13,19 @@
         "Write:__SEAWEEDFS_S3_BUCKET__",
         "List:__SEAWEEDFS_S3_BUCKET__"
       ]
+    },
+    {
+      "name": "myworldconnect-advertising-bootstrap",
+      "credentials": [
+        {
+          "accessKey": "__SEAWEEDFS_BOOTSTRAP_ACCESS_KEY__",
+          "secretKey": "__SEAWEEDFS_BOOTSTRAP_SECRET_KEY__"
+        }
+      ],
+      "actions": [
+        "Admin:__SEAWEEDFS_S3_BUCKET__",
+        "List:__SEAWEEDFS_S3_BUCKET__"
+      ]
     }
   ]
 }
