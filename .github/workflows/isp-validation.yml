@@ -147,7 +147,7 @@ jobs:
             sleep 1
           done
           if [ "$READY" != "1" ]; then echo "SeaweedFS S3 proxy did not become ready"; exit 1; fi
-          printf 's3.bucket.create -name mwc-unapproved\\n' | docker exec -i "$CONTAINER" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888
+          printf 's3.bucket.create -name mwc-unapproved\n' | docker exec -i "$CONTAINER" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888
           bun scripts/dev/verify-seaweedfs-s3.ts
       - name: Validate Prisma schemas and generated PostgreSQL schema
         env:
