@@ -36,7 +36,7 @@ def main():
     request = urllib.request.Request(
         BASE + "/api/ads/upload",
         data=body,
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Origin": BASE},
     )
     try:
         with op.open(request) as response:

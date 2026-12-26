@@ -12,7 +12,8 @@ permissions:
 
 jobs:
   application:
-    runs-on: ubuntu-latest
+    # Playwright's pinned Chromium build does not support Ubuntu 26.04 yet.
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16-alpine
@@ -162,6 +163,11 @@ jobs:
           python3 scripts/dev/adhoc/verify-ad-crud.py
           python3 scripts/dev/adhoc/verify-ad-upload-audit.py
           bun scripts/dev/verify-adversarial.ts
+          # Real Chromium journeys across staff roles, agent, customer portal and hotspot.
+          # Runs only against the isolated CI database and local Next.js process.
+          npm install --no-save --no-package-lock playwright@1.56.1
+          npx playwright install --with-deps chromium
+          BASE_URL=http://localhost:3000 node scripts/dev/browser-role-journeys.mjs
       - name: Prepare isolated PostgreSQL advertising concurrency database
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_advertising?schema=public

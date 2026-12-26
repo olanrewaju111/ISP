@@ -75,7 +75,7 @@ async function login(email: string, password = "demo123"): Promise<Session> {
 async function call(s: Session | null, method: string, path: string, body?: unknown, cookieOverride?: string): Promise<{ status: number; json: any }> {
   const res = await fetch(`${BASE}${path}`, {
     method,
-    headers: { "Content-Type": "application/json", ...(s ? { Cookie: s.cookie } : {}), ...(cookieOverride ? { Cookie: cookieOverride } : {}) },
+    headers: { "Content-Type": "application/json", Origin: BASE, ...(s ? { Cookie: s.cookie } : {}), ...(cookieOverride ? { Cookie: cookieOverride } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   let json: any = null;
@@ -1246,7 +1246,7 @@ let portalToken40 = "";
   // AX-49: serve authn + consent gate (consent forced OFF first; entry restored later)
   const unauthServe = await call(null, "GET", "/api/ads/serve");
   const unauthConsent = await call(null, "PATCH", "/api/mobile/ad-consent", { adConsent: false }); // unauth revocation attempt
-  await fetch(`${BASE}/api/mobile/ad-consent`, { method: "PATCH", headers: { "Content-Type": "application/json", Cookie: custCookie }, body: JSON.stringify({ adConsent: false }) });
+  await fetch(`${BASE}/api/mobile/ad-consent`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: BASE, Cookie: custCookie }, body: JSON.stringify({ adConsent: false }) });
   const noConsentServe = await call(null, "GET", "/api/ads/serve", undefined, custCookie);
   const impRow0 = await db.adImpression.count({ where: { placementId: placementId } });
   const counter0 = (await db.advertisementPlacement.findUnique({ where: { id: placementId } }))!.impressions;
@@ -1262,7 +1262,7 @@ let portalToken40 = "";
     select: { id: true },
   });
   await db.advertisementPlacement.updateMany({ where: { id: { in: otherCandidates.map((p) => p.id) } }, data: { status: "PAUSED" } });
-  await fetch(`${BASE}/api/mobile/ad-consent`, { method: "PATCH", headers: { "Content-Type": "application/json", Cookie: custCookie }, body: JSON.stringify({ adConsent: true }) });
+  await fetch(`${BASE}/api/mobile/ad-consent`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: BASE, Cookie: custCookie }, body: JSON.stringify({ adConsent: true }) });
   const serve1 = await call(null, "GET", "/api/ads/serve", undefined, custCookie);
   const servedId = serve1.json?.data?.ad?.placementId ?? "";
   const counterAfterServe = servedId ? ((await db.advertisementPlacement.findUnique({ where: { id: servedId } }))?.impressions ?? -1) : -1;
@@ -1286,7 +1286,7 @@ let portalToken40 = "";
   await call(SUPER, "POST", "/api/advertising", { action: "SET_STATUS", campaignId: campId, status: "LIVE" });
   const serveAgain = await call(null, "GET", "/api/ads/serve", undefined, custCookie);
   // opt-out revokes instantly
-  await fetch(`${BASE}/api/mobile/ad-consent`, { method: "PATCH", headers: { "Content-Type": "application/json", Cookie: custCookie }, body: JSON.stringify({ adConsent: false }) });
+  await fetch(`${BASE}/api/mobile/ad-consent`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: BASE, Cookie: custCookie }, body: JSON.stringify({ adConsent: false }) });
   const optedOutServe = await call(null, "GET", "/api/ads/serve", undefined, custCookie);
   await db.advertisementPlacement.updateMany({ where: { id: { in: otherCandidates.map((p) => p.id) } }, data: { status: "ACTIVE" } });
   const matchedTargeting = targetedServe.json?.data?.reason === "NO_CAMPAIGN";

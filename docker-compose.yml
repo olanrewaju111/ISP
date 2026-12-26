@@ -126,6 +126,7 @@ services:
       # configured" and the platform degrades exactly as in dev (payments
       # 503 PROVIDER_NOT_CONFIGURED, notifications in-app only).
       FLUTTERWAVE_SECRET_KEY: ${FLUTTERWAVE_SECRET_KEY:-}
+      FLUTTERWAVE_BASE_URL: ${FLUTTERWAVE_BASE_URL:-}
       FLUTTERWAVE_SECRET_HASH: ${FLUTTERWAVE_SECRET_HASH:-}
       TERMII_API_KEY: ${TERMII_API_KEY:-}
       TERMII_SENDER_ID: ${TERMII_SENDER_ID:-}

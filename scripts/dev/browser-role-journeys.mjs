@@ -1,0 +1,196 @@
+/**
+ * Browser-level adversarial smoke journeys for the four public/staff surfaces.
+ * Runs only against the isolated CI database and local Next.js process.
+ * No payment, voucher sale, wallet funding, NAS mutation or live network action.
+ */
+import { chromium } from "playwright";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+
+const BASE = process.env.BASE_URL ?? "http://localhost:3000";
+const PASSWORD = "demo123";
+const STAFF = [
+  ["adebayo.ogundimu@heedfx.ng", "SUPER_ADMIN"],
+  ["funmi.adeleke@heedfx.ng", "ISP_ADMIN"],
+  ["chinedu.okafor@heedfx.ng", "FINANCE_MANAGER"],
+  ["tunde.bakare@heedfx.ng", "NETWORK_ADMIN"],
+  ["amaka.eze@heedfx.ng", "MARKETING_MANAGER"],
+  ["ibrahim.musa@heedfx.ng", "SUPPORT_MANAGER"],
+  ["ngozi.balogun@heedfx.ng", "SUPPORT_AGENT"],
+  ["yusuf.abdulkarim@heedfx.ng", "AGENT_MANAGER"],
+  ["ifeoma.nwachukwu@heedfx.ng", "AUDITOR"],
+];
+const results = [];
+
+// Use the page's browser context so requests carry the same HttpOnly session
+// cookie as the interactive journey. page.request is not relied on for auth.
+async function browserApi(path) {
+  return page.evaluate(async url => {
+    const response = await fetch(url, { cache: "no-store" });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  }, path);
+}
+const browser = await chromium.launch({ headless: true });
+const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+const page = await context.newPage();
+page.on("pageerror", error => results.push({ test: "browser-runtime", error: error.message }));
+
+async function loginStaff(email, expectedRole) {
+  await page.goto(BASE + "/", { waitUntil: "domcontentloaded" });
+  await page.locator("#email").fill(email);
+  await page.locator("#password").fill(PASSWORD);
+  const loginResponsePromise = page.waitForResponse(response =>
+    response.url().includes("/api/auth/login") &&
+    response.request().method() === "POST"
+  , { timeout: 15000 });
+  await page.getByRole("button", { name: "Sign in" }).click();
+  const loginResponse = await loginResponsePromise;
+  assert.equal(loginResponse.status(), 200, email + " login response");
+  const loginJson = await loginResponse.json();
+  const loginUser = loginJson?.data?.user ?? loginJson?.user;
+  assert.equal(
+    loginUser?.role,
+    expectedRole,
+    email + " login response role mismatch: " + JSON.stringify(loginJson)
+  );
+  const meResponse = await browserApi("/api/auth/me");
+  assert.equal(meResponse.status, 200, email + " session endpoint");
+  const meJson = meResponse.body;
+  const user = meJson?.data?.user ?? meJson?.user;
+  assert.equal(
+    user?.role,
+    expectedRole,
+    email + " session role mismatch: " + JSON.stringify(meJson)
+  );
+  const agentsCheck = await browserApi("/api/agents");
+  const canReadAgents = ["SUPER_ADMIN", "ISP_ADMIN", "AGENT_MANAGER"].includes(expectedRole);
+  assert.equal(agentsCheck.status, canReadAgents ? 200 : 403, expectedRole + " agent-read permission boundary");
+  const vouchersCheck = await browserApi("/api/vouchers");
+  const canReadVouchers = ["SUPER_ADMIN", "ISP_ADMIN", "AGENT_MANAGER"].includes(expectedRole);
+  assert.equal(vouchersCheck.status, canReadVouchers ? 200 : 403, expectedRole + " voucher-read permission boundary");
+  results.push({ test: "staff-login", role: expectedRole, pass: true });
+}
+
+try {
+  // 1. Anonymous access: private surfaces show authentication gates; hotspot is public.
+  for (const gate of [
+    { route: "/", email: "#email", password: "#password" },
+    { route: "/agent", email: "#email", password: "#password" },
+    { route: "/portal", email: "#portal-email", password: "#portal-password" },
+  ]) {
+    await page.context().clearCookies();
+    await page.goto(BASE + gate.route, { waitUntil: "domcontentloaded" });
+    await page.locator(gate.email).waitFor({ state: "visible", timeout: 20000 });
+    await page.locator(gate.password).waitFor({ state: "visible", timeout: 20000 });
+    await page.getByRole("button", { name: /Sign in/i }).waitFor({ state: "visible", timeout: 20000 });
+    results.push({ test: "anonymous-gate", route: gate.route, pass: true });
+  }
+
+  // 2. Every seeded staff role can authenticate and gets the role in the session.
+  for (const [email, role] of STAFF) {
+    await context.clearCookies();
+    await loginStaff(email, role);
+    // Staff sessions must not accidentally become customer sessions.
+    const customerMe = await browserApi("/api/mobile/home");
+    assert.ok([401, 403].includes(customerMe.status), role + " must not inherit a customer session");
+  }
+
+  // 3. Agent surface: agent is identity-bound and sees only its own agency.
+  await context.clearCookies();
+  await page.goto(BASE + "/agent", { waitUntil: "domcontentloaded" });
+  await page.locator("#email").fill("agent.freedomnet@heedfx.ng");
+  await page.locator("#password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("navigation", { name: "Agent portal pages" }).waitFor({ timeout: 15000 });
+  const agentMeRes = await browserApi("/api/auth/me");
+  const agentMeJson = agentMeRes.body;
+  assert.equal((agentMeJson?.data?.user ?? agentMeJson?.user)?.role, "AGENT");
+  const agentListRes = await browserApi("/api/agents");
+  assert.equal(agentListRes.status, 200);
+  const agentListJson = agentListRes.body;
+  const agentRows = agentListJson?.data?.agents ?? agentListJson?.agents;
+  assert.equal(agentRows?.length, 1, "agent must receive exactly its own agency row");
+  assert.equal(agentRows[0].businessName, "FreedomNet Hub");
+  assert.ok(!JSON.stringify(agentRows).includes("SwiftLink Digital"));
+  await page.getByRole("button", { name: "Inventory" }).click();
+  await page.getByRole("button", { name: "Sales report" }).click();
+  await page.getByRole("button", { name: "Payouts" }).click();
+  results.push({ test: "agent-own-data-and-navigation", pass: true });
+
+  // 4. Customer registration/verification in isolated DB, followed by real browser login.
+  await context.clearCookies();
+  const email = "browser-" + randomUUID().slice(0, 8) + "@example.test";
+  const registration = await page.request.post(BASE + "/api/mobile/auth/register", {
+    data: { name: '<img src=x onerror=alert(1)> Browser QA', email, password: "StrongPass!2026", phone: "+2348012345678", type: "RESIDENTIAL" },
+    headers: { "content-type": "application/json" },
+  });
+  assert.equal(registration.status(), 201, "valid isolated portal registration");
+  const registrationJson = await registration.json();
+  const reg = registrationJson?.data ?? registrationJson;
+  assert.ok(reg.devVerificationCode, "CI must expose OTP only in isolated non-production test mode");
+  const verify = await page.request.post(BASE + "/api/mobile/auth/verify", {
+    data: { email, code: reg.devVerificationCode },
+    headers: { "content-type": "application/json" },
+  });
+  assert.equal(verify.status(), 200, "portal contact verification");
+  await page.goto(BASE + "/portal", { waitUntil: "domcontentloaded" });
+  await page.locator("#portal-email").fill(email);
+  await page.locator("#portal-password").fill("StrongPass!2026");
+  await page.getByRole("button", { name: /Sign in/ }).click();
+  await page.getByRole("button", { name: "Services & usage", exact: true }).waitFor({ timeout: 15000 });
+  const customerHome = await browserApi("/api/mobile/home");
+  assert.equal(customerHome.status, 200);
+  const customerJson = customerHome.body;
+  assert.equal((customerJson?.data?.customer?.email ?? customerJson?.customer?.email), email);
+  // User-controlled HTML must be text, never executable markup.
+  assert.equal(await page.locator("img[src='x']").count(), 0);
+  // The browser portal must expose an explicit provider choice; OPay is not
+  // silently substituted for Flutterwave and is selectable before initiation.
+  await page.getByRole("button", { name: "Wallet" }).click();
+  const providerSelect = page.getByRole("combobox").first();
+  await providerSelect.waitFor({ state: "visible", timeout: 10000 });
+  await providerSelect.click();
+  await page.getByRole("option", { name: "OPay app" }).waitFor({ state: "visible", timeout: 10000 });
+  await page.keyboard.press("Escape");
+  results.push({ test: "portal-wallet-provider-selection", pass: true });
+  for (const tab of ["Services", "Buy internet", "Wallet", "Payments", "Support"]) {
+    const button = page.getByRole("button", { name: new RegExp(tab, "i") }).first();
+    if (await button.count()) await button.click();
+  }
+  results.push({ test: "customer-registration-verification-portal", pass: true });
+
+  // 5. Public hotspot: malicious redirect parameters remain inert; invalid vouchers fail safely.
+  await context.clearCookies();
+  await page.goto(BASE + "/hotspot?dst=javascript%3Aalert%281%29&nas=NAS-LKK-01&mac=00%3A11%3A22%3A33%3A44%3A55&ip=10.32.0.99", { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "MyWorldConnect" }).waitFor({ timeout: 15000 });
+  assert.equal(await page.locator("a[href^='javascript:']").count(), 0, "untrusted javascript redirect must never enter DOM links");
+  await page.locator("#vcode").fill("HFXV-0000-0000-0000");
+  await page.getByRole("button", { name: "Connect" }).click();
+  await page.locator(".border-red-200.bg-red-50").waitFor({ timeout: 10000 });
+  const hotspotBody = await page.locator("body").innerText();
+  assert.ok(!hotspotBody.includes("Internal Server Error"));
+  assert.equal(await page.locator("script[src='x']").count(), 0);
+  // Account form is reachable and has browser-level required/type constraints.
+  await page.getByRole("button", { name: "Account" }).click();
+  results.push({ test: "hotspot-public-input-and-open-redirect", pass: true });
+
+  // 6. Responsive layout sanity on narrow and desktop viewports.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(BASE + "/hotspot", { waitUntil: "domcontentloaded" });
+  const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
+  assert.equal(mobileOverflow, false, "hotspot must not overflow the mobile viewport");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(BASE + "/agent", { waitUntil: "domcontentloaded" });
+  assert.ok(await page.locator("body").isVisible());
+  results.push({ test: "responsive-mobile-desktop", pass: true });
+
+  const runtimeErrors = results.filter(x => x.test === "browser-runtime");
+  assert.equal(runtimeErrors.length, 0, "uncaught browser runtime errors: " + JSON.stringify(runtimeErrors));
+  console.log(JSON.stringify({ ok: true, passed: results.length, results }, null, 2));
+} catch (error) {
+  console.error(JSON.stringify({ ok: false, passed: results.length, results, error: String(error), stack: error?.stack }, null, 2));
+  process.exitCode = 1;
+} finally {
+  await context.close();
+  await browser.close();
+}

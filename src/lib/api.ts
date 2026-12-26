@@ -15,12 +15,30 @@ export class ApiError extends Error {
   }
 }
 
+
+/** Reject cross-origin browser mutations authenticated by ambient cookies.
+ * Native clients authenticate with explicit bearer tokens and are not subject to this browser-only check.
+ */
+export function assertBrowserMutationOrigin(req: NextRequest): void {
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase())) return;
+  const origin = req.headers.get("origin");
+  if (!origin) throw new ApiError("FORBIDDEN", "Request origin is required", 403);
+  let parsed: URL;
+  try { parsed = new URL(origin); } catch { throw new ApiError("FORBIDDEN", "Invalid request origin", 403); }
+  if (parsed.origin !== req.nextUrl.origin) {
+    throw new ApiError("FORBIDDEN", "Invalid request origin", 403);
+  }
+  const fetchSite = req.headers.get("sec-fetch-site");
+  if (fetchSite === "cross-site") throw new ApiError("FORBIDDEN", "Cross-site requests are not allowed", 403);
+}
+
 export async function currentUser(req: NextRequest): Promise<SessionUser | null> {
   const token = req.cookies.get(SESSION_COOKIE)?.value;
   return getSessionUser(token);
 }
 
 export async function requireUser(req: NextRequest): Promise<SessionUser> {
+  assertBrowserMutationOrigin(req);
   const user = await currentUser(req);
   if (!user) throw new ApiError("UNAUTHENTICATED", "Authentication required", 401);
   return user;

@@ -290,7 +290,7 @@ function CustomerLoginCard({ onLogin }: { onLogin: () => void }) {
     try {
       // BR-045: the response discloses cap evictions — a phone that was
       // "signed out by itself" gets an explanation, not a mystery.
-      const d = await post<{ evictedSessions?: number }>("/api/mobile/auth/login", { email, password, deviceLabel: "MyWorldConnect web portal" });
+      const d = await post<{ evictedSessions?: number }>("/api/portal/auth/login", { email, password });
       toast.success("Welcome back!");
       if (d.evictedSessions) toast.info(`Signed out ${d.evictedSessions} older device session${d.evictedSessions === 1 ? "" : "s"} — each account keeps its newest 8.`);
       onLogin();
@@ -1539,6 +1539,7 @@ function PortalBuy({ reloadHome, go }: { reloadHome: () => void; go: (t: PortalT
 
 function PortalWallet({ home, reloadHome, go }: { home: HomeData | null; reloadHome: () => void; go: (t: PortalTab) => void }) {
   const [amount, setAmount] = useState("");
+  const [provider, setProvider] = useState<"FLUTTERWAVE" | "OPAY">("FLUTTERWAVE");
   const [busy, setBusy] = useState(false);
   const [payments, setPayments] = useState<{ id: string; reference: string; amountNaira: number; status: string; provider: string; initiatedAt: string }[] | null>(null);
   const [paymentsTruncated, setPaymentsTruncated] = useState(false);
@@ -1560,12 +1561,18 @@ function PortalWallet({ home, reloadHome, go }: { home: HomeData | null; reloadH
   const fund = async () => {
     setBusy(true);
     try {
-      const res = await post<{ payment: { reference: string; checkoutUrl?: string | null } }>("/api/mobile/wallet/fund", { amountNaira: Number(amount) });
+      const res = await post<{ payment: { reference: string; checkoutUrl?: string | null } }>("/api/mobile/wallet/fund", {
+        amountNaira: Number(amount),
+        provider,
+        redirectUrl: "/portal",
+      });
       if (res.payment.checkoutUrl) {
-        toast.success("Checkout ready — opening provider page (settlement only after verified webhook)");
-        // noopener (sweep round 3): a funded provider page could otherwise
-        // reverse-tabnab the portal tab via window.opener.
-        window.open(res.payment.checkoutUrl, "_blank", "noopener,noreferrer");
+        toast.success(provider === "OPAY"
+          ? "OPay cashier ready — continue in the OPay app and return here after approval."
+          : "Flutterwave checkout ready — complete payment and return here.");
+        // Same-tab navigation avoids popup blockers after the awaited API call.
+        // The provider returns the customer to /portal after checkout.
+        window.location.assign(res.payment.checkoutUrl);
       } else {
         toast.success(`Funding initiated — reference ${res.payment.reference}`);
       }
@@ -1585,6 +1592,19 @@ function PortalWallet({ home, reloadHome, go }: { home: HomeData | null; reloadH
         <div className="w-48 space-y-2">
           <Label htmlFor="fund-amount">Amount (min ₦100)</Label>
           <Input id="fund-amount" type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Amount ₦ (min 100)" min={100} />
+          <Label htmlFor="fund-provider">Payment method</Label>
+          <Select value={provider} onValueChange={(value) => setProvider(value as "FLUTTERWAVE" | "OPAY")}>
+            <SelectTrigger id="fund-provider"><SelectValue placeholder="Choose payment method" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="FLUTTERWAVE">Flutterwave (card and supported channels)</SelectItem>
+              <SelectItem value="OPAY">OPay app</SelectItem>
+            </SelectContent>
+          </Select>
+          <p className="text-[11px] text-muted-foreground">
+            {provider === "OPAY"
+              ? "OPay opens its hosted cashier and can hand off to the installed OPay app. Amount and reference are prefilled."
+              : "Continue to Flutterwave's secure hosted checkout."}
+          </p>
           <Button className="w-full bg-emerald-600 hover:bg-emerald-700" disabled={busy || !amount} onClick={fund}>{busy ? "Starting..." : "Fund wallet"}</Button>
           {/* Sweep round 3 (deepening): the on-screen ledger is the newest-50
               preview; this exports the deep history (capped 366-day window) as
