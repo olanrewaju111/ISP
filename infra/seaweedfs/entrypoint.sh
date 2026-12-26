@@ -65,6 +65,7 @@ read_buckets() {
   local output
   output="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 2>&1 || true)"
   printf '%s\n' "$output" | grep -q 'filers:' || return 1
+  if printf '%s\n' "$output" | grep -qi '^error:'; then return 1; fi
   printf '%s\n' "$output"
 }
 bucket_exists() {
