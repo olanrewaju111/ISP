@@ -16,7 +16,9 @@ export async function GET(_req: NextRequest, context: RouteContext) {
   try {
     const bytes = await getAdCreative(filename);
     if (!bytes) return NextResponse.json({ error: "Not found" }, { status: 404 });
-    return new NextResponse(bytes, {
+    const responseBody = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(responseBody).set(bytes);
+    return new NextResponse(responseBody, {
       status: 200,
       headers: {
         "Content-Type": "image/webp",
