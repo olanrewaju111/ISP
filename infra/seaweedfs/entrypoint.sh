@@ -80,18 +80,18 @@ done
 # result by listing filer metadata after the create command.
 read_buckets() {
   local output
-  if ! output="$(printf 's3.bucket.list\\n' | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)"; then
-    printf '%s\\n' "$output" >&2
+  if ! output="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)"; then
+    printf '%s\n' "$output" >&2
     return 1
   fi
-  if printf '%s\\n' "$output" | grep -qi 'error:'; then
-    printf '%s\\n' "$output" >&2
+  if printf '%s\n' "$output" | grep -qi 'error:'; then
+    printf '%s\n' "$output" >&2
     return 1
   fi
-  printf '%s\\n' "$output"
+  printf '%s\n' "$output"
 }
 bucket_exists() {
-  printf '%s\\n' "$1" | awk -v bucket="$SEAWEEDFS_S3_BUCKET" '
+  printf '%s\n' "$1" | awk -v bucket="$SEAWEEDFS_S3_BUCKET" '
     $1 == bucket { found = 1 }
     END { exit(found ? 0 : 1) }
   '
@@ -101,12 +101,12 @@ BUCKETS="$(read_buckets)" || {
   exit 1
 }
 if ! bucket_exists "$BUCKETS"; then
-  CREATE_OUTPUT="$(printf 's3.bucket.create -name %s\\n' "$SEAWEEDFS_S3_BUCKET" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)" || {
-    printf '%s\\n' "$CREATE_OUTPUT" >&2
+  CREATE_OUTPUT="$(printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)" || {
+    printf '%s\n' "$CREATE_OUTPUT" >&2
     exit 1
   }
-  if printf '%s\\n' "$CREATE_OUTPUT" | grep -qi 'error:'; then
-    printf '%s\\n' "$CREATE_OUTPUT" >&2
+  if printf '%s\n' "$CREATE_OUTPUT" | grep -qi 'error:'; then
+    printf '%s\n' "$CREATE_OUTPUT" >&2
     exit 1
   fi
 fi
