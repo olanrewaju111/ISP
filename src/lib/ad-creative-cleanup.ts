@@ -26,7 +26,7 @@ export async function cleanupOrphanedAdCreatives(
 ): Promise<AdCreativeCleanupResult> {
   let entries;
   try {
-    entries = await readdir(directory, { withFileTypes: true });
+    entries = await readdir(/*turbopackIgnore: true*/ directory, { withFileTypes: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return { scanned: 0, referenced: 0, removed: 0, bytesRemoved: 0 };
@@ -49,7 +49,7 @@ export async function cleanupOrphanedAdCreatives(
     const publicPath = `/uploads/ads/${entry.name}`;
     if (referenced.has(publicPath)) continue;
 
-    const absolutePath = path.join(directory, entry.name);
+    const absolutePath = path.join(/*turbopackIgnore: true*/ directory, entry.name);
     const file = await lstat(absolutePath).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw error;
