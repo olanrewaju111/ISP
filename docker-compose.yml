@@ -112,31 +112,6 @@ services:
       start_period: 5s
     restart: unless-stopped
 
-  # Explicitly invoked, isolated migration runner. It mounts legacy creatives
-  # read-only and is excluded from the normal application startup.
-  seaweedfs-init:
-    image: ${SEAWEEDFS_BOOTSTRAP_IMAGE:-amazon/aws-cli:2.27.0}
-    depends_on:
-      seaweedfs-s3-proxy:
-        condition: service_healthy
-    environment:
-      AWS_ACCESS_KEY_ID: ${SEAWEEDFS_BOOTSTRAP_ACCESS_KEY:?set SEAWEEDFS_BOOTSTRAP_ACCESS_KEY in .env}
-      AWS_SECRET_ACCESS_KEY: ${SEAWEEDFS_BOOTSTRAP_SECRET_KEY:?set SEAWEEDFS_BOOTSTRAP_SECRET_KEY in .env}
-      AWS_DEFAULT_REGION: ${SEAWEEDFS_S3_REGION:-us-east-1}
-      AWS_EC2_METADATA_DISABLED: "true"
-      SEAWEEDFS_S3_ENDPOINT: http://seaweedfs-s3-proxy:8333
-      SEAWEEDFS_S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
-    entrypoint: ["/bin/sh", "-ec"]
-    command: |
-      if ! aws --endpoint-url "$$SEAWEEDFS_S3_ENDPOINT" s3api head-bucket --bucket "$$SEAWEEDFS_S3_BUCKET" >/dev/null 2>&1; then
-        aws --endpoint-url "$$SEAWEEDFS_S3_ENDPOINT" s3api create-bucket --bucket "$$SEAWEEDFS_S3_BUCKET"
-      fi
-      aws --endpoint-url "$$SEAWEEDFS_S3_ENDPOINT" s3api head-bucket --bucket "$$SEAWEEDFS_S3_BUCKET" >/dev/null
-    networks:
-      - seaweedfs-client
-    restart: "no"
-
-
   storage-migrate:
     profiles: ["maintenance"]
     build:
