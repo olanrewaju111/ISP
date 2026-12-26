@@ -1,16 +1,6 @@
 {
   "identities": [
     {
-      "name": "myworldconnect-storage-bootstrap",
-      "credentials": [
-        {
-          "accessKey": "__SEAWEEDFS_S3_ADMIN_ACCESS_KEY__",
-          "secretKey": "__SEAWEEDFS_S3_ADMIN_SECRET_KEY__"
-        }
-      ],
-      "actions": ["Admin"]
-    },
-    {
       "name": "myworldconnect-advertising-app",
       "credentials": [
         {
