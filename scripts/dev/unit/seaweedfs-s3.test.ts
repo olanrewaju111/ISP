@@ -49,10 +49,12 @@ describe("SeaweedFS S3 adapter", () => {
     let capturedUrl = "";
     let capturedHeaders = new Headers();
     let capturedBody = new Uint8Array();
+    let capturedRedirect: RequestRedirect | undefined;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       capturedUrl = String(input);
       capturedHeaders = new Headers(init?.headers);
       capturedBody = new Uint8Array(init?.body as ArrayBuffer);
+      capturedRedirect = init?.redirect;
       return new Response(null, { status: 200 });
     }) as typeof fetch;
 
@@ -64,6 +66,7 @@ describe("SeaweedFS S3 adapter", () => {
     expect(capturedHeaders.get("x-amz-content-sha256")).toBeTruthy();
     expect(capturedHeaders.get("authorization")).not.toContain("test-secret-key-not-real");
     expect(Array.from(capturedBody)).toEqual([1, 2, 3, 4]);
+    expect(capturedRedirect).toBe("error");
   });
 
   test("GET returns object bytes and treats a missing key as absent", async () => {
