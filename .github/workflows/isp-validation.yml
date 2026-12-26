@@ -116,9 +116,13 @@ jobs:
           DATABASE_URL: file:./ci-seaweedfs-migration.db
         run: |
           set -Eeuo pipefail
-          NETWORK="isp-seaweedfs-smoke-${GITHUB_RUN_ID}"
-          CONTAINER="isp-validation-seaweedfs-${GITHUB_RUN_ID}"
-          PROXY="${CONTAINER}-proxy"
+          NETWORK="isp-seaweedfs-smoke-\${GITHUB_RUN_ID}"
+          CONTAINER="isp-validation-seaweedfs-\${GITHUB_RUN_ID}"
+          PROXY="\${CONTAINER}-proxy"
+          DATA_VOLUME="isp-seaweedfs-data-\${GITHUB_RUN_ID}"
+          RESTORE_VOLUME="isp-seaweedfs-restored-\${GITHUB_RUN_ID}"
+          BACKUP_ARCHIVE="$RUNNER_TEMP/seaweedfs-data-\${GITHUB_RUN_ID}.tar.gz"
+          RESTORE_MANIFEST="$RUNNER_TEMP/seaweedfs-restore-\${GITHUB_RUN_ID}.json"
           cleanup() {
             rc=$?
             if [ "$rc" -ne 0 ]; then
@@ -127,11 +131,14 @@ jobs:
               docker logs "$PROXY" 2>&1 | tail -n 80 || true
             fi
             docker rm -f "$PROXY" "$CONTAINER" >/dev/null 2>&1 || true
+            docker volume rm "$DATA_VOLUME" "$RESTORE_VOLUME" >/dev/null 2>&1 || true
             docker network rm "$NETWORK" >/dev/null 2>&1 || true
             return "$rc"
           }
           trap cleanup EXIT
           docker network create "$NETWORK" >/dev/null
+          docker volume create "$DATA_VOLUME" >/dev/null
+          docker volume create "$RESTORE_VOLUME" >/dev/null
           docker run -d --name "$CONTAINER" --network "$NETWORK" --network-alias seaweedfs --entrypoint /bin/sh \
             -e SEAWEEDFS_S3_ACCESS_KEY="$SEAWEEDFS_S3_ACCESS_KEY" \
             -e SEAWEEDFS_S3_SECRET_KEY="$SEAWEEDFS_S3_SECRET_KEY" \
@@ -139,6 +146,7 @@ jobs:
             -e WEED_ADMIN_PASSWORD=ci-admin-password \
             -e WEED_JWT_FILER_SIGNING_KEY="$WEED_JWT_FILER_SIGNING_KEY" \
             -v "$PWD/infra/seaweedfs:/etc/seaweedfs:ro" \
+            -v "$DATA_VOLUME:/data" \
             chrislusf/seaweedfs:4.59_full /etc/seaweedfs/entrypoint.sh >/dev/null
           docker run -d --name "$PROXY" --network "$NETWORK" --network-alias seaweedfs-s3-proxy -p 8333:8333 \
             -v "$PWD/infra/seaweedfs/s3-proxy.conf:/etc/nginx/conf.d/default.conf:ro" \
@@ -181,6 +189,40 @@ jobs:
             echo "AWS CLI image is not preloaded; scoped object-write denial is still verified by the SeaweedFS S3 smoke test."
           fi
           bun scripts/dev/verify-seaweedfs-s3.ts
+
+          # Create a known object, stop SeaweedFS cleanly, archive the complete
+          # single-node /data volume, and restore it into a brand-new volume.
+          SEAWEEDFS_RESTORE_MANIFEST="$RESTORE_MANIFEST" bun scripts/dev/verify-seaweedfs-volume-restore.ts create
+          docker stop --time 30 "$CONTAINER" >/dev/null
+          docker run --rm -v "$DATA_VOLUME:/source:ro" -v "$RUNNER_TEMP:/backup" busybox:1.36 \
+            sh -ec 'tar -czf /backup/seaweedfs-data.tar.gz -C /source .'
+          test -s "$BACKUP_ARCHIVE"
+          docker run --rm -v "$RESTORE_VOLUME:/restore" -v "$RUNNER_TEMP:/backup:ro" busybox:1.36 \
+            sh -ec 'tar -xzf /backup/seaweedfs-data.tar.gz -C /restore'
+          docker rm "$CONTAINER" >/dev/null
+          docker run -d --name "$CONTAINER" --network "$NETWORK" --network-alias seaweedfs --entrypoint /bin/sh \
+            -e SEAWEEDFS_S3_ACCESS_KEY="$SEAWEEDFS_S3_ACCESS_KEY" \
+            -e SEAWEEDFS_S3_SECRET_KEY="$SEAWEEDFS_S3_SECRET_KEY" \
+            -e SEAWEEDFS_S3_BUCKET="$SEAWEEDFS_S3_BUCKET" \
+            -e WEED_ADMIN_PASSWORD=ci-admin-password \
+            -e WEED_JWT_FILER_SIGNING_KEY="$WEED_JWT_FILER_SIGNING_KEY" \
+            -v "$PWD/infra/seaweedfs:/etc/seaweedfs:ro" \
+            -v "$RESTORE_VOLUME:/data" \
+            chrislusf/seaweedfs:4.59_full /etc/seaweedfs/entrypoint.sh >/dev/null
+          # Recreate the proxy so it resolves the replacement container's IP.
+          docker rm -f "$PROXY" >/dev/null
+          docker run -d --name "$PROXY" --network "$NETWORK" --network-alias seaweedfs-s3-proxy -p 8333:8333 \
+            -v "$PWD/infra/seaweedfs/s3-proxy.conf:/etc/nginx/conf.d/default.conf:ro" \
+            nginx:1.28-alpine >/dev/null
+          RESTORED_READY=0
+          for i in $(seq 1 60); do
+            CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:8333/ 2>/dev/null || true)
+            case "$CODE" in 2??|3??|4??) RESTORED_READY=1; break ;; esac
+            sleep 1
+          done
+          test "$RESTORED_READY" = "1" || { echo "Restored SeaweedFS S3 endpoint did not become ready"; exit 1; }
+          SEAWEEDFS_RESTORE_MANIFEST="$RESTORE_MANIFEST" bun scripts/dev/verify-seaweedfs-volume-restore.ts verify
+
           bunx prisma generate --schema prisma/schema.prisma
           bunx prisma db push --schema prisma/schema.prisma --accept-data-loss
           bun scripts/dev/verify-seaweedfs-migration.ts
