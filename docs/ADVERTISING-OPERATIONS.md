@@ -35,7 +35,7 @@ Deletion is deliberately conservative because advertising records carry billing 
 
 Both supported Compose stacks run a private, persistent SeaweedFS S3-compatible service. The app talks to it over the internal Compose network; no SeaweedFS S3, master, filer, volume or admin port is published on the host. The application stores generated WebP objects in the configured `SEAWEEDFS_S3_BUCKET` and returns same-origin `/api/ads/creative/<generated-key>` URLs. S3 credentials are server-side only.
 
-- The initial Compose topology is **single-node SeaweedFS** using the official `chrislusf/seaweedfs:4.59` image and a named `seaweedfs-data` volume. This provides persistent S3-compatible object storage, not multi-node high availability. Add separate volume servers and redundant filer/master services before claiming node-level fault tolerance or scaling across hosts.
+- The initial Compose topology is **single-node SeaweedFS** using the official `chrislusf/seaweedfs:4.59_full` image and a named `seaweedfs-data` volume. This provides persistent S3-compatible object storage, not multi-node high availability. Add separate volume servers and redundant filer/master services before claiming node-level fault tolerance or scaling across hosts.
 - Back up `seaweedfs-data` together with PostgreSQL. Restoring only the database leaves creative references without their objects; restoring only SeaweedFS leaves orphaned objects. Test a coordinated restore before production cutover.
 - The legacy `aduploads` volume remains mounted during migration so existing `/uploads/ads/` assets continue to work. Do not remove it until the migration is complete and rollback retention has expired.
 - New uploads remain restricted to static PNG/JPEG/WebP input, 2 MB, 4096px / 16MP; they are decoded, metadata-stripped and re-encoded to WebP before S3 storage. The API validates the generated key, checks object existence before placement attachment, and serves the object through a same-origin application route. Browsers never receive storage credentials.
@@ -52,7 +52,7 @@ Required in both Compose stacks:
 - `SEAWEEDFS_S3_SECRET_KEY` — independent application secret.
 - `SEAWEEDFS_ADMIN_PASSWORD` — SeaweedFS admin password.
 - `SEAWEEDFS_S3_BUCKET` — defaults to `mwc-ad-creatives`.
-- `SEAWEEDFS_IMAGE` — defaults to the pinned `chrislusf/seaweedfs:4.59` release.
+- `SEAWEEDFS_IMAGE` — defaults to the pinned `chrislusf/seaweedfs:4.59_full` release.
 - `SEAWEEDFS_S3_REGION` — defaults to `us-east-1`.
 
 Generate independent values, keep the `.env` file mode 0600, and never put credentials in browser code, logs, screenshots or Git. The S3 endpoint is set internally to `http://seaweedfs:8333`.
