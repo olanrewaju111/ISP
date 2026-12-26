@@ -154,7 +154,11 @@ jobs:
           if docker logs "$CONTAINER" 2>&1 | grep -q "IAM gRPC service on filer is UNAUTHENTICATED"; then
             echo "SeaweedFS filer IAM gRPC must require an admin Bearer token"; exit 1
           fi
+          AWS_CONFIG="$RUNNER_TEMP/seaweedfs-aws-config"
+          printf '[default]\nregion = %s\ns3 =\n    addressing_style = path\n' "$SEAWEEDFS_S3_REGION" > "$AWS_CONFIG"
           if output="$(docker run --rm --network "$NETWORK" \
+            -v "$AWS_CONFIG:/root/.aws/config:ro" \
+            -e AWS_CONFIG_FILE=/root/.aws/config \
             -e AWS_ACCESS_KEY_ID="$SEAWEEDFS_S3_ACCESS_KEY" \
             -e AWS_SECRET_ACCESS_KEY="$SEAWEEDFS_S3_SECRET_KEY" \
             -e AWS_DEFAULT_REGION="$SEAWEEDFS_S3_REGION" \
