@@ -33,7 +33,7 @@ Deletion is deliberately conservative because advertising records carry billing 
 
 ## Upload storage and operations
 
-Both supported Compose stacks run a private, persistent SeaweedFS S3-compatible service. The app talks to it over a dedicated internal Compose network shared only by the app and SeaweedFS; no SeaweedFS S3, master, filer, volume or admin port is published on the host. The application stores generated WebP objects in the configured `SEAWEEDFS_S3_BUCKET` and returns same-origin `/api/ads/creative/<generated-key>` URLs. S3 credentials are server-side only. The SeaweedFS entrypoint builds a mode-0600 S3 IAM config and grants the app identity only `Read`, `Write` and `List` on the advertising bucket; it does not grant `Admin`. It bootstraps the bucket through the local filer shell, not an application S3 Admin credential. The separate `WEED_ADMIN_PASSWORD` protects the SeaweedFS administration surface.
+Both supported Compose stacks run a private, persistent SeaweedFS backend behind an Nginx S3-only gateway. The app shares a client network only with the gateway; SeaweedFS master, filer, volume and admin endpoints remain on a separate backend-only network. No SeaweedFS or proxy port is published on the host. The gateway preserves the original Host header for S3 Signature V4 validation. The application stores generated WebP objects in the configured `SEAWEEDFS_S3_BUCKET` and returns same-origin `/api/ads/creative/<generated-key>` URLs. S3 credentials are server-side only. The SeaweedFS entrypoint builds a mode-0600 S3 IAM config and grants the app identity only `Read`, `Write` and `List` on the advertising bucket; it does not grant `Admin`. It bootstraps the bucket through the local filer shell, not an application S3 Admin credential. The separate `WEED_ADMIN_PASSWORD` protects the SeaweedFS administration surface.
 
 - The initial Compose topology is **single-node SeaweedFS** using the official `chrislusf/seaweedfs:4.59_full` image and a named `seaweedfs-data` volume. This provides persistent S3-compatible object storage, not multi-node high availability. Add separate volume servers and redundant filer/master services before claiming node-level fault tolerance or scaling across hosts.
 - Back up `seaweedfs-data` together with PostgreSQL. Restoring only the database leaves creative references without their objects; restoring only SeaweedFS leaves orphaned objects. Test a coordinated restore before production cutover.
@@ -53,6 +53,7 @@ Required in both Compose stacks:
 - `SEAWEEDFS_ADMIN_PASSWORD` — SeaweedFS admin password.
 - `SEAWEEDFS_S3_BUCKET` — defaults to `mwc-ad-creatives`.
 - `SEAWEEDFS_IMAGE` — defaults to the pinned `chrislusf/seaweedfs:4.59_full` release.
+- `SEAWEEDFS_PROXY_IMAGE` — defaults to `nginx:1.28-alpine`.
 - `SEAWEEDFS_S3_REGION` — defaults to `us-east-1`.
 
 Generate independent values, keep the `.env` file mode 0600, and never put credentials in browser code, logs, screenshots or Git. The S3 endpoint is set internally to `http://seaweedfs:8333`.
