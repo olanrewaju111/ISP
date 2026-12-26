@@ -1,0 +1,37 @@
+import { createHash, randomBytes } from "node:crypto";
+import {
+  deleteAdCreative,
+  getAdCreative,
+  headAdCreative,
+  isSeaweedFsStorageEnabled,
+  putAdCreative,
+} from "@/lib/seaweedfs-s3";
+
+const key = `ad-${randomBytes(8).toString("hex")}.webp`;
+const payload = new Uint8Array(Buffer.from("myWorldConnect SeaweedFS S3 integration smoke test"));
+const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+async function main() {
+  if (!isSeaweedFsStorageEnabled()) throw new Error("SeaweedFS storage driver is not enabled");
+  let uploaded = false;
+  try {
+    await putAdCreative(key, payload);
+    uploaded = true;
+    if (!(await headAdCreative(key))) throw new Error("HEAD did not find the uploaded object");
+    const downloaded = await getAdCreative(key);
+    if (!downloaded || digest(downloaded) !== digest(payload)) {
+      throw new Error("GET checksum did not match the uploaded payload");
+    }
+    await deleteAdCreative(key);
+    uploaded = false;
+    if (await headAdCreative(key)) throw new Error("Object still exists after DELETE");
+    console.log(JSON.stringify({ ok: true, key, bytes: payload.byteLength, operations: ["PUT", "HEAD", "GET", "DELETE", "HEAD-missing"] }));
+  } finally {
+    if (uploaded) await deleteAdCreative(key).catch(() => undefined);
+  }
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : "SeaweedFS S3 smoke test failed");
+  process.exitCode = 1;
+});
