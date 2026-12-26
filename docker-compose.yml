@@ -65,6 +65,28 @@ services:
   # bring-up needs no manual migrate step. Re-runs are no-ops (deploy skips
   # applied migrations). Keep prisma/migrations as the ONLY schema path here —
   # `db push` against a live deployment causes drift the next deploy trips on.
+  # Single-node SeaweedFS S3 endpoint for the initial deployment.
+  # Keep every SeaweedFS port private to the Compose network; only the app
+  # receives S3 credentials. Scale out with additional volume/filer nodes
+  # before using this as a multi-host storage cluster.
+  seaweedfs:
+    image: ${SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.59}
+    command: ["mini", "-dir=/data"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${SEAWEEDFS_S3_ACCESS_KEY:?"set SEAWEEDFS_S3_ACCESS_KEY in .env"}
+      AWS_SECRET_ACCESS_KEY: ${SEAWEEDFS_S3_SECRET_KEY:?"set SEAWEEDFS_S3_SECRET_KEY in .env"}
+      S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
+      WEED_ADMIN_PASSWORD: ${SEAWEEDFS_ADMIN_PASSWORD:?"set SEAWEEDFS_ADMIN_PASSWORD in .env"}
+    volumes:
+      - seaweedfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:9333/cluster/healthz >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
   migrate:
     build:
       context: .
@@ -122,6 +144,13 @@ services:
       # the RADIUS secret across subsystems widens blast radius on rotation.
       # Unset falls back to RADIUS_REST_SECRET (documented behavior).
       AD_VIEWER_SALT: ${AD_VIEWER_SALT:-}
+      # Private S3-compatible advertising creative storage; credentials never reach browsers.
+      AD_CREATIVE_STORAGE_DRIVER: seaweedfs
+      SEAWEEDFS_S3_ENDPOINT: http://seaweedfs:8333
+      SEAWEEDFS_S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
+      SEAWEEDFS_S3_ACCESS_KEY: ${SEAWEEDFS_S3_ACCESS_KEY:?"set SEAWEEDFS_S3_ACCESS_KEY in .env"}
+      SEAWEEDFS_S3_SECRET_KEY: ${SEAWEEDFS_S3_SECRET_KEY:?"set SEAWEEDFS_S3_SECRET_KEY in .env"}
+      SEAWEEDFS_S3_REGION: ${SEAWEEDFS_S3_REGION:-us-east-1}
       # Optional provider passthroughs — unset simply means "provider not
       # configured" and the platform degrades exactly as in dev (payments
       # 503 PROVIDER_NOT_CONFIGURED, notifications in-app only).
@@ -153,6 +182,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      seaweedfs:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:3000/api/health >/dev/null 2>&1 || exit 1"]
       interval: 15s
@@ -312,6 +343,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  seaweedfs-data:
   pgdata:
   redisdata:
   aduploads:
