@@ -122,6 +122,7 @@ jobs:
           cleanup() {
             rc=$?
             if [ "$rc" -ne 0 ]; then
+              docker inspect -f 'SeaweedFS container state={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' "$CONTAINER" 2>/dev/null || true
               docker logs "$CONTAINER" 2>&1 | tail -n 120 || true
               docker logs "$PROXY" 2>&1 | tail -n 80 || true
             fi
