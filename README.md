@@ -115,6 +115,8 @@ openssl rand -hex 32  # HFX_HOTSPOT_CREDENTIAL_KEY
 openssl rand -hex 32  # HOTSPOT_ENFORCEMENT_CRON_SECRET
 openssl rand -hex 20  # SEAWEEDFS_S3_ACCESS_KEY
 openssl rand -hex 32  # SEAWEEDFS_S3_SECRET_KEY
+openssl rand -hex 20  # SEAWEEDFS_S3_ADMIN_ACCESS_KEY
+openssl rand -hex 32  # SEAWEEDFS_S3_ADMIN_SECRET_KEY
 openssl rand -hex 32  # SEAWEEDFS_ADMIN_PASSWORD
 ```
 
