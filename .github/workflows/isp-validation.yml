@@ -121,6 +121,8 @@ jobs:
           PROXY="${CONTAINER}-proxy"
           DATA_VOLUME="isp-seaweedfs-data-${GITHUB_RUN_ID}"
           RESTORE_VOLUME="isp-seaweedfs-restored-${GITHUB_RUN_ID}"
+          LEGACY_VOLUME="isp-aduploads-data-${GITHUB_RUN_ID}"
+          LEGACY_RESTORE_VOLUME="isp-aduploads-restored-${GITHUB_RUN_ID}"
           BACKUP_ARCHIVE="$RUNNER_TEMP/seaweedfs-data.tar.gz"
           RESTORE_MANIFEST="$RUNNER_TEMP/seaweedfs-restore-${GITHUB_RUN_ID}.json"
           cleanup() {
@@ -131,7 +133,7 @@ jobs:
               docker logs "$PROXY" 2>&1 | tail -n 80 || true
             fi
             docker rm -f "$PROXY" "$CONTAINER" >/dev/null 2>&1 || true
-            docker volume rm "$DATA_VOLUME" "$RESTORE_VOLUME" >/dev/null 2>&1 || true
+            docker volume rm "$DATA_VOLUME" "$RESTORE_VOLUME" "$LEGACY_VOLUME" "$LEGACY_RESTORE_VOLUME" >/dev/null 2>&1 || true
             docker network rm "$NETWORK" >/dev/null 2>&1 || true
             return "$rc"
           }
@@ -139,6 +141,8 @@ jobs:
           docker network create "$NETWORK" >/dev/null
           docker volume create "$DATA_VOLUME" >/dev/null
           docker volume create "$RESTORE_VOLUME" >/dev/null
+          docker volume create "$LEGACY_VOLUME" >/dev/null
+          docker volume create "$LEGACY_RESTORE_VOLUME" >/dev/null
           docker run -d --name "$CONTAINER" --network "$NETWORK" --network-alias seaweedfs --entrypoint /bin/sh \
             -e SEAWEEDFS_S3_ACCESS_KEY="$SEAWEEDFS_S3_ACCESS_KEY" \
             -e SEAWEEDFS_S3_SECRET_KEY="$SEAWEEDFS_S3_SECRET_KEY" \
@@ -193,12 +197,47 @@ jobs:
           # Create a known object, stop SeaweedFS cleanly, archive the complete
           # single-node /data volume, and restore it into a brand-new volume.
           SEAWEEDFS_RESTORE_MANIFEST="$RESTORE_MANIFEST" bun scripts/dev/verify-seaweedfs-volume-restore.ts create
+
+          # Coordinated disposable PostgreSQL + object + legacy-volume backup.
+          # This job has no application writer, so the fixture is quiescent while
+          # the database and storage snapshots are taken.
+          RESTORE_KEY="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).key)' "$RESTORE_MANIFEST")"
+          [[ "$RESTORE_KEY" =~ ^ad-[a-f0-9]{16}\.webp$ ]]
+          BACKUP_DB="isp_seaweedfs_backup"
+          RESTORED_DB="isp_seaweedfs_restored"
+          docker run --rm --network host postgres:16-alpine createdb -h 127.0.0.1 -U ci "$BACKUP_DB"
+          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/$BACKUP_DB" bunx prisma db push --schema prisma/schema.postgres.prisma
+          docker run --rm --network host postgres:16-alpine psql -h 127.0.0.1 -U ci -d "$BACKUP_DB" -v ON_ERROR_STOP=1 <<SQL
+          INSERT INTO "Advertiser" ("id", "name") VALUES ('ci-seaweedfs-advertiser-\${GITHUB_RUN_ID}', 'SeaweedFS recovery fixture');
+          INSERT INTO "AdvertisingCampaign" ("id", "advertiserId", "name") VALUES ('ci-seaweedfs-campaign-\${GITHUB_RUN_ID}', 'ci-seaweedfs-advertiser-\${GITHUB_RUN_ID}', 'SeaweedFS recovery fixture');
+          INSERT INTO "AdvertisementPlacement" ("id", "campaignId", "surface", "name", "creativeImageUrl") VALUES ('ci-seaweedfs-placement-\${GITHUB_RUN_ID}', 'ci-seaweedfs-campaign-\${GITHUB_RUN_ID}', 'CAPTIVE_PORTAL', 'SeaweedFS recovery fixture', '/api/ads/creative/$RESTORE_KEY');
+          SQL
+          docker run --rm --network host -v "$RUNNER_TEMP:/backup" postgres:16-alpine \
+            pg_dump -h 127.0.0.1 -U ci -d "$BACKUP_DB" -Fc -f /backup/seaweedfs-postgres.dump
+          test -s "$RUNNER_TEMP/seaweedfs-postgres.dump"
+          sha256sum "$RUNNER_TEMP/seaweedfs-postgres.dump" > "$RUNNER_TEMP/seaweedfs-postgres.dump.sha256"
+          printf 'legacy creative retained for coordinated restore test\n' > "$RUNNER_TEMP/legacy-ad-fixture.txt"
+          docker run --rm -v "$LEGACY_VOLUME:/legacy" -v "$RUNNER_TEMP:/backup:ro" busybox:1.36 \
+            sh -ec 'cp /backup/legacy-ad-fixture.txt /legacy/legacy-ad-fixture.txt'
+          docker run --rm -v "$LEGACY_VOLUME:/source:ro" -v "$RUNNER_TEMP:/backup" busybox:1.36 \
+            sh -ec 'tar -czf /backup/aduploads.tar.gz -C /source .'
+          test -s "$RUNNER_TEMP/aduploads.tar.gz"
+          sha256sum "$RUNNER_TEMP/aduploads.tar.gz" > "$RUNNER_TEMP/aduploads.tar.gz.sha256"
+
           docker stop --time 30 "$CONTAINER" >/dev/null
           docker run --rm -v "$DATA_VOLUME:/source:ro" -v "$RUNNER_TEMP:/backup" busybox:1.36 \
             sh -ec 'tar -czf /backup/seaweedfs-data.tar.gz -C /source .'
           test -s "$BACKUP_ARCHIVE"
           docker run --rm -v "$RESTORE_VOLUME:/restore" -v "$RUNNER_TEMP:/backup:ro" busybox:1.36 \
             sh -ec 'tar -xzf /backup/seaweedfs-data.tar.gz -C /restore'
+          docker run --rm -v "$LEGACY_RESTORE_VOLUME:/restore" -v "$RUNNER_TEMP:/backup:ro" busybox:1.36 \
+            sh -ec 'tar -xzf /backup/aduploads.tar.gz -C /restore'
+          test "$(docker run --rm -v "$LEGACY_RESTORE_VOLUME:/restored:ro" busybox:1.36 cat /restored/legacy-ad-fixture.txt)" = "legacy creative retained for coordinated restore test"
+          docker run --rm --network host postgres:16-alpine createdb -h 127.0.0.1 -U ci "$RESTORED_DB"
+          docker run --rm --network host -v "$RUNNER_TEMP:/backup:ro" postgres:16-alpine \
+            pg_restore -h 127.0.0.1 -U ci -d "$RESTORED_DB" --no-owner --role=ci /backup/seaweedfs-postgres.dump
+          RESTORED_CREATIVE_URL="$(docker run --rm --network host postgres:16-alpine psql -h 127.0.0.1 -U ci -d "$RESTORED_DB" -Atc "SELECT \\"creativeImageUrl\\" FROM \\"AdvertisementPlacement\\" WHERE \\"id\\" = 'ci-seaweedfs-placement-\${GITHUB_RUN_ID}'")"
+          test "$RESTORED_CREATIVE_URL" = "/api/ads/creative/$RESTORE_KEY" || { echo "Restored PostgreSQL creative reference does not match the SeaweedFS backup fixture"; exit 1; }
           docker rm "$CONTAINER" >/dev/null
           docker run -d --name "$CONTAINER" --network "$NETWORK" --network-alias seaweedfs --entrypoint /bin/sh \
             -e SEAWEEDFS_S3_ACCESS_KEY="$SEAWEEDFS_S3_ACCESS_KEY" \
