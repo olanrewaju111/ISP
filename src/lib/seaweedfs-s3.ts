@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 
 const GENERATED_KEY = /^ad-[a-f0-9]{16}\.webp$/i;
 const EMPTY_SHA256 = createHash("sha256").update("").digest("hex");
+const MAX_CREATIVE_BYTES = 2 * 1024 * 1024;
 
 type S3Config = {
   endpoint: URL;
@@ -133,11 +134,50 @@ export async function putAdCreative(key: string, bytes: Uint8Array): Promise<voi
 
 export async function getAdCreative(key: string): Promise<Uint8Array | null> {
   const response = await requestObject("GET", key);
-  return response ? new Uint8Array(await response.arrayBuffer()) : null;
+  if (!response) return null;
+
+  const declaredLength = Number(response.headers.get("content-length") ?? 0);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_CREATIVE_BYTES) {
+    await response.body?.cancel();
+    throw new Error("SeaweedFS creative exceeds the supported size limit");
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > MAX_CREATIVE_BYTES) throw new Error("SeaweedFS creative exceeds the supported size limit");
+    return bytes;
+  }
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_CREATIVE_BYTES) {
+      await reader.cancel();
+      throw new Error("SeaweedFS creative exceeds the supported size limit");
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 
 export async function headAdCreative(key: string): Promise<boolean> {
-  return Boolean(await requestObject("HEAD", key));
+  const response = await requestObject("HEAD", key);
+  if (!response) return false;
+  const declaredLength = Number(response.headers.get("content-length") ?? 0);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_CREATIVE_BYTES) {
+    throw new Error("SeaweedFS creative exceeds the supported size limit");
+  }
+  return true;
 }
 
 export async function deleteAdCreative(key: string): Promise<void> {
