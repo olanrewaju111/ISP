@@ -56,7 +56,9 @@ try {
   for (const route of ["/", "/agent", "/portal"]) {
     await page.context().clearCookies();
     await page.goto(BASE + route, { waitUntil: "domcontentloaded" });
-    await page.getByRole("heading", { name: "Sign in" }).waitFor({ timeout: 15000 });
+    await page.locator("#email").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator("#password").waitFor({ state: "visible", timeout: 15000 });
+    await page.getByRole("button", { name: "Sign in" }).waitFor({ state: "visible", timeout: 15000 });
     results.push({ test: "anonymous-gate", route, pass: true });
   }
 
