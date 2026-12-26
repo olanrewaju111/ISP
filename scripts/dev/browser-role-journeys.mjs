@@ -144,6 +144,15 @@ try {
   assert.equal((customerJson?.data?.customer?.email ?? customerJson?.customer?.email), email);
   // User-controlled HTML must be text, never executable markup.
   assert.equal(await page.locator("img[src='x']").count(), 0);
+  // The browser portal must expose an explicit provider choice; OPay is not
+  // silently substituted for Flutterwave and is selectable before initiation.
+  await page.getByRole("button", { name: "Wallet" }).click();
+  const providerSelect = page.getByRole("combobox").first();
+  await providerSelect.waitFor({ state: "visible", timeout: 10000 });
+  await providerSelect.click();
+  await page.getByRole("option", { name: "OPay app" }).waitFor({ state: "visible", timeout: 10000 });
+  await page.keyboard.press("Escape");
+  results.push({ test: "portal-wallet-provider-selection", pass: true });
   for (const tab of ["Services", "Buy internet", "Wallet", "Payments", "Support"]) {
     const button = page.getByRole("button", { name: new RegExp(tab, "i") }).first();
     if (await button.count()) await button.click();
