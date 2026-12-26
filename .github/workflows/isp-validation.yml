@@ -206,7 +206,7 @@ jobs:
           BACKUP_DB="isp_seaweedfs_backup"
           RESTORED_DB="isp_seaweedfs_restored"
           docker run --rm --network host -e PGPASSWORD=ci postgres:16-alpine createdb -h 127.0.0.1 -U ci "$BACKUP_DB"
-          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/$BACKUP_DB" bunx prisma db push --schema prisma/schema.postgres.prisma
+          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/$BACKUP_DB" bunx prisma db push --schema prisma/schema.postgres.prisma --skip-generate
           docker run --rm --network host -e PGPASSWORD=ci postgres:16-alpine psql -h 127.0.0.1 -U ci -d "$BACKUP_DB" -v ON_ERROR_STOP=1 <<SQL
           INSERT INTO "Advertiser" ("id", "name") VALUES ('ci-seaweedfs-advertiser-${GITHUB_RUN_ID}', 'SeaweedFS recovery fixture');
           INSERT INTO "AdvertisingCampaign" ("id", "advertiserId", "name") VALUES ('ci-seaweedfs-campaign-${GITHUB_RUN_ID}', 'ci-seaweedfs-advertiser-${GITHUB_RUN_ID}', 'SeaweedFS recovery fixture');
@@ -228,6 +228,10 @@ jobs:
           docker run --rm -v "$DATA_VOLUME:/source:ro" -v "$RUNNER_TEMP:/backup" busybox:1.36 \
             sh -ec 'tar -czf /backup/seaweedfs-data.tar.gz -C /source .'
           test -s "$BACKUP_ARCHIVE"
+          sha256sum "$BACKUP_ARCHIVE" > "$BACKUP_ARCHIVE.sha256"
+          sha256sum -c "$BACKUP_ARCHIVE.sha256"
+          sha256sum -c "$RUNNER_TEMP/seaweedfs-postgres.dump.sha256"
+          sha256sum -c "$RUNNER_TEMP/aduploads.tar.gz.sha256"
           docker run --rm -v "$RESTORE_VOLUME:/restore" -v "$RUNNER_TEMP:/backup:ro" busybox:1.36 \
             sh -ec 'tar -xzf /backup/seaweedfs-data.tar.gz -C /restore'
           docker run --rm -v "$LEGACY_RESTORE_VOLUME:/restore" -v "$RUNNER_TEMP:/backup:ro" busybox:1.36 \
