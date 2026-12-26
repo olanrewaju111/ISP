@@ -114,28 +114,38 @@ jobs:
           SEAWEEDFS_S3_REGION: us-east-1
         run: |
           set -Eeuo pipefail
-          CONTAINER=isp-validation-seaweedfs
+          NETWORK="isp-seaweedfs-smoke-${GITHUB_RUN_ID}"
+          CONTAINER="isp-validation-seaweedfs-${GITHUB_RUN_ID}"
+          PROXY="${CONTAINER}-proxy"
           cleanup() {
             rc=$?
-            if [ "$rc" -ne 0 ]; then docker logs "$CONTAINER" 2>&1 | tail -n 120 || true; fi
-            docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+            if [ "$rc" -ne 0 ]; then
+              docker logs "$CONTAINER" 2>&1 | tail -n 120 || true
+              docker logs "$PROXY" 2>&1 | tail -n 80 || true
+            fi
+            docker rm -f "$PROXY" "$CONTAINER" >/dev/null 2>&1 || true
+            docker network rm "$NETWORK" >/dev/null 2>&1 || true
             return "$rc"
           }
           trap cleanup EXIT
-          docker run -d --name "$CONTAINER" --network host --entrypoint /bin/sh \
+          docker network create "$NETWORK" >/dev/null
+          docker run -d --name "$CONTAINER" --network "$NETWORK" --network-alias seaweedfs --entrypoint /bin/sh \
             -e SEAWEEDFS_S3_ACCESS_KEY="$SEAWEEDFS_S3_ACCESS_KEY" \
             -e SEAWEEDFS_S3_SECRET_KEY="$SEAWEEDFS_S3_SECRET_KEY" \
             -e SEAWEEDFS_S3_BUCKET="$SEAWEEDFS_S3_BUCKET" \
             -e WEED_ADMIN_PASSWORD=ci-admin-password \
             -v "$PWD/infra/seaweedfs:/etc/seaweedfs:ro" \
             chrislusf/seaweedfs:4.59_full /etc/seaweedfs/entrypoint.sh >/dev/null
+          docker run -d --name "$PROXY" --network "$NETWORK" -p 8333:8333 \
+            -v "$PWD/infra/seaweedfs/s3-proxy.conf:/etc/nginx/conf.d/default.conf:ro" \
+            nginx:1.28-alpine >/dev/null
           READY=0
           for i in $(seq 1 60); do
             CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:8333/ 2>/dev/null || true)
             case "$CODE" in 2??|3??|4??) READY=1; break ;; esac
             sleep 1
           done
-          if [ "$READY" != "1" ]; then echo "SeaweedFS S3 endpoint did not become ready"; exit 1; fi
+          if [ "$READY" != "1" ]; then echo "SeaweedFS S3 proxy did not become ready"; exit 1; fi
           bun scripts/dev/verify-seaweedfs-s3.ts
       - name: Validate Prisma schemas and generated PostgreSQL schema
         env:
