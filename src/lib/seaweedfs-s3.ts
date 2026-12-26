@@ -117,8 +117,10 @@ async function requestObject(
   });
   if ((method === "GET" || method === "HEAD") && response.status === 404) return null;
   if (!response.ok && !(method === "DELETE" && response.status === 404)) {
-    // Never include request headers, endpoint credentials, or response bodies in errors.
-    throw new Error(`SeaweedFS S3 ${method} failed with HTTP ${response.status}`);
+    // Surface only the protocol error code, never response bodies or credentials.
+    const errorBody = await response.clone().text().catch(() => "");
+    const errorCode = errorBody.match(/<Code>([A-Za-z0-9]+)<\\/Code>/)?.[1];
+    throw new Error(`SeaweedFS S3 ${method} failed with HTTP ${response.status}${errorCode ? ` (${errorCode})` : ""}`);
   }
   return response;
 }
