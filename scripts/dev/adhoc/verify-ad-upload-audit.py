@@ -1,8 +1,19 @@
 # Verify successful creative uploads produce durable audit events.
-import base64, http.cookiejar, json, urllib.error, urllib.request, uuid
+import base64, binascii, http.cookiejar, json, struct, urllib.error, urllib.request, uuid, zlib
 
 BASE = "http://localhost:3000"
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=")
+
+def png_with_dimensions(width, height):
+    # Small, valid RGB PNG whose dimensions exercise the server-side pixel guard.
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", binascii.crc32(kind + data) & 0xffffffff)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    scanline = b"\\x00" + (b"\\x00" * (width * 3))
+    compressed = zlib.compress(scanline * height, level=9)
+    return (b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", compressed) + chunk(b"IEND", b""))
 
 def opener():
     jar = http.cookiejar.CookieJar()
@@ -58,6 +69,12 @@ def main():
     oversized, oversized_status = upload_probe(b"\x89PNG\r\n\x1a\n" + b"0" * (2 * 1024 * 1024))
     assert oversized_status == 400, ("payload above 2 MB must be rejected", oversized_status, oversized)
     print("PASS ad upload rejects MIME spoofing, malformed image data and payloads above 2 MB")
+
+    too_wide, too_wide_status = upload_probe(png_with_dimensions(4097, 1), "too-wide.png")
+    assert too_wide_status == 400, ("image wider than 4096px must be rejected", too_wide_status, too_wide)
+    too_many_pixels, too_many_pixels_status = upload_probe(png_with_dimensions(4096, 3907), "too-many-pixels.png")
+    assert too_many_pixels_status == 400, ("image above 16MP must be rejected", too_many_pixels_status, too_many_pixels)
+    print("PASS ad upload rejects images exceeding the 4096px edge and 16MP pixel limits")
 
     boundary = "----MWCAdUploadAudit" + uuid.uuid4().hex
     body = (
