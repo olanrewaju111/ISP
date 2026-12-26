@@ -91,6 +91,16 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, output + "\n");
           fs.writeFileSync("/tmp/npm-audit-report.json", JSON.stringify({ summary, rows }, null, 2));
           NODE
+      - name: Upload npm audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit-report-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/npm-audit.json
+            /tmp/npm-audit-report.json
+          if-no-files-found: warn
+          retention-days: 14
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
