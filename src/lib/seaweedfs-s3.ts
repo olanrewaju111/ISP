@@ -119,7 +119,7 @@ async function requestObject(
   if (!response.ok && !(method === "DELETE" && response.status === 404)) {
     // Surface only the protocol error code, never response bodies or credentials.
     const errorBody = await response.clone().text().catch(() => "");
-    const errorCode = errorBody.match(/<Code>([A-Za-z0-9]+)<\\/Code>/)?.[1];
+    const errorCode = errorBody.match(/<Code>([A-Za-z0-9]+)<\/Code>/)?.[1];
     throw new Error(`SeaweedFS S3 ${method} failed with HTTP ${response.status}${errorCode ? ` (${errorCode})` : ""}`);
   }
   return response;
