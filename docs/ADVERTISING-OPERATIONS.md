@@ -33,15 +33,29 @@ Deletion is deliberately conservative because advertising records carry billing 
 
 ## Upload storage and operations
 
-Both supported Compose stacks mount the named Docker volume `aduploads` at `/app/public/uploads/ads`. The app runtime user owns the directory and upload requests are rate-limited per authenticated operator.
+Both supported Compose stacks run a private, persistent SeaweedFS S3-compatible service. The app talks to it over the internal Compose network; no SeaweedFS S3, master, filer, volume or admin port is published on the host. The application stores generated WebP objects in the configured `SEAWEEDFS_S3_BUCKET` and returns same-origin `/api/ads/creative/<generated-key>` URLs. S3 credentials are server-side only.
 
-- Back up the `aduploads` volume together with the database; restoring only PostgreSQL will leave creative records pointing to missing image files.
-- Before adopting this volume on a host with existing uploads, copy the current `public/uploads/ads` directory into the new volume before switching traffic. A newly created volume will not automatically inherit files from an already-running old container.
-- The upload API checks that an uploaded path exists before it can be attached to a placement. Keep the volume mounted on every app instance that serves the portal. A local named volume is single-host storage; multi-host replicas require shared object storage or a shared filesystem before scaling horizontally.
-- Customer and captive-portal browsers fetch only same-origin `/uploads/ads/` creative images. Legacy external image URLs are suppressed at serving and in the admin preview to prevent third-party tracking and browser-side requests to private hosts; re-upload those banners through the platform control.
-- Successful uploads create an `AD_CREATIVE_UPLOAD` audit event with the generated asset name and optimized image metadata.
-- Uploads that are completed but never attached to a placement can become orphaned. Both supported Compose stacks run a daily authenticated cleanup job. It deletes only generated WebP files that are unreferenced and older than 30 days, with a maximum of 100 removals per run; it rechecks database references immediately before unlinking. Do not shorten the grace period without reviewing operator workflows.
-- The cleanup job uses `HOTSPOT_ENFORCEMENT_CRON_SECRET`; keep it at least 32 characters, unique, and private. Monitor `AD_CREATIVE_CLEANUP_FAILED` logs and the cleanup endpoint's removed/bytesRemoved metrics.
+- The initial Compose topology is **single-node SeaweedFS** using the official `chrislusf/seaweedfs:4.59` image and a named `seaweedfs-data` volume. This provides persistent S3-compatible object storage, not multi-node high availability. Add separate volume servers and redundant filer/master services before claiming node-level fault tolerance or scaling across hosts.
+- Back up `seaweedfs-data` together with PostgreSQL. Restoring only the database leaves creative references without their objects; restoring only SeaweedFS leaves orphaned objects. Test a coordinated restore before production cutover.
+- The legacy `aduploads` volume remains mounted during migration so existing `/uploads/ads/` assets continue to work. Do not remove it until the migration is complete and rollback retention has expired.
+- New uploads remain restricted to static PNG/JPEG/WebP input, 2 MB, 4096px / 16MP; they are decoded, metadata-stripped and re-encoded to WebP before S3 storage. The API validates the generated key, checks object existence before placement attachment, and serves the object through a same-origin application route. Browsers never receive storage credentials.
+- Existing generated local creatives can be migrated with `bun run storage:migrate:seaweedfs` (dry run). Review the output, then run `bun run storage:migrate:seaweedfs -- --apply` from the app checkout/container. The migration verifies downloaded object bytes against the source SHA-256 before updating database references. It deliberately retains source files for rollback; it never deletes the local copy.
+- Seed/sample assets that are committed under `public/uploads/ads/` remain served locally. The migration utility targets only generated `ad-<16 hex>.webp` files referenced by placements.
+- The existing daily cleanup job only handles legacy local files. SeaweedFS orphan deletion is intentionally not enabled yet: object deletion must share a database lock with placement attachment/update so a concurrent attachment cannot commit a reference to an object that cleanup just removed. Unattached SeaweedFS objects are retained until that concurrency-safe cleanup gate is implemented and tested.
+- The cleanup job still uses `HOTSPOT_ENFORCEMENT_CRON_SECRET`; keep it at least 32 characters, unique and private. Monitor `AD_CREATIVE_CLEANUP_FAILED` logs.
+
+### Compose environment
+
+Required in both Compose stacks:
+
+- `SEAWEEDFS_S3_ACCESS_KEY` — independent application access key.
+- `SEAWEEDFS_S3_SECRET_KEY` — independent application secret.
+- `SEAWEEDFS_ADMIN_PASSWORD` — SeaweedFS admin password.
+- `SEAWEEDFS_S3_BUCKET` — defaults to `mwc-ad-creatives`.
+- `SEAWEEDFS_IMAGE` — defaults to the pinned `chrislusf/seaweedfs:4.59` release.
+- `SEAWEEDFS_S3_REGION` — defaults to `us-east-1`.
+
+Generate independent values, keep the `.env` file mode 0600, and never put credentials in browser code, logs, screenshots or Git. The S3 endpoint is set internally to `http://seaweedfs:8333`.
 
 ## Operator-facing response messages
 
