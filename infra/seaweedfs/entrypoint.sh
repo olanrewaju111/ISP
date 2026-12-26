@@ -61,6 +61,7 @@ done
   echo "SeaweedFS filer did not become ready" >&2
   exit 1
 }
+echo "SeaweedFS filer readiness passed; checking bucket metadata" >&2
 
 read_buckets() {
   local output
@@ -85,6 +86,7 @@ BUCKETS="$(read_buckets)" || {
   echo "SeaweedFS filer shell could not list buckets" >&2
   exit 1
 }
+echo "SeaweedFS bucket inventory before bootstrap: $BUCKETS" >&2
 if ! bucket_exists "$BUCKETS"; then
   echo "Provisioning SeaweedFS bucket: $SEAWEEDFS_S3_BUCKET" >&2
   CREATE_OUTPUT="$(printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1 || true)"
