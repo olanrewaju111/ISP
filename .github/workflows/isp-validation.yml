@@ -12,7 +12,8 @@ permissions:
 
 jobs:
   application:
-    runs-on: ubuntu-latest
+    # Playwright's pinned Chromium build does not support Ubuntu 26.04 yet.
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16-alpine
