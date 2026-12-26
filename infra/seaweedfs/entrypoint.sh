@@ -63,7 +63,7 @@ done
 }
 echo "SeaweedFS filer readiness passed; waiting for the configured S3 bucket" >&2
 bucket_exists() {
-  wget -q --timeout=2 -O /dev/null "http://127.0.0.1:8888/buckets/$SEAWEEDFS_S3_BUCKET/" 2>/dev/null
+  wget -q -T 2 -O /dev/null "http://127.0.0.1:8888/buckets/$SEAWEEDFS_S3_BUCKET/" 2>/dev/null
 }
 BUCKET_READY=0
 for i in $(seq 1 60); do
