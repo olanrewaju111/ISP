@@ -21,6 +21,7 @@ import { enforceRateLimitStrict } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
 import sharp from "sharp";
 import { deleteAdCreative, isSeaweedFsStorageEnabled, putAdCreative } from "@/lib/seaweedfs-s3";
+import { logEvent } from "@/lib/observability";
 
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB — plenty for a 1200x675 banner at WebP quality
 
@@ -102,7 +103,9 @@ export async function POST(req: NextRequest) {
     } catch (error) {
       // Compensate for the filesystem write if the audit insert fails.
       if (useSeaweedFs) {
-        await deleteAdCreative(name).catch(() => undefined);
+        await deleteAdCreative(name).catch(() => {
+          logEvent("error", "storage", "ad_creative.compensation_delete_failed", { objectName: name });
+        });
       } else if (absolutePath) {
         await unlink(absolutePath).catch(() => undefined);
       }
