@@ -47,6 +47,20 @@ ENV DATABASE_URL="postgresql://build:build@localhost:5432/build"
 RUN npx prisma generate --schema prisma/schema.postgres.prisma \
  && npm run build
 
+# One-shot operator migration of legacy local advertising creatives to SeaweedFS.
+# Keep Bun and the maintenance source out of the production Next.js runtime image.
+FROM oven/bun:1.5.0-alpine AS storage-migrate
+WORKDIR /app
+ENV NODE_ENV=production
+ENV DATABASE_URL="postgresql://build:build@localhost:5432/build"
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json tsconfig.json ./
+COPY prisma ./prisma
+COPY src ./src
+COPY scripts/maintenance/migrate-ad-creatives-to-seaweedfs.ts ./scripts/maintenance/
+RUN bunx prisma generate --schema prisma/schema.postgres.prisma
+CMD ["bun", "run", "storage:migrate:seaweedfs"]
+
 FROM node:22-alpine AS run
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0
