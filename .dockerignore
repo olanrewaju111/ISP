@@ -37,6 +37,7 @@ scripts/production/*
 !scripts/maintenance/
 scripts/maintenance/*
 !scripts/maintenance/render-freeradius-clients.mjs
+!scripts/maintenance/migrate-ad-creatives-to-seaweedfs.ts
 # infra trees are mounted at runtime from the host, never COPYed into the
 # image — but the Dockerfile itself lives inside its own build context and
 # MUST stay readable (excluding it breaks `docker build` outright).
