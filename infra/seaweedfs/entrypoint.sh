@@ -63,7 +63,7 @@ done
 # create against an existing bucket: it can replace bucket metadata.
 read_buckets() {
   local output
-  output="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 2>&1 || true)"
+  output="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1 || true)"
   printf '%s\n' "$output" | grep -q 'filers:' || return 1
   if printf '%s\n' "$output" | grep -qi '^error:'; then return 1; fi
   printf '%s\n' "$output"
@@ -81,7 +81,7 @@ BUCKETS="$(read_buckets)" || {
 if ! bucket_exists "$BUCKETS"; then
   echo "Creating SeaweedFS bucket: $SEAWEEDFS_S3_BUCKET"
   printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" |
-    weed shell -master=127.0.0.1:9333
+    weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888
 fi
 BUCKET_READY=0
 for i in $(seq 1 30); do
