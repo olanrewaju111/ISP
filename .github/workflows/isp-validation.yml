@@ -111,8 +111,6 @@ jobs:
           SEAWEEDFS_S3_BUCKET: mwc-ad-creatives
           SEAWEEDFS_S3_ACCESS_KEY: 0123456789abcdef0123456789abcdef01234567
           SEAWEEDFS_S3_SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-          SEAWEEDFS_BOOTSTRAP_ACCESS_KEY: "1111111111111111111111111111111111111111"
-          SEAWEEDFS_BOOTSTRAP_SECRET_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
           SEAWEEDFS_S3_REGION: us-east-1
           WEED_JWT_FILER_SIGNING_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           DATABASE_URL: file:./ci-seaweedfs-migration.db
@@ -137,8 +135,6 @@ jobs:
           docker run -d --name "$CONTAINER" --network "$NETWORK" --network-alias seaweedfs --entrypoint /bin/sh \
             -e SEAWEEDFS_S3_ACCESS_KEY="$SEAWEEDFS_S3_ACCESS_KEY" \
             -e SEAWEEDFS_S3_SECRET_KEY="$SEAWEEDFS_S3_SECRET_KEY" \
-            -e SEAWEEDFS_BOOTSTRAP_ACCESS_KEY="$SEAWEEDFS_BOOTSTRAP_ACCESS_KEY" \
-            -e SEAWEEDFS_BOOTSTRAP_SECRET_KEY="$SEAWEEDFS_BOOTSTRAP_SECRET_KEY" \
             -e SEAWEEDFS_S3_BUCKET="$SEAWEEDFS_S3_BUCKET" \
             -e WEED_ADMIN_PASSWORD=ci-admin-password \
             -e WEED_JWT_FILER_SIGNING_KEY="$WEED_JWT_FILER_SIGNING_KEY" \
@@ -158,18 +154,6 @@ jobs:
           if docker logs "$CONTAINER" 2>&1 | grep -q "IAM gRPC service on filer is UNAUTHENTICATED"; then
             echo "SeaweedFS filer IAM gRPC must require an admin Bearer token"; exit 1
           fi
-          docker run --rm --network "$NETWORK" \
-            -e AWS_ACCESS_KEY_ID="$SEAWEEDFS_BOOTSTRAP_ACCESS_KEY" \
-            -e AWS_SECRET_ACCESS_KEY="$SEAWEEDFS_BOOTSTRAP_SECRET_KEY" \
-            -e AWS_DEFAULT_REGION="$SEAWEEDFS_S3_REGION" \
-            -e AWS_EC2_METADATA_DISABLED=true \
-            amazon/aws-cli:2.27.0 s3api create-bucket --endpoint-url http://seaweedfs-s3-proxy:8333 --bucket "$SEAWEEDFS_S3_BUCKET"
-          docker run --rm --network "$NETWORK" \
-            -e AWS_ACCESS_KEY_ID="$SEAWEEDFS_BOOTSTRAP_ACCESS_KEY" \
-            -e AWS_SECRET_ACCESS_KEY="$SEAWEEDFS_BOOTSTRAP_SECRET_KEY" \
-            -e AWS_DEFAULT_REGION="$SEAWEEDFS_S3_REGION" \
-            -e AWS_EC2_METADATA_DISABLED=true \
-            amazon/aws-cli:2.27.0 s3api create-bucket --endpoint-url http://seaweedfs-s3-proxy:8333 --bucket mwc-unapproved
           if output="$(docker run --rm --network "$NETWORK" \
             -e AWS_ACCESS_KEY_ID="$SEAWEEDFS_S3_ACCESS_KEY" \
             -e AWS_SECRET_ACCESS_KEY="$SEAWEEDFS_S3_SECRET_KEY" \
@@ -385,8 +369,6 @@ jobs:
           HOTSPOT_ENFORCEMENT_CRON_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           SEAWEEDFS_S3_ACCESS_KEY: 0123456789abcdef0123456789abcdef01234567
           SEAWEEDFS_S3_SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-          SEAWEEDFS_BOOTSTRAP_ACCESS_KEY: "1111111111111111111111111111111111111111"
-          SEAWEEDFS_BOOTSTRAP_SECRET_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
           SEAWEEDFS_ADMIN_PASSWORD: ci-seaweedfs-admin-password-not-real
           SEAWEEDFS_FILER_SIGNING_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         run: |
