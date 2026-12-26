@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import {
   deleteAdCreative,
@@ -24,7 +24,7 @@ const payload = new Uint8Array(
 );
 
 async function createFixture() {
-  const key = "ad-5ea1eedf5bacce01.webp";
+  const key = `ad-${randomBytes(8).toString("hex")}.webp`;
   await putAdCreative(key, payload);
   const manifest: Manifest = {
     key,
