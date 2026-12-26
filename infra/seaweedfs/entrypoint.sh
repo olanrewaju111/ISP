@@ -57,7 +57,37 @@ done
   exit 1
 }
 
-# The bucket is lazily created by the bucket-scoped Admin grant in s3.config.
+# Provision the bucket through the private filer shell, not the application's
+# S3 credentials. Check the filer path first: s3.bucket.create is not safe to
+# repeat because it can replace existing bucket metadata.
+bucket_probe() {
+  local response status
+  response="$(wget -S -O /dev/null "http://127.0.0.1:8888/buckets/$SEAWEEDFS_S3_BUCKET/" 2>&1 || true)"
+  status="$(printf '%s\n' "$response" | sed -n 's/.*HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)"
+  printf '%s' "$status"
+}
+BUCKET_STATUS="$(bucket_probe)"
+case "$BUCKET_STATUS" in
+  200)
+    echo "SeaweedFS bucket already exists: $SEAWEEDFS_S3_BUCKET"
+    ;;
+  404)
+    if ! printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" |
+      weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888; then
+      echo "SeaweedFS bucket creation failed" >&2
+      exit 1
+    fi
+    BUCKET_STATUS="$(bucket_probe)"
+    [ "$BUCKET_STATUS" = "200" ] || {
+      echo "SeaweedFS bucket creation could not be verified (HTTP $BUCKET_STATUS)" >&2
+      exit 1
+    }
+    ;;
+  *)
+    echo "Could not determine SeaweedFS bucket state (HTTP $BUCKET_STATUS)" >&2
+    exit 1
+    ;;
+esac
 
 S3_READY=0
 for i in $(seq 1 60); do
