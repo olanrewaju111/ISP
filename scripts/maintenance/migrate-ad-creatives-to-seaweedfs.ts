@@ -6,6 +6,7 @@ import { getAdCreative, headAdCreative, isSeaweedFsStorageEnabled, putAdCreative
 
 const ASSET = /^ad-[a-f0-9]{16}\.webp$/i;
 const APPLY = process.argv.includes("--apply");
+const MAX_CREATIVE_BYTES = 2 * 1024 * 1024;
 const SOURCE_DIR = path.join(process.cwd(), "public", "uploads", "ads");
 
 function digest(value: Uint8Array): string {
@@ -39,6 +40,9 @@ async function main() {
     referenced += rows;
 
     try {
+      if (stat.size > MAX_CREATIVE_BYTES) {
+        throw new Error("legacy creative exceeds the supported 2 MiB size limit");
+      }
       const source = new Uint8Array(await readFile(path.join(SOURCE_DIR, name)));
       const existing = await getAdCreative(name);
       if (existing) {
