@@ -114,6 +114,9 @@ async function requestObject(
     body: requestBody,
     signal: AbortSignal.timeout(15_000),
     cache: "no-store",
+    // SigV4 binds the Authorization header to the original host/path. Never
+    // follow a redirect with credentials or silently change the storage target.
+    redirect: "error",
   });
   if ((method === "GET" || method === "HEAD") && response.status === 404) return null;
   if (!response.ok && !(method === "DELETE" && response.status === 404)) {
