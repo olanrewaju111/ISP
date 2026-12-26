@@ -29,7 +29,7 @@ sed \
   /etc/seaweedfs/s3.config.json.template > /run/seaweedfs/s3.config.json
 chmod 600 /run/seaweedfs/s3.config.json
 
-weed mini -dir=/data -admin.port=12646 -webdav=false -bucket="$SEAWEEDFS_S3_BUCKET" -s3.config=/run/seaweedfs/s3.config.json &
+weed mini -dir=/data -admin.port=12646 -webdav=false -bucket="$SEAWEEDFS_S3_BUCKET" -s3.autoCreateBucket=true -s3.config=/run/seaweedfs/s3.config.json &
 WEED_PID=$!
 cleanup() {
   kill "$WEED_PID" 2>/dev/null || true
