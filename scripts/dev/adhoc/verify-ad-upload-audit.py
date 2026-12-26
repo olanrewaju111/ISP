@@ -10,9 +10,9 @@ def png_with_dimensions(width, height):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", binascii.crc32(kind + data) & 0xffffffff)
 
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    scanline = b"\\x00" + (b"\\x00" * (width * 3))
+    scanline = b"\x00" + (b"\x00" * (width * 3))
     compressed = zlib.compress(scanline * height, level=9)
-    return (b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", header)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", compressed) + chunk(b"IEND", b""))
 
 def opener():
