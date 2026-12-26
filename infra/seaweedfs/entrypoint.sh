@@ -103,6 +103,23 @@ bucket_exists() {
     END { exit(found ? 0 : 1) }
   '
 }
+# Ensure the S3 bucket exists. `weed mini -bucket` prepares the filer
+# bucket directory, but S3 bucket registration is a separate control-plane
+# operation on this SeaweedFS release. Check first so restart is idempotent.
+BUCKETS="$(read_buckets)" || {
+  echo "SeaweedFS filer shell could not list buckets before provisioning" >&2
+  exit 1
+}
+if ! bucket_exists "$BUCKETS"; then
+  CREATE_OUTPUT="$(printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)" || {
+    printf '%s\n' "$CREATE_OUTPUT" >&2
+    exit 1
+  }
+  if printf '%s\n' "$CREATE_OUTPUT" | grep -qi 'error:'; then
+    printf '%s\n' "$CREATE_OUTPUT" >&2
+    exit 1
+  fi
+fi
 BUCKET_READY=0
 for i in $(seq 1 30); do
   BUCKETS="$(read_buckets)" || {
@@ -117,7 +134,7 @@ for i in $(seq 1 30); do
   sleep 1
 done
 [ "$BUCKET_READY" = "1" ] || {
-  echo "SeaweedFS bucket $SEAWEEDFS_S3_BUCKET was not provisioned by weed mini" >&2
+  echo "SeaweedFS bucket $SEAWEEDFS_S3_BUCKET was not provisioned" >&2
   exit 1
 }
 
