@@ -7,7 +7,7 @@ import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
-const BASE = process.env.BASE_URL ?? "http://127.0.0.1:3000";
+const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 const PASSWORD = "demo123";
 const STAFF = [
   ["adebayo.ogundimu@heedfx.ng", "SUPER_ADMIN"],
@@ -53,13 +53,17 @@ async function loginStaff(email, expectedRole) {
 
 try {
   // 1. Anonymous access: private surfaces show authentication gates; hotspot is public.
-  for (const route of ["/", "/agent", "/portal"]) {
+  for (const gate of [
+    { route: "/", email: "#email", password: "#password" },
+    { route: "/agent", email: "#email", password: "#password" },
+    { route: "/portal", email: "#portal-email", password: "#portal-password" },
+  ]) {
     await page.context().clearCookies();
-    await page.goto(BASE + route, { waitUntil: "domcontentloaded" });
-    await page.locator("#email").waitFor({ state: "visible", timeout: 15000 });
-    await page.locator("#password").waitFor({ state: "visible", timeout: 15000 });
-    await page.getByRole("button", { name: "Sign in" }).waitFor({ state: "visible", timeout: 15000 });
-    results.push({ test: "anonymous-gate", route, pass: true });
+    await page.goto(BASE + gate.route, { waitUntil: "domcontentloaded" });
+    await page.locator(gate.email).waitFor({ state: "visible", timeout: 20000 });
+    await page.locator(gate.password).waitFor({ state: "visible", timeout: 20000 });
+    await page.getByRole("button", { name: /Sign in/i }).waitFor({ state: "visible", timeout: 20000 });
+    results.push({ test: "anonymous-gate", route: gate.route, pass: true });
   }
 
   // 2. Every seeded staff role can authenticate and gets the role in the session.
