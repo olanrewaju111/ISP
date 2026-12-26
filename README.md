@@ -63,6 +63,8 @@ Generate independent storage credentials before running Compose:
 ```bash
 openssl rand -hex 20  # SEAWEEDFS_S3_ACCESS_KEY
 openssl rand -hex 32  # SEAWEEDFS_S3_SECRET_KEY
+openssl rand -hex 20  # SEAWEEDFS_S3_ADMIN_ACCESS_KEY
+openssl rand -hex 32  # SEAWEEDFS_S3_ADMIN_SECRET_KEY
 openssl rand -hex 32  # SEAWEEDFS_ADMIN_PASSWORD
 ```
 
