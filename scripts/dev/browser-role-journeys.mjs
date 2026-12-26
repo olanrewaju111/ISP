@@ -21,6 +21,15 @@ const STAFF = [
   ["ifeoma.nwachukwu@heedfx.ng", "AUDITOR"],
 ];
 const results = [];
+
+// Use the page's browser context so requests carry the same HttpOnly session
+// cookie as the interactive journey. page.request is not relied on for auth.
+async function browserApi(path) {
+  return page.evaluate(async url => {
+    const response = await fetch(url, { cache: "no-store" });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  }, path);
+}
 const browser = await chromium.launch({ headless: true });
 const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 const page = await context.newPage();
@@ -37,17 +46,17 @@ async function loginStaff(email, expectedRole) {
     const j = await r.json();
     return j?.data?.user?.role === role || j?.user?.role === role;
   }, expectedRole, { timeout: 15000 });
-  const meResponse = await page.request.get(BASE + "/api/auth/me");
-  assert.equal(meResponse.status(), 200, email + " session endpoint");
-  const meJson = await meResponse.json();
+  const meResponse = await browserApi("/api/auth/me");
+  assert.equal(meResponse.status, 200, email + " session endpoint");
+  const meJson = meResponse.body;
   const user = meJson?.data?.user ?? meJson?.user;
   assert.equal(user?.role, expectedRole, email + " role must match authenticated identity");
-  const agentsCheck = await page.request.get(BASE + "/api/agents");
+  const agentsCheck = await browserApi("/api/agents");
   const canReadAgents = ["SUPER_ADMIN", "ISP_ADMIN", "AGENT_MANAGER"].includes(expectedRole);
-  assert.equal(agentsCheck.status(), canReadAgents ? 200 : 403, expectedRole + " agent-read permission boundary");
-  const vouchersCheck = await page.request.get(BASE + "/api/vouchers");
+  assert.equal(agentsCheck.status, canReadAgents ? 200 : 403, expectedRole + " agent-read permission boundary");
+  const vouchersCheck = await browserApi("/api/vouchers");
   const canReadVouchers = ["SUPER_ADMIN", "ISP_ADMIN", "AGENT_MANAGER"].includes(expectedRole);
-  assert.equal(vouchersCheck.status(), canReadVouchers ? 200 : 403, expectedRole + " voucher-read permission boundary");
+  assert.equal(vouchersCheck.status, canReadVouchers ? 200 : 403, expectedRole + " voucher-read permission boundary");
   results.push({ test: "staff-login", role: expectedRole, pass: true });
 }
 
@@ -71,8 +80,8 @@ try {
     await context.clearCookies();
     await loginStaff(email, role);
     // Staff sessions must not accidentally become customer sessions.
-    const customerMe = await page.request.get(BASE + "/api/mobile/home");
-    assert.ok([401, 403].includes(customerMe.status()), role + " must not inherit a customer session");
+    const customerMe = await browserApi("/api/mobile/home");
+    assert.ok([401, 403].includes(customerMe.status), role + " must not inherit a customer session");
   }
 
   // 3. Agent surface: agent is identity-bound and sees only its own agency.
@@ -82,12 +91,12 @@ try {
   await page.locator("#password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.getByRole("navigation", { name: "Agent portal pages" }).waitFor({ timeout: 15000 });
-  const agentMeRes = await page.request.get(BASE + "/api/auth/me");
-  const agentMeJson = await agentMeRes.json();
+  const agentMeRes = await browserApi("/api/auth/me");
+  const agentMeJson = agentMeRes.body;
   assert.equal((agentMeJson?.data?.user ?? agentMeJson?.user)?.role, "AGENT");
-  const agentListRes = await page.request.get(BASE + "/api/agents");
-  assert.equal(agentListRes.status(), 200);
-  const agentListJson = await agentListRes.json();
+  const agentListRes = await browserApi("/api/agents");
+  assert.equal(agentListRes.status, 200);
+  const agentListJson = agentListRes.body;
   const agentRows = agentListJson?.data?.agents ?? agentListJson?.agents;
   assert.equal(agentRows?.length, 1, "agent must receive exactly its own agency row");
   assert.equal(agentRows[0].businessName, "FreedomNet Hub");
@@ -118,9 +127,9 @@ try {
   await page.locator("#portal-password").fill("StrongPass!2026");
   await page.getByRole("button", { name: /Sign in/ }).click();
   await page.getByRole("button", { name: "Services" }).waitFor({ timeout: 15000 });
-  const customerHome = await page.request.get(BASE + "/api/mobile/home");
-  assert.equal(customerHome.status(), 200);
-  const customerJson = await customerHome.json();
+  const customerHome = await browserApi("/api/mobile/home");
+  assert.equal(customerHome.status, 200);
+  const customerJson = customerHome.body;
   assert.equal((customerJson?.data?.customer?.email ?? customerJson?.customer?.email), email);
   // User-controlled HTML must be text, never executable markup.
   assert.equal(await page.locator("img[src='x']").count(), 0);
