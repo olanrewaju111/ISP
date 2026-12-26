@@ -16,7 +16,7 @@ def mkopener():
 def api(op, path, body=None):
     req = urllib.request.Request(BASE + path,
         data=json.dumps(body).encode() if body is not None else None,
-        headers={"Content-Type": "application/json"})
+        headers={"Content-Type": "application/json", "Origin": BASE})
     try:
         with op.open(req) as r:
             return json.loads(r.read()), r.status
@@ -30,7 +30,7 @@ def upload(op, payload, filename="probe.png", content_type="image/png"):
             f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
             f"Content-Type: {content_type}\r\n\r\n").encode() + payload + f"\r\n--{boundary}--\r\n".encode()
     req = urllib.request.Request(BASE + "/api/ads/upload", data=body,
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Origin": BASE})
     try:
         with op.open(req) as response:
             return json.loads(response.read()), response.status
