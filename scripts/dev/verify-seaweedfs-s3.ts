@@ -30,10 +30,10 @@ async function main() {
     const deniedKey = `ad-${randomBytes(8).toString("hex")}.webp`;
     let crossBucketDenied = false;
     try {
-      process.env.SEAWEEDFS_S3_BUCKET = "mwc-unapproved";
+      process.env.SEAWEEDFS_S3_BUCKET = "mwc-app-must-not-create";
       await putAdCreative(deniedKey, payload);
     } catch (error) {
-      if (!(error instanceof Error) || !error.message.includes("HTTP 404") || !error.message.includes("NoSuchBucket")) throw error;
+      if (!(error instanceof Error) || !error.message.includes("HTTP 403") || !error.message.includes("AccessDenied")) throw error;
       crossBucketDenied = true;
     } finally {
       process.env.SEAWEEDFS_S3_BUCKET = allowedBucket;
