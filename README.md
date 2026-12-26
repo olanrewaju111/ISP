@@ -138,9 +138,7 @@ Perform this on the router through a trusted management path, using the RouterOS
 
 ```routeros
 /radius
-add address=<RADIUS_SERVER_PRIVATE_IP> secret="<THIS_NAS_64_HEX_SECRET>" \\
-    service=hotspot,ppp authentication-port=1812 accounting-port=1813 \\
-    timeout=1s
+add address=<RADIUS_SERVER_PRIVATE_IP> secret="<THIS_NAS_64_HEX_SECRET>" service=hotspot,ppp authentication-port=1812 accounting-port=1813 timeout=1s
 
 /radius incoming
 set accept=yes port=3799
