@@ -18,6 +18,7 @@ import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { auditInTx } from "@/lib/audit";
 import { checkPublicHttpUrl } from "@/lib/url-guard";
+import { headAdCreative, isSeaweedFsStorageEnabled } from "@/lib/seaweedfs-s3";
 import {
   AD_SURFACES, ADVERTISER_STATUSES, ADVERTISER_TRANSITIONS, CAMPAIGN_TRANSITIONS, isApprovalGradeTransition,
   isLegalTransition, isLegalAdvertiserTransition, validateTargeting, sanitizeCreativeText,
@@ -75,13 +76,26 @@ async function guardCreativeImageUrl(raw: string): Promise<string> {
   // every portal visitor to third-party tracking and bypass upload validation.
   // Legacy external URLs remain readable for existing rows, but all new writes
   // (create and edit) must use the authenticated upload endpoint.
-  if (!/^\/uploads\/ads\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp)$/i.test(trimmed)) {
+  const localPath = /^\/uploads\/ads\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp)$/i.test(trimmed);
+  const objectPath = /^\/api\/ads\/creative\/(ad-[a-f0-9]{16}\.webp)$/i.exec(trimmed);
+  if (!localPath && !objectPath) {
     throw new ApiError("VALIDATION", "creativeImageUrl must be a platform upload path — upload the banner using the creative upload control");
   }
-  try {
-    await access(path.join(process.cwd(), "public", trimmed.slice(1)));
-  } catch {
-    throw new ApiError("VALIDATION", "the uploaded banner is no longer available — upload it again before saving");
+  if (objectPath) {
+    if (!isSeaweedFsStorageEnabled()) {
+      throw new ApiError("VALIDATION", "SeaweedFS creative storage is not enabled — upload the banner again");
+    }
+    // A genuine 404 is a validation failure; storage/network errors must
+    // propagate as server failures instead of being misreported as bad input.
+    if (!(await headAdCreative(objectPath[1]))) {
+      throw new ApiError("VALIDATION", "the uploaded banner is no longer available — upload it again before saving");
+    }
+  } else {
+    try {
+      await access(path.join(process.cwd(), "public", trimmed.slice(1)));
+    } catch {
+      throw new ApiError("VALIDATION", "the uploaded banner is no longer available — upload it again before saving");
+    }
   }
   return trimmed;
 }

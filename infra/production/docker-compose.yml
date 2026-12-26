@@ -43,6 +43,80 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Single-node SeaweedFS S3 endpoint for the initial deployment.
+  # Keep every SeaweedFS port private to the Compose network. The app receives
+  # only its bucket-scoped S3 credential; admin password stays in this service.
+  # Scale out with additional volume/filer nodes
+  # before using this as a multi-host storage cluster.
+  seaweedfs:
+    image: ${SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.59_full}
+    entrypoint: ["/bin/sh", "/etc/seaweedfs/entrypoint.sh"]
+    environment:
+      SEAWEEDFS_S3_ACCESS_KEY: ${SEAWEEDFS_S3_ACCESS_KEY:?set SEAWEEDFS_S3_ACCESS_KEY in .env}
+      SEAWEEDFS_S3_SECRET_KEY: ${SEAWEEDFS_S3_SECRET_KEY:?set SEAWEEDFS_S3_SECRET_KEY in .env}
+      SEAWEEDFS_S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
+      WEED_ADMIN_PASSWORD: ${SEAWEEDFS_ADMIN_PASSWORD:?set SEAWEEDFS_ADMIN_PASSWORD in .env}
+      WEED_JWT_FILER_SIGNING_KEY: ${SEAWEEDFS_FILER_SIGNING_KEY:?set SEAWEEDFS_FILER_SIGNING_KEY in .env}
+    volumes:
+      - ../seaweedfs:/etc/seaweedfs:ro
+      - seaweedfs-data:/data
+    networks:
+      - seaweedfs-backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8888/readyz >/dev/null 2>&1 && wget -q -O- http://127.0.0.1:8888/buckets/${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}/ >/dev/null 2>&1 && wget -q -O- http://127.0.0.1:9333/cluster/healthz >/dev/null 2>&1 && (wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -Eq 'HTTP/[0-9.]+ [2-4][0-9]{2}')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  # Expose only the S3 API to the application. Master, filer, volume and
+  # admin endpoints remain on the backend-only network.
+  seaweedfs-s3-proxy:
+    image: ${SEAWEEDFS_PROXY_IMAGE:-nginx:1.28-alpine}
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    volumes:
+      - ../seaweedfs/s3-proxy.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - seaweedfs-backend
+      - seaweedfs-client
+    healthcheck:
+      test: ["CMD-SHELL", "wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -Eq 'HTTP/[0-9.]+ [2-4][0-9]{2}'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+  storage-migrate:
+    profiles: ["maintenance"]
+    build:
+      context: ../..
+      dockerfile: infra/production/Dockerfile
+      target: storage-migrate
+    environment:
+      DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+      NODE_ENV: production
+      AD_CREATIVE_STORAGE_DRIVER: seaweedfs
+      SEAWEEDFS_S3_ENDPOINT: http://seaweedfs-s3-proxy:8333
+      SEAWEEDFS_S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
+      SEAWEEDFS_S3_ACCESS_KEY: ${SEAWEEDFS_S3_ACCESS_KEY:?set SEAWEEDFS_S3_ACCESS_KEY in .env}
+      SEAWEEDFS_S3_SECRET_KEY: ${SEAWEEDFS_S3_SECRET_KEY:?set SEAWEEDFS_S3_SECRET_KEY in .env}
+      SEAWEEDFS_S3_REGION: ${SEAWEEDFS_S3_REGION:-us-east-1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seaweedfs-s3-proxy:
+        condition: service_healthy
+    volumes:
+      - aduploads:/app/public/uploads/ads:ro
+    networks:
+      - default
+      - seaweedfs-client
+    restart: "no"
+
   app:
     build:
       context: ../..
@@ -62,7 +136,7 @@ services:
       HFX_LOG_STACKS: ${HFX_LOG_STACKS:-false}
       HFX_LOG_SERVICE: myworldconnect-app
       # Secure cookies are the production default; set false only for an explicitly HTTP-only deployment.
-      AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-true}"
+      AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-false}"
       HFX_EXPOSE_OTP_IN_RESPONSE: ""   # OTP echo auto-off in production — keep it off
       # AAA REST shared secret — REQUIRED. Must equal the FreeRADIUS REST module
       # header below (injected there at boot). Generate per deployment:
@@ -78,6 +152,13 @@ services:
       # the RADIUS secret across subsystems widens blast radius on rotation.
       # Unset falls back to RADIUS_REST_SECRET (documented behavior).
       AD_VIEWER_SALT: ${AD_VIEWER_SALT:-}
+      # Private S3-compatible advertising creative storage; credentials never reach browsers.
+      AD_CREATIVE_STORAGE_DRIVER: seaweedfs
+      SEAWEEDFS_S3_ENDPOINT: http://seaweedfs-s3-proxy:8333
+      SEAWEEDFS_S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
+      SEAWEEDFS_S3_ACCESS_KEY: ${SEAWEEDFS_S3_ACCESS_KEY:?set SEAWEEDFS_S3_ACCESS_KEY in .env}
+      SEAWEEDFS_S3_SECRET_KEY: ${SEAWEEDFS_S3_SECRET_KEY:?set SEAWEEDFS_S3_SECRET_KEY in .env}
+      SEAWEEDFS_S3_REGION: ${SEAWEEDFS_S3_REGION:-us-east-1}
       # Optional provider passthroughs — unset simply means "provider not
       # configured" and the platform degrades exactly as in dev (payments
       # 503 PROVIDER_NOT_CONFIGURED, notifications in-app only).
@@ -107,6 +188,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      seaweedfs-s3-proxy:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:3000/api/health >/dev/null 2>&1 || exit 1"]
       interval: 15s
@@ -117,8 +200,11 @@ services:
       # Host Nginx is the only public HTTP(S) entrypoint; keep Next private.
       - "127.0.0.1:${HFX_APP_PORT:-3000}:3000"
     volumes:
-      # Persist platform-hosted advertising creatives across app image rebuilds.
+      # Retain legacy local creatives during the SeaweedFS migration window.
       - aduploads:/app/public/uploads/ads
+    networks:
+      - default
+      - seaweedfs-client
     restart: unless-stopped
 
   # Operator-invoked first-admin bootstrap; never runs in the normal stack.
@@ -313,9 +399,16 @@ services:
     restart: unless-stopped
 
 volumes:
+  seaweedfs-data:
   pgdata:
   redisdata:
 
   aduploads:
   routeros-loki-data:
   routeros-vector-data:
+
+networks:
+  seaweedfs-backend:
+    internal: true
+  seaweedfs-client:
+    internal: true

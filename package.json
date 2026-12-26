@@ -18,6 +18,7 @@
     "maintenance:hotspot-recovery-cleanup": "bun scripts/maintenance/cleanup-hotspot-recovery.ts",
     "maintenance:repair-hotspot-account-ownership": "bun scripts/maintenance/repair-hotspot-account-ownership.ts",
     "maintenance:enable-default-ads": "bun scripts/maintenance/enable-default-ad-placements.ts",
+    "storage:migrate:seaweedfs": "bun scripts/maintenance/migrate-ad-creatives-to-seaweedfs.ts",
     "test:integration:hotspot-recovery": "bun scripts/dev/verify-hotspot-recovery.ts"
   },
   "dependencies": {

@@ -104,6 +104,86 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - name: Run SeaweedFS S3 signed object round-trip
+        env:
+          AD_CREATIVE_STORAGE_DRIVER: seaweedfs
+          SEAWEEDFS_S3_ENDPOINT: http://127.0.0.1:8333
+          SEAWEEDFS_S3_BUCKET: mwc-ad-creatives
+          SEAWEEDFS_S3_ACCESS_KEY: 0123456789abcdef0123456789abcdef01234567
+          SEAWEEDFS_S3_SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          SEAWEEDFS_S3_REGION: us-east-1
+          WEED_JWT_FILER_SIGNING_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          DATABASE_URL: file:./ci-seaweedfs-migration.db
+        run: |
+          set -Eeuo pipefail
+          NETWORK="isp-seaweedfs-smoke-${GITHUB_RUN_ID}"
+          CONTAINER="isp-validation-seaweedfs-${GITHUB_RUN_ID}"
+          PROXY="${CONTAINER}-proxy"
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              docker inspect -f 'SeaweedFS container state={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' "$CONTAINER" 2>/dev/null || true
+              docker logs "$CONTAINER" 2>&1 | tail -n 120 || true
+              docker logs "$PROXY" 2>&1 | tail -n 80 || true
+            fi
+            docker rm -f "$PROXY" "$CONTAINER" >/dev/null 2>&1 || true
+            docker network rm "$NETWORK" >/dev/null 2>&1 || true
+            return "$rc"
+          }
+          trap cleanup EXIT
+          docker network create "$NETWORK" >/dev/null
+          docker run -d --name "$CONTAINER" --network "$NETWORK" --network-alias seaweedfs --entrypoint /bin/sh \
+            -e SEAWEEDFS_S3_ACCESS_KEY="$SEAWEEDFS_S3_ACCESS_KEY" \
+            -e SEAWEEDFS_S3_SECRET_KEY="$SEAWEEDFS_S3_SECRET_KEY" \
+            -e SEAWEEDFS_S3_BUCKET="$SEAWEEDFS_S3_BUCKET" \
+            -e WEED_ADMIN_PASSWORD=ci-admin-password \
+            -e WEED_JWT_FILER_SIGNING_KEY="$WEED_JWT_FILER_SIGNING_KEY" \
+            -v "$PWD/infra/seaweedfs:/etc/seaweedfs:ro" \
+            chrislusf/seaweedfs:4.59_full /etc/seaweedfs/entrypoint.sh >/dev/null
+          docker run -d --name "$PROXY" --network "$NETWORK" --network-alias seaweedfs-s3-proxy -p 8333:8333 \
+            -v "$PWD/infra/seaweedfs/s3-proxy.conf:/etc/nginx/conf.d/default.conf:ro" \
+            nginx:1.28-alpine >/dev/null
+          READY=0
+          for i in $(seq 1 60); do
+            CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:8333/ 2>/dev/null || true)
+            case "$CODE" in 2??|3??|4??) READY=1; break ;; esac
+            sleep 1
+          done
+          if [ "$READY" != "1" ]; then echo "SeaweedFS S3 proxy did not become ready"; exit 1; fi
+          FOREIGN_BUCKET_OUTPUT="$(printf 's3.bucket.create -name mwc-app-must-not-create\n' | docker exec -i "$CONTAINER" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)"
+          printf '%s\\n' "$FOREIGN_BUCKET_OUTPUT"
+          if printf '%s\\n' "$FOREIGN_BUCKET_OUTPUT" | grep -qi 'error:'; then
+            echo "Could not provision the foreign-bucket authorization fixture"; exit 1
+          fi
+          if ! printf '%s\\n' "$FOREIGN_BUCKET_OUTPUT" | grep -q 'created bucket mwc-app-must-not-create'; then
+            echo "Foreign-bucket fixture was not created as expected"; exit 1
+          fi
+          if docker logs "$CONTAINER" 2>&1 | grep -q "IAM gRPC service on filer is UNAUTHENTICATED"; then
+            echo "SeaweedFS filer IAM gRPC must require an admin Bearer token"; exit 1
+          fi
+          AWS_CONFIG="$RUNNER_TEMP/seaweedfs-aws-config"
+          printf '[default]\nregion = %s\ns3 =\n    addressing_style = path\n' "$SEAWEEDFS_S3_REGION" > "$AWS_CONFIG"
+          if docker image inspect amazon/aws-cli:2.27.0 >/dev/null 2>&1; then
+            if output="$(docker run --rm --network "$NETWORK" \
+              -v "$AWS_CONFIG:/root/.aws/config:ro" \
+            -e AWS_CONFIG_FILE=/root/.aws/config \
+            -e AWS_ACCESS_KEY_ID="$SEAWEEDFS_S3_ACCESS_KEY" \
+            -e AWS_SECRET_ACCESS_KEY="$SEAWEEDFS_S3_SECRET_KEY" \
+            -e AWS_DEFAULT_REGION="$SEAWEEDFS_S3_REGION" \
+            -e AWS_EC2_METADATA_DISABLED=true \
+            amazon/aws-cli:2.27.0 s3api create-bucket --endpoint-url http://seaweedfs-s3-proxy:8333 --bucket mwc-app-must-not-create 2>&1)"; then
+            echo "Application identity unexpectedly created an S3 bucket"; exit 1
+            fi
+            printf '%s' "$output" | grep -qi 'AccessDenied' || {
+              echo "Expected AccessDenied when app identity attempts CreateBucket: $output"; exit 1
+            }
+          else
+            echo "AWS CLI image is not preloaded; scoped object-write denial is still verified by the SeaweedFS S3 smoke test."
+          fi
+          bun scripts/dev/verify-seaweedfs-s3.ts
+          bunx prisma generate --schema prisma/schema.prisma
+          bunx prisma db push --schema prisma/schema.prisma --accept-data-loss
+          bun scripts/dev/verify-seaweedfs-migration.ts
       - name: Validate Prisma schemas and generated PostgreSQL schema
         env:
           DATABASE_URL: file:./.ci-validation.db
@@ -287,6 +367,7 @@ jobs:
           bash -n scripts/dev/rotate-radius-secret.sh
           bash -n scripts/maintenance/reconcile-freeradius-clients.sh
           sh -n scripts/maintenance/ad-creative-cleanup.sh
+          sh -n infra/seaweedfs/entrypoint.sh
           python3 -m py_compile scripts/dev/validate-production-stack.py
           python3 -m py_compile scripts/dev/adhoc/verify-ad-crud.py
           node --check scripts/maintenance/render-freeradius-clients.mjs
@@ -301,6 +382,10 @@ jobs:
           HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
           HFX_NAS_CREDENTIAL_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
           HOTSPOT_ENFORCEMENT_CRON_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          SEAWEEDFS_S3_ACCESS_KEY: 0123456789abcdef0123456789abcdef01234567
+          SEAWEEDFS_S3_SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          SEAWEEDFS_ADMIN_PASSWORD: ci-seaweedfs-admin-password-not-real
+          SEAWEEDFS_FILER_SIGNING_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         run: |
           docker compose config --quiet
           docker compose -f infra/production/docker-compose.yml config --quiet
@@ -334,6 +419,7 @@ jobs:
         run: |
           docker build --target run -f infra/production/Dockerfile -t myworldconnect-app-ci .
           docker build --target migrate -f infra/production/Dockerfile -t myworldconnect-migrate-ci .
+          docker build --target storage-migrate -f infra/production/Dockerfile -t myworldconnect-storage-migrate-ci .
 
       - name: Run production container with isolated PostgreSQL and Redis
         env:

@@ -20,6 +20,8 @@ import { handle, ok, ApiError, requirePermission } from "@/lib/api";
 import { enforceRateLimitStrict } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
 import sharp from "sharp";
+import { deleteAdCreative, isSeaweedFsStorageEnabled, putAdCreative } from "@/lib/seaweedfs-s3";
+import { logEvent } from "@/lib/observability";
 
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB — plenty for a 1200x675 banner at WebP quality
 
@@ -77,11 +79,19 @@ export async function POST(req: NextRequest) {
       throw new ApiError("VALIDATION", "Optimised banner is still larger than 2 MB — resize or compress the image and try again", 400);
     }
     const name = `ad-${randomUUID().replace(/-/g, "").slice(0, 16)}.webp`;
-    const dir = path.join(process.cwd(), "public", "uploads", "ads");
-    await mkdir(dir, { recursive: true });
-    const absolutePath = path.join(dir, name);
-    await writeFile(absolutePath, output, { flag: "wx", mode: 0o640 });
-    const url = `/uploads/ads/${name}`;
+    const useSeaweedFs = isSeaweedFsStorageEnabled();
+    let absolutePath: string | null = null;
+    let url: string;
+    if (useSeaweedFs) {
+      await putAdCreative(name, output);
+      url = `/api/ads/creative/${name}`;
+    } else {
+      const dir = path.join(process.cwd(), "public", "uploads", "ads");
+      await mkdir(dir, { recursive: true });
+      absolutePath = path.join(dir, name);
+      await writeFile(absolutePath, output, { flag: "wx", mode: 0o640 });
+      url = `/uploads/ads/${name}`;
+    }
     try {
       await audit({
         actor: user,
@@ -92,7 +102,13 @@ export async function POST(req: NextRequest) {
       });
     } catch (error) {
       // Compensate for the filesystem write if the audit insert fails.
-      await unlink(absolutePath).catch(() => undefined);
+      if (useSeaweedFs) {
+        await deleteAdCreative(name).catch(() => {
+          logEvent("error", "storage", "ad_creative.compensation_delete_failed", { objectName: name });
+        });
+      } else if (absolutePath) {
+        await unlink(absolutePath).catch(() => undefined);
+      }
       throw error;
     }
     const response = ok({

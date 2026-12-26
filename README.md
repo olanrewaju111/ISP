@@ -46,12 +46,30 @@ loopback on `${HFX_APP_PORT:-3000}`; use the provided Nginx site example in
 `infra/production/nginx-site.conf` for public HTTPS. Only publish ports 80/443
 through the host firewall; allow RADIUS UDP ports only from authorized NASes.
 Required production env: `POSTGRES_PASSWORD`, `RADIUS_REST_SECRET`, `HFX_NAS_CREDENTIAL_KEY`,
-`HFX_HOTSPOT_RECOVERY_PEPPER`, `HFX_HOTSPOT_CREDENTIAL_KEY` and the enforcement cron secret.
+`HFX_HOTSPOT_RECOVERY_PEPPER`, `HFX_HOTSPOT_CREDENTIAL_KEY`, the enforcement cron secret, and the independent SeaweedFS S3 application access key/secret and admin password.
 Each ONLINE NAS must have its own 64-character hexadecimal RADIUS/CoA secret saved in Admin → Network;
 that exact per-device value must match the router's `/radius` entry and incoming CoA configuration.
 The lab Compose profile continues to use `NAS_RADIUS_SECRET` for its isolated fixture.
 Provider keys (Flutterwave, Termii, Resend, Commtunnel)
 are optional and degrade honestly.
+
+
+### Advertising object storage (SeaweedFS)
+
+Both Compose stacks start a private SeaweedFS backend and an Nginx S3-only gateway. The app can reach only the gateway; master, filer, volume and admin endpoints stay on a separate backend-only network, and no SeaweedFS ports are published on the host. The initial storage topology is a single node with persistent `seaweedfs-data`. New advertising uploads are stored in the `mwc-ad-creatives` bucket by default and served through the app at `/api/ads/creative/<generated-key>`. SeaweedFS starts with the configured `-bucket`, which provisions it; the startup script verifies the resulting bucket through the trusted `weed shell` control plane and does not issue a second create request, while S3 auto-create remains disabled. It writes a mode-0600 S3 IAM config granting the application only bucket-scoped `Read`, `Write` and `List`; the application has no bucket-administration rights. The smoke tests verify that the app cannot create buckets or upload into a missing, unapproved bucket. The separate admin password protects the storage administration interface. A separate 256-bit filer signing key protects SeaweedFS IAM gRPC operations; the startup check rejects a missing or malformed key.
+
+Generate independent storage credentials before running Compose:
+
+```bash
+openssl rand -hex 20  # SEAWEEDFS_S3_ACCESS_KEY
+openssl rand -hex 32  # SEAWEEDFS_S3_SECRET_KEY
+openssl rand -hex 32  # SEAWEEDFS_ADMIN_PASSWORD
+openssl rand -hex 32  # SEAWEEDFS_FILER_SIGNING_KEY
+```
+
+Set those values in the protected `.env` file together with `SEAWEEDFS_S3_BUCKET=mwc-ad-creatives`. The default images are pinned to `chrislusf/seaweedfs:4.59_full` and `nginx:1.28-alpine`; override `SEAWEEDFS_IMAGE` or `SEAWEEDFS_PROXY_IMAGE` only after reviewing and testing an upgrade. The app connects to the internal S3-only gateway at `http://seaweedfs-s3-proxy:8333`; the gateway forwards to SeaweedFS on the private backend network.
+
+The legacy `aduploads` volume remains mounted while existing creative files are migrated. Run the isolated Compose migration runner in dry-run mode with `docker compose -p heedfx --profile maintenance run --rm storage-migrate`; inspect its output, then apply with `docker compose -p heedfx --profile maintenance run --rm storage-migrate -- --apply`. For the production Compose file, use `-f infra/production/docker-compose.yml` and keep the same `-p` project name as the running stack (`heedfx` on this deployment). The dedicated image contains Bun and the Prisma PostgreSQL client, mounts `aduploads` read-only, and is not started with the normal app stack. It uploads, SHA-256 verifies and switches database references. The migration utility does not delete source files. Back up the `aduploads` volume before applying; the legacy cleanup job may remove migrated local files after its 30-day unreferenced-file grace period, so keep that backup for rollback. Back up `seaweedfs-data` together with PostgreSQL. The current Compose topology is not multi-node HA; add and test redundant masters, filers and volume servers before claiming node-failure resilience. Automatic deletion of orphaned SeaweedFS objects remains disabled until the database/file cleanup race is fixed.
 
 
 ## Production deployment: application, FreeRADIUS, NAS and MikroTik
@@ -94,6 +112,9 @@ openssl rand -hex 32  # HFX_HOTSPOT_RECOVERY_PEPPER
 openssl rand -hex 32  # HFX_PORTAL_OTP_PEPPER
 openssl rand -hex 32  # HFX_HOTSPOT_CREDENTIAL_KEY
 openssl rand -hex 32  # HOTSPOT_ENFORCEMENT_CRON_SECRET
+openssl rand -hex 20  # SEAWEEDFS_S3_ACCESS_KEY
+openssl rand -hex 32  # SEAWEEDFS_S3_SECRET_KEY
+openssl rand -hex 32  # SEAWEEDFS_ADMIN_PASSWORD
 ```
 
 Also set `HFX_RADIUS_BIND_IP` to the host's private address, `HFX_PUBLIC_BASE_URL` to the canonical HTTPS origin, and any optional payment, SMS, email or messaging provider credentials required by the launch. Keep production logging redaction enabled (`HFX_LOG_REDACT_SENSITIVE=true`). The application and FreeRADIUS REST module must receive the same `RADIUS_REST_SECRET`. The NAS credential encryption key must remain stable across restarts and backups; losing it prevents decryption of stored NAS secrets.
@@ -104,7 +125,7 @@ Build and start PostgreSQL, Redis, the one-shot migration service and the applic
 
 ```bash
 docker compose config --quiet
-docker compose up -d --build postgres redis migrate app
+docker compose up -d --build postgres redis migrate seaweedfs app
 docker compose ps
 docker compose logs --tail=100 postgres migrate app
 curl --fail http://127.0.0.1:${HFX_APP_PORT:-3000}/api/health

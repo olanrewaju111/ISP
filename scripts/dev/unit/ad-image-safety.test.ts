@@ -7,6 +7,8 @@ describe("platform-hosted advertising creative images", () => {
       .toBe("/uploads/ads/ad-0123456789abcdef.webp");
     expect(platformCreativeUrlOrNull("/uploads/ads/ad-sample.png"))
       .toBe("/uploads/ads/ad-sample.png");
+    expect(platformCreativeUrlOrNull("/api/ads/creative/ad-0123456789abcdef.webp"))
+      .toBe("/api/ads/creative/ad-0123456789abcdef.webp");
   });
 
   test("suppresses legacy external images and non-upload paths", () => {
@@ -15,6 +17,7 @@ describe("platform-hosted advertising creative images", () => {
     expect(platformCreativeUrlOrNull("javascript:alert(1)")).toBeNull();
     expect(platformCreativeUrlOrNull("/images/banner.png")).toBeNull();
     expect(platformCreativeUrlOrNull("/uploads/ads/ad-banner.svg")).toBeNull();
+    expect(platformCreativeUrlOrNull("/api/ads/creative/ad-banner.webp")).toBeNull();
     expect(platformCreativeUrlOrNull("/uploads/ads/ad-banner.webp?track=1")).toBeNull();
     expect(platformCreativeUrlOrNull(null)).toBeNull();
   });
