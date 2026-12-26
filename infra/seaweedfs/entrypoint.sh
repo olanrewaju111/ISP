@@ -63,9 +63,14 @@ done
 # create against an existing bucket: it can replace bucket metadata.
 read_buckets() {
   local output
-  output="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1 || true)"
-  printf '%s\n' "$output" | grep -q 'filers:' || return 1
-  if printf '%s\n' "$output" | grep -qi '^error:'; then return 1; fi
+  if ! output="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)"; then
+    printf '%s\n' "$output" >&2
+    return 1
+  fi
+  if printf '%s\n' "$output" | grep -qi 'error:'; then
+    printf '%s\n' "$output" >&2
+    return 1
+  fi
   printf '%s\n' "$output"
 }
 bucket_exists() {
