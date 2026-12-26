@@ -44,6 +44,9 @@ async function main() {
         throw new Error("legacy creative exceeds the supported 2 MiB size limit");
       }
       const source = new Uint8Array(await readFile(path.join(SOURCE_DIR, name)));
+      if (source.byteLength > MAX_CREATIVE_BYTES) {
+        throw new Error("legacy creative exceeds the supported 2 MiB size limit");
+      }
       const existing = await getAdCreative(name);
       if (existing) {
         if (digest(existing) !== digest(source)) {
