@@ -56,7 +56,7 @@ are optional and degrade honestly.
 
 ### Advertising object storage (SeaweedFS)
 
-Both Compose stacks start a private SeaweedFS backend, an Nginx S3-only gateway, and a one-shot `seaweedfs-init` service that provisions/verifies the bucket with isolated bootstrap credentials before the app starts. The app can reach only the gateway; master, filer, volume and admin endpoints stay on a separate backend-only network, and no SeaweedFS ports are published on the host. The initial storage topology is a single node with persistent `seaweedfs-data`. New advertising uploads are stored in the `mwc-ad-creatives` bucket by default and served through the app at `/api/ads/creative/<generated-key>`. The gateway preserves the original Host header so S3 Signature V4 requests remain valid. S3 credentials remain server-side. The startup script writes a mode-0600 S3 IAM config with two identities: the application receives only bucket-scoped `Read`, `Write` and `List`; a separate one-shot Compose init service receives bucket-scoped `Admin` solely to create/verify the bucket. The bootstrap credential is never passed to the app. S3 auto-create is disabled, so the runtime identity cannot create buckets. The S3 smoke test verifies that the application cannot write to another bucket. The separate admin password protects the storage administration interface. A separate 256-bit filer signing key protects SeaweedFS IAM gRPC operations; the startup check rejects a missing or malformed key.
+Both Compose stacks start a private SeaweedFS backend and an Nginx S3-only gateway. The app can reach only the gateway; master, filer, volume and admin endpoints stay on a separate backend-only network, and no SeaweedFS ports are published on the host. The initial storage topology is a single node with persistent `seaweedfs-data`. New advertising uploads are stored in the `mwc-ad-creatives` bucket by default and served through the app at `/api/ads/creative/<generated-key>`. SeaweedFS `weed mini -bucket` creates the configured bucket during startup; S3 auto-create is explicitly disabled. The startup script writes a mode-0600 S3 IAM config granting the application only bucket-scoped `Read`, `Write` and `List`, with no bucket-administration rights. The smoke tests verify that the app cannot create buckets or upload into a missing, unapproved bucket. The separate admin password protects the storage administration interface. A separate 256-bit filer signing key protects SeaweedFS IAM gRPC operations; the startup check rejects a missing or malformed key.
 
 Generate independent storage credentials before running Compose:
 
@@ -65,8 +65,6 @@ openssl rand -hex 20  # SEAWEEDFS_S3_ACCESS_KEY
 openssl rand -hex 32  # SEAWEEDFS_S3_SECRET_KEY
 openssl rand -hex 32  # SEAWEEDFS_ADMIN_PASSWORD
 openssl rand -hex 32  # SEAWEEDFS_FILER_SIGNING_KEY
-openssl rand -hex 20  # SEAWEEDFS_BOOTSTRAP_ACCESS_KEY
-openssl rand -hex 32  # SEAWEEDFS_BOOTSTRAP_SECRET_KEY
 ```
 
 Set those values in the protected `.env` file together with `SEAWEEDFS_S3_BUCKET=mwc-ad-creatives`. The default images are pinned to `chrislusf/seaweedfs:4.59_full` and `nginx:1.28-alpine`; override `SEAWEEDFS_IMAGE` or `SEAWEEDFS_PROXY_IMAGE` only after reviewing and testing an upgrade. The app connects to the internal S3-only gateway at `http://seaweedfs-s3-proxy:8333`; the gateway forwards to SeaweedFS on the private backend network.
