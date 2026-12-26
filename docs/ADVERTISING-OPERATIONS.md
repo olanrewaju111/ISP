@@ -50,6 +50,7 @@ Required in both Compose stacks:
 
 - `SEAWEEDFS_S3_ACCESS_KEY` — independent application access key.
 - `SEAWEEDFS_S3_SECRET_KEY` — independent application secret.
+- `SEAWEEDFS_S3_ADMIN_ACCESS_KEY` / `SEAWEEDFS_S3_ADMIN_SECRET_KEY` — separate SeaweedFS bootstrap identity; storage container only, never passed to the app.
 - `SEAWEEDFS_ADMIN_PASSWORD` — SeaweedFS admin password.
 - `SEAWEEDFS_S3_BUCKET` — defaults to `mwc-ad-creatives`.
 - `SEAWEEDFS_IMAGE` — defaults to the pinned `chrislusf/seaweedfs:4.59_full` release.
