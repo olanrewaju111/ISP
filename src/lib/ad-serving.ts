@@ -278,7 +278,7 @@ export type CaptiveAd = {
 export function publicHttpUrlOrNull(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const v = raw.trim().slice(0, 512);
-  if (/^\/uploads\/ads\/[A-Za-z0-9._-]+$/.test(v)) return v;
+  if (/^\/(?:uploads\/ads|api\/ads\/creative)\/[A-Za-z0-9._-]+$/.test(v)) return v;
   return /^https?:\/\//i.test(v) ? v : null;
 }
 
@@ -286,7 +286,7 @@ export function publicHttpUrlOrNull(raw: string | null | undefined): string | nu
 export function platformCreativeUrlOrNull(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const value = raw.trim();
-  return /^\/uploads\/ads\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp)$/i.test(value) ? value : null;
+  return /^\/(?:uploads\/ads|api\/ads\/creative)\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp)$/i.test(value) ? value : null;
 }
 
 export async function pickCaptivePlacement(now: Date): Promise<CaptiveAd | null> {
