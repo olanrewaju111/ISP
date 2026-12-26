@@ -25,7 +25,29 @@ async function main() {
     await deleteAdCreative(key);
     uploaded = false;
     if (await headAdCreative(key)) throw new Error("Object still exists after DELETE");
-    console.log(JSON.stringify({ ok: true, key, bytes: payload.byteLength, operations: ["PUT", "HEAD", "GET", "DELETE", "HEAD-missing"] }));
+    const allowedBucket = process.env.SEAWEEDFS_S3_BUCKET;
+    if (!allowedBucket) throw new Error("SeaweedFS bucket is missing from the smoke-test environment");
+    const deniedKey = `ad-${randomBytes(8).toString("hex")}.webp`;
+    let crossBucketDenied = false;
+    try {
+      process.env.SEAWEEDFS_S3_BUCKET = "mwc-unapproved";
+      await putAdCreative(deniedKey, payload);
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("HTTP 403")) throw error;
+      crossBucketDenied = true;
+    } finally {
+      process.env.SEAWEEDFS_S3_BUCKET = allowedBucket;
+    }
+    if (!crossBucketDenied) {
+      await deleteAdCreative(deniedKey).catch(() => undefined);
+      throw new Error("SeaweedFS application identity unexpectedly wrote outside its advertising bucket");
+    }
+    console.log(JSON.stringify({
+      ok: true,
+      key,
+      bytes: payload.byteLength,
+      operations: ["PUT", "HEAD", "GET", "DELETE", "HEAD-missing", "cross-bucket-denied"],
+    }));
   } finally {
     if (uploaded) await deleteAdCreative(key).catch(() => undefined);
   }
