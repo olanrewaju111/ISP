@@ -29,7 +29,7 @@ sed \
   /etc/seaweedfs/s3.config.json.template > /run/seaweedfs/s3.config.json
 chmod 600 /run/seaweedfs/s3.config.json
 
-weed mini -dir=/data -admin.port=12646 -webdav=false -bucket="$SEAWEEDFS_S3_BUCKET" -s3.autoCreateBucket=true -s3.config=/run/seaweedfs/s3.config.json &
+weed mini -dir=/data -admin.port=12646 -webdav=false -bucket="$SEAWEEDFS_S3_BUCKET" -s3.config=/run/seaweedfs/s3.config.json &
 WEED_PID=$!
 cleanup() {
   kill "$WEED_PID" 2>/dev/null || true
@@ -57,9 +57,10 @@ done
   exit 1
 }
 
-# Verify the bucket in the filer metadata. weed shell may print command errors
-# while returning success, so inspect both its exit code and output. Only issue
-# create once when the bucket is absent; repeated create can replace metadata.
+# `S3_BUCKET` and `-bucket` provision the configured bucket as part of
+# `weed mini` startup. Wait for filer metadata to reflect that bucket instead
+# of issuing a second create command (which can race startup and return
+# AlreadyExists even though the bucket is healthy).
 read_buckets() {
   local output
   if ! output="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)"; then
@@ -78,23 +79,21 @@ bucket_exists() {
     END { exit(found ? 0 : 1) }
   '
 }
-BUCKETS="$(read_buckets)" || {
-  echo "SeaweedFS filer shell could not list buckets" >&2
-  exit 1
-}
-echo "SeaweedFS bucket inventory before bootstrap: $BUCKETS" >&2
-if ! bucket_exists "$BUCKETS"; then
-  echo "Creating SeaweedFS bucket: $SEAWEEDFS_S3_BUCKET" >&2
-  CREATE_OUTPUT="$(printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1 || true)"
-  printf '%s\n' "$CREATE_OUTPUT" >&2
-fi
-BUCKETS="$(read_buckets)" || {
-  echo "SeaweedFS filer shell could not verify bucket creation" >&2
-  exit 1
-}
-echo "SeaweedFS bucket inventory after bootstrap: $BUCKETS" >&2
-bucket_exists "$BUCKETS" || {
-  echo "SeaweedFS bucket $SEAWEEDFS_S3_BUCKET is missing after bootstrap" >&2
+BUCKET_READY=0
+for i in $(seq 1 60); do
+  BUCKETS="$(read_buckets)" || {
+    echo "SeaweedFS filer shell could not list buckets" >&2
+    exit 1
+  }
+  if bucket_exists "$BUCKETS"; then
+    BUCKET_READY=1
+    echo "SeaweedFS bucket ready: $SEAWEEDFS_S3_BUCKET" >&2
+    break
+  fi
+  sleep 1
+done
+[ "$BUCKET_READY" = "1" ] || {
+  echo "SeaweedFS bucket $SEAWEEDFS_S3_BUCKET was not provisioned by weed mini startup" >&2
   exit 1
 }
 
