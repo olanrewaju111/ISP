@@ -57,29 +57,10 @@ done
   exit 1
 }
 
-bucket_status() {
-  wget -S -O /dev/null "http://127.0.0.1:8888/buckets/$SEAWEEDFS_S3_BUCKET/" 2>&1 |
-    sed -n 's/.*HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p' | tail -n 1
-}
-BUCKET_STATUS="$(bucket_status || true)"
-case "$BUCKET_STATUS" in
-  200)
-    echo "SeaweedFS bucket already exists: $SEAWEEDFS_S3_BUCKET"
-    ;;
-  404)
-    printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" |
-      SHELL_MASTER=127.0.0.1:9333 SHELL_FILER=127.0.0.1:8888 weed shell
-    BUCKET_STATUS="$(bucket_status || true)"
-    [ "$BUCKET_STATUS" = "200" ] || {
-      echo "SeaweedFS bucket bootstrap could not be verified" >&2
-      exit 1
-    }
-    ;;
-  *)
-    echo "Could not verify SeaweedFS bucket state (HTTP $BUCKET_STATUS)" >&2
-    exit 1
-    ;;
-esac
+# Create the bucket through the local filer shell. SeaweedFS 4.59 includes
+# the idempotency fix for s3.bucket.create on an existing bucket.
+printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" |
+  SHELL_MASTER=127.0.0.1:9333 SHELL_FILER=127.0.0.1:8888 weed shell
 
 S3_READY=0
 for i in $(seq 1 60); do
