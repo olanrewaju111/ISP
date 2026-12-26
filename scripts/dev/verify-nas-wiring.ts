@@ -25,7 +25,7 @@ if (process.env.NODE_ENV === "production") {
 process.env.HFX_ALLOW_LOOPBACK_NAS_FOR_TESTS = "1";
 
 const db = new PrismaClient();
-const BASE = "http://127.0.0.1:3000";
+const BASE = "http://localhost:3000"; // match the canonical app origin used by the other cookie-authenticated integration journeys
 const NAS_CODE = process.argv[2] ?? "NAS-BENCH-01";
 const CLIENT_MAC = "AA:BB:CC:DD:EE:F0";
 const CLIENT_IP = "10.5.50.41";
