@@ -57,6 +57,7 @@ services:
       SEAWEEDFS_S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
       S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
       WEED_ADMIN_PASSWORD: ${SEAWEEDFS_ADMIN_PASSWORD:?set SEAWEEDFS_ADMIN_PASSWORD in .env}
+      WEED_JWT_FILER_SIGNING_KEY: ${SEAWEEDFS_FILER_SIGNING_KEY:?set SEAWEEDFS_FILER_SIGNING_KEY in .env}
     volumes:
       - ../seaweedfs:/etc/seaweedfs:ro
       - seaweedfs-data:/data
