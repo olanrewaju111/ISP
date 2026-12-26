@@ -39,18 +39,29 @@ async function loginStaff(email, expectedRole) {
   await page.goto(BASE + "/", { waitUntil: "domcontentloaded" });
   await page.locator("#email").fill(email);
   await page.locator("#password").fill(PASSWORD);
+  const loginResponsePromise = page.waitForResponse(response =>
+    response.url().includes("/api/auth/login") &&
+    response.request().method() === "POST"
+  , { timeout: 15000 });
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForFunction(async role => {
-    const r = await fetch("/api/auth/me", { cache: "no-store" });
-    if (!r.ok) return false;
-    const j = await r.json();
-    return j?.data?.user?.role === role || j?.user?.role === role;
-  }, expectedRole, { timeout: 15000 });
+  const loginResponse = await loginResponsePromise;
+  assert.equal(loginResponse.status(), 200, email + " login response");
+  const loginJson = await loginResponse.json();
+  const loginUser = loginJson?.data?.user ?? loginJson?.user;
+  assert.equal(
+    loginUser?.role,
+    expectedRole,
+    email + " login response role mismatch: " + JSON.stringify(loginJson)
+  );
   const meResponse = await browserApi("/api/auth/me");
   assert.equal(meResponse.status, 200, email + " session endpoint");
   const meJson = meResponse.body;
   const user = meJson?.data?.user ?? meJson?.user;
-  assert.equal(user?.role, expectedRole, email + " role must match authenticated identity");
+  assert.equal(
+    user?.role,
+    expectedRole,
+    email + " session role mismatch: " + JSON.stringify(meJson)
+  );
   const agentsCheck = await browserApi("/api/agents");
   const canReadAgents = ["SUPER_ADMIN", "ISP_ADMIN", "AGENT_MANAGER"].includes(expectedRole);
   assert.equal(agentsCheck.status, canReadAgents ? 200 : 403, expectedRole + " agent-read permission boundary");
