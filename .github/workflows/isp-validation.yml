@@ -112,6 +112,7 @@ jobs:
           SEAWEEDFS_S3_ACCESS_KEY: 0123456789abcdef0123456789abcdef01234567
           SEAWEEDFS_S3_SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           SEAWEEDFS_S3_REGION: us-east-1
+          DATABASE_URL: file:./ci-seaweedfs-migration.db
         run: |
           set -Eeuo pipefail
           NETWORK="isp-seaweedfs-smoke-${GITHUB_RUN_ID}"
@@ -149,6 +150,9 @@ jobs:
           if [ "$READY" != "1" ]; then echo "SeaweedFS S3 proxy did not become ready"; exit 1; fi
           printf 's3.bucket.create -name mwc-unapproved\n' | docker exec -i "$CONTAINER" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888
           bun scripts/dev/verify-seaweedfs-s3.ts
+          bunx prisma generate --schema prisma/schema.prisma
+          bunx prisma db push --schema prisma/schema.prisma --accept-data-loss
+          bun scripts/dev/verify-seaweedfs-migration.ts
       - name: Validate Prisma schemas and generated PostgreSQL schema
         env:
           DATABASE_URL: file:./.ci-validation.db
