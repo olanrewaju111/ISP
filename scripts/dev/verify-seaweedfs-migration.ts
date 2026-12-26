@@ -65,7 +65,8 @@ try {
   conflictObjectCreated = true;
 
   const dryRun = runMigration(false);
-  assert.equal(dryRun.status, 0, `migration dry-run failed:\n${dryRun.output}`);
+  assert.equal(dryRun.status, 1, `dry-run should report the deliberate destination conflict:\n${dryRun.output}`);
+  assert.match(dryRun.output, /destination object exists with different content/);
   const afterDryRun = await db.advertisementPlacement.findMany({ where: { id: { in: placementIds } } });
   assert.equal(afterDryRun.filter((row) => row.creativeImageUrl === successUrl).length, 2, "dry-run changed successful references");
   assert.equal(afterDryRun.find((row) => row.creativeImageUrl === conflictUrl)?.creativeImageUrl, conflictUrl, "dry-run changed conflict reference");
