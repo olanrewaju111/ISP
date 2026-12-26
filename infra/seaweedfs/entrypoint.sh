@@ -74,78 +74,22 @@ done
   exit 1
 }
 
-# `weed mini -bucket` prepares the filer bucket directory. S3 bucket
-# registration is separate on this SeaweedFS release, so provision it through
-# the trusted control plane only when absent, then verify the registered bucket.
-# The application identity remains limited to bucket-scoped Read/Write/List.
-read_buckets() {
-  local output
-  if ! output="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)"; then
-    printf '%s\n' "$output" >&2
-    return 1
-  fi
-  if printf '%s\n' "$output" | grep -qi 'error:'; then
-    printf '%s\n' "$output" >&2
-    return 1
-  fi
-  printf '%s\n' "$output"
-}
-bucket_exists() {
-  printf '%s\n' "$1" | awk -v bucket="$SEAWEEDFS_S3_BUCKET" '
-    {
-      for (i = 1; i <= NF; i++) {
-        token = $i
-        sub(/^[^[:alnum:]]+/, "", token)
-        sub(/[^[:alnum:]._-]+$/, "", token)
-        if (token == bucket) found = 1
-      }
-    }
-    END { exit(found ? 0 : 1) }
-  '
-}
-# Ensure the S3 bucket exists. `weed mini -bucket` prepares the filer
-# bucket directory, but S3 bucket registration is a separate control-plane
-# operation on this SeaweedFS release. Check first so restart is idempotent.
-BUCKETS="$(read_buckets)" || {
-  echo "SeaweedFS filer shell could not list buckets before provisioning" >&2
-  exit 1
-}
-if ! bucket_exists "$BUCKETS"; then
-  if CREATE_OUTPUT="$(printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)"; then
-    CREATE_STATUS=0
-  else
-    CREATE_STATUS=$?
-  fi
-  # A second startup may win the create race. Treat an error as success only
-  # when an authoritative re-read proves the exact configured bucket exists.
-  if [ "$CREATE_STATUS" -ne 0 ] || printf '%s\n' "$CREATE_OUTPUT" | grep -qi 'error:'; then
-    BUCKETS="$(read_buckets)" || {
-      printf '%s\n' "$CREATE_OUTPUT" >&2
-      echo "SeaweedFS filer shell could not verify bucket after create attempt" >&2
-      exit 1
-    }
-    if ! bucket_exists "$BUCKETS"; then
-      printf '%s\n' "$CREATE_OUTPUT" >&2
-      echo "SeaweedFS configured bucket could not be created" >&2
-      exit 1
-    fi
-  fi
-fi
+# SeaweedFS mini provisions the configured bucket after its components are
+# ready. The filer readiness endpoint alone can become healthy before this
+# post-start bucket provisioning completes, so wait for the actual bucket path.
+# Do not issue s3.bucket.create here: it is not idempotent and can replace
+# bucket metadata on newer SeaweedFS releases.
 BUCKET_READY=0
-for i in $(seq 1 30); do
-  BUCKETS="$(read_buckets)" || {
-    echo "SeaweedFS filer shell could not verify bucket provisioning" >&2
-    exit 1
-  }
-  if bucket_exists "$BUCKETS"; then
+for i in $(seq 1 60); do
+  if wget -q -O /dev/null "http://127.0.0.1:8888/buckets/$SEAWEEDFS_S3_BUCKET/"; then
     BUCKET_READY=1
-    echo "SeaweedFS bucket ready: $SEAWEEDFS_S3_BUCKET" >&2
+    echo "SeaweedFS filer bucket ready: $SEAWEEDFS_S3_BUCKET" >&2
     break
   fi
   sleep 1
 done
 [ "$BUCKET_READY" = "1" ] || {
-  echo "SeaweedFS bucket $SEAWEEDFS_S3_BUCKET was not provisioned" >&2
+  echo "SeaweedFS mini did not provision filer bucket $SEAWEEDFS_S3_BUCKET" >&2
   exit 1
 }
 
