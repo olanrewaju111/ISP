@@ -54,7 +54,11 @@ function check(label: string, cond: unknown, detail?: unknown): boolean {
 }
 
 async function api(path: string, init?: RequestInit) {
-  const res = await fetch(`${BASE}${path}`, { ...init, signal: AbortSignal.timeout(15_000) });
+  // Cookie-authenticated mutations must carry the same-origin proof enforced by
+  // the production API. Keep the harness honest instead of bypassing that guard.
+  const headers = new Headers(init?.headers);
+  headers.set("Origin", BASE);
+  const res = await fetch(`${BASE}${path}`, { ...init, headers, signal: AbortSignal.timeout(15_000) });
   const body = await res.json().catch(() => ({}));
   return { status: res.status, body, res };
 }
