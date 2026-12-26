@@ -58,16 +58,25 @@ done
 }
 
 # Provision the bucket through the private filer shell, not the application's
-# S3 credentials. weed shell can exit 0 even when a command fails, so verify
-# persisted state with s3.bucket.list. Never repeat create against an existing
-# bucket: s3.bucket.create can replace existing bucket metadata.
+# S3 credentials. weed shell can exit 0 even when a command fails, so validate
+# the connection and verify persisted state with s3.bucket.list. Never repeat
+# create against an existing bucket: it can replace bucket metadata.
+read_buckets() {
+  local output
+  output="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 2>&1 || true)"
+  printf '%s\n' "$output" | grep -q 'filers:' || return 1
+  printf '%s\n' "$output"
+}
 bucket_exists() {
   printf '%s\n' "$1" | awk -v bucket="$SEAWEEDFS_S3_BUCKET" '
     $1 == bucket { found = 1 }
     END { exit(found ? 0 : 1) }
   '
 }
-BUCKETS="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 2>/dev/null || true)"
+BUCKETS="$(read_buckets)" || {
+  echo "SeaweedFS filer shell could not list buckets" >&2
+  exit 1
+}
 if ! bucket_exists "$BUCKETS"; then
   echo "Creating SeaweedFS bucket: $SEAWEEDFS_S3_BUCKET"
   printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" |
@@ -75,8 +84,8 @@ if ! bucket_exists "$BUCKETS"; then
 fi
 BUCKET_READY=0
 for i in $(seq 1 30); do
-  BUCKETS="$(printf 's3.bucket.list\n' | weed shell -master=127.0.0.1:9333 2>/dev/null || true)"
-  if bucket_exists "$BUCKETS"; then
+  BUCKETS="$(read_buckets || true)"
+  if [ -n "$BUCKETS" ] && bucket_exists "$BUCKETS"; then
     BUCKET_READY=1
     break
   fi
