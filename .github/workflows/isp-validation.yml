@@ -207,7 +207,7 @@ jobs:
           RESTORED_DB="isp_seaweedfs_restored"
           docker run --rm --network host -e PGPASSWORD=ci postgres:16-alpine createdb -h 127.0.0.1 -U ci "$BACKUP_DB"
           DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/$BACKUP_DB" bunx prisma db push --schema prisma/schema.postgres.prisma --skip-generate
-          docker run --rm --network host -e PGPASSWORD=ci postgres:16-alpine psql -h 127.0.0.1 -U ci -d "$BACKUP_DB" -v ON_ERROR_STOP=1 <<SQL
+          docker run --rm -i --network host -e PGPASSWORD=ci postgres:16-alpine psql -h 127.0.0.1 -U ci -d "$BACKUP_DB" -v ON_ERROR_STOP=1 <<SQL
           INSERT INTO "Advertiser" ("id", "name") VALUES ('ci-seaweedfs-advertiser', 'SeaweedFS recovery fixture');
           INSERT INTO "AdvertisingCampaign" ("id", "advertiserId", "name") VALUES ('ci-seaweedfs-campaign', 'ci-seaweedfs-advertiser', 'SeaweedFS recovery fixture');
           INSERT INTO "AdvertisementPlacement" ("id", "campaignId", "surface", "name", "creativeImageUrl") VALUES ('ci-seaweedfs-placement', 'ci-seaweedfs-campaign', 'CAPTIVE_PORTAL', 'SeaweedFS recovery fixture', '/api/ads/creative/$RESTORE_KEY');
