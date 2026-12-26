@@ -102,10 +102,15 @@ async function requestObject(
     Authorization: `AWS4-HMAC-SHA256 Credential=${cfg.accessKey}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
   };
   if (contentType) headers["Content-Type"] = contentType;
+  let requestBody: ArrayBuffer | undefined;
+  if (method === "PUT" && body) {
+    requestBody = new ArrayBuffer(body.byteLength);
+    new Uint8Array(requestBody).set(body);
+  }
   const response = await fetch(url, {
     method,
     headers,
-    body: method === "PUT" ? body : undefined,
+    body: requestBody,
     signal: AbortSignal.timeout(15_000),
     cache: "no-store",
   });
