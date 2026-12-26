@@ -83,10 +83,11 @@ BUCKETS="$(read_buckets)" || {
   echo "SeaweedFS filer shell could not list buckets" >&2
   exit 1
 }
+echo "SeaweedFS bucket inventory before bootstrap: $BUCKETS" >&2
 if ! bucket_exists "$BUCKETS"; then
-  echo "Creating SeaweedFS bucket: $SEAWEEDFS_S3_BUCKET"
-  printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" |
-    weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888
+  echo "Creating SeaweedFS bucket: $SEAWEEDFS_S3_BUCKET" >&2
+  CREATE_OUTPUT="$(printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1 || true)"
+  printf '%s\n' "$CREATE_OUTPUT" >&2
 fi
 BUCKET_READY=0
 for i in $(seq 1 30); do
