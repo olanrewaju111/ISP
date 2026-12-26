@@ -152,6 +152,9 @@ services:
     volumes:
       # Retain legacy local creatives during the SeaweedFS migration window.
       - aduploads:/app/public/uploads/ads
+    networks:
+      - default
+      - seaweedfs-private
     restart: unless-stopped
 
   # Operator-invoked first-admin bootstrap; never runs in the normal stack.
@@ -353,3 +356,7 @@ volumes:
   aduploads:
   routeros-loki-data:
   routeros-vector-data:
+
+networks:
+  seaweedfs-private:
+    internal: true
