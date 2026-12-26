@@ -42,6 +42,12 @@ async function loginStaff(email, expectedRole) {
   const meJson = await meResponse.json();
   const user = meJson?.data?.user ?? meJson?.user;
   assert.equal(user?.role, expectedRole, email + " role must match authenticated identity");
+  const agentsCheck = await page.request.get(BASE + "/api/agents");
+  const canReadAgents = ["SUPER_ADMIN", "ISP_ADMIN", "AGENT_MANAGER"].includes(expectedRole);
+  assert.equal(agentsCheck.status(), canReadAgents ? 200 : 403, expectedRole + " agent-read permission boundary");
+  const vouchersCheck = await page.request.get(BASE + "/api/vouchers");
+  const canReadVouchers = ["SUPER_ADMIN", "ISP_ADMIN", "AGENT_MANAGER"].includes(expectedRole);
+  assert.equal(vouchersCheck.status(), canReadVouchers ? 200 : 403, expectedRole + " voucher-read permission boundary");
   results.push({ test: "staff-login", role: expectedRole, pass: true });
 }
 
