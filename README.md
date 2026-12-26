@@ -66,7 +66,7 @@ openssl rand -hex 32  # SEAWEEDFS_S3_SECRET_KEY
 openssl rand -hex 32  # SEAWEEDFS_ADMIN_PASSWORD
 ```
 
-Set those values in the protected `.env` file together with `SEAWEEDFS_S3_BUCKET=mwc-ad-creatives`. The default image is pinned to `chrislusf/seaweedfs:4.59`; override `SEAWEEDFS_IMAGE` only after reviewing and testing an upgrade. SeaweedFS's S3 endpoint is internal-only at `http://seaweedfs:8333`.
+Set those values in the protected `.env` file together with `SEAWEEDFS_S3_BUCKET=mwc-ad-creatives`. The default image is pinned to `chrislusf/seaweedfs:4.59_full`; override `SEAWEEDFS_IMAGE` only after reviewing and testing an upgrade. SeaweedFS's S3 endpoint is internal-only at `http://seaweedfs:8333`.
 
 The legacy `aduploads` volume remains mounted while existing creative files are migrated. Run `bun run storage:migrate:seaweedfs` for a dry run, inspect its output, then run `bun run storage:migrate:seaweedfs -- --apply` to upload, SHA-256 verify and switch database references. Source files are retained for rollback. Back up `seaweedfs-data` together with PostgreSQL. The current Compose topology is not multi-node HA; add and test redundant masters, filers and volume servers before claiming node-failure resilience. Automatic deletion of orphaned SeaweedFS objects remains disabled until the database/file cleanup race is fixed.
 
