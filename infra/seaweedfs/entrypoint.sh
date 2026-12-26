@@ -8,7 +8,7 @@ set -eu
 : "${WEED_JWT_FILER_SIGNING_KEY:?WEED_JWT_FILER_SIGNING_KEY is required}"
 
 # The runtime identity can only read/write/list objects in the advertising
-# bucket. Bucket creation is performed by weed mini's explicit -bucket option;
+# bucket. The trusted startup control plane provisions that bucket when absent;
 # S3 auto-create is disabled so the app cannot create arbitrary buckets.
 printf '%s' "$SEAWEEDFS_S3_ACCESS_KEY" | grep -Eq '^[0-9a-fA-F]{40}$' || {
   echo "SEAWEEDFS_S3_ACCESS_KEY must be 40 hexadecimal characters" >&2
@@ -74,9 +74,9 @@ done
   exit 1
 }
 
-# `weed mini -bucket` provisions the configured bucket as part of
-# startup. Verify that control-plane result; do not issue a second create
-# command (which is non-idempotent on SeaweedFS and can stop the service).
+# `weed mini -bucket` prepares the filer bucket directory. S3 bucket
+# registration is separate on this SeaweedFS release, so provision it through
+# the trusted control plane only when absent, then verify the registered bucket.
 # The application identity remains limited to bucket-scoped Read/Write/List.
 read_buckets() {
   local output
@@ -111,13 +111,24 @@ BUCKETS="$(read_buckets)" || {
   exit 1
 }
 if ! bucket_exists "$BUCKETS"; then
-  CREATE_OUTPUT="$(printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)" || {
-    printf '%s\n' "$CREATE_OUTPUT" >&2
-    exit 1
-  }
-  if printf '%s\n' "$CREATE_OUTPUT" | grep -qi 'error:'; then
-    printf '%s\n' "$CREATE_OUTPUT" >&2
-    exit 1
+  if CREATE_OUTPUT="$(printf 's3.bucket.create -name %s\n' "$SEAWEEDFS_S3_BUCKET" | weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)"; then
+    CREATE_STATUS=0
+  else
+    CREATE_STATUS=$?
+  fi
+  # A second startup may win the create race. Treat an error as success only
+  # when an authoritative re-read proves the exact configured bucket exists.
+  if [ "$CREATE_STATUS" -ne 0 ] || printf '%s\n' "$CREATE_OUTPUT" | grep -qi 'error:'; then
+    BUCKETS="$(read_buckets)" || {
+      printf '%s\n' "$CREATE_OUTPUT" >&2
+      echo "SeaweedFS filer shell could not verify bucket after create attempt" >&2
+      exit 1
+    }
+    if ! bucket_exists "$BUCKETS"; then
+      printf '%s\n' "$CREATE_OUTPUT" >&2
+      echo "SeaweedFS configured bucket could not be created" >&2
+      exit 1
+    fi
   fi
 fi
 BUCKET_READY=0
