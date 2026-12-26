@@ -66,6 +66,9 @@ const agentApi = async (path: string, body?: unknown) => {
   return json.data;
 };
 const me = await agentApi("/api/auth/me");
+if (me.user?.role !== "AGENT" || !me.user?.agentId) {
+  throw new Error(`Retail-sale fixture authenticated as unexpected identity: role=${String(me.user?.role)}, agentIdPresent=${!!me.user?.agentId}, permissions=${JSON.stringify(me.user?.permissions ?? [])}`);
+}
 const opts = await agentApi("/api/vouchers/purchase-options");
 const dayPass = opts.products.find((p: { code: string }) => p.code === "PRD-DAY-PASS") ?? opts.products[0];
 const sale = await agentApi("/api/vouchers", { action: "AGENT_SELL", agentId: me.user.agentId, productId: dayPass.id, quantity: 1 });
