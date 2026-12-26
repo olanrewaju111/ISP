@@ -342,6 +342,7 @@ jobs:
           bash -n scripts/dev/rotate-radius-secret.sh
           bash -n scripts/maintenance/reconcile-freeradius-clients.sh
           sh -n scripts/maintenance/ad-creative-cleanup.sh
+          sh -n infra/seaweedfs/entrypoint.sh
           python3 -m py_compile scripts/dev/validate-production-stack.py
           python3 -m py_compile scripts/dev/adhoc/verify-ad-crud.py
           node --check scripts/maintenance/render-freeradius-clients.mjs
