@@ -46,7 +46,7 @@ loopback on `${HFX_APP_PORT:-3000}`; use the provided Nginx site example in
 `infra/production/nginx-site.conf` for public HTTPS. Only publish ports 80/443
 through the host firewall; allow RADIUS UDP ports only from authorized NASes.
 Required production env: `POSTGRES_PASSWORD`, `RADIUS_REST_SECRET`, `HFX_NAS_CREDENTIAL_KEY`,
-`HFX_HOTSPOT_RECOVERY_PEPPER`, `HFX_HOTSPOT_CREDENTIAL_KEY`, the enforcement cron secret, and the independent SeaweedFS S3 application access key/secret, bootstrap access key/secret and admin password.
+`HFX_HOTSPOT_RECOVERY_PEPPER`, `HFX_HOTSPOT_CREDENTIAL_KEY`, the enforcement cron secret, and the independent SeaweedFS S3 application access key/secret and admin password.
 Each ONLINE NAS must have its own 64-character hexadecimal RADIUS/CoA secret saved in Admin → Network;
 that exact per-device value must match the router's `/radius` entry and incoming CoA configuration.
 The lab Compose profile continues to use `NAS_RADIUS_SECRET` for its isolated fixture.
@@ -63,8 +63,6 @@ Generate independent storage credentials before running Compose:
 ```bash
 openssl rand -hex 20  # SEAWEEDFS_S3_ACCESS_KEY
 openssl rand -hex 32  # SEAWEEDFS_S3_SECRET_KEY
-openssl rand -hex 20  # SEAWEEDFS_S3_ADMIN_ACCESS_KEY
-openssl rand -hex 32  # SEAWEEDFS_S3_ADMIN_SECRET_KEY
 openssl rand -hex 32  # SEAWEEDFS_ADMIN_PASSWORD
 ```
 
