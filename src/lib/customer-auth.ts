@@ -5,7 +5,7 @@
 import { db } from "@/lib/db";
 import { randomBytes, createHash, createHmac, scryptSync, timingSafeEqual, randomInt } from "node:crypto";
 import { NextRequest } from "next/server";
-import { ApiError } from "@/lib/api";
+import { ApiError, assertBrowserMutationOrigin } from "@/lib/api";
 import { codeDigest, codeDigestHmac, OTP_TTL_MINUTES, parseStoredCodeValue, storedCodeValueHmac } from "@/lib/otp";
 import { dispatchOtp, type OtpDeliveryAttempt } from "@/lib/otp-delivery";
 import { hashSessionToken, isSessionDigest } from "@/lib/session-token";
@@ -378,7 +378,9 @@ export async function customerFromToken(token: string | undefined): Promise<Cust
 
 /** FR-CUS-010: every mobile route resolves its caller; missing/bad token -> 401. */
 export async function requireCustomer(req: NextRequest): Promise<CustomerContext> {
-  const token = bearerTokenFromHeader(req.headers.get("authorization")) ?? req.cookies.get(CUSTOMER_COOKIE)?.value;
+  const bearer = bearerTokenFromHeader(req.headers.get("authorization"));
+  if (!bearer && req.cookies.get(CUSTOMER_COOKIE)?.value) assertBrowserMutationOrigin(req);
+  const token = bearer ?? req.cookies.get(CUSTOMER_COOKIE)?.value;
   const ctx = await customerFromToken(token);
   if (!ctx) throw new ApiError("UNAUTHENTICATED", "Customer authentication required", 401);
   if (ctx.account.status !== "ACTIVE" || ctx.account.customer.status !== "ACTIVE") {

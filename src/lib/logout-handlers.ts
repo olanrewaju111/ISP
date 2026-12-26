@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { handle, ok } from "@/lib/api";
+import { handle, ok, assertBrowserMutationOrigin } from "@/lib/api";
 import { logoutCookieOptions, revokeBeforeLogout, revokeLogoutCredentials, bearerTokenFromHeader } from "@/lib/logout-policy";
 
 type StaffLogoutDependencies = {
@@ -11,6 +11,7 @@ type StaffLogoutDependencies = {
 export function createStaffLogoutHandler(deps: StaffLogoutDependencies) {
   return async function POST(req: NextRequest): Promise<NextResponse> {
     return handle(async () => {
+      if (deps.readToken(req)) assertBrowserMutationOrigin(req);
       const token = deps.readToken(req);
       await revokeBeforeLogout(token, deps.revoke);
       const res = ok({ loggedOut: true });
@@ -30,6 +31,7 @@ export function createCustomerLogoutHandler(deps: CustomerLogoutDependencies) {
     return handle(async () => {
       const bearerToken = bearerTokenFromHeader(req.headers.get("authorization"));
       const cookieToken = req.cookies.get(deps.cookieName)?.value;
+      if (!bearerToken && cookieToken) assertBrowserMutationOrigin(req);
       try {
         await revokeLogoutCredentials([bearerToken, cookieToken], deps.revokeCredential);
       } catch (error) {

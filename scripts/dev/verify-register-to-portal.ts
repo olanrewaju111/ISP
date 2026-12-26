@@ -10,7 +10,7 @@ if (process.env.NODE_ENV === "production") {
 }
 
 const db = new PrismaClient();
-const BASE = "http://127.0.0.1:3000";
+const BASE = "http://localhost:3000";
 // Run-unique entropy — see verify-portal-register.ts: only LOW timestamp bytes
 // move fast; high bytes roll every 65s/4.7h and once collided across runs.
 const hexTail = Date.now().toString(16).padStart(8, "0").slice(-8);
@@ -58,7 +58,7 @@ if (!agentToken) { console.log("no staff session cookie"); process.exit(1); }
 const agentApi = async (path: string, body?: unknown) => {
   const res = await fetch(`${BASE}${path}`, {
     method: body ? "POST" : "GET",
-    headers: { "content-type": "application/json", Cookie: `hfx_session=${agentToken}` },
+    headers: { "content-type": "application/json", Cookie: `hfx_session=${agentToken}`, ...(body ? { origin: BASE } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
@@ -66,6 +66,9 @@ const agentApi = async (path: string, body?: unknown) => {
   return json.data;
 };
 const me = await agentApi("/api/auth/me");
+if (me.user?.role !== "AGENT" || !me.user?.agentId) {
+  throw new Error(`Retail-sale fixture authenticated as unexpected identity: role=${String(me.user?.role)}, agentIdPresent=${!!me.user?.agentId}, permissions=${JSON.stringify(me.user?.permissions ?? [])}`);
+}
 const opts = await agentApi("/api/vouchers/purchase-options");
 const dayPass = opts.products.find((p: { code: string }) => p.code === "PRD-DAY-PASS") ?? opts.products[0];
 const sale = await agentApi("/api/vouchers", { action: "AGENT_SELL", agentId: me.user.agentId, productId: dayPass.id, quantity: 1 });
@@ -704,6 +707,7 @@ banner("10. payment initiation idempotency intent and concurrent replay");
         headers: {
           "content-type": "application/json",
           cookie: `hfx_session=${staffCookie}`,
+          origin: BASE,
         },
         body: JSON.stringify({ accountId, amountNaira, provider: "MOCK", idempotencyKey }),
       });
@@ -947,6 +951,7 @@ banner("10. payment initiation idempotency intent and concurrent replay");
         headers: {
           "content-type": "application/json",
           cookie: `hfx_session=${staffCookie}`,
+          origin: BASE,
         },
         body: JSON.stringify({ accountId, amountNaira, provider: "MOCK", idempotencyKey }),
       });
