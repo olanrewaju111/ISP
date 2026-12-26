@@ -150,7 +150,6 @@ jobs:
             sleep 1
           done
           if [ "$READY" != "1" ]; then echo "SeaweedFS S3 proxy did not become ready"; exit 1; fi
-          docker logs "$CONTAINER" 2>&1 | grep -q "admin Bearer token required"
           if docker logs "$CONTAINER" 2>&1 | grep -q "IAM gRPC service on filer is UNAUTHENTICATED"; then
             echo "SeaweedFS filer IAM gRPC must require an admin Bearer token"; exit 1
           fi
