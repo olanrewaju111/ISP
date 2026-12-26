@@ -49,13 +49,15 @@ services:
   # before using this as a multi-host storage cluster.
   seaweedfs:
     image: ${SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.59_full}
-    command: ["mini", "-dir=/data"]
+    entrypoint: ["/bin/sh", "/etc/seaweedfs/entrypoint.sh"]
     environment:
-      AWS_ACCESS_KEY_ID: ${SEAWEEDFS_S3_ACCESS_KEY:?set SEAWEEDFS_S3_ACCESS_KEY in .env}
-      AWS_SECRET_ACCESS_KEY: ${SEAWEEDFS_S3_SECRET_KEY:?set SEAWEEDFS_S3_SECRET_KEY in .env}
+      SEAWEEDFS_S3_ACCESS_KEY: ${SEAWEEDFS_S3_ACCESS_KEY:?set SEAWEEDFS_S3_ACCESS_KEY in .env}
+      SEAWEEDFS_S3_SECRET_KEY: ${SEAWEEDFS_S3_SECRET_KEY:?set SEAWEEDFS_S3_SECRET_KEY in .env}
+      SEAWEEDFS_S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
       S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
       WEED_ADMIN_PASSWORD: ${SEAWEEDFS_ADMIN_PASSWORD:?set SEAWEEDFS_ADMIN_PASSWORD in .env}
     volumes:
+      - ../seaweedfs:/etc/seaweedfs:ro
       - seaweedfs-data:/data
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:9333/cluster/healthz >/dev/null 2>&1"]
