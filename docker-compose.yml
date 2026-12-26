@@ -201,6 +201,7 @@ services:
     networks:
       - default
       - proxy
+      - seaweedfs-private
     restart: unless-stopped
 
   # Durable retry loop for refund-triggered hotspot session disconnects.
@@ -351,6 +352,8 @@ volumes:
   aduploads:
 
 networks:
+  seaweedfs-private:
+    internal: true
   proxy:
     external: true
     name: myworldconnect-proxy
