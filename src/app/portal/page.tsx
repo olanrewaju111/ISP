@@ -290,7 +290,7 @@ function CustomerLoginCard({ onLogin }: { onLogin: () => void }) {
     try {
       // BR-045: the response discloses cap evictions — a phone that was
       // "signed out by itself" gets an explanation, not a mystery.
-      const d = await post<{ evictedSessions?: number }>("/api/mobile/auth/login", { email, password, deviceLabel: "MyWorldConnect web portal" });
+      const d = await post<{ evictedSessions?: number }>("/api/portal/auth/login", { email, password });
       toast.success("Welcome back!");
       if (d.evictedSessions) toast.info(`Signed out ${d.evictedSessions} older device session${d.evictedSessions === 1 ? "" : "s"} — each account keeps its newest 8.`);
       onLogin();
