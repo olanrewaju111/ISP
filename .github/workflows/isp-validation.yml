@@ -112,6 +112,7 @@ jobs:
           SEAWEEDFS_S3_ACCESS_KEY: 0123456789abcdef0123456789abcdef01234567
           SEAWEEDFS_S3_SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           SEAWEEDFS_S3_REGION: us-east-1
+          WEED_JWT_FILER_SIGNING_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
           DATABASE_URL: file:./ci-seaweedfs-migration.db
         run: |
           set -Eeuo pipefail
@@ -136,6 +137,7 @@ jobs:
             -e SEAWEEDFS_S3_BUCKET="$SEAWEEDFS_S3_BUCKET" \
             -e S3_BUCKET="$SEAWEEDFS_S3_BUCKET" \
             -e WEED_ADMIN_PASSWORD=ci-admin-password \
+            -e WEED_JWT_FILER_SIGNING_KEY="$WEED_JWT_FILER_SIGNING_KEY" \
             -v "$PWD/infra/seaweedfs:/etc/seaweedfs:ro" \
             chrislusf/seaweedfs:4.59_full /etc/seaweedfs/entrypoint.sh >/dev/null
           docker run -d --name "$PROXY" --network "$NETWORK" -p 8333:8333 \
@@ -148,6 +150,10 @@ jobs:
             sleep 1
           done
           if [ "$READY" != "1" ]; then echo "SeaweedFS S3 proxy did not become ready"; exit 1; fi
+          docker logs "$CONTAINER" 2>&1 | grep -q "admin Bearer token required"
+          if docker logs "$CONTAINER" 2>&1 | grep -q "IAM gRPC service on filer is UNAUTHENTICATED"; then
+            echo "SeaweedFS filer IAM gRPC must require an admin Bearer token"; exit 1
+          fi
           printf 's3.bucket.create -name mwc-unapproved\n' | docker exec -i "$CONTAINER" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888
           bun scripts/dev/verify-seaweedfs-s3.ts
           bunx prisma generate --schema prisma/schema.prisma
