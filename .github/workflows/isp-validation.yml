@@ -386,6 +386,7 @@ jobs:
         run: |
           docker build --target run -f infra/production/Dockerfile -t myworldconnect-app-ci .
           docker build --target migrate -f infra/production/Dockerfile -t myworldconnect-migrate-ci .
+          docker build --target storage-migrate -f infra/production/Dockerfile -t myworldconnect-storage-migrate-ci .
 
       - name: Run production container with isolated PostgreSQL and Redis
         env:
