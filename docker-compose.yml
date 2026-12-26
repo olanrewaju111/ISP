@@ -67,7 +67,7 @@ services:
   # `db push` against a live deployment causes drift the next deploy trips on.
   # Single-node SeaweedFS S3 endpoint for the initial deployment.
   # Keep every SeaweedFS port private to the Compose network. The app receives
-  # only its bucket-scoped credential; bootstrap/admin keys stay in this service.
+  # only its bucket-scoped S3 credential; admin password stays in this service.
   # Scale out with additional volume/filer nodes
   # before using this as a multi-host storage cluster.
   seaweedfs:
