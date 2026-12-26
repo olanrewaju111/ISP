@@ -59,7 +59,7 @@ COPY prisma ./prisma
 COPY src ./src
 COPY scripts/maintenance/migrate-ad-creatives-to-seaweedfs.ts ./scripts/maintenance/
 RUN bunx prisma generate --schema prisma/schema.postgres.prisma
-CMD ["bun", "run", "storage:migrate:seaweedfs"]
+ENTRYPOINT ["bun", "run", "storage:migrate:seaweedfs"]
 
 FROM node:22-alpine AS run
 WORKDIR /app
