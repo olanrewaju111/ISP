@@ -150,6 +150,14 @@ jobs:
             sleep 1
           done
           if [ "$READY" != "1" ]; then echo "SeaweedFS S3 proxy did not become ready"; exit 1; fi
+          FOREIGN_BUCKET_OUTPUT="$(printf 's3.bucket.create -name mwc-app-must-not-create\\n' | docker exec -i "$CONTAINER" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)"
+          printf '%s\\n' "$FOREIGN_BUCKET_OUTPUT"
+          if printf '%s\\n' "$FOREIGN_BUCKET_OUTPUT" | grep -qi 'error:'; then
+            echo "Could not provision the foreign-bucket authorization fixture"; exit 1
+          fi
+          if ! printf '%s\\n' "$FOREIGN_BUCKET_OUTPUT" | grep -q 'created bucket mwc-app-must-not-create'; then
+            echo "Foreign-bucket fixture was not created as expected"; exit 1
+          fi
           if docker logs "$CONTAINER" 2>&1 | grep -q "IAM gRPC service on filer is UNAUTHENTICATED"; then
             echo "SeaweedFS filer IAM gRPC must require an admin Bearer token"; exit 1
           fi
