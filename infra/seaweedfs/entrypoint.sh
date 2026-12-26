@@ -30,4 +30,4 @@ sed \
   /etc/seaweedfs/s3.config.json.template > /run/seaweedfs/s3.config.json
 chmod 600 /run/seaweedfs/s3.config.json
 
-exec weed mini -dir=/data -s3.config=/run/seaweedfs/s3.config.json
+exec weed mini -dir=/data -admin.port=12646 -webdav=false -s3.config=/run/seaweedfs/s3.config.json
