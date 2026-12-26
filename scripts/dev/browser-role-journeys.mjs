@@ -125,7 +125,7 @@ try {
   assert.equal(await page.locator("a[href^='javascript:']").count(), 0, "untrusted javascript redirect must never enter DOM links");
   await page.locator("#vcode").fill("HFXV-0000-0000-0000");
   await page.getByRole("button", { name: "Connect" }).click();
-  await page.getByText(/voucher|connect|code/i).last().waitFor({ timeout: 10000 });
+  await page.locator(".border-red-200.bg-red-50").waitFor({ timeout: 10000 });
   const hotspotBody = await page.locator("body").innerText();
   assert.ok(!hotspotBody.includes("Internal Server Error"));
   assert.equal(await page.locator("script[src='x']").count(), 0);
