@@ -88,6 +88,8 @@ try {
     where: { id: { in: placements.slice(0, 2).map((placement) => placement.id) } },
     data: { creativeImageUrl: successUrl },
   });
+  await db.advertisementPlacement.delete({ where: { id: placements[2].id } });
+  placementIds = placementIds.slice(0, 2);
   await rm(conflictPath, { force: true });
   const retry = runMigration(true);
   assert.equal(retry.status, 0, `idempotent migration retry failed:\n${retry.output}`);
