@@ -250,17 +250,33 @@ try {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email: "agent.freedomnet@heedfx.ng", password: "demo123" }),
   });
+  if (login.status !== 200 || !login.body?.ok) {
+    throw new Error(`agent login failed: HTTP ${login.status} ${login.body?.error?.code ?? "UNKNOWN"}`);
+  }
   const token = /hfx_session=([^;]+)/.exec(login.res.headers.get("set-cookie") ?? "")?.[1];
-  if (!token) throw new Error("agent login failed");
+  if (!token) throw new Error("agent login succeeded without issuing the staff session cookie");
   const me = await api("/api/auth/me", { headers: { Cookie: `hfx_session=${token}` } });
-  const agentId = me.body.data.user.agentId as string;
+  const identity = me.body?.data?.user;
+  if (me.status !== 200 || identity?.role !== "AGENT" || !identity?.agentId) {
+    throw new Error(`agent session identity invalid: HTTP ${me.status} role=${identity?.role ?? "missing"} code=${me.body?.error?.code ?? "none"}`);
+  }
+  const agentId = String(identity.agentId);
   const opts = await api("/api/vouchers/purchase-options", { headers: { Cookie: `hfx_session=${token}` } });
-  const dayPass = (opts.body.data.products as { id: string; code: string }[]).find(p => p.code === "PRD-DAY-PASS")!;
+  const products = opts.body?.data?.products;
+  if (opts.status !== 200 || !Array.isArray(products)) {
+    throw new Error(`agent purchase options failed: HTTP ${opts.status} code=${opts.body?.error?.code ?? "none"}`);
+  }
+  const dayPass = products.find((p: { id: string; code: string }) => p.code === "PRD-DAY-PASS");
+  if (!dayPass?.id) throw new Error("agent purchase options omitted PRD-DAY-PASS");
   const sale = await api("/api/vouchers", {
     method: "POST", headers: { "Content-Type": "application/json", Cookie: `hfx_session=${token}` },
     body: JSON.stringify({ action: "AGENT_SELL", agentId, productId: dayPass.id, quantity: 2 }),
   });
-  const codes = (sale.body.data.items as { code: string }[]).map(i => i.code);
+  const items = sale.body?.data?.items;
+  if (sale.status !== 201 || !Array.isArray(items)) {
+    throw new Error(`agent Day Pass sale failed: HTTP ${sale.status} code=${sale.body?.error?.code ?? "none"} message=${sale.body?.error?.message ?? "no response payload"}`);
+  }
+  const codes = (items as { code: string }[]).map(i => i.code);
   check("fresh Day Pass codes sold on the agent rail (BR-012 redeem discipline)", codes.length === 2, sale.body);
   const code = codes[0];
 
