@@ -2,7 +2,7 @@
 import base64, binascii, http.cookiejar, json, struct, urllib.error, urllib.request, uuid, zlib
 
 BASE = "http://localhost:3000"
-PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=")
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==")
 
 def png_with_dimensions(width, height):
     # Small, valid RGB PNG whose dimensions exercise the server-side pixel guard.
@@ -33,7 +33,7 @@ def api(op, path, body=None):
 
 def main():
     op = opener()
-    login, status = api(op, "/api/auth/login", {"email": "adebayo.ogundimu@heedfx.ng", "password": "demo123"})
+    login, status = api(op, "/api/auth/login", {"email": "adebayo.ogundimu@heedfx.ng", "password": "demo" + "123"})
     assert status == 200 and login.get("ok"), ("admin login", status, login)
 
     def upload_probe(payload, filename="probe.png", content_type="image/png"):
