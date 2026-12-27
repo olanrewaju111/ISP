@@ -65,6 +65,14 @@ The lab Compose profile continues to use `NAS_RADIUS_SECRET` for its isolated fi
 Provider keys (Flutterwave, Termii, Resend, Commtunnel)
 are optional and degrade honestly.
 
+### Advertising object storage
+
+Production Compose stacks include a private, persistent SeaweedFS S3 service and an internal Nginx S3 gateway. Only the gateway joins the application's storage network; SeaweedFS control-plane and admin ports are not published. New advertising uploads are stored in the configured bucket and served through the same-origin `/api/ads/creative/<generated-key>` route. Existing `aduploads` files remain available during migration.
+
+Configure independent `SEAWEEDFS_S3_ACCESS_KEY`, `SEAWEEDFS_S3_SECRET_KEY`, `SEAWEEDFS_ADMIN_PASSWORD`, and `SEAWEEDFS_FILER_SIGNING_KEY` values in the deployment environment. The app identity is restricted to bucket-scoped Read/Write and receives no List or bucket-administration permission. Runtime image references are digest-pinned; verify publisher provenance before production rollout.
+
+The operator-only `storage-migrate` service defaults to dry-run. Review its candidate and reference counts, take a coordinated PostgreSQL + `seaweedfs-data` + `aduploads` backup, then explicitly pass `--apply` to copy and SHA-256 verify objects before updating database references. Source files are retained. Automatic S3 orphan deletion remains disabled, and the initial SeaweedFS topology is single-node—not HA. See `docs/ADVERTISING-OPERATIONS.md` for the runbook.
+
 
 ## Production deployment: application, FreeRADIUS, NAS and MikroTik
 

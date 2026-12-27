@@ -51,6 +51,33 @@ installation. With `true`, every relevant application hostname must use end-to-e
 cookie/session browser journeys must pass. Changing this default does not alter an existing host's
 `.env`; verify that file and the resolved Compose configuration during each environment rollout.
 
+## Advertising object storage (SeaweedFS)
+
+Both Compose stacks include a single-node SeaweedFS deployment with a persistent `seaweedfs-data` volume. The SeaweedFS backend is isolated on an internal network; only the Nginx S3 gateway joins the app's private storage network. No SeaweedFS master, filer, volume, admin or S3 ports are published on the host.
+
+Set these independent values in the project-root `.env` before starting either stack:
+
+- `SEAWEEDFS_S3_BUCKET` (default `mwc-ad-creatives`)
+- `SEAWEEDFS_S3_REGION` (default `us-east-1`)
+- `SEAWEEDFS_S3_ACCESS_KEY` (40 hex characters)
+- `SEAWEEDFS_S3_SECRET_KEY` (64 hex characters)
+- `SEAWEEDFS_ADMIN_PASSWORD`
+- `SEAWEEDFS_FILER_SIGNING_KEY` (64 hex characters)
+
+The application identity receives only bucket-scoped Read/Write permissions. It must not receive List or bucket-administration privileges. Browser clients never receive S3 credentials; creative objects are served through the same-origin Next.js route.
+
+Legacy local creatives remain on `aduploads`. The maintenance-profile migration container mounts that volume read-only, runs a dry-run by default, verifies object bytes by SHA-256 and changes only rows that still reference the original local path. It never removes source files.
+
+```bash
+# Review candidates and reference counts; no writes or DB updates.
+docker compose --profile maintenance run --rm storage-migrate
+
+# Only after reviewing output and taking a coordinated backup:
+docker compose --profile maintenance run --rm storage-migrate --apply
+```
+
+Before applying, take and verify a coordinated backup of PostgreSQL, `seaweedfs-data`, and `aduploads`. The migration utility is not a substitute for a staging restore drill. Automatic S3 orphan deletion is disabled until a database-coordinated delete/attach concurrency design is proven. This initial topology is single-node and must not be described as HA.
+
 ## Bring-up sequence (unified stack)
 
 1. **Refresh the PostgreSQL schema variant** (regenerate after every canonical

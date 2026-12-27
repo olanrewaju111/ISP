@@ -43,6 +43,68 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Private single-node SeaweedFS storage; only the S3 gateway joins the app network.
+  seaweedfs:
+    image: chrislusf/seaweedfs@sha256:e2f5a9750ea534c63d7c15b0533d98fddb460685c30c735756037a16c7219
+    entrypoint: ["/bin/sh", "/etc/seaweedfs/entrypoint.sh"]
+    environment:
+      SEAWEEDFS_S3_ACCESS_KEY: ${SEAWEEDFS_S3_ACCESS_KEY:?set SEAWEEDFS_S3_ACCESS_KEY in .env}
+      SEAWEEDFS_S3_SECRET_KEY: ${SEAWEEDFS_S3_SECRET_KEY:?set SEAWEEDFS_S3_SECRET_KEY in .env}
+      SEAWEEDFS_S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
+      WEED_ADMIN_PASSWORD: ${SEAWEEDFS_ADMIN_PASSWORD:?set SEAWEEDFS_ADMIN_PASSWORD in .env}
+      WEED_JWT_FILER_SIGNING_KEY: ${SEAWEEDFS_FILER_SIGNING_KEY:?set SEAWEEDFS_FILER_SIGNING_KEY in .env}
+    volumes:
+      - ../seaweedfs:/etc/seaweedfs:ro
+      - seaweedfs-data:/data
+    networks: [seaweedfs-backend]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8888/readyz >/dev/null 2>&1 && wget -q -O- http://127.0.0.1:8888/buckets/${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}/ >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  seaweedfs-s3-proxy:
+    image: nginx@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    volumes:
+      - ../seaweedfs/s3-proxy.conf:/etc/nginx/conf.d/default.conf:ro
+    networks: [seaweedfs-backend, seaweedfs-client]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -Eq 'HTTP/[0-9.]+ [2-4][0-9]{2}'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  storage-migrate:
+    profiles: ["maintenance"]
+    build:
+      context: ../..
+      dockerfile: infra/production/Dockerfile
+      target: storage-migrate
+    environment:
+      DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+      NODE_ENV: production
+      AD_CREATIVE_STORAGE_DRIVER: seaweedfs
+      SEAWEEDFS_S3_ENDPOINT: http://seaweedfs-s3-proxy:8333
+      SEAWEEDFS_S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
+      SEAWEEDFS_S3_ACCESS_KEY: ${SEAWEEDFS_S3_ACCESS_KEY:?set SEAWEEDFS_S3_ACCESS_KEY in .env}
+      SEAWEEDFS_S3_SECRET_KEY: ${SEAWEEDFS_S3_SECRET_KEY:?set SEAWEEDFS_S3_SECRET_KEY in .env}
+      SEAWEEDFS_S3_REGION: ${SEAWEEDFS_S3_REGION:-us-east-1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seaweedfs-s3-proxy:
+        condition: service_healthy
+    volumes:
+      - aduploads:/app/public/uploads/ads:ro
+    networks: [default, seaweedfs-client]
+    restart: "no"
+
   app:
     build:
       context: ../..
@@ -79,6 +141,12 @@ services:
       # the RADIUS secret across subsystems widens blast radius on rotation.
       # Unset falls back to RADIUS_REST_SECRET (documented behavior).
       AD_VIEWER_SALT: ${AD_VIEWER_SALT:-}
+      AD_CREATIVE_STORAGE_DRIVER: seaweedfs
+      SEAWEEDFS_S3_ENDPOINT: http://seaweedfs-s3-proxy:8333
+      SEAWEEDFS_S3_BUCKET: ${SEAWEEDFS_S3_BUCKET:-mwc-ad-creatives}
+      SEAWEEDFS_S3_ACCESS_KEY: ${SEAWEEDFS_S3_ACCESS_KEY:?set SEAWEEDFS_S3_ACCESS_KEY in .env}
+      SEAWEEDFS_S3_SECRET_KEY: ${SEAWEEDFS_S3_SECRET_KEY:?set SEAWEEDFS_S3_SECRET_KEY in .env}
+      SEAWEEDFS_S3_REGION: ${SEAWEEDFS_S3_REGION:-us-east-1}
       # Optional provider passthroughs — unset simply means "provider not
       # configured" and the platform degrades exactly as in dev (payments
       # 503 PROVIDER_NOT_CONFIGURED, notifications in-app only).
@@ -108,6 +176,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      seaweedfs-s3-proxy:
+        condition: service_healthy
+    networks: [default, seaweedfs-client]
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:3000/api/health >/dev/null 2>&1 || exit 1"]
       interval: 15s
@@ -319,5 +390,12 @@ volumes:
   redisdata:
 
   aduploads:
+  seaweedfs-data:
   routeros-loki-data:
   routeros-vector-data:
+
+networks:
+  seaweedfs-backend:
+    internal: true
+  seaweedfs-client:
+    internal: true

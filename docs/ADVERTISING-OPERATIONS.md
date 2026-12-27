@@ -33,15 +33,18 @@ Deletion is deliberately conservative because advertising records carry billing 
 
 ## Upload storage and operations
 
-Both supported Compose stacks mount the named Docker volume `aduploads` at `/app/public/uploads/ads`. The app runtime user owns the directory and upload requests are rate-limited per authenticated operator.
+Production Compose stacks use private SeaweedFS S3 storage for new advertising creatives. The application reaches only the internal S3 gateway; SeaweedFS master, filer, volume and admin endpoints are not published. Legacy creatives remain on the `aduploads` Docker volume and are served from the same-origin `/uploads/ads/` path until an operator deliberately migrates them.
 
-- Back up the `aduploads` volume together with the database; restoring only PostgreSQL will leave creative records pointing to missing image files.
-- Before adopting this volume on a host with existing uploads, copy the current `public/uploads/ads` directory into the new volume before switching traffic. A newly created volume will not automatically inherit files from an already-running old container.
-- The upload API checks that an uploaded path exists before it can be attached to a placement. Keep the volume mounted on every app instance that serves the portal. A local named volume is single-host storage; multi-host replicas require shared object storage or a shared filesystem before scaling horizontally.
-- Customer and captive-portal browsers fetch only same-origin `/uploads/ads/` creative images. Legacy external image URLs are suppressed at serving and in the admin preview to prevent third-party tracking and browser-side requests to private hosts; re-upload those banners through the platform control.
-- Successful uploads create an `AD_CREATIVE_UPLOAD` audit event with the generated asset name and optimized image metadata.
-- Uploads that are completed but never attached to a placement can become orphaned. Both supported Compose stacks run a daily authenticated cleanup job. It deletes only generated WebP files that are unreferenced and older than 30 days, with a maximum of 100 removals per run; it rechecks database references immediately before unlinking. Do not shorten the grace period without reviewing operator workflows.
-- The cleanup job uses `HOTSPOT_ENFORCEMENT_CRON_SECRET`; keep it at least 32 characters, unique, and private. Monitor `AD_CREATIVE_CLEANUP_FAILED` logs and the cleanup endpoint's removed/bytesRemoved metrics.
+- Back up PostgreSQL, the `seaweedfs-data` volume, and the legacy `aduploads` volume as one recovery set. Restoring only the database or only the object volume can leave creative references unavailable.
+- New uploads are decoded and re-encoded as WebP, capped at 2 MiB, and stored with generated object keys. S3 credentials are server-only and bucket-scoped; do not grant List or bucket administration to the app identity.
+- The same-origin `/api/ads/creative/<generated-key>` route serves objects. External creative URLs remain suppressed for new writes to avoid third-party tracking and private-host requests.
+- Successful uploads create an `AD_CREATIVE_UPLOAD` audit event. If the audit write fails, the upload path attempts a compensating object deletion and logs a storage error if compensation also fails.
+- The operator-only `storage-migrate` Compose service supports dry-run by default and requires explicit `--apply` to switch database references. It reads the existing `aduploads` volume read-only, verifies SHA-256 after upload, and retains every source file. Review the dry-run output and a coordinated backup before applying.
+- Example commands (from the repository root):
+  - `docker compose --profile maintenance run --rm storage-migrate` — dry-run.
+  - `docker compose --profile maintenance run --rm storage-migrate --apply` — explicit apply.
+- The S3 orphan cleanup process is intentionally disabled. Do not enable object deletion until cleanup and placement attachment share a database-coordinated lock and concurrency tests prove there is no delete-vs-attach race.
+- The initial SeaweedFS topology is single-node persistent storage, not HA. Multi-node availability, off-host backup retention, restore drills and image provenance verification are required before treating it as production-grade resilient storage.
 
 ## Operator-facing response messages
 
