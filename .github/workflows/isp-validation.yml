@@ -114,6 +114,8 @@ jobs:
           bunx prisma validate --schema prisma/schema.prisma
           DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma validate --schema prisma/schema.postgres.prisma
           DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.postgres.prisma --script > /dev/null
+      - name: Generate both Prisma 7 provider clients
+        run: npm run db:generate
       - name: Unit tests
         run: bun run test:unit
       - name: TypeScript check
