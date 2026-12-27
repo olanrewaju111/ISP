@@ -1,0 +1,34 @@
+name: Prisma 7 root lockfile generation
+
+on:
+  push:
+    branches: [security/prisma7-runtime-migration]
+    paths:
+      - "package.json"
+      - ".github/workflows/prisma7-lockfile.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  lockfile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pin npm
+        run: npm install --global npm@11.21.3 --no-audit --no-fund
+      - name: Generate lockfile without lifecycle scripts
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Audit exact generated dependency graph
+        run: npm audit --json > npm-audit-report.json || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prisma7-root-lockfile-${{ github.run_id }}
+          path: |
+            package-lock.json
+            npm-audit-report.json
+          if-no-files-found: error
+          retention-days: 14
