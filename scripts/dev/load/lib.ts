@@ -2,7 +2,7 @@
 // Scenarios implement Table 9 of the Production Readiness & Go-Live Plan
 // (HFX-ISP-OPS-001 §5) against the live dev stack. Fixtures use load-<ts>
 // identities and are removed after each scenario; wallet/net-money drift must be zero.
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 
 export const db = new PrismaClient();
 export const TS = Date.now().toString(36);
