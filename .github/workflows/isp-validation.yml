@@ -11,6 +11,21 @@ permissions:
   contents: read
 
 jobs:
+  dependency-security-gate:
+    name: Dependency security gate (moderate and above)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pin npm version
+        run: npm install --global npm@11.21.3 --no-audit --no-fund
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Fail on unresolved moderate or higher dependency advisories
+        run: npm audit --audit-level=moderate
+
   application:
     # Playwright's pinned Chromium build does not support Ubuntu 26.04 yet.
     runs-on: ubuntu-24.04
