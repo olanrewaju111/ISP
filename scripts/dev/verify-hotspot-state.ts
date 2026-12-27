@@ -1,7 +1,7 @@
 // Print the captive-portal end-to-end state for one device + code (dev tooling
 // only — Runbook §21 evidence). Usage:
 //   bun scripts/dev/verify-hotspot-state.ts <mac> <voucherCode>
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 const mac = process.argv[2];
 const code = process.argv[3];
