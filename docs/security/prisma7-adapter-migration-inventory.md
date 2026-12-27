@@ -124,3 +124,46 @@ GitHub code search for new PrismaClient returned 80 files on the baseline. Every
 - No production schema/data migration.
 - No change to production cookie security settings.
 - No merging of the dependency baseline PR or this migration branch.
+
+## Import-surface audit (2026-12-27)
+
+A second repository-wide search for `@prisma/client` returned 92 matching files (not just the 80 constructor sites). This matters because generator migration changes both runtime constructors and generated model/type imports.
+
+### Application runtime and type dependencies
+
+The Next.js application uses the shared `src/lib/db.ts` singleton for database access, but generated types are imported directly in several modules. The verified examples include:
+
+- `src/lib/audit.ts`: `Prisma.TransactionClient`
+- `src/lib/staff-admin-policy.ts`: `Prisma.TransactionClient`
+- `src/lib/wallet.ts`: `Prisma.TransactionClient` and Prisma payload/type helpers
+- `src/lib/ad-serving.ts`: generated model payload types
+- `src/lib/redact.ts`: `NASDevice` and `Service` model types
+- `src/lib/customer-auth.ts`: `Customer`, `CustomerAccount`, and `CustomerPortalUser` model types
+- API routes under `src/app/api`: `Prisma` namespace and transaction types
+
+These imports must move to the generated output in one controlled change. A compatibility shim that exports only `PrismaClient` will not be sufficient; the generated `Prisma` namespace and model types are part of the app's compile-time contract.
+
+### Standalone execution hazards
+
+The 92-file import surface also includes:
+- Bun TypeScript scripts and shell-embedded `bun -e` snippets.
+- Node ESM `.mjs` utilities (production bootstrap, FreeRADIUS renderer, QA staff provisioning).
+- A legacy CommonJS `.js` probe using `require()`.
+- Shell scripts that embed direct constructors.
+- Generated-client type imports in Next.js modules.
+
+Do not add package-wide `"type": "module"` without first auditing every `.js` entry point and config file: that setting changes Node's interpretation of existing JavaScript files. Prefer an explicit ESM migration plan and test each actual execution mode.
+
+### Adapter API implications
+
+The current official Prisma v7 driver documentation shows `PrismaPg({ connectionString })` for PostgreSQL and `PrismaLibSql({ url })` for Bun/SQLite. The generated client must be imported from the configured custom output path; `new PrismaClient()` without an adapter is invalid in Prisma 7. Connection URLs are supplied to the adapter at runtime, while Prisma CLI uses the datasource URL in Prisma config. The adapter API must be validated against the exact pinned package versions before replacing the current client.
+
+### Revised implementation sequencing
+
+1. Establish a generated-client output path and validate both schema variants can generate to it without model drift.
+2. Add a small isolated Bun/SQLite + Node/PostgreSQL adapter smoke-test target before changing application imports.
+3. Add explicit adapter construction with strict URL scheme validation and bounded PostgreSQL pool configuration.
+4. Migrate application generated type imports and the shared singleton; run full Next typecheck/build.
+5. Migrate production Node ESM utilities and Docker targets; separately migrate Bun tools and shell-embedded probes.
+6. Migrate or retire the legacy CommonJS probe only after its operational purpose is confirmed.
+7. Regenerate the lockfile using trusted npm tooling, then run both runtime smoke tests, the complete CI matrix, and a fresh npm audit.
