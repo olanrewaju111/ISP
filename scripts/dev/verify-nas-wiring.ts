@@ -8,7 +8,7 @@
 //   (+ acct Stop) → RouterOS REST enforcement (MIKROTIK_API) → RECONNECT.
 //
 // Usage: bun scripts/dev/verify-nas-wiring.ts [NAS_CODE]   (default NAS-BENCH-01)
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { randomBytes } from "node:crypto";
 import { decryptNasSecret, encryptNasSecret } from "@/lib/nas-credentials";
 import { dispatchEnforcement } from "@/lib/gateway";
