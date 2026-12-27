@@ -45,6 +45,21 @@ RUN npx prisma generate --schema prisma/schema.prisma \
  && npx prisma generate --schema prisma/schema.postgres.prisma
 CMD ["node", "--import", "tsx", "scripts/maintenance/render-freeradius-clients.mjs"]
 
+# Explicit operator-only migration of legacy advertising creatives to SeaweedFS.
+# Keep the Prisma 7 adapters and generated clients identical to the app runtime.
+FROM oven/bun:1.5.0-alpine AS storage-migrate
+WORKDIR /app
+ENV NODE_ENV=production
+ENV DATABASE_URL="postgresql://build:build@localhost:5432/build"
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json tsconfig.json prisma.config.ts ./
+COPY prisma ./prisma
+COPY src ./src
+COPY scripts/maintenance/migrate-ad-creatives-to-seaweedfs.ts ./scripts/maintenance/
+RUN DATABASE_URL=file:./.prisma-generate.sqlite.db npx prisma generate --schema prisma/schema.prisma \
+ && DATABASE_URL=postgresql://build:build@localhost:5432/build npx prisma generate --schema prisma/schema.postgres.prisma
+ENTRYPOINT ["bun", "run", "storage:migrate:seaweedfs"]
+
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
