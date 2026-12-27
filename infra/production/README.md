@@ -26,6 +26,29 @@ refused by Compose — pick one file per host:
   the app, externally run migrations). Includes the bootstrap, enforcement,
   FUP and NAS-client-rendering one-shot services.
 
+## Prisma 7 runtime and connection budget
+
+The application uses Prisma ORM 7.10.1 with separate generated clients:
+SQLite through libSQL for Bun/dev/QA, and PostgreSQL through the pg adapter for
+Node production. The root `prisma.config.ts` supplies the CLI datasource URL;
+schema files intentionally do not embed credentials.
+
+Before a local build or schema change, regenerate both clients with
+`npm run db:generate`. The production Docker build does this automatically.
+Production migration commands must continue to target
+`prisma/schema.postgres.prisma` and use `prisma migrate deploy`; never run
+`db push` against production.
+
+`HFX_DATABASE_POOL_MAX` controls the PostgreSQL pool size **per Node process**
+(default 10, valid 1–50). Budget the sum across app replicas and any concurrent
+one-shot Node utilities against PostgreSQL `max_connections`, leaving capacity
+for administration and maintenance. Driver connection timeout is 5 seconds
+and idle timeout is 10 seconds.
+
+Keep `AUTH_COOKIE_SECURE=false` in the current HTTP-only deployment. Do not
+flip it to true until HTTPS is end-to-end for the relevant hostnames and the
+cookie/session browser journeys have been revalidated.
+
 ## Bring-up sequence (unified stack)
 
 1. **Refresh the PostgreSQL schema variant** (regenerate after every canonical
