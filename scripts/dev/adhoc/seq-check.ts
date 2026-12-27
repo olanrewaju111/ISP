@@ -1,5 +1,5 @@
 // Diagnostic — sequence digit-width crossing (§43 probe follow-up).
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const svc = await db.service.findMany({ where: { code: { startsWith: "HFX-S-" } }, orderBy: { code: "desc" }, take: 5, select: { code: true } });
 console.log("string-desc top5:", svc.map((s) => s.code).join(", "));
