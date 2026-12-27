@@ -69,7 +69,7 @@ Create a Proxy Host for each application hostname that should be served:
 - **Block Common Exploits:** enabled.
 - **SSL:** select the certificate matching the hostname; enable Force SSL and HTTP/2 after certificate validation. Enable HSTS only after HTTPS is working for every relevant client and subdomain.
 
-Do not forward to `127.0.0.1:3000` from inside the NPM container: that address is the NPM container itself. Do not publish the app on a public host interface. The existing Compose loopback binding is retained for local health checks and operator access; NPM reaches the app over the private Docker network at `app:3000`.
+Do not forward to `127.0.0.1:3000` from inside the NPM container: that address is the NPM container itself. Do not publish the app on a public host interface. The repository-root Compose stack binds the app to host loopback only (`127.0.0.1:${HFX_APP_PORT:-3000}:3000`); the alternative core production stack does not publish the app port. In either case, NPM reaches the app over the shared Docker network at `app:3000`.
 
 In the Proxy Host **Advanced** field, use only these upload/timeout/buffering directives (NPM supplies the proxy location and standard forwarding headers):
 
