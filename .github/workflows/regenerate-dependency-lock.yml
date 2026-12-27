@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   regenerate:
-    if: github.ref == 'refs/heads/security/remove-unused-audit-deps'
+    if: github.ref == 'refs/heads/security/remove-unused-audit-deps' || github.event.pull_request.head.ref == 'security/remove-unused-audit-deps'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
