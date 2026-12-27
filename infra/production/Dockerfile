@@ -56,8 +56,8 @@ COPY package.json tsconfig.json prisma.config.ts ./
 COPY prisma ./prisma
 COPY src ./src
 COPY scripts/maintenance/migrate-ad-creatives-to-seaweedfs.ts ./scripts/maintenance/
-RUN DATABASE_URL=file:./.prisma-generate.sqlite.db npx prisma generate --schema prisma/schema.prisma \
- && DATABASE_URL=postgresql://build:build@localhost:5432/build npx prisma generate --schema prisma/schema.postgres.prisma
+RUN DATABASE_URL=file:./.prisma-generate.sqlite.db bunx prisma generate --schema prisma/schema.prisma \
+ && DATABASE_URL=postgresql://build:build@localhost:5432/build bunx prisma generate --schema prisma/schema.postgres.prisma
 ENTRYPOINT ["bun", "run", "storage:migrate:seaweedfs"]
 
 FROM node:22-alpine AS build
