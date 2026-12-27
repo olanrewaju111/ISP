@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { createRequire } from "node:module";
 const req = createRequire(import.meta.url);
 console.log("resolved:", req.resolve("@prisma/client"));
