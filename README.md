@@ -65,7 +65,6 @@ openssl rand -hex 20  # SEAWEEDFS_S3_ACCESS_KEY
 openssl rand -hex 32  # SEAWEEDFS_S3_SECRET_KEY
 openssl rand -hex 32  # SEAWEEDFS_ADMIN_PASSWORD
 openssl rand -hex 32  # SEAWEEDFS_FILER_SIGNING_KEY
-openssl rand -hex 32  # SEAWEEDFS_FILER_SIGNING_KEY
 ```
 
 Set those values in the protected `.env` file together with `SEAWEEDFS_S3_BUCKET=mwc-ad-creatives`. Both Compose stacks pin SeaweedFS and Nginx to immutable multi-platform image digests; these image references are intentionally not configurable through `.env`. To upgrade either image, review the publisher signature/provenance, select and verify the new digest, update both Compose files and CI verification, then run the full infrastructure and application validation. The app connects to the internal S3-only gateway at `http://seaweedfs-s3-proxy:8333`; the gateway forwards to SeaweedFS on the private backend network.
