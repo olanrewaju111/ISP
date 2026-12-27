@@ -211,3 +211,17 @@ The next implementation unit must prove, independently of the application import
 7. The spike's exact lockfile passes `npm audit --audit-level=moderate`; any `effect` override is narrowly scoped and tested against the Prisma CLI.
 
 Do not switch `src/lib/db.ts`, the 92 generated-type import sites, or production Docker targets until this isolated spike is green.
+
+
+## Isolated Prisma 7 adapter spike results (2026-12-27)
+
+The separate draft PR #107 now contains the isolated Prisma 7.10.1 adapter proof. Exact-head CI run 52109699511 completed successfully:
+
+- Bun 1.3.4 + SQLite/libSQL: generated client, disposable schema, CRUD, query events, explicit rollback, and a nested service helper reusing the caller's `Prisma.TransactionClient`.
+- Node 22 + PostgreSQL/pg: generated client, disposable schema, CRUD, query events, explicit rollback, nested service transaction-client reuse, and bounded pool shutdown.
+- Isolated npm audit: zero critical/high/moderate/low findings across the generated lockfile's 212 dependency nodes. The verified graph includes `deepmerge-ts@8.0.2`, `effect@3.22.1`, and `mysql2@3.25.0`.
+- The same exact-head run passed all 640 unit tests, TypeScript, hotspot recovery/accounting/gateway integration, renewal rollback/concurrency/idempotency, advertising budget concurrency, staff/customer session-cap concurrency, production application build, production app/migration image builds, and isolated production-container health/auth checks. Infrastructure checks included Compose, secret injection, FreeRADIUS, and NAS renderer build.
+
+Important scope boundary: these are isolated adapter proofs and existing-app CI on the spike branch. The root app still uses Prisma 6; its Prisma dependency findings remain unresolved until the application-wide migration is completed and audited on the exact root lockfile. The full latest docs-only head is being revalidated in run 52110236054. Do not interpret the isolated clean audit as clearing the root application audit.
+
+Transaction coverage proves rollback and transaction-client reuse; it does not yet prove high-contention concurrent transaction semantics on both adapters. Existing app PostgreSQL concurrency tests pass under the current Prisma 6 runtime. Those critical wallet/payment/voucher/session concurrency journeys must be repeated after the root Prisma 7 migration before acceptance.
