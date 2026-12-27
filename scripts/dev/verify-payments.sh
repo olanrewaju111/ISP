@@ -15,7 +15,7 @@ step "2. GET /api/payments/config — provider registry status"
 curl -s -b "$JAR" "$BASE/api/payments/config"; echo ""
 
 step "3. Initiate FLUTTERWAVE payment with NO key wired -> expect 503 PROVIDER_NOT_CONFIGURED guard"
-ACCT=$(bun -e 'import {PrismaClient} from "@prisma/client"; const db=new PrismaClient(); const a=await db.customerAccount.findFirst({include:{customer:true}}); console.log(a.id); await db.$disconnect();' 2>/dev/null)
+ACCT=$(bun -e 'import {PrismaClient} from "./src/lib/prisma-client"; const db=new PrismaClient(); const a=await db.customerAccount.findFirst({include:{customer:true}}); console.log(a.id); await db.$disconnect();' 2>/dev/null)
 echo "demo account: $ACCT"
 curl -s -b "$JAR" -o /tmp/flw-guard.json -w "HTTP %{http_code}\n" -X POST "$BASE/api/payments" \
   -H 'Content-Type: application/json' \
@@ -31,7 +31,7 @@ REF=$(python3 -c "import json;print(json.load(open('/tmp/pay-init.json'))['data'
 echo "reference: $REF"
 
 step "5. Wallet balance before settlement"
-BAL_BEFORE=$(bun -e 'import {PrismaClient} from "@prisma/client"; const db=new PrismaClient(); const a=await db.customerAccount.findFirst({include:{wallet:true}}); console.log(a.wallet.balance); await db.$disconnect();' 2>/dev/null)
+BAL_BEFORE=$(bun -e 'import {PrismaClient} from "./src/lib/prisma-client"; const db=new PrismaClient(); const a=await db.customerAccount.findFirst({include:{wallet:true}}); console.log(a.wallet.balance); await db.$disconnect();' 2>/dev/null)
 echo "wallet: $BAL_BEFORE kobo"
 
 step "6. Confirm simulated payment (console path) -> wallet credited"
@@ -53,7 +53,7 @@ curl -s -o /tmp/wh2.json -w "HTTP %{http_code}\n" -X POST "$BASE/api/payments/fl
 cat /tmp/wh2.json; echo ""
 
 step "10. Wallet balance after settlement (should be +75000 kobo over step 5)"
-BAL_AFTER=$(bun -e 'import {PrismaClient} from "@prisma/client"; const db=new PrismaClient(); const a=await db.customerAccount.findFirst({include:{wallet:true}}); console.log(a.wallet.balance); await db.$disconnect();' 2>/dev/null)
+BAL_AFTER=$(bun -e 'import {PrismaClient} from "./src/lib/prisma-client"; const db=new PrismaClient(); const a=await db.customerAccount.findFirst({include:{wallet:true}}); console.log(a.wallet.balance); await db.$disconnect();' 2>/dev/null)
 echo "wallet: $BAL_AFTER kobo (before: $BAL_BEFORE, delta: $((BAL_AFTER - BAL_BEFORE)))"
 echo ""
 echo "SUITE COMPLETE"
