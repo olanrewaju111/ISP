@@ -1,5 +1,5 @@
 // Check event timestamps for dedup analysis
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 const sessions = await db.radiusSession.findMany({ orderBy: { startedAt: "desc" }, take: 3 });
 for (const s of sessions) {
