@@ -162,7 +162,7 @@ jobs:
             chrislusf/seaweedfs@sha256:e2f5a9750ea534c63d7c15b0533d98fddb460685c30c735747756037a16c7219 /etc/seaweedfs/entrypoint.sh >/dev/null
           docker run -d --name "$PROXY" --network "$NETWORK" --network-alias seaweedfs-s3-proxy -p 8333:8333 \
             -v "$PWD/infra/seaweedfs/s3-proxy.conf:/etc/nginx/conf.d/default.conf:ro" \
-            nginx:1.28-alpine >/dev/null
+            nginx@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236 >/dev/null
           READY=0
           for i in $(seq 1 60); do
             CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:8333/ 2>/dev/null || true)
@@ -265,7 +265,7 @@ jobs:
           docker rm -f "$PROXY" >/dev/null
           docker run -d --name "$PROXY" --network "$NETWORK" --network-alias seaweedfs-s3-proxy -p 8333:8333 \
             -v "$PWD/infra/seaweedfs/s3-proxy.conf:/etc/nginx/conf.d/default.conf:ro" \
-            nginx:1.28-alpine >/dev/null
+            nginx@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236 >/dev/null
           RESTORED_READY=0
           for i in $(seq 1 60); do
             CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:8333/ 2>/dev/null || true)
