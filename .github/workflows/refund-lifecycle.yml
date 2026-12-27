@@ -54,6 +54,9 @@ jobs:
         env:
           DATABASE_URL: postgresql://user:pass@localhost:5432/heedfx
 
+      - name: Generate SQLite Prisma client for Bun unit tests
+        run: npm run db:generate:sqlite
+
       - name: Unit tests
         run: bun test scripts/dev/unit/
 
