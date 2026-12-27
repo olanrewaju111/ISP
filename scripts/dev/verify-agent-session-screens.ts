@@ -19,7 +19,7 @@
 // convention, matches the §36 staff-cap checks); the demo STAFF user's row
 // serves as the read-only foreign-id fixture; the demo staff login is a
 // GET-only parity check.
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { hashSessionToken } from "@/lib/session-token";
 
 const BASE = "http://localhost:3000";
