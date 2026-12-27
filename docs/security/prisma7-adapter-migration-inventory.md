@@ -186,3 +186,28 @@ The current official Prisma v7 driver documentation shows `PrismaPg({ connection
 - Upstream exact-pin issue for `effect`: https://github.com/prisma/orm/issues/31125
 
 This is a planning update only. It does not change dependencies, generated code, runtime behavior, database state, or deployment state.
+
+## Prisma 7.10.1 CLI and adapter spike decisions
+
+The exact 7.10+ CLI convention is now confirmed from the versioned Prisma docs:
+
+- Use `prisma7.config.ts` for Prisma 7.10.1 (the CLI discovers it automatically). This avoids colliding with the Prisma 8 `prisma.config.ts` format and makes the intended major version explicit.
+- Keep the datasource provider in each schema, but move the connection URL to the CLI config. The config must use `process.env.DATABASE_URL` or a deliberately selected environment variable; avoid `env()` for generation-only CI jobs where the value may intentionally be absent.
+- Keep the generator as `provider = "prisma-client"` with an explicit output path. The app and standalone utilities must import from that generated path, not `@prisma/client`.
+- For the Bun + SQLite execution path, use `@prisma/adapter-libsql` and `PrismaLibSql({ url })`; do not use `@prisma/adapter-better-sqlite3` in Bun. The official docs explicitly distinguish these runtimes.
+- For Node + PostgreSQL, use `@prisma/adapter-pg` and `PrismaPg({ connectionString })`. The adapter owns a pg pool, so pool sizing/timeout/shutdown must be explicit and tested.
+- A Node + SQLite adapter may be required for any Node-run QA utility that uses the canonical SQLite schema. That is a distinct execution target from Bun + SQLite and must not be routed through the Bun adapter merely because both use SQLite.
+
+### Required isolated spike before shared-client migration
+
+The next implementation unit must prove, independently of the application import migration:
+
+1. Prisma 7.10.1 CLI discovers `prisma7.config.ts` and validates both provider schemas.
+2. Generated ESM clients are produced to explicit, non-overlapping output directories for SQLite and PostgreSQL.
+3. A Bun process using `PrismaLibSql` creates, reads, updates, and deletes a disposable SQLite fixture with the current model DateTime/string/integer/Float shapes.
+4. A Node 22 process using `PrismaPg` performs the same basic lifecycle against an isolated PostgreSQL service.
+5. The PostgreSQL adapter's configured pool is bounded and closes cleanly; the SQLite adapter's concurrency and timeout behavior is measured rather than assumed from legacy Prisma URL parameters.
+6. Both paths emit the expected query/error/warn events without logging SQL, parameter payloads, credentials, or customer data.
+7. The spike's exact lockfile passes `npm audit --audit-level=moderate`; any `effect` override is narrowly scoped and tested against the Prisma CLI.
+
+Do not switch `src/lib/db.ts`, the 92 generated-type import sites, or production Docker targets until this isolated spike is green.
