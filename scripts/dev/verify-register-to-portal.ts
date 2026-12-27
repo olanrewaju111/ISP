@@ -3,7 +3,7 @@
 // portal → see the HOTSPOT service, wallet and usage as HER OWN → verify the
 // contact code at the portal (the promise the hotspot success panel makes).
 // Usage: bun scripts/dev/verify-register-to-portal.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { disconnectHotspotCredentialSessions } from "../../src/lib/hotspot-recovery";
 if (process.env.NODE_ENV === "production") {
   throw new Error("Register-to-portal integration verification creates test customers and must never run in production");
