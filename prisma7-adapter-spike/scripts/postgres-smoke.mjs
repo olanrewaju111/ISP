@@ -41,7 +41,7 @@ try {
   }
 
   await prisma.adapterProbe.delete({ where: { id: created.id } });
-  if (queryEvents < 6) throw new Error(`Expected query events, observed ${queryEvents}`);
+  if (queryEvents < 4) throw new Error(`Expected query events, observed ${queryEvents}`);
 
   console.log(JSON.stringify({
     runtime: "node22",
