@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client.ts";
 const db = new PrismaClient();
 const ag = await db.agent.findFirst({ where: { code: "AG-001" } });
 const groups = await db.voucher.groupBy({
