@@ -341,8 +341,10 @@ jobs:
           # Recreate the proxy so it resolves the replacement container's IP.
           docker rm -f "$PROXY" >/dev/null
           docker run -d --name "$PROXY" --network "$NETWORK" --network-alias seaweedfs-s3-proxy -p 8333:8333 \
+            --health-cmd "wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -Eq 'HTTP/[0-9.]+ [2-4][0-9]{2}'" \
+            --health-interval 2s --health-timeout 3s --health-retries 10 \
             -v "$PWD/infra/seaweedfs/s3-proxy.conf:/etc/nginx/conf.d/default.conf:ro" \
-            nginx@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3 >/dev/null
+            "$NGINX_PROXY_IMAGE" >/dev/null
           RESTORED_READY=0
           for i in $(seq 1 60); do
             CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:8333/ 2>/dev/null || true)
