@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdCreative, headAdCreative } from "@/lib/seaweedfs-s3";
+import { logEvent } from "@/lib/observability";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,6 +29,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
       },
     });
   } catch {
+    logEvent("error", "storage", "ad_creative.serve_failed", { objectName: filename });
     return NextResponse.json({ error: "Creative storage temporarily unavailable" }, { status: 503 });
   }
 }
@@ -38,6 +40,7 @@ export async function HEAD(_req: NextRequest, context: RouteContext) {
   try {
     return new NextResponse(null, { status: await headAdCreative(filename) ? 200 : 404 });
   } catch {
+    logEvent("error", "storage", "ad_creative.head_failed", { objectName: filename });
     return new NextResponse(null, { status: 503 });
   }
 }
