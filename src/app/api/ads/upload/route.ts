@@ -53,7 +53,11 @@ export async function POST(req: NextRequest) {
       }
       throw error;
     }
-    const boundedRequest = new Request(req.url, { method: "POST", headers: req.headers, body: boundedBody });
+    // Construct an ArrayBuffer-backed body: newer TypeScript DOM typings
+    // distinguish Uint8Array<ArrayBufferLike> from the BodyInit ArrayBuffer.
+    const requestBody = new ArrayBuffer(boundedBody.byteLength);
+    new Uint8Array(requestBody).set(boundedBody);
+    const boundedRequest = new Request(req.url, { method: "POST", headers: req.headers, body: requestBody });
     const form = await boundedRequest.formData();
     const file = form.get("file");
     if (!(file instanceof File)) {
