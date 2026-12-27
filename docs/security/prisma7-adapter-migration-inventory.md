@@ -277,3 +277,9 @@ A dedicated unit test covers mapping, preservation of other parameters, and inva
 - The isolated adapter proof in PR #107 remains green, including Bun/SQLite, Node/PostgreSQL, Node ESM loader, transaction rollback, transaction-client reuse, bounded pool lifecycle and zero-finding isolated audit.
 - Do not accept the migration until the corrected SQLite integration journey, full hotspot/accounting/gateway suite, PostgreSQL concurrency journeys, final production build, Docker targets, and exact root audit all pass on the same final commit.
 - Production migration/rollback rehearsal, staging restore, and production deployment remain separate approval gates. No production schema migration or data change is authorized by this branch.
+
+## Final stacked-head validation evidence (2026-12-27)
+
+After integrating the root runtime migration, exact commit `516b8d1ef86e2e13c14b86768eb999265be53ad2` passed GitHub Actions run 52135326432 on the security branch. The application job passed blocking root npm audit, both Prisma client generations, all 640 unit tests, TypeScript, hotspot recovery/accounting/gateway integration, renewal rollback/concurrency/idempotency, advertising budget concurrency, staff/customer session-cap concurrency, and the production application build. The infrastructure job passed Compose and secret validation, FreeRADIUS, NAS renderer, production app/migration image builds, and isolated PostgreSQL/Redis container health. The isolated adapter job passed SQLite/Bun and PostgreSQL/Node smoke tests, rollback and transaction-client reuse, bounded pool lifecycle, and clean adapter dependency audit.
+
+This is CI evidence only. It does not replace a staging database migration rehearsal or authorize production deployment. The branch is retargeted to `main`; pull-request required checks must still be satisfied on the current PR head before merge.
