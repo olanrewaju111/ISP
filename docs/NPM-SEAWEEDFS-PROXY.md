@@ -8,10 +8,11 @@ The application is attached to the external Docker network `myworldconnect-proxy
 
 ```yaml
 services:
-  app:
+  nginx-proxy-manager:
     networks:
+      - default
       - npm-proxy
-      # retain all of NPM's existing networks and settings
+      # retain any other networks already required by NPM
 networks:
   npm-proxy:
     external: true
