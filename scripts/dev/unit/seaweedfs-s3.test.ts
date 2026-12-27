@@ -102,6 +102,22 @@ describe("SeaweedFS S3 adapter", () => {
     await expect(headAdCreative(key)).rejects.toThrow("exceeds the supported size limit");
   });
 
+  test("caps streamed GET responses even when Content-Length is absent", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1024 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    }, { highWaterMark: 0 });
+    globalThis.fetch = (async () => new Response(body, { status: 200 })) as typeof fetch;
+
+    await expect(getAdCreative(key)).rejects.toThrow("exceeds the supported size limit");
+    expect(cancelled).toBe(true);
+  });
+
   test("rejects untrusted object keys before making a network request", async () => {
     let called = false;
     globalThis.fetch = (async () => {
