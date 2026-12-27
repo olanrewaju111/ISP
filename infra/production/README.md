@@ -78,6 +78,97 @@ docker compose --profile maintenance run --rm storage-migrate --apply
 
 Before applying, take and verify a coordinated backup of PostgreSQL, `seaweedfs-data`, and `aduploads`. The migration utility is not a substitute for a staging restore drill. Automatic S3 orphan deletion is disabled until a database-coordinated delete/attach concurrency design is proven. This initial topology is single-node and must not be described as HA.
 
+## Coordinated backup and restore procedure
+
+SeaweedFS creatives, legacy local creatives, and PostgreSQL references form one recovery set. A database-only backup is insufficient: it can restore placement rows whose objects are absent. Do not treat the automated CI restore test as a substitute for a staging rehearsal against the deployment's actual Compose configuration and secrets.
+
+### Create a coordinated backup
+
+Run from the repository root using the unified Compose file (do not combine it with the core production Compose file). Schedule a maintenance window first. Stop application and scheduled writers so no creative upload, migration, cleanup, or database reference update can race the storage snapshot.
+
+```bash
+set -Eeuo pipefail
+umask 077
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+BACKUP_DIR="/opt/myworldconnect/backups/seaweedfs-$STAMP"
+mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
+
+# Do not snapshot while an operator migration is running.
+if [ -n "$(docker compose --profile maintenance ps -q storage-migrate)" ]; then
+  echo "storage-migrate is running; wait for it to finish before backing up" >&2
+  exit 1
+fi
+
+# Always attempt to restore service availability if any backup step fails.
+# Set the flag before stopping so a partial stop is also recovered.
+SERVICES_STOPPED=1
+restore_services() {
+  local rc=$?
+  if [ "$SERVICES_STOPPED" -eq 1 ]; then
+    echo "Restoring Compose service availability..." >&2
+    docker compose up -d || echo "WARNING: automatic service restart failed; run 'docker compose up -d' manually" >&2
+  fi
+  return "$rc"
+}
+trap restore_services EXIT
+
+# Quiesce all application and scheduled writers before taking the snapshots.
+docker compose stop app hotspot-enforcement fup-reconcile ad-creative-cleanup radius-client-render
+
+# PostgreSQL custom-format dump; keep credentials inside the container.
+docker compose exec -T postgres pg_dump -U heedfx -d heedfx -Fc > "$BACKUP_DIR/postgres.dump"
+test -s "$BACKUP_DIR/postgres.dump"
+
+# Resolve the actual named volumes from their container mounts; do not guess
+# volume names because Compose project names may differ between environments.
+SEAWEEDFS_CID="$(docker compose ps -aq seaweedfs | head -n1)"
+APP_CID="$(docker compose ps -aq app | head -n1)"
+test -n "$SEAWEEDFS_CID" && test -n "$APP_CID"
+SEAWEEDFS_VOLUME="$(docker inspect "$SEAWEEDFS_CID" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')"
+ADUPLOADS_VOLUME="$(docker inspect "$APP_CID" --format '{{range .Mounts}}{{if eq .Destination "/app/public/uploads/ads"}}{{.Name}}{{end}}{{end}}')"
+test -n "$SEAWEEDFS_VOLUME" && test -n "$ADUPLOADS_VOLUME"
+
+# Stop SeaweedFS cleanly before archiving its single-node data directory.
+docker compose stop seaweedfs
+docker run --rm -v "$SEAWEEDFS_VOLUME:/source:ro" -v "$BACKUP_DIR:/backup" busybox:1.36 \
+  sh -ec 'tar -czf /backup/seaweedfs-data.tar.gz -C /source .'
+docker run --rm -v "$ADUPLOADS_VOLUME:/source:ro" -v "$BACKUP_DIR:/backup" busybox:1.36 \
+  sh -ec 'tar -czf /backup/aduploads.tar.gz -C /source .'
+
+# Hash every recovery artifact and verify the hashes immediately.
+(
+  cd "$BACKUP_DIR"
+  sha256sum postgres.dump seaweedfs-data.tar.gz aduploads.tar.gz > SHA256SUMS
+  sha256sum -c SHA256SUMS
+)
+chmod 600 "$BACKUP_DIR"/*
+echo "Coordinated backup created: $BACKUP_DIR"
+
+# Restore service availability only after all three artifacts verify.
+docker compose up -d
+SERVICES_STOPPED=0
+trap - EXIT
+```
+
+Protect the backup directory as production data. Store an encrypted off-host copy and retain the exact application image/commit plus the matching `SEAWEEDFS_FILER_SIGNING_KEY`, S3 credentials, database credentials, and other deployment secrets in the approved secret manager. Never put `.env` or plaintext secrets in the backup archive or Git.
+
+### Restore rehearsal and acceptance
+
+1. Use a separate staging host or isolated Compose project, isolated database, and fresh named volumes. Never test restore by overwriting the live production volumes.
+2. Restore `postgres.dump` into the staging PostgreSQL database with `pg_restore`; restore `seaweedfs-data.tar.gz` into the staging SeaweedFS `/data` volume while SeaweedFS is stopped; restore `aduploads.tar.gz` into the legacy uploads volume.
+3. Use the same filer signing key and compatible SeaweedFS image digest as the source deployment. Keep the restored environment private and do not expose its S3 or control-plane ports.
+4. Start the stack and wait for PostgreSQL, SeaweedFS bucket readiness, S3 proxy health, app health, and FreeRADIUS readiness.
+5. Verify representative migrated and legacy creative URLs through the same-origin application route; compare object bytes/SHA-256 with the backup manifest where available.
+6. Verify the database placement rows, campaign/placement status, upload audit trail, customer/staff login, and RADIUS authentication/accounting before declaring the rehearsal successful.
+7. Record backup age, restore duration, object/reference counts, checksums, image digests, and any missing objects. Do not resume migration or enable S3 orphan deletion if any check fails.
+
+The CI workflow performs a disposable coordinated PostgreSQL + SeaweedFS + legacy-volume cold restore and verifies a creative survives a fresh volume and container. The staging rehearsal above is still required before production cutover because it validates the real deployment host, volume names, credentials, operational backup retention, and application traffic.
+ 
+### Image provenance gate
+
+Both runtime images are pinned by digest, and CI verifies SeaweedFS's Sigstore release signature. The Nginx S3 gateway is also digest-pinned and exercised by the CI healthcheck and signed S3 round-trip, but the current workflow does not cryptographically verify Nginx publisher provenance. Treat that as an explicit pre-production supply-chain gate: verify a publisher signature/attestation for the exact Nginx digest, or evaluate a signed alternative such as Chainguard or Docker Hardened Images and rerun the proxy compatibility tests before changing the pin. A digest pin proves artifact identity, not who built or published it.
+
 ## Bring-up sequence (unified stack)
 
 1. **Refresh the PostgreSQL schema variant** (regenerate after every canonical
