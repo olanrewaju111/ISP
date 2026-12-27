@@ -352,6 +352,22 @@ jobs:
             sleep 1
           done
           test "$RESTORED_READY" = "1" || { echo "Restored SeaweedFS S3 endpoint did not become ready"; exit 1; }
+          RESTORED_PROXY_HEALTHY=0
+          for i in $(seq 1 30); do
+            HEALTH="$(docker inspect -f '{{.State.Health.Status}}' "$PROXY" 2>/dev/null || true)"
+            if [ "$HEALTH" = "healthy" ]; then RESTORED_PROXY_HEALTHY=1; break; fi
+            if [ "$HEALTH" = "unhealthy" ]; then
+              docker inspect -f '{{json .State.Health}}' "$PROXY" >&2
+              docker logs "$PROXY" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ "$RESTORED_PROXY_HEALTHY" != "1" ]; then
+            echo "Restored Nginx S3 proxy healthcheck did not become healthy" >&2
+            docker inspect -f '{{json .State.Health}}' "$PROXY" >&2 || true
+            exit 1
+          fi
           SEAWEEDFS_RESTORE_MANIFEST="$RESTORE_MANIFEST" bun scripts/dev/verify-seaweedfs-volume-restore.ts verify
 
           DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp_advertising" bunx prisma generate --schema prisma/schema.postgres.prisma
