@@ -21,11 +21,11 @@ describe("readRequestBodyBounded", () => {
     });
     const request = new Request("http://localhost/upload", {
       method: "POST",
-      headers: { "content-length": "100" },
       body,
       // @ts-expect-error Node's RequestInit requires duplex for stream bodies.
       duplex: "half",
     });
+    request.headers.set("content-length", "100");
     await expect(readRequestBodyBounded(request, 10)).rejects.toThrow("exceeds the permitted size");
     expect(pulled).toBe(false);
   });
@@ -39,7 +39,7 @@ describe("readRequestBodyBounded", () => {
       cancel() {
         cancelled = true;
       },
-    });
+    }, { highWaterMark: 0 });
     const request = new Request("http://localhost/upload", {
       method: "POST",
       body,
