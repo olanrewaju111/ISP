@@ -2,46 +2,49 @@
 
 This deployment uses **Nginx Proxy Manager (NPM)** as the public HTTPS edge. It does not replace NPM with a standalone Nginx container. The small Nginx container named `seaweedfs-s3-proxy` is a separate, private S3 protocol gateway used only by the application.
 
-## Network contract
+## Existing NPM host configuration
 
-The application is attached to the external Docker network `myworldconnect-proxy` and listens on container port `3000`. NPM must join that same network. Publish NPM's HTTP/HTTPS listener ports (80/443) as required, but keep its administration UI (normally port 81) restricted to loopback or a trusted VPN/management network. Do not expose the NPM administration interface to the public Internet. Configure the NPM container's Compose service with the external network so the attachment survives container recreation:
+The NPM Compose project is separate from the myWorldConnect application project. The recorded host configuration is:
+
+- Compose file: `/opt/myworldconnect/npm/docker-compose.yml`
+- Compose service: `npm`
+- Container: `myworldconnect-npm`
+- Image: `jc21/nginx-proxy-manager:latest`
+- HTTP: `80:80`
+- HTTPS: `10.22.32.10:443:443` and `10.255.240.2:443:443`
+- Admin UI: `127.0.0.1:81:81`
+- Timezone: `Africa/Lagos`
+- Persistent mounts: `./data:/data` and `./letsencrypt:/etc/letsencrypt`
+
+These values are recovered from the previously supplied Compose file, not a live inspection of the host. Preserve the existing listener bindings, volumes, environment and restart policy during the network change.
+
+## Network contract and isolation
+
+The NPM service must share only the dedicated edge network with the application:
+
+- NPM network: `myworldconnect-proxy` (Compose network key `npm-network` in the NPM project).
+- Application network: external Docker network `myworldconnect-proxy`.
+- Application listener: container port `3000`; NPM upstream is `app:3000`.
+
+The previously supplied NPM Compose configuration also attached NPM to `heedfx_default` using a static address. **Remove that attachment from NPM.** It is not needed for proxying once the application is attached to `myworldconnect-proxy`, and it gives the edge proxy unnecessary network-level reachability into the application stack's default network (which includes internal services). Do not attach NPM to PostgreSQL, Redis, `seaweedfs-backend`, or `seaweedfs-client`.
+
+The NPM project should retain its existing network definition and attach its actual service key, `npm`, to it:
 
 ```yaml
 services:
-  nginx-proxy-manager:
+  npm:
     networks:
-      - default
-      - npm-proxy
-      # retain any other networks already required by NPM
+      - npm-network
+
 networks:
-  npm-proxy:
-    external: true
+  npm-network:
     name: myworldconnect-proxy
+    driver: bridge
 ```
 
-Create the shared network once if it does not exist. Run this on the common Docker host, not inside either project directory:
+This is the intended network membership after removing the `heedfx-network` service attachment and its top-level external network declaration. Preserve the rest of the NPM Compose file. Do not rename the service or container.
 
-```bash
-docker network create myworldconnect-proxy
-```
-
-In the **separate NPM Compose project**, add the external network to the existing NPM service (preserve its current networks, volumes, ports, database and environment). For the standard service name `app` used by the jc21 image, the shape is:
-
-```yaml
-services:
-  app:
-    networks:
-      - default
-      - myworldconnect-proxy
-networks:
-  myworldconnect-proxy:
-    external: true
-    name: myworldconnect-proxy
-```
-
-If the NPM service has a different Compose name, apply the network to that actual service. Recreate only the NPM project during a planned change window after checking its current configuration; do not use `docker compose down` and do not combine its Compose file with the myWorldConnect Compose file. A running container can be attached immediately with `docker network connect myworldconnect-proxy <npm-container-name>`, but that attachment alone is not persistent across container recreation.
-
-The repository-root `docker-compose.yml` already attaches the application to this network. If using the alternative core stack, include the repository override file:
+The application must also join `myworldconnect-proxy`. The repository-root `docker-compose.yml` already declares this external network for the app. If using the alternative core stack, include the repository override:
 
 ```bash
 docker compose \
@@ -55,7 +58,9 @@ docker compose \
   up -d
 ```
 
-Do not run the root and core Compose stacks together; both use the `heedfx` project name.
+The override adds the app to the external `myworldconnect-proxy` network while retaining its existing default and private SeaweedFS client networks. Do not run the root and core Compose stacks together; both use the `heedfx` project name.
+
+Do not use `docker compose down` for either project. Recreate only the project whose configuration is intentionally changed, during a planned change window. A one-time `docker network connect` is not a substitute for a persistent Compose network declaration.
 
 ## NPM Proxy Host
 
@@ -102,11 +107,12 @@ The separate `infra/seaweedfs/s3-proxy.conf` must continue preserving the incomi
 ## Acceptance checks before production traffic
 
 1. Confirm NPM and `app` are both attached to `myworldconnect-proxy`; verify NPM resolves `app`.
-2. From the shared network, request `http://app:3000/api/health` and confirm a successful health response.
-3. Through every configured hostname, verify valid TLS, redirect to HTTPS, login, cookie persistence, logout and session expiry. Keep `AUTH_COOKIE_SECURE=true` for HTTPS production.
-4. Confirm NPM overwrites `X-Real-IP`: send requests from two known client IPs through the edge and verify rate-limit/audit attribution uses the actual client address. A direct request to the app with a forged `X-Real-IP` must not be possible from the public network.
-5. Upload an allowed creative (up to 2 MiB), retrieve it through the same-origin creative route, and verify the returned bytes. Confirm oversized and invalid files are rejected.
-6. Verify SeaweedFS master/filer/volume/admin/S3 ports are not published and cannot be reached from NPM's network.
-7. Recreate the NPM container and confirm its shared-network attachment remains. Repeat the app health and creative upload/download checks.
+2. Confirm NPM is **not** attached to `heedfx_default`, PostgreSQL, Redis, `seaweedfs-backend`, or `seaweedfs-client`.
+3. From the shared network, request `http://app:3000/api/health` and confirm a successful health response.
+4. Through every configured hostname, verify valid TLS, redirect to HTTPS, login, cookie persistence, logout and session expiry. Keep `AUTH_COOKIE_SECURE=true` for HTTPS production.
+5. Confirm NPM overwrites `X-Real-IP`: send requests from two known client IPs through the edge and verify rate-limit/audit attribution uses the actual client address. A direct request to the app with a forged `X-Real-IP` must not be possible from the public network.
+6. Upload an allowed creative (up to 2 MiB), retrieve it through the same-origin creative route, and verify the returned bytes. Confirm oversized and invalid files are rejected.
+7. Verify SeaweedFS master/filer/volume/admin/S3 ports are not published and cannot be reached from NPM's network.
+8. Recreate the NPM container and confirm its shared-network attachment remains. Repeat the app health and creative upload/download checks.
 
 A successful CI build is not a substitute for these checks on the actual NPM host. Do not change production proxy routing until a staging rehearsal passes.
