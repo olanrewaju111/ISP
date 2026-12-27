@@ -22,7 +22,12 @@ export function resolveDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string
     throw new Error("DATABASE_URL is required in production; refusing to fall back to SQLite");
   }
   const value = configured || DATABASE_URL_FALLBACK;
-  if (value.startsWith("file:")) return value;
+  if (value.startsWith("file:")) {
+    if (env.NODE_ENV === "production") {
+      throw new Error("Production DATABASE_URL must use PostgreSQL; refusing SQLite");
+    }
+    return value;
+  }
   if (/^postgres(?:ql)?:\/\//i.test(value)) return value;
   throw new Error("DATABASE_URL must use file:, postgres://, or postgresql://; refusing an unsupported database provider");
 }
