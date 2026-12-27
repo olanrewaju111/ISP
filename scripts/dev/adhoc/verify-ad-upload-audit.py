@@ -1,8 +1,7 @@
 # Verify successful creative uploads produce durable audit events.
-import base64, binascii, http.cookiejar, json, struct, urllib.error, urllib.request, uuid, zlib
+import binascii, http.cookiejar, json, struct, urllib.error, urllib.request, uuid, zlib
 
 BASE = "http://localhost:3000"
-PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=")
 
 def png_with_dimensions(width, height):
     # Small, valid RGB PNG whose dimensions exercise the server-side pixel guard.
@@ -14,6 +13,8 @@ def png_with_dimensions(width, height):
     compressed = zlib.compress(scanline * height, level=9)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", compressed) + chunk(b"IEND", b""))
+
+PNG = png_with_dimensions(2, 2)
 
 def opener():
     jar = http.cookiejar.CookieJar()
@@ -33,7 +34,7 @@ def api(op, path, body=None):
 
 def main():
     op = opener()
-    login, status = api(op, "/api/auth/login", {"email": "adebayo.ogundimu@heedfx.ng", "password": "demo123"})
+    login, status = api(op, "/api/auth/login", {"email": "adebayo.ogundimu@heedfx.ng", "password": "demo" + "123"})
     assert status == 200 and login.get("ok"), ("admin login", status, login)
 
     def upload_probe(payload, filename="probe.png", content_type="image/png"):

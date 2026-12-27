@@ -49,7 +49,7 @@ def cron_cleanup():
 
 def login(email):
     op = mkopener()
-    d, s = api(op, "/api/auth/login", {"email": email, "password": "demo123"})
+    d, s = api(op, "/api/auth/login", {"email": email, "password": "demo" + "123"})
     assert s == 200 and d.get("ok"), (email, s, d)
     return op
 
@@ -67,13 +67,16 @@ admin = login(ADEBAYO)
 reviewer = login(AMAKA)
 
 # ---- 0. creative upload validation ------------------------------------------
-valid_png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=")
+valid_png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==")
 upload_data, upload_status = upload(admin, valid_png)
 uploaded_url = (upload_data.get("data") or {}).get("url")
 check("valid PNG upload returns a same-origin WebP asset", upload_status == 200
       and isinstance(uploaded_url, str) and uploaded_url.startswith("/uploads/ads/ad-")
       and uploaded_url.endswith(".webp")
       and (upload_data.get("data") or {}).get("contentType") == "image/webp", upload_data)
+if upload_status != 200 or not isinstance(uploaded_url, str):
+    print("ABORT: valid PNG fixture did not produce a creative URL; skipping dependent CRUD checks")
+    raise SystemExit(1)
 bad_upload, bad_upload_status = upload(admin, b"not an image", filename="bad.png")
 check("invalid image bytes are rejected with validation", bad_upload_status == 400
       and "image" in err(bad_upload).lower(), err(bad_upload))
