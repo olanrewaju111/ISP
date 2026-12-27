@@ -61,8 +61,8 @@ jobs:
           npx prisma7 db push --schema prisma/schema.sqlite.prisma --skip-generate
       - name: Generate PostgreSQL client and create disposable PostgreSQL schema
         run: |
-          npm run generate:postgres
-          npx prisma7 db push --schema prisma/schema.postgres.prisma --skip-generate
+          DATABASE_URL="$PRISMA7_POSTGRES_URL" npm run generate:postgres
+          DATABASE_URL="$PRISMA7_POSTGRES_URL" npx prisma7 db push --schema prisma/schema.postgres.prisma --skip-generate
       - name: Bun 1.3 + SQLite/libSQL CRUD and query-event smoke
         run: npm run smoke:sqlite
       - name: Node 22 + PostgreSQL/pg CRUD, query-event and pool smoke
