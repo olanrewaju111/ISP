@@ -1,5 +1,5 @@
 // Provision lab RADIUS credentials on a seeded demo service (dev tooling only)
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 const svc = await db.service.findUnique({
   where: { networkIdentity: "abayoj.lek1" },
