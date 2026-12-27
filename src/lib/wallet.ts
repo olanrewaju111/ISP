@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
 import { auditInTx, newCorrelationId } from "@/lib/audit";
 import type { SessionUser } from "@/lib/auth";
-import type { Prisma } from "@prisma/client";
+import type { Prisma } from "@/lib/prisma-client";
 
 export type LedgerType = "FUNDING" | "PURCHASE" | "RENEWAL" | "ADJUSTMENT" | "REFUND" | "REVERSAL" | "VOUCHER_SALE" | "AGENT_FUNDING" | "AGENT_STOCK";
 
