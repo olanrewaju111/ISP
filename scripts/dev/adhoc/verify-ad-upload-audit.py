@@ -1,8 +1,8 @@
 # Verify successful creative uploads produce durable audit events.
-import base64, binascii, http.cookiejar, json, struct, urllib.error, urllib.request, uuid, zlib
+import binascii, http.cookiejar, json, struct, urllib.error, urllib.request, uuid, zlib
 
 BASE = "http://localhost:3000"
-PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==")
+PNG = png_with_dimensions(2, 2)
 
 def png_with_dimensions(width, height):
     # Small, valid RGB PNG whose dimensions exercise the server-side pixel guard.
