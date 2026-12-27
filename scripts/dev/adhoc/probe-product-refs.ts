@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const codes = ["PRD-ADV-RACE-mwmmmjv5", "PRD-ADV-RACE-mwmmmulz"];
 for (const code of codes) {
