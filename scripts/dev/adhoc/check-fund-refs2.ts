@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const acct = await db.customerAccount.findUnique({ where: { accountNumber: "HFX-A-0001" } });
 const wallet = await db.wallet.findUnique({ where: { customerAccountId: acct!.id } });
