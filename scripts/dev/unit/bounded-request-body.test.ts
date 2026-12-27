@@ -18,7 +18,7 @@ describe("readRequestBodyBounded", () => {
         controller.enqueue(new Uint8Array([1]));
         controller.close();
       },
-    });
+    }, { highWaterMark: 0 });
     const request = new Request("http://localhost/upload", {
       method: "POST",
       body,
