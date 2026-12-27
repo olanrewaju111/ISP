@@ -11,6 +11,7 @@ Isolated compatibility proof only. This package is deliberately not wired into t
 Run from this directory with Node 22, npm 11.21.3 and Bun:
 
 ```sh
+npm install --package-lock-only --ignore-scripts --no-audit --no-fund
 npm ci
 DATABASE_URL='file:./prisma7-adapter-spike.sqlite.db' npm run generate:sqlite
 DATABASE_URL='file:./prisma7-adapter-spike.sqlite.db' npm run generate:postgres
