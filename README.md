@@ -28,6 +28,8 @@ lab harness.
 bun install
 cp .env.example .env          # fill RADIUS_REST_SECRET + DATABASE_URL
 bunx prisma db push && bunx prisma db seed
+# Prisma 7 seeds only when explicitly requested; for a disposable seeded reset use:
+npm run db:reset:seeded  # set ALLOW_DEMO_SEED=true only for an isolated dev/test DB
 bun run dev                   # http://localhost:3000
 bun test scripts/dev/unit/    # unit gates
 ```
