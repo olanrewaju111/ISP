@@ -24,4 +24,4 @@ The PostgreSQL smoke test uses the Prisma schema to create only its dedicated `A
 
 The CI-generated `package-lock.json` and machine-readable npm audit report are uploaded as run artifacts; the workflow does not push generated files back to the branch.
 
-This spike intentionally tests only the adapter/client API, basic CRUD, DateTime/Float/integer/string fields, query events, and bounded PostgreSQL pool lifecycle. It does not validate the full app schema, migrations, transaction behavior, production query load, or deployment readiness.
+This spike validates only the isolated adapter/client API: separate SQLite and PostgreSQL schemas, CRUD across DateTime/Float/integer/string fields, query events, transaction rollback (including nested service-helper writes through the caller's TransactionClient), and bounded PostgreSQL pool lifecycle. It does not validate the full application schema, production migrations, production query load, or deployment readiness.
