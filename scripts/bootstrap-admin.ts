@@ -13,7 +13,7 @@
  *
  * The command is one-time: it refuses to run if ANY staff User already exists.
  */
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../src/lib/prisma-client";
 import { hashPassword } from "../src/lib/password-hash.mjs";
 
 const db = new PrismaClient();
