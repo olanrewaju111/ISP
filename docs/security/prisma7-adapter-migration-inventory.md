@@ -167,3 +167,22 @@ The current official Prisma v7 driver documentation shows `PrismaPg({ connection
 5. Migrate production Node ESM utilities and Docker targets; separately migrate Bun tools and shell-embedded probes.
 6. Migrate or retire the legacy CommonJS probe only after its operational purpose is confirmed.
 7. Regenerate the lockfile using trusted npm tooling, then run both runtime smoke tests, the complete CI matrix, and a fresh npm audit.
+
+## Security and compatibility findings confirmed against current upstream documentation
+
+- Prisma ORM 7.10.1 is the intended migration baseline to evaluate, not Prisma 8. The project must keep both SQLite and PostgreSQL operational; Prisma 7's SQLite support and Bun adapter are documented, while the earlier Prisma 8 GA scope was PostgreSQL-only. Do not widen this task into a Prisma 8 provider migration.
+- Prisma 7.10.1's `@prisma/config` dependency pins `effect@3.20.0`, which is still within the affected range for GHSA-7589-6fvf-x4pw. A narrowly scoped npm override to `effect@3.22.1` is a candidate only; verify the exact resolved graph, Prisma CLI behavior, lockfile reproducibility, and audit output before accepting it. Do not treat the override as proven safe merely because npm audit clears.
+- Prisma 7.10.1 uses `deepmerge-ts@8.0.2` in the current upstream config dependency graph, which is outside the reported vulnerable pre-8 range. Verify this against the actual lockfile after the upgrade.
+- Prisma 7 requires ESM. The package-wide `"type": "module"` upgrade is not a safe blind edit because this repository contains a legacy CommonJS `.js` probe and other JavaScript/config entrypoints. Inventory and migrate those explicitly, or isolate the legacy CommonJS file with a deliberate extension/config strategy.
+- The current SQLite URL has Prisma 6 query parameters `connection_limit=1` and `socket_timeout=60`. Do not assume these are honored by the libSQL driver adapter. Map them to supported driver settings where possible and test effective concurrency/timeout behavior rather than preserving query-string text cosmetically.
+- PostgreSQL adapter pools must be explicitly bounded. Prisma 7 driver adapters delegate pooling to the underlying driver, and the pg driver's timeout defaults differ from Prisma 6. Determine per-process pool size from replica/worker counts and the Postgres connection budget before enabling the adapter.
+
+### Upstream references checked 2026-12-27
+
+- Prisma 7 upgrade guide: https://www.prisma.io/docs/guides/upgrade-prisma-orm/v7
+- Prisma 7 driver adapters and custom output: https://www.prisma.io/docs/orm/v7/core-concepts/supported-databases/database-drivers
+- Prisma 7 SQLite and Bun/libSQL setup: https://www.prisma.io/docs/v7/prisma-orm/quickstart/sqlite
+- Prisma 7.10.1 release notes: https://github.com/prisma/orm/releases/tag/7.10.1
+- Upstream exact-pin issue for `effect`: https://github.com/prisma/orm/issues/31125
+
+This is a planning update only. It does not change dependencies, generated code, runtime behavior, database state, or deployment state.
