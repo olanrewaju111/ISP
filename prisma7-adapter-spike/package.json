@@ -7,7 +7,7 @@
     "generate:sqlite": "prisma7 generate --schema prisma/schema.sqlite.prisma",
     "generate:postgres": "prisma7 generate --schema prisma/schema.postgres.prisma",
     "smoke:sqlite": "bun scripts/sqlite-smoke.ts",
-    "smoke:postgres": "tsx scripts/postgres-smoke.ts"
+    "smoke:postgres": "node --import tsx scripts/postgres-smoke.ts"
   },
   "dependencies": {
     "@libsql/client": "0.17.4",
