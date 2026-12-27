@@ -1,0 +1,38 @@
+name: Regenerate isolated Sharp lockfile
+
+on:
+  push:
+    branches:
+      - security/sharp-0356
+
+permissions:
+  contents: write
+
+jobs:
+  regenerate-lockfile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pin npm version
+        run: npm install --global npm@11.21.3 --no-audit --no-fund
+      - name: Regenerate lockfile with npm
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Commit generated lockfile
+        env:
+          BRANCH_NAME: ${{ github.ref_name }}
+          EXPECTED_HEAD_MESSAGE: "chore(security): regenerate npm lockfile for sharp 0.35.6"
+        run: |
+          if git diff --quiet -- package-lock.json; then
+            echo "npm produced no package-lock.json changes."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package-lock.json
+          git commit -m "$EXPECTED_HEAD_MESSAGE"
+          git push origin "HEAD:$BRANCH_NAME"
