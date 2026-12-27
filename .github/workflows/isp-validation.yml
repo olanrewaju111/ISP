@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       SEAWEEDFS_IMAGE: chrislusf/seaweedfs@sha256:e2f5a9750ea534c63d7c15b0533d98fddb460685c30c735747756037a16c7219
+      NGINX_PROXY_IMAGE: nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
     services:
       postgres:
         image: postgres:16-alpine
@@ -120,6 +121,14 @@ jobs:
               exit 1
             fi
           done
+          proxy_image="$(grep -m1 -E '^[[:space:]]*image: nginx@' docker-compose.yml | sed -E 's/^[[:space:]]*image: //')"
+          production_proxy_image="$(grep -m1 -E '^[[:space:]]*image: nginx@' infra/production/docker-compose.yml | sed -E 's/^[[:space:]]*image: //')"
+          for configured in "$proxy_image" "$production_proxy_image"; do
+            if [ "$configured" != "$NGINX_PROXY_IMAGE" ]; then
+              echo "Compose pins $configured but CI validates $NGINX_PROXY_IMAGE" >&2
+              exit 1
+            fi
+          done
       - name: Verify pinned SeaweedFS release image signature
         run: |
           cosign verify \
@@ -175,8 +184,10 @@ jobs:
             -v "$DATA_VOLUME:/data" \
             ${SEAWEEDFS_IMAGE} /etc/seaweedfs/entrypoint.sh >/dev/null
           docker run -d --name "$PROXY" --network "$NETWORK" --network-alias seaweedfs-s3-proxy -p 8333:8333 \
+            --health-cmd "wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -Eq 'HTTP/[0-9.]+ [2-4][0-9]{2}'" \
+            --health-interval 2s --health-timeout 3s --health-retries 10 \
             -v "$PWD/infra/seaweedfs/s3-proxy.conf:/etc/nginx/conf.d/default.conf:ro" \
-            nginx@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236 >/dev/null
+            "$NGINX_PROXY_IMAGE" >/dev/null
           READY=0
           for i in $(seq 1 60); do
             CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:8333/ 2>/dev/null || true)
@@ -184,6 +195,22 @@ jobs:
             sleep 1
           done
           if [ "$READY" != "1" ]; then echo "SeaweedFS S3 proxy did not become ready"; exit 1; fi
+          PROXY_HEALTHY=0
+          for i in $(seq 1 30); do
+            HEALTH="$(docker inspect -f '{{.State.Health.Status}}' "$PROXY" 2>/dev/null || true)"
+            if [ "$HEALTH" = "healthy" ]; then PROXY_HEALTHY=1; break; fi
+            if [ "$HEALTH" = "unhealthy" ]; then
+              docker inspect -f '{{json .State.Health}}' "$PROXY" >&2
+              docker logs "$PROXY" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ "$PROXY_HEALTHY" != "1" ]; then
+            echo "Nginx S3 proxy healthcheck did not become healthy" >&2
+            docker inspect -f '{{json .State.Health}}' "$PROXY" >&2 || true
+            exit 1
+          fi
           FOREIGN_BUCKET_OUTPUT="$(printf 's3.bucket.create -name mwc-app-must-not-create\n' | docker exec -i "$CONTAINER" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 2>&1)"
           printf '%s\\n' "$FOREIGN_BUCKET_OUTPUT"
           if printf '%s\\n' "$FOREIGN_BUCKET_OUTPUT" | grep -qi 'error:'; then
@@ -314,8 +341,10 @@ jobs:
           # Recreate the proxy so it resolves the replacement container's IP.
           docker rm -f "$PROXY" >/dev/null
           docker run -d --name "$PROXY" --network "$NETWORK" --network-alias seaweedfs-s3-proxy -p 8333:8333 \
+            --health-cmd "wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -Eq 'HTTP/[0-9.]+ [2-4][0-9]{2}'" \
+            --health-interval 2s --health-timeout 3s --health-retries 10 \
             -v "$PWD/infra/seaweedfs/s3-proxy.conf:/etc/nginx/conf.d/default.conf:ro" \
-            nginx@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236 >/dev/null
+            "$NGINX_PROXY_IMAGE" >/dev/null
           RESTORED_READY=0
           for i in $(seq 1 60); do
             CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:8333/ 2>/dev/null || true)
@@ -323,6 +352,22 @@ jobs:
             sleep 1
           done
           test "$RESTORED_READY" = "1" || { echo "Restored SeaweedFS S3 endpoint did not become ready"; exit 1; }
+          RESTORED_PROXY_HEALTHY=0
+          for i in $(seq 1 30); do
+            HEALTH="$(docker inspect -f '{{.State.Health.Status}}' "$PROXY" 2>/dev/null || true)"
+            if [ "$HEALTH" = "healthy" ]; then RESTORED_PROXY_HEALTHY=1; break; fi
+            if [ "$HEALTH" = "unhealthy" ]; then
+              docker inspect -f '{{json .State.Health}}' "$PROXY" >&2
+              docker logs "$PROXY" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ "$RESTORED_PROXY_HEALTHY" != "1" ]; then
+            echo "Restored Nginx S3 proxy healthcheck did not become healthy" >&2
+            docker inspect -f '{{json .State.Health}}' "$PROXY" >&2 || true
+            exit 1
+          fi
           SEAWEEDFS_RESTORE_MANIFEST="$RESTORE_MANIFEST" bun scripts/dev/verify-seaweedfs-volume-restore.ts verify
 
           DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp_advertising" bunx prisma generate --schema prisma/schema.postgres.prisma
