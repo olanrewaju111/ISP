@@ -70,3 +70,6 @@ server.log
 *.bak
 *.bak-*
 *.backup-*
+
+# Generated Prisma 7 clients (created by prisma generate; never hand-edit)
+/src/generated/prisma/

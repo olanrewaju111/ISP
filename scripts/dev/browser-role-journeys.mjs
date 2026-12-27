@@ -161,10 +161,26 @@ try {
 
   // 5. Public hotspot: malicious redirect parameters remain inert; invalid vouchers fail safely.
   await context.clearCookies();
+  // Wait for the client-side portal bootstrap (plans API) before interacting.
+  // domcontentloaded + a visible server-rendered heading does not guarantee
+  // React hydration has attached the controlled voucher input's onChange.
+  const hotspotBootstrap = page.waitForResponse(response =>
+    response.url().includes("/api/hotspot/plans") && response.request().method() === "GET" && response.ok(),
+    { timeout: 20000 }
+  );
   await page.goto(BASE + "/hotspot?dst=javascript%3Aalert%281%29&nas=NAS-LKK-01&mac=00%3A11%3A22%3A33%3A44%3A55&ip=10.32.0.99", { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "MyWorldConnect" }).waitFor({ timeout: 15000 });
+  await hotspotBootstrap;
   assert.equal(await page.locator("a[href^='javascript:']").count(), 0, "untrusted javascript redirect must never enter DOM links");
-  await page.locator("#vcode").fill("HFXV-0000-0000-0000");
+  const voucherInput = page.locator("#vcode");
+  await voucherInput.fill("HFXV-0000-0000-0000");
+  await page.waitForFunction(() => {
+    const input = document.querySelector("#vcode");
+    const button = [...document.querySelectorAll("button")].find(node => node.textContent?.trim() === "Connect");
+    return input instanceof HTMLInputElement &&
+      input.value === "HFXV-0000-0000-0000" &&
+      button instanceof HTMLButtonElement && !button.disabled;
+  }, { timeout: 10000 });
   await page.getByRole("button", { name: "Connect" }).click();
   await page.locator(".border-red-200.bg-red-50").waitFor({ timeout: 10000 });
   const hotspotBody = await page.locator("body").innerText();

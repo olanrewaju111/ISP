@@ -2,7 +2,7 @@
 // the two ACTIVE demo agents with funding so the portal is usable immediately.
 // Idempotent: wallet creation is by unique agentId; funding uses fixed
 // references so re-running cannot double-credit (FR-WAL-005 dedupe guard).
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 
 const SEED_FUNDS: Record<string, number> = {

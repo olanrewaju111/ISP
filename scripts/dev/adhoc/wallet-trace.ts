@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const rows = await db.walletLedger.findMany({
   where: { walletId: "cmwjwn9xm018nsk6j2v1xd7t3" },

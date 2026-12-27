@@ -1,5 +1,5 @@
 // Adhoc: inspect hotspot services with 5A/5B suffix + claim audits (§25 debug).
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const svcs = await db.service.findMany({
   where: { OR: [{ networkIdentity: { contains: "5A" } }, { networkIdentity: { contains: "5B" } }] },

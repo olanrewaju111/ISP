@@ -28,6 +28,8 @@ lab harness.
 bun install
 cp .env.example .env          # fill RADIUS_REST_SECRET + DATABASE_URL
 bunx prisma db push && bunx prisma db seed
+# Prisma 7 seeds only when explicitly requested; for a disposable seeded reset use:
+npm run db:reset:seeded  # set ALLOW_DEMO_SEED=true only for an isolated dev/test DB
 bun run dev                   # http://localhost:3000
 bun test scripts/dev/unit/    # unit gates
 ```
@@ -47,6 +49,16 @@ loopback on `${HFX_APP_PORT:-3000}`; use the provided Nginx site example in
 through the host firewall; allow RADIUS UDP ports only from authorized NASes.
 Required production env: `POSTGRES_PASSWORD`, `RADIUS_REST_SECRET`, `HFX_NAS_CREDENTIAL_KEY`,
 `HFX_HOTSPOT_RECOVERY_PEPPER`, `HFX_HOTSPOT_CREDENTIAL_KEY` and the enforcement cron secret.
+`HFX_DATABASE_POOL_MAX` sets the PostgreSQL pool cap per Node process (default 10; valid 1–50);
+budget it across app replicas and one-shot utilities against PostgreSQL `max_connections`.
+`AUTH_COOKIE_SECURE` controls the Secure attribute on authentication cookies. It defaults to `true`
+in production; set it to `false` only for an intentionally HTTP-only environment. When set to `true`,
+all relevant application hostnames must be served end-to-end over HTTPS and cookie/session browser
+journeys must pass. The environment value is explicit and is not changed by this documentation.
+Prisma ORM 7.10.1 uses separate generated SQLite/libSQL and PostgreSQL/pg clients. Run
+`npm run db:generate` after schema changes; production uses the PostgreSQL schema and
+`prisma migrate deploy` only (never `db push`). The CLI datasource is configured in
+`prisma.config.ts`, and the runtime adapter is selected from `DATABASE_URL`.
 Each ONLINE NAS must have its own 64-character hexadecimal RADIUS/CoA secret saved in Admin → Network;
 that exact per-device value must match the router's `/radius` entry and incoming CoA configuration.
 The lab Compose profile continues to use `NAS_RADIUS_SECRET` for its isolated fixture.

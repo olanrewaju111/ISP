@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const svc = await db.service.findMany({ where: { code: { startsWith: "HFX-S-" } }, select: { code: true } });
 const nonNum = svc.filter((s) => !/^[0-9]+$/.test(s.code.slice("HFX-S-".length)));

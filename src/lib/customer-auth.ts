@@ -12,7 +12,7 @@ import { hashSessionToken, isSessionDigest } from "@/lib/session-token";
 import { bearerTokenFromHeader } from "@/lib/logout-policy";
 import { CUSTOMER_SESSION_CAP, isSessionExpired, pickSessionEvictions } from "@/lib/session-policy";
 import { maxNumericSuffix } from "@/lib/sequence";
-import type { Customer, CustomerAccount, CustomerPortalUser } from "@prisma/client";
+import type { Customer, CustomerAccount, CustomerPortalUser } from "@/lib/prisma-client";
 
 export const CUSTOMER_COOKIE = "hfx_customer_session";
 const SESSION_MIN = 60 * 24 * 14; // customer apps get long-lived sessions

@@ -1,7 +1,7 @@
 // Verify the e2e RADIUS session state after the lab NAS acceptance run
 // (FreeRADIUS acct_unique hashes User-Name,Acct-Session-ID,NAS-IP-Address,NAS-Identifier)
 import { createHash } from "node:crypto";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 
 // FreeRADIUS acct_unique hashes User-Name,Acct-Session-ID,NAS-IP-Address,NAS-Identifier;

@@ -16,7 +16,7 @@
 //       payment sweep and the cap frees up (allocatedCount restored)
 //   [7] ALLOCATE on a walk-in promo is refused (portal-only channel)
 // Usage: bun scripts/dev/verify-walkin-promos.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { settlePayment } from "../../src/lib/payments/settle";
 import { runAllProcessors } from "../../src/lib/processors";
 

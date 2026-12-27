@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { writeFile, chmod } from "node:fs/promises";
 import { resolve } from "node:path";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client.ts";
 import { hashPassword } from "../../src/lib/password-hash.mjs";
 
 const databaseUrl = process.env.DATABASE_URL ?? "";

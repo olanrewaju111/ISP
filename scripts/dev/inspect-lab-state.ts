@@ -1,5 +1,5 @@
 // Inspect lab seed state before RADIUS verification (dev tooling)
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 
 const svc = await db.service.findUnique({

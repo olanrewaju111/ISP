@@ -17,7 +17,7 @@
 // Counters (totalFunded/totalSpent) are re-derived from committed ledger sums.
 // Idempotent: no-ops when balance == replay. Usage:
 //   bun scripts/dev/adhoc/repair-customer-wallet-replay.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 import { creditWallet, debitWallet } from "@/lib/wallet";
 import { audit, newCorrelationId } from "@/lib/audit";
 

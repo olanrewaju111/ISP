@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const payouts = await db.agentPayout.findMany({ orderBy: { createdAt: "asc" }, include: { agent: { select: { code: true, commissionRate: true } } } });
 for (const p of payouts) {

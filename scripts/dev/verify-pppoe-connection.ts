@@ -13,7 +13,7 @@
 //
 // Prereq: bash scripts/dev/boot-portal-lab.sh   (app :3000 + FreeRADIUS :1812)
 // Usage:  bun scripts/dev/verify-pppoe-connection.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { randomBytes, scryptSync, randomInt } from "node:crypto";
 
 const db = new PrismaClient();

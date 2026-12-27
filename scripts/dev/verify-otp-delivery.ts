@@ -18,7 +18,7 @@
 //   8. unconfigured provider → honest FAILED legs ("not configured"), no throw
 //   9. notification engine WHATSAPP channel routes through Commtunnel
 // Usage: bun scripts/dev/verify-otp-delivery.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { randomBytes } from "node:crypto";
 import { registerCustomerIdentity, verifyContactCode, requestPasswordReset, resetPassword, verifyCustomerPassword, loginCustomer, customerFromToken, otpEchoEnabled } from "../../src/lib/customer-auth";
 import { dispatchOtp } from "../../src/lib/otp-delivery";

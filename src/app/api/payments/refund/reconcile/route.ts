@@ -2,7 +2,7 @@
 // Confirmation requires a provider/manual reference and explicit evidence note.
 // A request being accepted or submitted is never sufficient to confirm it.
 import { NextRequest } from "next/server";
-import type { Prisma } from "@prisma/client";
+import type { Prisma } from "@/lib/prisma-client";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { auditInTx } from "@/lib/audit";

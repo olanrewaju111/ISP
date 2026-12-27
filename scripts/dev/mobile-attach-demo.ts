@@ -1,5 +1,5 @@
 // Attach a portal identity to a seeded demo account (dev tooling for app testing)
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { createHash } from "node:crypto";
 const db = new PrismaClient();
 const hash = (pw: string) => createHash("sha256").update(`hfx-portal:${pw}`).digest("hex");

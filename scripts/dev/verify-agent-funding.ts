@@ -22,7 +22,7 @@
 // Restores the demo values at the end — the probe is idempotent. The restore
 // also repairs lazy-created rows that predate the category/label fix (first
 // probe pass filed them under GENERAL).
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { FUNDING_CATEGORY, FUNDING_DEMO, FUNDING_KEYS, FUNDING_SETTING_SPECS } from "../../src/lib/funding";
 
 const BASE = "http://localhost:3000";

@@ -1,6 +1,6 @@
 // GET/POST/PATCH/DELETE /api/products — FR-PRD-001..010 (CRUD incl. pricing/profit edits)
 import { NextRequest } from "next/server";
-import { Prisma } from "@prisma/client";
+import { Prisma } from "@/lib/prisma-client";
 import { requirePermission, requireUser, assertPermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";

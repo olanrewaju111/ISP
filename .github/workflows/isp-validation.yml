@@ -37,6 +37,8 @@ jobs:
         run: npm install --global npm@11.21.3 --no-audit --no-fund
       - name: Install locked dependencies
         run: npm ci
+      - name: Enforce blocking root dependency audit
+        run: npm audit --audit-level=moderate
       - name: Report complete npm dependency audit
         if: always()
         continue-on-error: true
@@ -111,7 +113,9 @@ jobs:
           bun run db:postgres:check
           bunx prisma validate --schema prisma/schema.prisma
           DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma validate --schema prisma/schema.postgres.prisma
-          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.postgres.prisma --script > /dev/null
+          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma migrate diff --from-empty --to-schema prisma/schema.postgres.prisma --script > /dev/null
+      - name: Generate both Prisma 7 provider clients
+        run: npm run db:generate
       - name: Unit tests
         run: bun run test:unit
       - name: TypeScript check
@@ -252,6 +256,11 @@ jobs:
           HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
         run: bun scripts/dev/verify-auth-session-concurrency.ts
       - name: Production application build
+        # Next evaluates database-backed route modules during build. Supply a
+        # disposable URL so production mode fails closed without using SQLite;
+        # this build-only URL is never a production credential or live database.
+        env:
+          DATABASE_URL: postgresql://build:build@127.0.0.1:5432/build
         run: bun run build
 
   infrastructure:
@@ -334,6 +343,7 @@ jobs:
         run: |
           docker build --target run -f infra/production/Dockerfile -t myworldconnect-app-ci .
           docker build --target migrate -f infra/production/Dockerfile -t myworldconnect-migrate-ci .
+          docker build --target bootstrap -f infra/production/Dockerfile -t myworldconnect-bootstrap-ci .
 
       - name: Run production container with isolated PostgreSQL and Redis
         env:

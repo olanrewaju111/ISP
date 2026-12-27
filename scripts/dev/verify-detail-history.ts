@@ -7,7 +7,7 @@
 // (21st POST in the window → 429 RATE_LIMITED).
 // Demo customer keeps its budget clean for the browser walkthrough; the flood
 // test runs on a dedicated probe identity.
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const BASE = "http://localhost:3000";
 const db = new PrismaClient();
 

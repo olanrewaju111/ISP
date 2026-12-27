@@ -47,7 +47,7 @@ const sale = await api(agentToken, "/api/vouchers", {
 }) as { items: { code: string; retailNaira: number }[]; agentName: string };
 
 // --- one AVAILABLE central-stock code for the negative test ---
-const { PrismaClient } = await import("@prisma/client");
+const { PrismaClient } = await import("../../src/lib/prisma-client");
 const db = new PrismaClient();
 const available = await db.voucher.findFirst({
   where: { productId: dayPass.id, status: "AVAILABLE" },

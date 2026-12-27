@@ -5,12 +5,13 @@
 // the source of financial truth. Money stays integer kobo; state fields stay
 // validated strings (the app-layer enums are unchanged on PostgreSQL).
 generator client {
-  provider = "prisma-client-js"
+  provider = "prisma-client"
+  output   = "../src/generated/prisma/postgres"
+  moduleFormat = "esm"
 }
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 // ============================================================

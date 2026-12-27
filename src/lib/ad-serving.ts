@@ -6,7 +6,7 @@
 //   effective window (FR-ADV-002) · budget headroom for the next event.
 // Budget exhaustion and window expiry never 4xx/5xx the public endpoints —
 // they simply stop counting, so a dead campaign degrades to a silent pixel.
-import type { Prisma } from "@prisma/client";
+import type { Prisma } from "@/lib/prisma-client";
 import { db } from "@/lib/db";
 import { viewerHashOf, withinEffectiveWindow, budgetAllowsNextEvent, sanitizeCreativeText, hasCreativeText } from "@/lib/advertising";
 

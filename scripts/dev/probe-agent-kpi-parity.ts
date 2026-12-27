@@ -18,7 +18,7 @@
 //
 // Usage: bun scripts/dev/probe-agent-kpi-parity.ts [--json <path>]
 //        (writes a human report to stdout; optional machine summary JSON)
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { buildAgentReport, PURCHASE_ID_CAP } from "@/lib/reports/agent";
 import { buildAgentsLeague } from "@/lib/reports/agents";
 import { buildFinanceReport } from "@/lib/reports/finance";

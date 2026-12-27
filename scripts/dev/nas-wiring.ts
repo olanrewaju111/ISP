@@ -10,7 +10,7 @@
 //
 //       [--api-base https://<nas-ip>] [--api-user hfx-api] (set NAS_API_SECRET in environment)
 //   bun scripts/dev/nas-wiring.ts --code NAS-LKK-01            # print only
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { isIP } from "node:net";
 import { decryptNasSecret, encryptNasSecret } from "@/lib/nas-credentials";
 
