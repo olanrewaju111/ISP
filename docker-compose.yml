@@ -67,7 +67,7 @@ services:
   # `db push` against a live deployment causes drift the next deploy trips on.
   # Private single-node SeaweedFS storage. Only the S3 gateway is reachable by the app.
   seaweedfs:
-    image: chrislusf/seaweedfs@sha256:e2f5a9750ea534c63d7c15b0533d98fddb460685c30c735756037a16c7219
+    image: chrislusf/seaweedfs@sha256:e2f5a9750ea534c63d7c15b0533d98fddb460685c30c735747756037a16c7219
     entrypoint: ["/bin/sh", "/etc/seaweedfs/entrypoint.sh"]
     environment:
       SEAWEEDFS_S3_ACCESS_KEY: ${SEAWEEDFS_S3_ACCESS_KEY:?set SEAWEEDFS_S3_ACCESS_KEY in .env}
