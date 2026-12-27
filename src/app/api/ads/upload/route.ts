@@ -22,8 +22,11 @@ import { audit } from "@/lib/audit";
 import sharp from "sharp";
 import { deleteAdCreative, isSeaweedFsStorageEnabled, putAdCreative } from "@/lib/seaweedfs-s3";
 import { logEvent } from "@/lib/observability";
+import { readRequestBodyBounded } from "@/lib/bounded-request-body";
 
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB — plenty for a 1200x675 banner at WebP quality
+const MAX_MULTIPART_OVERHEAD_BYTES = 64 * 1024;
+const MAX_REQUEST_BODY_BYTES = MAX_BYTES + MAX_MULTIPART_OVERHEAD_BYTES;
 
 function sniffedImageKind(buf: Buffer): "png" | "jpg" | "webp" | null {
   if (buf.length < 12) return null;
@@ -39,7 +42,7 @@ export async function POST(req: NextRequest) {
   return handle(async () => {
     const user = await requirePermission(req, "advertising.write");
     await enforceRateLimitStrict(`ad-upload:${user.userId}`, 20, 10 * 60_000);
-    const form = await req.formData();
+    // Bound the complete multipart stream before invoking formData(), which\n    // otherwise buffers the entire request before file.size can be checked.\n    let boundedBody: Uint8Array;\n    try {\n      boundedBody = await readRequestBodyBounded(req, MAX_REQUEST_BODY_BYTES);\n    } catch (error) {\n      if (error instanceof RangeError) {\n        throw new ApiError("VALIDATION", "Multipart upload must be 2 MB or smaller, including form overhead", 413);\n      }\n      throw error;\n    }\n    const boundedRequest = new Request(req.url, { method: "POST", headers: req.headers, body: boundedBody });\n    const form = await boundedRequest.formData();
     const file = form.get("file");
     if (!(file instanceof File)) {
       throw new ApiError("VALIDATION", "Attach the banner image in the 'file' field of a multipart form", 400);
