@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const ag1 = await db.agent.findFirst({ where: { code: "AG-001" } });
 const wallet = await db.wallet.findUnique({ where: { agentId: ag1!.id } });
