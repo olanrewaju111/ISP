@@ -1,0 +1,15 @@
+# Optional Compose override for the core production stack when the edge is
+# a containerized Nginx Proxy Manager attached to myworldconnect-proxy.
+# Use with infra/production/docker-compose.yml; do not combine with root
+# docker-compose.yml (the root stack already declares this network).
+services:
+  app:
+    networks:
+      - default
+      - seaweedfs-client
+      - proxy
+
+networks:
+  proxy:
+    external: true
+    name: myworldconnect-proxy
