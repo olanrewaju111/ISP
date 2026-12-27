@@ -181,7 +181,7 @@ services:
       REDIS_URL: redis://redis:6379
       NODE_ENV: production
       # Preserve the current HTTP-only deployment setting; set true only after HTTPS is enforced end to end.
-      AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-false}"
+      AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-true}"
       HFX_EXPOSE_OTP_IN_RESPONSE: ""   # OTP echo auto-off in production — keep it off
       # AAA REST shared secret — REQUIRED. Must equal the FreeRADIUS REST module
       # header (injected there at boot). Generate per deployment:
@@ -358,54 +358,3 @@ services:
 
           if grep -Eq '__RADIUS_REST_SECRET__|__NAS_RADIUS_SECRET__' \
             "$${RUNTIME_RADDB}/sites-enabled/heedfx" \
-            "$${RUNTIME_RADDB}/clients.generated.conf"; then
-            echo "Unresolved FreeRADIUS secret placeholder" >&2
-            exit 1
-          fi
-
-          freeradius -C -d "$${RUNTIME_RADDB}" ||
-            { echo "FreeRADIUS configuration validation failed" >&2; exit 1; }
-
-          exec freeradius -d "$${RUNTIME_RADDB}" -f
-
-
-    volumes:
-      - ./infra/freeradius/etc:/etc/raddb
-    depends_on:
-      app:
-        condition: service_healthy
-      radius-client-render:
-        condition: service_completed_successfully
-    ports:
-      # Bind AAA only to the server's private LAN address, never wildcard interfaces.
-      # Host firewall additionally allowlists exact NAS source IPs.
-      - "${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_AUTH_PORT:-1812}:1812/udp"
-      - "${HFX_RADIUS_BIND_IP:-10.22.32.10}:${HFX_RADIUS_ACCT_PORT:-1813}:1813/udp"
-    restart: unless-stopped
-
-  adminer:
-    image: adminer:4
-    profiles: ["tools"]
-    environment:
-      ADMINER_DEFAULT_SERVER: postgres
-    depends_on:
-      postgres:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:${HFX_ADMINER_PORT:-8081}:8080"
-    restart: unless-stopped
-
-volumes:
-  seaweedfs-data:
-  pgdata:
-  redisdata:
-  aduploads:
-
-networks:
-  seaweedfs-backend:
-    internal: true
-  seaweedfs-client:
-    internal: true
-  proxy:
-    external: true
-    name: myworldconnect-proxy
