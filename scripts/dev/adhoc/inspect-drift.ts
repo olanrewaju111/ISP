@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const wallets = await db.wallet.findMany({ where: { agentId: { not: null } }, include: { agent: { select: { code: true } } } });
 for (const w of wallets) {
