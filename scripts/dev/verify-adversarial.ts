@@ -26,7 +26,7 @@
 //   AX-67      concurrent customer service creation respects the 12-line cap
 // Mixes HTTP probes against the running dev server with lib/DB-level checks
 // (bun resolves @/ aliases). Fixtures are neutralised at the end.
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 
 const { hashPassword, verifyPassword, isLegacyHash } = await import("../../src/lib/auth");

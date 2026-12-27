@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { decryptNasSecret, encryptNasSecret, isEncryptedNasSecret } from "@/lib/nas-credentials";
 
 const db = new PrismaClient();

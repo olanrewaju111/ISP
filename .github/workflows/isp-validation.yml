@@ -37,6 +37,8 @@ jobs:
         run: npm install --global npm@11.21.3 --no-audit --no-fund
       - name: Install locked dependencies
         run: npm ci
+      - name: Enforce blocking root dependency audit
+        run: npm audit --audit-level=moderate
       - name: Report complete npm dependency audit
         if: always()
         continue-on-error: true
@@ -111,7 +113,9 @@ jobs:
           bun run db:postgres:check
           bunx prisma validate --schema prisma/schema.prisma
           DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma validate --schema prisma/schema.postgres.prisma
-          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.postgres.prisma --script > /dev/null
+          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma migrate diff --from-empty --to-schema prisma/schema.postgres.prisma --script > /dev/null
+      - name: Generate both Prisma 7 provider clients
+        run: npm run db:generate
       - name: Unit tests
         run: bun run test:unit
       - name: TypeScript check

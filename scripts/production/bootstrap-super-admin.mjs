@@ -2,7 +2,7 @@
 // One-time, operator-run production SUPER_ADMIN bootstrap.
 // Run only through the dedicated Docker Compose bootstrap-admin profile.
 import { createInterface } from "node:readline";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client.ts";
 import { hashPassword } from "../../src/lib/password-hash.mjs";
 
 const prisma = new PrismaClient();

@@ -12,7 +12,7 @@
 // Restores the fixture to ACTIVE at the end; the probe user is idempotent.
 // Also pins the funding money-guard parity: 3-decimal amounts are REJECTED
 // (the old Math.round path silently funded a different amount than typed).
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { hashPassword } from "@/lib/auth";
 import { agentSellVoucher } from "@/lib/voucher";
 

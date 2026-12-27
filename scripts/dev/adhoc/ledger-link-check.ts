@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const rows = await db.walletLedger.findMany({ where: { type: "AGENT_STOCK" }, select: { reference: true, amount: true, note: true, status: true } });
 console.log("AGENT_STOCK rows:", rows.length);

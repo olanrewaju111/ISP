@@ -1,5 +1,5 @@
 // Query recent RADIUS sessions + events + audit rejects (verification helper)
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 const sessions = await db.radiusSession.findMany({ orderBy: { startedAt: "desc" }, take: 3 });
 for (const s of sessions) console.log(`session ${s.sessionKey} user=${s.username} status=${s.status} in=${s.inputOctetsMb.toFixed(2)}MB out=${s.outputOctetsMb.toFixed(2)}MB t=${s.sessionTimeSec}s`);

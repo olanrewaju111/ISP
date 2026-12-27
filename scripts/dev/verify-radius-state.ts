@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 const sessions = await db.radiusSession.findMany({
   orderBy: { startedAt: "desc" }, take: 3,

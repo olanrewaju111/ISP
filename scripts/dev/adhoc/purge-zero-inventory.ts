@@ -6,7 +6,7 @@
 //   - quantitySold === 0 (no recorded sales history)
 //   - the product has ZERO vouchers backing the quantity (phantom aggregate —
 //     the race-verification sweeps reverted the vouchers but left the counter)
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 
 const db = new PrismaClient();
 const prefixes = process.argv.slice(2).length > 0 ? process.argv.slice(2) : ["PRD-VERIFY-", "PRD-ADV-"];

@@ -4,7 +4,7 @@
 // then asserts: the mobile detail endpoint returns truncated=true with exactly
 // the newest 200 messages, and the portal UI renders the amber banner instead
 // of presenting a clipped thread as complete.
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const BASE = "http://localhost:3000";
 const db = new PrismaClient();
 

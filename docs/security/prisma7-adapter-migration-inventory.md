@@ -239,3 +239,41 @@ Consequences:
 - The isolated legacy stage probe is not an app runtime constructor. Preserve its standalone-layout verification or replace it with an equivalent test of the new generated-client output; do not silently drop it.
 
 This audit narrows the migration: root-wide ESM conversion is not justified merely by Prisma 7's ESM generated client. The actual generated-client loader and every production utility still require an explicit CI proof.
+
+
+## Root application Prisma 7 migration implementation (2026-12-27)
+
+The isolated spike gates above are now satisfied, and the root migration has been started on the separate draft branch `security/prisma7-runtime-migration` (stacked on the adapter-proof branch). This is implementation work only; it has not been merged or deployed.
+
+### Implemented on the migration branch
+
+- Root `@prisma/client` and `prisma` are pinned to 7.10.1.
+- Root dependencies add `@prisma/adapter-pg`, `@prisma/adapter-libsql`, `@libsql/client`, `dotenv`, and `tsx`.
+- Narrow dependency overrides are `effect@3.22.1` and `mysql2@3.25.0`; the generated npm lockfile resolves `deepmerge-ts@8.0.2`.
+- Root lockfile was generated with npm 11.21.3. The exact root `npm audit --audit-level=moderate` blocking CI step passed with zero findings on run 52114604045.
+- Both schemas use `provider = "prisma-client"` and distinct ESM output directories: `src/generated/prisma/sqlite` and `src/generated/prisma/postgres`.
+- Root `prisma.config.ts` owns the CLI datasource URL; schema datasource blocks no longer embed `url`.
+- `src/lib/prisma-client.ts` is the single provider-aware constructor/factory. It selects SQLite/libSQL for `file:` URLs and PostgreSQL/pg for `postgres://` or `postgresql://`; unsupported schemes fail closed.
+- Shared `src/lib/db.ts` still uses the global singleton and preserves query/error/warn event logging. SQL parameter payloads are not enabled.
+- The 92 `@prisma/client` import files and 80 direct `new PrismaClient` sites have been routed through the compatibility factory; production Node ESM utilities use `node --import tsx`.
+- Production Docker targets now generate both clients for bootstrap and RADIUS renderer processes, and the normal app build generates both clients before Next compilation.
+- CI now generates both provider clients before unit tests/type-check and enforces the root dependency audit.
+
+### SQLite URL compatibility correction
+
+The first root integration attempt exposed a real adapter incompatibility: `@libsql/client` rejects Prisma 6 URL parameters `connection_limit` and `socket_timeout`. The adapter must not receive those parameters verbatim.
+
+The factory now translates the legacy values into the libSQL driver configuration:
+- `connection_limit=1` becomes `concurrency: 1`.
+- `socket_timeout=60` becomes the local SQLite `timeout: 60000` milliseconds (busy/lock wait).
+- Other URL parameters are preserved.
+- Malformed or excessive values fail closed.
+
+A dedicated unit test covers mapping, preservation of other parameters, and invalid-bound rejection. The full integration rerun is run 52114920964. This correction is based on the libSQL client's documented `concurrency` and local-file `timeout` options, not on passing unsupported URL query parameters.
+
+### Validation evidence and outstanding gates
+
+- Run 52114604045: root Prisma 7 clean audit, both schema validations, both generated clients, all 640 unit tests, TypeScript, production app/migration/NAS images, and isolated production-container health/auth checks passed. The application integration setup failed because of the unsupported legacy SQLite URL parameters described above; this is corrected in the subsequent commit and is being revalidated on run 52114920964.
+- The isolated adapter proof in PR #107 remains green, including Bun/SQLite, Node/PostgreSQL, Node ESM loader, transaction rollback, transaction-client reuse, bounded pool lifecycle and zero-finding isolated audit.
+- Do not accept the migration until the corrected SQLite integration journey, full hotspot/accounting/gateway suite, PostgreSQL concurrency journeys, final production build, Docker targets, and exact root audit all pass on the same final commit.
+- Production migration/rollback rehearsal, staging restore, and production deployment remain separate approval gates. No production schema migration or data change is authorized by this branch.

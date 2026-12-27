@@ -162,7 +162,7 @@ assert(plain.accept === true && typeof plain.reply?.["Mikrotik-Address-List"] ==
 
 // ---------- [5] honest enforcement audit ----------
 console.log("[5] enforcement audit row");
-const { PrismaClient } = await import("@prisma/client");
+const { PrismaClient } = await import("../../src/lib/prisma-client");
 const db = new PrismaClient();
 const log = await db.enforcementLog.findFirst({
   where: { operation: "SOCIAL_SCOPE_APPLY", detail: { contains: listName as string } },

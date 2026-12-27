@@ -6,7 +6,7 @@
  * payments, voucher batches & agent inventory, promotions, RADIUS sessions,
  * support tickets, notifications, audit trail, advertising entities.
  */
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../src/lib/prisma-client";
 import { createHash, randomBytes } from "node:crypto";
 // §38: single source of truth for the funding-instruction keys/labels/defaults
 // (pure module — safe to import from the seed).

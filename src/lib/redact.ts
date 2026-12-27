@@ -4,7 +4,7 @@
 // detail endpoints must project them away instead of leaking the full row to
 // every holder of a broad read permission (subscriptions.read is held by
 // SUPPORT_AGENT and FINANCE_MANAGER, not only by network operators).
-import type { NASDevice, Service } from "@prisma/client";
+import type { NASDevice, Service } from "@/lib/prisma-client";
 
 /**
  * NAS device projection safe for non-network roles: identity + operational

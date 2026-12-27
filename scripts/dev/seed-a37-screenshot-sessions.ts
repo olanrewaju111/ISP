@@ -1,7 +1,7 @@
 // Seed 2 illustrative "other device" sessions on the DEMO AGENT so the §37
 // Devices & sign-in card has rows to render in browser screenshots. Harness
 // fixture only — tokens are hashed dummies, never live credentials.
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { hashSessionToken } from "@/lib/session-token";
 
 const db = new PrismaClient();

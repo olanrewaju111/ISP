@@ -4,7 +4,7 @@
 //    excluded categories (free/promotional/unlimited/complimentary never qualify)
 //  - add the PRD-FLEX-30 monthly rollover demo plan when missing
 // Idempotent — safe to re-run. Usage: bun scripts/dev/enable-rollover-defaults.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 
 const GB = 1024;

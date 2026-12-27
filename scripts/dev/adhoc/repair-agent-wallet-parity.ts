@@ -14,7 +14,7 @@
 // printed. Idempotent: gaps of 0 write nothing.
 //
 // Usage: bun scripts/dev/adhoc/repair-agent-wallet-parity.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 import { debitWallet } from "@/lib/wallet";
 import { audit, newCorrelationId } from "@/lib/audit";
 

@@ -12,7 +12,7 @@
 //   7. a foreign device on a live code is still refused (BR-016 regression).
 //   8. negatives: duplicate email 409, short password VALIDATION.
 // Usage: bun scripts/dev/verify-portal-register.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 
 const db = new PrismaClient();
 const BASE = "http://127.0.0.1:3000";

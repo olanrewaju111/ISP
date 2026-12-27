@@ -1,41 +1,21 @@
-import { PrismaClient } from '@prisma/client'
+import { PrismaClient } from './prisma-client'
 import { createHash } from 'node:crypto'
 import { isLogEnabled, logEvent } from '@/lib/observability'
 
 const globalForPrisma = globalThis as unknown as {
-  __hfxPrisma?: PrismaClient
+  __hfxPrisma?: InstanceType<typeof PrismaClient>
   __hfxPrismaObservabilityBound?: boolean
 }
 
-// SQLite serialises writes. Keep its single-connection settings scoped to
-// SQLite URLs; PostgreSQL must retain its own pool configuration.
-const DB_URL =
-  process.env.DATABASE_URL ||
-  "file:/home/z/my-project/db/custom.db?connection_limit=1&socket_timeout=60"
-
-function configureDatabaseUrl(url: string): string {
-  if (!url.startsWith("file:")) return url;
-
-  const [base, query = ""] = url.split("?", 2);
-  const params = new URLSearchParams(query);
-
-  if (!params.has("connection_limit")) params.set("connection_limit", "1");
-  if (!params.has("socket_timeout")) params.set("socket_timeout", "60");
-
-  return `${base}?${params.toString()}`;
-}
-
-function makeClient(): PrismaClient {
+function makeClient(): InstanceType<typeof PrismaClient> {
   return new PrismaClient({
-    datasources: { db: { url: configureDatabaseUrl(DB_URL) } },
     log: [
       { emit: "event", level: "error" },
       { emit: "event", level: "warn" },
       { emit: "event", level: "query" },
     ],
-  })
+  });
 }
-
 export const db = globalForPrisma.__hfxPrisma ?? makeClient()
 
 // Record query fingerprints/timings only; never persist raw SQL parameters.

@@ -14,6 +14,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund --fetch-ret
 # exit immediately ("No pending migrations"), so it is safe on every `up`.
 FROM deps AS migrate
 WORKDIR /app
+COPY prisma.config.ts ./
 COPY prisma ./prisma
 CMD ["npx", "prisma", "migrate", "deploy", "--schema", "prisma/schema.postgres.prisma"]
 
@@ -21,11 +22,14 @@ CMD ["npx", "prisma", "migrate", "deploy", "--schema", "prisma/schema.postgres.p
 # Compose `bootstrap` profile and reuses the app's shared password hash module.
 FROM deps AS bootstrap
 WORKDIR /app
+COPY prisma.config.ts ./
 COPY prisma ./prisma
 COPY scripts/production/bootstrap-super-admin.mjs ./scripts/production/
 COPY src/lib/password-hash.mjs ./src/lib/
-RUN npx prisma generate --schema prisma/schema.postgres.prisma
-CMD ["node", "scripts/production/bootstrap-super-admin.mjs"]
+COPY src/lib/prisma-client.ts ./src/lib/
+RUN DATABASE_URL=file:./.prisma-generate.sqlite.db npx prisma generate --schema prisma/schema.prisma \
+ && DATABASE_URL=postgresql://prisma:prisma@127.0.0.1:5432/prisma npx prisma generate --schema prisma/schema.postgres.prisma
+CMD ["node", "--import", "tsx", "scripts/production/bootstrap-super-admin.mjs"]
 
 # One-shot renderer for the production FreeRADIUS client allowlist. It
 # decrypts each ONLINE NAS's per-record credential and writes a mode-0600
@@ -33,10 +37,13 @@ CMD ["node", "scripts/production/bootstrap-super-admin.mjs"]
 FROM deps AS radius-config
 WORKDIR /app
 ENV DATABASE_URL="postgresql://build:build@localhost:5432/build"
+COPY prisma.config.ts ./
 COPY prisma ./prisma
 COPY scripts/maintenance/render-freeradius-clients.mjs ./scripts/maintenance/
-RUN npx prisma generate --schema prisma/schema.postgres.prisma
-CMD ["node", "scripts/maintenance/render-freeradius-clients.mjs"]
+COPY src/lib/prisma-client.ts ./src/lib/
+RUN npx prisma generate --schema prisma/schema.prisma \
+ && npx prisma generate --schema prisma/schema.postgres.prisma
+CMD ["node", "--import", "tsx", "scripts/maintenance/render-freeradius-clients.mjs"]
 
 FROM node:22-alpine AS build
 WORKDIR /app
@@ -44,8 +51,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 # DATABASE_URL is only needed at runtime; a dummy value satisfies prisma generate.
 ENV DATABASE_URL="postgresql://build:build@localhost:5432/build"
-RUN npx prisma generate --schema prisma/schema.postgres.prisma \
- && npm run build
+RUN npm run build
 
 FROM node:22-alpine AS run
 WORKDIR /app

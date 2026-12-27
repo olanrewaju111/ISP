@@ -1,5 +1,5 @@
 // Verification: voucher expiry set at generation + SLA sweep escalation
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 
 const vouchers = await db.voucher.findMany({

@@ -66,12 +66,13 @@ if (!/generator client \{[^}]*\}/.test(head) || !/datasource db \{[^}]*\}/.test(
 const out =
   header +
   `generator client {
-  provider = "prisma-client-js"
+  provider = "prisma-client"
+  output   = "../src/generated/prisma/postgres"
+  moduleFormat = "esm"
 }
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 ` +
