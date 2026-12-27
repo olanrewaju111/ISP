@@ -5,11 +5,8 @@
 # Steps:
 #   1. Fresh .zcode-site/stage from the standalone build output
 #   2. Copy the seeded SQLite database into the stage
-#   3. Dereference symlinked directories (the packer's visited-set skips a
-#      symlink target it has already packed under another path — e.g. the
-#      Prisma 7 clients are generated under src/generated/prisma for both
-#      SQLite/libSQL and PostgreSQL/pg; Next standalone tracing must retain
-#      the generated modules and their adapter dependencies.
+#   3. Preserve the generated Prisma 7 SQLite/PostgreSQL clients and adapter
+#      dependencies included by Next standalone output tracing
 #   4. Write start.sh (standalone server on 0.0.0.0:$PORT with SQLite in $DATA_DIR)
 #   5. Guard: no .env files in the stage
 set -euo pipefail
