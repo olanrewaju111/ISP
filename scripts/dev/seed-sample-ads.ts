@@ -9,7 +9,7 @@
 // ACTIVE with creative text + image), so the slider on /hotspot serves them
 // immediately.
 // Usage: bun scripts/dev/seed-sample-ads.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 
 const ADVERTISER = "Spectrum Media NG";
