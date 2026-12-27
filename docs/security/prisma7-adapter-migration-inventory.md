@@ -211,3 +211,31 @@ The next implementation unit must prove, independently of the application import
 7. The spike's exact lockfile passes `npm audit --audit-level=moderate`; any `effect` override is narrowly scoped and tested against the Prisma CLI.
 
 Do not switch `src/lib/db.ts`, the 92 generated-type import sites, or production Docker targets until this isolated spike is green.
+
+
+## Isolated Prisma 7 adapter spike results (2026-12-27)
+
+The separate draft PR #107 now contains the isolated Prisma 7.10.1 adapter proof. Exact-head CI run 52109699511 completed successfully:
+
+- Bun 1.3.4 + SQLite/libSQL: generated client, disposable schema, CRUD, query events, explicit rollback, and a nested service helper reusing the caller's `Prisma.TransactionClient`.
+- Node 22 + PostgreSQL/pg: generated client, disposable schema, CRUD, query events, explicit rollback, nested service transaction-client reuse, and bounded pool shutdown.
+- Isolated npm audit: zero critical/high/moderate/low findings across the generated lockfile's 212 dependency nodes. The verified graph includes `deepmerge-ts@8.0.2`, `effect@3.22.1`, and `mysql2@3.25.0`.
+- The same exact-head run passed all 640 unit tests, TypeScript, hotspot recovery/accounting/gateway integration, renewal rollback/concurrency/idempotency, advertising budget concurrency, staff/customer session-cap concurrency, production application build, production app/migration image builds, and isolated production-container health/auth checks. Infrastructure checks included Compose, secret injection, FreeRADIUS, and NAS renderer build.
+
+Important scope boundary: these are isolated adapter proofs and existing-app CI on the spike branch. The root app still uses Prisma 6; its Prisma dependency findings remain unresolved until the application-wide migration is completed and audited on the exact root lockfile. The full latest docs-only head is being revalidated in run 52110236054. Do not interpret the isolated clean audit as clearing the root application audit.
+
+Transaction coverage proves rollback and transaction-client reuse; it does not yet prove high-contention concurrent transaction semantics on both adapters. Existing app PostgreSQL concurrency tests pass under the current Prisma 6 runtime. Those critical wallet/payment/voucher/session concurrency journeys must be repeated after the root Prisma 7 migration before acceptance.
+
+
+## Runtime module-format audit (2026-12-27)
+
+A recursive Git tree audit of the PR #105 baseline found 11 tracked `.js` files. Ten contain CommonJS `require()` usage; the review-report generator and its helpers also use `module.exports`. One `.js` file (`scripts/dev/test-guard-creative-image-url.js`) is already ESM. The legacy `scripts/dev/probe-stage-prisma.js` is an isolated CommonJS deploy-stage probe; it verifies a packaged standalone client without parent `node_modules`.
+
+Consequences:
+- Do not add root `"type": "module"` as a blanket Prisma 7 fix. It would reinterpret the 10 CommonJS files and could break document/report tooling and the stage probe.
+- Prefer keeping the root package module mode unchanged. Prisma CLI config and generated-client execution must be tested under the actual CLI/Bun/Node ESM loaders.
+- If a future tool genuinely requires package-wide ESM, first rename each CommonJS entrypoint/module to `.cjs` (including internal `require("./...")` graph references) and update every caller; do not rename only the top-level script.
+- Production Node `.mjs` utilities can be tested with the Node ESM loader approach in the spike (`node --import tsx ...`) before making that loader part of production commands. Keep `tsx` in production dependencies only if those production utilities require it.
+- The isolated legacy stage probe is not an app runtime constructor. Preserve its standalone-layout verification or replace it with an equivalent test of the new generated-client output; do not silently drop it.
+
+This audit narrows the migration: root-wide ESM conversion is not justified merely by Prisma 7's ESM generated client. The actual generated-client loader and every production utility still require an explicit CI proof.
