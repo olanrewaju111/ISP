@@ -100,6 +100,19 @@ if [ -n "$(docker compose --profile maintenance ps -q storage-migrate)" ]; then
   exit 1
 fi
 
+# Always attempt to restore service availability if any backup step fails.
+# Set the flag before stopping so a partial stop is also recovered.
+SERVICES_STOPPED=1
+restore_services() {
+  local rc=$?
+  if [ "$SERVICES_STOPPED" -eq 1 ]; then
+    echo "Restoring Compose service availability..." >&2
+    docker compose up -d || echo "WARNING: automatic service restart failed; run 'docker compose up -d' manually" >&2
+  fi
+  return "$rc"
+}
+trap restore_services EXIT
+
 # Quiesce all application and scheduled writers before taking the snapshots.
 docker compose stop app hotspot-enforcement fup-reconcile ad-creative-cleanup radius-client-render
 
@@ -134,6 +147,8 @@ echo "Coordinated backup created: $BACKUP_DIR"
 
 # Restore service availability only after all three artifacts verify.
 docker compose up -d
+SERVICES_STOPPED=0
+trap - EXIT
 ```
 
 Protect the backup directory as production data. Store an encrypted off-host copy and retain the exact application image/commit plus the matching `SEAWEEDFS_FILER_SIGNING_KEY`, S3 credentials, database credentials, and other deployment secrets in the approved secret manager. Never put `.env` or plaintext secrets in the backup archive or Git.
