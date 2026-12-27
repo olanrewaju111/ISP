@@ -42,7 +42,19 @@ export async function POST(req: NextRequest) {
   return handle(async () => {
     const user = await requirePermission(req, "advertising.write");
     await enforceRateLimitStrict(`ad-upload:${user.userId}`, 20, 10 * 60_000);
-    // Bound the complete multipart stream before invoking formData(), which\n    // otherwise buffers the entire request before file.size can be checked.\n    let boundedBody: Uint8Array;\n    try {\n      boundedBody = await readRequestBodyBounded(req, MAX_REQUEST_BODY_BYTES);\n    } catch (error) {\n      if (error instanceof RangeError) {\n        throw new ApiError("VALIDATION", "Multipart upload must be 2 MB or smaller, including form overhead", 413);\n      }\n      throw error;\n    }\n    const boundedRequest = new Request(req.url, { method: "POST", headers: req.headers, body: boundedBody });\n    const form = await boundedRequest.formData();
+    // Bound the complete multipart stream before invoking formData(), which
+    // otherwise buffers the entire request before file.size can be checked.
+    let boundedBody: Uint8Array;
+    try {
+      boundedBody = await readRequestBodyBounded(req, MAX_REQUEST_BODY_BYTES);
+    } catch (error) {
+      if (error instanceof RangeError) {
+        throw new ApiError("VALIDATION", "Multipart upload must be 2 MB or smaller, including form overhead", 413);
+      }
+      throw error;
+    }
+    const boundedRequest = new Request(req.url, { method: "POST", headers: req.headers, body: boundedBody });
+    const form = await boundedRequest.formData();
     const file = form.get("file");
     if (!(file instanceof File)) {
       throw new ApiError("VALIDATION", "Attach the banner image in the 'file' field of a multipart form", 400);
