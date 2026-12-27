@@ -110,7 +110,26 @@ try {
   assert.ok(afterRetry.every((row) => row.creativeImageUrl === successObjectUrl), "retry did not restore all matching references");
   assert.ok((await readFile(successPath)).length > 0, "retry deleted the legacy source file");
 
-  console.log("SeaweedFS migration dry-run, checksum verification, conflict and oversized-file fail-closed, multi-reference update, source retention, and idempotent retry passed.");
+  // A placement may be created after an earlier migration pass has already
+  // scanned this filename. Because the legacy source is retained, a later
+  // apply must discover and migrate that late reference without re-uploading
+  // or changing the already-verified object.
+  const latePlacement = await db.advertisementPlacement.create({
+    data: {
+      campaignId,
+      surface: "CAPTIVE_PORTAL",
+      name: "migration late-reference QA",
+      creativeImageUrl: successUrl,
+    },
+  });
+  placementIds.push(latePlacement.id);
+  const lateRetry = runMigration(true);
+  assert.equal(lateRetry.status, 0, `late-reference migration retry failed:\\n${lateRetry.output}`);
+  const afterLateRetry = await db.advertisementPlacement.findUnique({ where: { id: latePlacement.id } });
+  assert.equal(afterLateRetry?.creativeImageUrl, successObjectUrl, "late-created placement was not migrated on rerun");
+  assert.ok((await readFile(successPath)).length > 0, "late-reference retry deleted the legacy source file");
+
+  console.log("SeaweedFS migration dry-run, checksum verification, conflict and oversized-file fail-closed, multi-reference update, source retention, idempotent retry, and late-reference reconciliation passed.");
 } finally {
   if (placementIds.length) await db.advertisementPlacement.deleteMany({ where: { id: { in: placementIds } } }).catch(() => undefined);
   if (campaignId) await db.advertisingCampaign.delete({ where: { id: campaignId } }).catch(() => undefined);
