@@ -150,6 +150,10 @@ Protect the backup directory as production data. Store an encrypted off-host cop
 
 The CI workflow performs a disposable coordinated PostgreSQL + SeaweedFS + legacy-volume cold restore and verifies a creative survives a fresh volume and container. The staging rehearsal above is still required before production cutover because it validates the real deployment host, volume names, credentials, operational backup retention, and application traffic.
  
+### Image provenance gate
+
+Both runtime images are pinned by digest, and CI verifies SeaweedFS's Sigstore release signature. The Nginx S3 gateway is also digest-pinned and exercised by the CI healthcheck and signed S3 round-trip, but the current workflow does not cryptographically verify Nginx publisher provenance. Treat that as an explicit pre-production supply-chain gate: verify a publisher signature/attestation for the exact Nginx digest, or evaluate a signed alternative such as Chainguard or Docker Hardened Images and rerun the proxy compatibility tests before changing the pin. A digest pin proves artifact identity, not who built or published it.
+
 ## Bring-up sequence (unified stack)
 
 1. **Refresh the PostgreSQL schema variant** (regenerate after every canonical
