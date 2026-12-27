@@ -42,6 +42,7 @@
     "scripts",
     "mobile",
     "infra",
-    "skills"
+    "skills",
+    "prisma7-adapter-spike"
   ]
 }
