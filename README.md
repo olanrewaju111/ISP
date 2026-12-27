@@ -47,6 +47,14 @@ loopback on `${HFX_APP_PORT:-3000}`; use the provided Nginx site example in
 through the host firewall; allow RADIUS UDP ports only from authorized NASes.
 Required production env: `POSTGRES_PASSWORD`, `RADIUS_REST_SECRET`, `HFX_NAS_CREDENTIAL_KEY`,
 `HFX_HOTSPOT_RECOVERY_PEPPER`, `HFX_HOTSPOT_CREDENTIAL_KEY` and the enforcement cron secret.
+`HFX_DATABASE_POOL_MAX` sets the PostgreSQL pool cap per Node process (default 10; valid 1–50);
+budget it across app replicas and one-shot utilities against PostgreSQL `max_connections`.
+Keep `AUTH_COOKIE_SECURE=false` for the current HTTP-only deployment; only enable it after HTTPS
+is end-to-end and cookie/session browser journeys pass.
+Prisma ORM 7.10.1 uses separate generated SQLite/libSQL and PostgreSQL/pg clients. Run
+`npm run db:generate` after schema changes; production uses the PostgreSQL schema and
+`prisma migrate deploy` only (never `db push`). The CLI datasource is configured in
+`prisma.config.ts`, and the runtime adapter is selected from `DATABASE_URL`.
 Each ONLINE NAS must have its own 64-character hexadecimal RADIUS/CoA secret saved in Admin → Network;
 that exact per-device value must match the router's `/radius` entry and incoming CoA configuration.
 The lab Compose profile continues to use `NAS_RADIUS_SECRET` for its isolated fixture.
