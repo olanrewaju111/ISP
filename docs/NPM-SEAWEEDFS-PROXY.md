@@ -19,13 +19,27 @@ networks:
     name: myworldconnect-proxy
 ```
 
-Create the shared network once if it does not exist:
+Create the shared network once if it does not exist. Run this on the common Docker host, not inside either project directory:
 
 ```bash
 docker network create myworldconnect-proxy
 ```
 
-For an already-running NPM container, `docker network connect myworldconnect-proxy <npm-container-name>` can be used as a temporary/immediate attachment. Make the same change in NPM's Compose definition so it persists after recreation.
+In the **separate NPM Compose project**, add the external network to the existing NPM service (preserve its current networks, volumes, ports, database and environment). For the standard service name `app` used by the jc21 image, the shape is:
+
+```yaml
+services:
+  app:
+    networks:
+      - default
+      - myworldconnect-proxy
+networks:
+  myworldconnect-proxy:
+    external: true
+    name: myworldconnect-proxy
+```
+
+If the NPM service has a different Compose name, apply the network to that actual service. Recreate only the NPM project during a planned change window after checking its current configuration; do not use `docker compose down` and do not combine its Compose file with the myWorldConnect Compose file. A running container can be attached immediately with `docker network connect myworldconnect-proxy <npm-container-name>`, but that attachment alone is not persistent across container recreation.
 
 The repository-root `docker-compose.yml` already attaches the application to this network. If using the alternative core stack, include the repository override file:
 
