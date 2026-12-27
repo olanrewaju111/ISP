@@ -73,7 +73,7 @@ services:
   # Expose only the S3 API to the application. Master, filer, volume and
   # admin endpoints remain on the backend-only network.
   seaweedfs-s3-proxy:
-    image: ${SEAWEEDFS_PROXY_IMAGE:-nginx:1.28-alpine}
+    image: nginx@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
     depends_on:
       seaweedfs:
         condition: service_healthy
