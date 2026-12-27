@@ -27,8 +27,8 @@ COPY prisma ./prisma
 COPY scripts/production/bootstrap-super-admin.mjs ./scripts/production/
 COPY src/lib/password-hash.mjs ./src/lib/
 COPY src/lib/prisma-client.ts ./src/lib/
-RUN npx prisma generate --schema prisma/schema.prisma \
- && npx prisma generate --schema prisma/schema.postgres.prisma
+RUN DATABASE_URL=file:./.prisma-generate.sqlite.db npx prisma generate --schema prisma/schema.prisma \
+ && DATABASE_URL=postgresql://prisma:prisma@127.0.0.1:5432/prisma npx prisma generate --schema prisma/schema.postgres.prisma
 CMD ["node", "--import", "tsx", "scripts/production/bootstrap-super-admin.mjs"]
 
 # One-shot renderer for the production FreeRADIUS client allowlist. It
@@ -51,8 +51,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 # DATABASE_URL is only needed at runtime; a dummy value satisfies prisma generate.
 ENV DATABASE_URL="postgresql://build:build@localhost:5432/build"
-RUN npx prisma generate --schema prisma/schema.postgres.prisma \
- && npm run build
+RUN npm run build
 
 FROM node:22-alpine AS run
 WORKDIR /app
