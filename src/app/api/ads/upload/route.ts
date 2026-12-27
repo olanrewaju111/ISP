@@ -19,7 +19,7 @@ import { randomUUID } from "crypto";
 import { handle, ok, ApiError, requirePermission } from "@/lib/api";
 import { enforceRateLimitStrict } from "@/lib/rate-limit";
 import { audit } from "@/lib/audit";
-import sharp from "sharp";
+import sharp, { type Metadata } from "sharp";
 
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB — plenty for a 1200x675 banner at WebP quality
 
@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
     // EXIF/metadata, rejects malformed/polyglot inputs and caps decoded pixels
     // to protect the portal/browser from decompression bombs.
     let output: Buffer;
-    let outputMetadata: sharp.Metadata;
+    let outputMetadata: Metadata;
     try {
       const image = sharp(input, { limitInputPixels: 16_000_000, failOn: "error" });
       const metadata = await image.metadata();
