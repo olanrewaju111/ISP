@@ -239,3 +239,7 @@ Consequences:
 - The isolated legacy stage probe is not an app runtime constructor. Preserve its standalone-layout verification or replace it with an equivalent test of the new generated-client output; do not silently drop it.
 
 This audit narrows the migration: root-wide ESM conversion is not justified merely by Prisma 7's ESM generated client. The actual generated-client loader and every production utility still require an explicit CI proof.
+
+## Mainline integration note (2026-12-27)
+
+The Sharp/dependency cleanup candidate was merged into `main` as commit `700530d0d0d06f52b532c8eee6137f6acef989a8`. This documentation-only inventory is now retargeted to `main`; it does not authorize a production schema migration or deployment. The root Prisma 7 implementation and dual-adapter proof are being reviewed together in PR #107. Production migration still requires an isolated production-like PostgreSQL rehearsal, backup/restore verification, and full post-migration journeys before deployment.
