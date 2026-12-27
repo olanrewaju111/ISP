@@ -1,9 +1,9 @@
-import { PrismaClient } from '@prisma/client'
+import { PrismaClient } from './prisma-client'
 import { createHash } from 'node:crypto'
 import { isLogEnabled, logEvent } from '@/lib/observability'
 
 const globalForPrisma = globalThis as unknown as {
-  __hfxPrisma?: PrismaClient
+  __hfxPrisma?: InstanceType<typeof PrismaClient>
   __hfxPrismaObservabilityBound?: boolean
 }
 
