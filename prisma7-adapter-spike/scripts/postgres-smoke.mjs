@@ -26,19 +26,6 @@ prisma.$on("query", () => {
 });
 
 try {
-  await prisma.$executeRawUnsafe(`
-    CREATE TABLE IF NOT EXISTS "AdapterProbe" (
-      "id" TEXT PRIMARY KEY,
-      "name" TEXT NOT NULL,
-      "count" INTEGER NOT NULL DEFAULT 0,
-      "score" DOUBLE PRECISION NOT NULL,
-      "note" TEXT,
-      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      "updatedAt" TIMESTAMP(3) NOT NULL
-    )
-  `);
-  await prisma.$executeRawUnsafe('CREATE INDEX IF NOT EXISTS "AdapterProbe_name_idx" ON "AdapterProbe"("name")');
-
   const suffix = randomUUID();
   const created = await prisma.adapterProbe.create({
     data: { name: `node-postgres-${suffix}`, count: 2, score: 1.25, note: "created" },
