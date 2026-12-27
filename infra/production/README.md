@@ -45,9 +45,11 @@ one-shot Node utilities against PostgreSQL `max_connections`, leaving capacity
 for administration and maintenance. Driver connection timeout is 5 seconds
 and idle timeout is 10 seconds.
 
-Keep `AUTH_COOKIE_SECURE=false` in the current HTTP-only deployment. Do not
-flip it to true until HTTPS is end-to-end for the relevant hostnames and the
-cookie/session browser journeys have been revalidated.
+`AUTH_COOKIE_SECURE` explicitly controls the authentication-cookie Secure attribute. The Compose
+and `.env.example` default is `true`; set it to `false` only for an intentionally HTTP-only
+installation. With `true`, every relevant application hostname must use end-to-end HTTPS and the
+cookie/session browser journeys must pass. Changing this default does not alter an existing host's
+`.env`; verify that file and the resolved Compose configuration during each environment rollout.
 
 ## Bring-up sequence (unified stack)
 
