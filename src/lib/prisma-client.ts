@@ -18,7 +18,7 @@ const DATABASE_URL_FALLBACK =
 
 function databaseUrl(): string {
   const value = process.env.DATABASE_URL?.trim() || DATABASE_URL_FALLBACK;
-  if (value.startsWith("file:")) return configureSqliteUrl(value);
+  if (value.startsWith("file:")) return value;
   if (/^postgres(?:ql)?:\/\//i.test(value)) return value;
   throw new Error("DATABASE_URL must use file:, postgres://, or postgresql://; refusing an unsupported database provider");
 }
