@@ -2,7 +2,6 @@
 import binascii, http.cookiejar, json, struct, urllib.error, urllib.request, uuid, zlib
 
 BASE = "http://localhost:3000"
-PNG = png_with_dimensions(2, 2)
 
 def png_with_dimensions(width, height):
     # Small, valid RGB PNG whose dimensions exercise the server-side pixel guard.
@@ -14,6 +13,8 @@ def png_with_dimensions(width, height):
     compressed = zlib.compress(scanline * height, level=9)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", compressed) + chunk(b"IEND", b""))
+
+PNG = png_with_dimensions(2, 2)
 
 def opener():
     jar = http.cookiejar.CookieJar()
