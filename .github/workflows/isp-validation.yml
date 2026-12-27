@@ -15,7 +15,7 @@ jobs:
     # Playwright's pinned Chromium build does not support Ubuntu 26.04 yet.
     runs-on: ubuntu-24.04
     env:
-      SEAWEEDFS_IMAGE: chrislusf/seaweedfs@sha256:e2f5a9750ea534c63d7c15b0533d98fddb460685c30c735756037a16c7219
+      SEAWEEDFS_IMAGE: chrislusf/seaweedfs@sha256:e2f5a9750ea534c63d7c15b0533d98fddb460685c30c735747756037a16c7219
     services:
       postgres:
         image: postgres:16-alpine
