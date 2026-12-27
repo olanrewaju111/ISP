@@ -9,7 +9,7 @@
 // into a bogus agentId is 404 (was 500), (8) truncation honesty flags, (9) no
 // secret-bearing fields in any agent-session payload, (10) staff-only writes
 // stay 403 for agents.
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { hashPassword } from "@/lib/auth";
 const BASE = "http://localhost:3000";
 const db = new PrismaClient();
