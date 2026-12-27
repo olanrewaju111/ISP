@@ -21,7 +21,9 @@
     "test:integration:hotspot-recovery": "bun scripts/dev/verify-hotspot-recovery.ts",
     "db:generate:sqlite": "DATABASE_URL=file:./.prisma-generate.sqlite.db prisma generate --schema prisma/schema.prisma",
     "db:generate:postgres": "DATABASE_URL=postgresql://prisma:prisma@127.0.0.1:5432/prisma prisma generate --schema prisma/schema.postgres.prisma",
-    "prebuild": "npm run db:generate"
+    "prebuild": "npm run db:generate",
+    "db:seed": "prisma db seed",
+    "db:reset:seeded": "npm run db:reset && npm run db:seed"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
