@@ -21,8 +21,8 @@ describe("Prisma 7 database URL policy", () => {
     expect(resolveDatabaseUrl({ NODE_ENV: "production", DATABASE_URL: "postgresql://db/app" })).toBe(
       "postgresql://db/app",
     );
-    expect(resolveDatabaseUrl({ NODE_ENV: "production", DATABASE_URL: "file:/tmp/test.db" })).toBe(
-      "file:/tmp/test.db",
+    expect(() => resolveDatabaseUrl({ NODE_ENV: "production", DATABASE_URL: "file:/tmp/test.db" })).toThrow(
+      "Production DATABASE_URL must use PostgreSQL",
     );
   });
 });
