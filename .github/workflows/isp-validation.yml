@@ -313,6 +313,7 @@ jobs:
           test "$RESTORED_READY" = "1" || { echo "Restored SeaweedFS S3 endpoint did not become ready"; exit 1; }
           SEAWEEDFS_RESTORE_MANIFEST="$RESTORE_MANIFEST" bun scripts/dev/verify-seaweedfs-volume-restore.ts verify
 
+          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp_advertising" bunx prisma generate --schema prisma/schema.postgres.prisma
           bunx prisma generate --schema prisma/schema.prisma
           bunx prisma db push --schema prisma/schema.prisma --accept-data-loss
           bun scripts/dev/verify-seaweedfs-migration.ts
