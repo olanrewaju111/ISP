@@ -17,6 +17,7 @@ server.log
 # everything the Next build does not need
 node_modules
 .next
+prisma7-adapter-spike
 .git
 .gitignore
 docs
