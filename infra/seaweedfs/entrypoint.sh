@@ -7,9 +7,9 @@ set -eu
 : "${WEED_ADMIN_PASSWORD:?WEED_ADMIN_PASSWORD is required}"
 : "${WEED_JWT_FILER_SIGNING_KEY:?WEED_JWT_FILER_SIGNING_KEY is required}"
 
-# The runtime identity can only read/write/list objects in the advertising
-# bucket. The trusted startup control plane provisions that bucket when absent;
-# S3 auto-create is disabled so the app cannot create arbitrary buckets.
+# The runtime identity can read and write objects only in the advertising
+# bucket; it has no List or bucket-administration permission. The trusted
+# startup control plane provisions the bucket; S3 auto-create stays disabled.
 printf '%s' "$SEAWEEDFS_S3_ACCESS_KEY" | grep -Eq '^[0-9a-fA-F]{40}$' || {
   echo "SEAWEEDFS_S3_ACCESS_KEY must be 40 hexadecimal characters" >&2
   exit 1
