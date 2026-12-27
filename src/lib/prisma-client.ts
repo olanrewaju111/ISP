@@ -23,13 +23,44 @@ function databaseUrl(): string {
   throw new Error("DATABASE_URL must use file:, postgres://, or postgresql://; refusing an unsupported database provider");
 }
 
-function configureSqliteUrl(value: string): string {
+export function parseSqliteAdapterOptions(value: string): {
+  url: string;
+  concurrency: number;
+  timeout: number;
+} {
   const separator = value.indexOf("?");
   const base = separator < 0 ? value : value.slice(0, separator);
   const params = new URLSearchParams(separator < 0 ? "" : value.slice(separator + 1));
-  if (!params.has("connection_limit")) params.set("connection_limit", "1");
-  if (!params.has("socket_timeout")) params.set("socket_timeout", "60");
-  return `${base}?${params.toString()}`;
+
+  // Prisma 6's SQLite URL options are not libSQL URL parameters. Translate
+  // them to the equivalent @libsql/client controls rather than forwarding
+  // unsupported query parameters to the driver.
+  const concurrencyRaw = params.get("connection_limit") ?? "1";
+  const timeoutSecondsRaw = params.get("socket_timeout") ?? "60";
+  params.delete("connection_limit");
+  params.delete("socket_timeout");
+
+  if (!/^[1-9][0-9]*$/.test(concurrencyRaw)) {
+    throw new Error("SQLite connection_limit must be a positive integer");
+  }
+  const concurrency = Number(concurrencyRaw);
+  if (!Number.isSafeInteger(concurrency) || concurrency > 20) {
+    throw new Error("SQLite connection_limit must be between 1 and 20");
+  }
+  if (!/^[1-9][0-9]*$/.test(timeoutSecondsRaw)) {
+    throw new Error("SQLite socket_timeout must be a positive number of seconds");
+  }
+  const timeoutSeconds = Number(timeoutSecondsRaw);
+  if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds > 3600) {
+    throw new Error("SQLite socket_timeout must be between 1 and 3600 seconds");
+  }
+
+  const remainingQuery = params.toString();
+  return {
+    url: remainingQuery ? `${base}?${remainingQuery}` : base,
+    concurrency,
+    timeout: timeoutSeconds * 1000,
+  };
 }
 
 function postgresPoolOptions() {
@@ -53,7 +84,7 @@ export function createPrismaClient(options: ClientOptions = {}): PostgresClient 
   const log = options.log;
 
   if (url.startsWith("file:")) {
-    const adapter = new PrismaLibSql({ url });
+    const adapter = new PrismaLibSql(parseSqliteAdapterOptions(url));
     return new SqlitePrismaClient({ adapter, ...(log ? { log } : {}) }) as unknown as PostgresClient;
   }
 
