@@ -51,8 +51,10 @@ Required production env: `POSTGRES_PASSWORD`, `RADIUS_REST_SECRET`, `HFX_NAS_CRE
 `HFX_HOTSPOT_RECOVERY_PEPPER`, `HFX_HOTSPOT_CREDENTIAL_KEY` and the enforcement cron secret.
 `HFX_DATABASE_POOL_MAX` sets the PostgreSQL pool cap per Node process (default 10; valid 1–50);
 budget it across app replicas and one-shot utilities against PostgreSQL `max_connections`.
-Keep `AUTH_COOKIE_SECURE=false` for the current HTTP-only deployment; only enable it after HTTPS
-is end-to-end and cookie/session browser journeys pass.
+`AUTH_COOKIE_SECURE` controls the Secure attribute on authentication cookies. It defaults to `true`
+in production; set it to `false` only for an intentionally HTTP-only environment. When set to `true`,
+all relevant application hostnames must be served end-to-end over HTTPS and cookie/session browser
+journeys must pass. The environment value is explicit and is not changed by this documentation.
 Prisma ORM 7.10.1 uses separate generated SQLite/libSQL and PostgreSQL/pg clients. Run
 `npm run db:generate` after schema changes; production uses the PostgreSQL schema and
 `prisma migrate deploy` only (never `db push`). The CLI datasource is configured in
