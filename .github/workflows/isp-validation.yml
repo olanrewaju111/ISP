@@ -414,7 +414,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/security/prisma7-adapter-spike'
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     services:
       postgres:
         image: postgres:16
@@ -459,11 +459,11 @@ jobs:
       - name: Generate SQLite client and create disposable SQLite schema
         run: |
           npm run generate:sqlite
-          npx prisma7 db push --schema prisma/schema.sqlite.prisma --skip-generate
+          npx prisma7 db push --schema prisma/schema.sqlite.prisma
       - name: Generate PostgreSQL client and create disposable PostgreSQL schema
         run: |
           DATABASE_URL="$PRISMA7_POSTGRES_URL" npm run generate:postgres
-          DATABASE_URL="$PRISMA7_POSTGRES_URL" npx prisma7 db push --schema prisma/schema.postgres.prisma --skip-generate
+          DATABASE_URL="$PRISMA7_POSTGRES_URL" npx prisma7 db push --schema prisma/schema.postgres.prisma
       - name: Bun 1.3 + SQLite/libSQL CRUD and query-event smoke
         run: npm run smoke:sqlite
       - name: Node 22 + PostgreSQL/pg CRUD, query-event and pool smoke
@@ -483,15 +483,3 @@ jobs:
             prisma7-adapter-spike/audit-report.json
           if-no-files-found: warn
           retention-days: 14
-      - name: Commit npm-generated lockfile to spike branch
-        if: success()
-        run: |
-          if git diff --quiet -- package-lock.json; then
-            echo "Lockfile is already current."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package-lock.json
-          git commit -m "chore: generate Prisma 7 adapter spike lockfile"
-          git push origin "HEAD:${{ github.ref_name }}"
