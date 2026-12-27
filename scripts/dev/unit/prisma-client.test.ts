@@ -1,5 +1,31 @@
 import { describe, expect, test } from "bun:test";
-import { parseSqliteAdapterOptions } from "@/lib/prisma-client";
+import { parseSqliteAdapterOptions, resolveDatabaseUrl } from "@/lib/prisma-client";
+
+describe("Prisma 7 database URL policy", () => {
+  test("refuses an implicit SQLite fallback in production", () => {
+    expect(() => resolveDatabaseUrl({ NODE_ENV: "production", DATABASE_URL: "" })).toThrow(
+      "DATABASE_URL is required in production",
+    );
+    expect(() => resolveDatabaseUrl({ NODE_ENV: "production" })).toThrow(
+      "DATABASE_URL is required in production",
+    );
+  });
+
+  test("retains the local SQLite fallback outside production", () => {
+    expect(resolveDatabaseUrl({ NODE_ENV: "development" })).toBe(
+      "file:/home/z/my-project/db/custom.db?connection_limit=1&socket_timeout=60",
+    );
+  });
+
+  test("accepts explicitly configured PostgreSQL and SQLite URLs", () => {
+    expect(resolveDatabaseUrl({ NODE_ENV: "production", DATABASE_URL: "postgresql://db/app" })).toBe(
+      "postgresql://db/app",
+    );
+    expect(resolveDatabaseUrl({ NODE_ENV: "production", DATABASE_URL: "file:/tmp/test.db" })).toBe(
+      "file:/tmp/test.db",
+    );
+  });
+});
 
 describe("Prisma 7 SQLite URL adapter translation", () => {
   test("maps Prisma 6 connection_limit and socket_timeout to libSQL options", () => {
