@@ -108,9 +108,9 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
       - name: Verify pinned SeaweedFS release image signature
         run: |
-          cosign verify \\
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \\
-            --certificate-identity-regexp '^https://github.com/seaweedfs/seaweedfs/\\.github/workflows/container_release_unified\\.yml@' \\
+          cosign verify \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp '^https://github.com/seaweedfs/seaweedfs/\.github/workflows/container_release_unified\.yml@' \
             chrislusf/seaweedfs@sha256:e2f5a9750ea534c63d7c15b0533d98fddb460685c30c735747756037a16c7219
       - name: Run SeaweedFS S3 signed object round-trip
         env:
