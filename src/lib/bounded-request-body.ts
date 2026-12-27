@@ -13,7 +13,7 @@ export async function readRequestBodyBounded(request: Request, maxBytes: number)
 
   const contentLength = request.headers.get("content-length");
   if (contentLength !== null) {
-    if (!/^\\d+$/.test(contentLength)) {
+    if (!/^\d+$/.test(contentLength)) {
       throw new RangeError("Invalid Content-Length");
     }
     if (Number(contentLength) > maxBytes) {
