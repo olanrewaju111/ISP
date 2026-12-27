@@ -37,6 +37,8 @@ jobs:
         run: npm install --global npm@11.21.3 --no-audit --no-fund
       - name: Install locked dependencies
         run: npm ci
+      - name: Enforce blocking root dependency audit
+        run: npm audit --audit-level=moderate
       - name: Report complete npm dependency audit
         if: always()
         continue-on-error: true
