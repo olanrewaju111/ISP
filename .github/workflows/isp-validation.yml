@@ -14,6 +14,8 @@ jobs:
   application:
     # Playwright's pinned Chromium build does not support Ubuntu 26.04 yet.
     runs-on: ubuntu-24.04
+    env:
+      SEAWEEDFS_IMAGE: chrislusf/seaweedfs@sha256:e2f5a9750ea534c63d7c15b0533d98fddb460685c30c735756037a16c7219
     services:
       postgres:
         image: postgres:16-alpine
@@ -108,12 +110,22 @@ jobs:
           bun-version: latest
       - name: Install Cosign for SeaweedFS image verification
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+      - name: Assert SeaweedFS CI image matches both Compose stacks
+        run: |
+          set -eu
+          for compose in docker-compose.yml infra/production/docker-compose.yml; do
+            configured="$(grep -m1 -E '^[[:space:]]*image: chrislusf/seaweedfs@' "$compose" | sed -E 's/^[[:space:]]*image: //')"
+            if [ "$configured" != "$SEAWEEDFS_IMAGE" ]; then
+              echo "$compose pins $configured but CI validates $SEAWEEDFS_IMAGE" >&2
+              exit 1
+            fi
+          done
       - name: Verify pinned SeaweedFS release image signature
         run: |
           cosign verify \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --certificate-identity-regexp '^https://github.com/seaweedfs/seaweedfs/\.github/workflows/container_release_unified\.yml@' \
-            chrislusf/seaweedfs@sha256:e2f5a9750ea534c63d7c15b0533d98fddb460685c30c735747756037a16c7219
+            ${SEAWEEDFS_IMAGE}
       - name: Run SeaweedFS S3 signed object round-trip
         env:
           AD_CREATIVE_STORAGE_DRIVER: seaweedfs
@@ -161,7 +173,7 @@ jobs:
             -e WEED_JWT_FILER_SIGNING_KEY="$WEED_JWT_FILER_SIGNING_KEY" \
             -v "$PWD/infra/seaweedfs:/etc/seaweedfs:ro" \
             -v "$DATA_VOLUME:/data" \
-            chrislusf/seaweedfs@sha256:e2f5a9750ea534c63d7c15b0533d98fddb460685c30c735747756037a16c7219 /etc/seaweedfs/entrypoint.sh >/dev/null
+            ${SEAWEEDFS_IMAGE} /etc/seaweedfs/entrypoint.sh >/dev/null
           docker run -d --name "$PROXY" --network "$NETWORK" --network-alias seaweedfs-s3-proxy -p 8333:8333 \
             -v "$PWD/infra/seaweedfs/s3-proxy.conf:/etc/nginx/conf.d/default.conf:ro" \
             nginx@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236 >/dev/null
@@ -298,7 +310,7 @@ jobs:
             -e WEED_JWT_FILER_SIGNING_KEY="$WEED_JWT_FILER_SIGNING_KEY" \
             -v "$PWD/infra/seaweedfs:/etc/seaweedfs:ro" \
             -v "$RESTORE_VOLUME:/data" \
-            chrislusf/seaweedfs@sha256:e2f5a9750ea534c63d7c15b0533d98fddb460685c30c735747756037a16c7219 /etc/seaweedfs/entrypoint.sh >/dev/null
+            ${SEAWEEDFS_IMAGE} /etc/seaweedfs/entrypoint.sh >/dev/null
           # Recreate the proxy so it resolves the replacement container's IP.
           docker rm -f "$PROXY" >/dev/null
           docker run -d --name "$PROXY" --network "$NETWORK" --network-alias seaweedfs-s3-proxy -p 8333:8333 \
