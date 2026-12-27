@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const monthKey = new Date().toISOString().slice(0, 7);
 const agents = await db.agent.findMany({ include: { voucherTxns: { where: { type: "PURCHASED_BY_AGENT" }, include: { voucher: { select: { wholesaleCost: true, createdAt: true } } } } } });
