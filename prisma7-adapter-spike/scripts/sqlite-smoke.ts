@@ -1,5 +1,5 @@
 import { PrismaLibSql } from "@prisma/adapter-libsql";
-import { PrismaClient } from "../generated/sqlite/client";
+import { PrismaClient, type Prisma } from "../generated/sqlite/client";
 
 const url = process.env.PRISMA7_SQLITE_URL ?? "file:./prisma7-adapter-spike.sqlite.db";
 const adapter = new PrismaLibSql({ url });
@@ -12,6 +12,14 @@ let queryEvents = 0;
 prisma.$on("query", () => {
   queryEvents += 1;
 });
+
+// Mirrors the app pattern where a nested service receives and reuses the
+// caller's transaction client instead of opening an independent transaction.
+async function createViaNestedService(tx: Prisma.TransactionClient, name: string) {
+  return tx.adapterProbe.create({
+    data: { name, count: 1, score: 2.5, note: "nested-service" },
+  });
+}
 
 try {
   const suffix = crypto.randomUUID();
@@ -27,11 +35,38 @@ try {
   if (updated.count !== 5 || loaded.note !== "updated" || loaded.score !== 1.25) {
     throw new Error("SQLite adapter round-trip returned unexpected values");
   }
-
   await prisma.adapterProbe.delete({ where: { id: created.id } });
-  if (queryEvents < 4) throw new Error(`Expected query events, observed ${queryEvents}`);
 
-  console.log(JSON.stringify({ runtime: "bun", provider: "sqlite-libsql", crud: "passed", queryEvents }));
+  const rollbackName = `rollback-${suffix}`;
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.adapterProbe.create({
+        data: { name: rollbackName, count: 1, score: 3.5, note: "must-rollback" },
+      });
+      await createViaNestedService(tx, `${rollbackName}-nested`);
+      throw new Error("intentional-rollback-probe");
+    });
+    throw new Error("Expected transaction rollback probe to throw");
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== "intentional-rollback-probe") throw error;
+  }
+
+  const rolledBack = await prisma.adapterProbe.findMany({
+    where: { name: { startsWith: rollbackName } },
+  });
+  if (rolledBack.length !== 0) {
+    throw new Error("SQLite transaction did not roll back parent and nested-service writes");
+  }
+  if (queryEvents < 7) throw new Error(`Expected query events, observed ${queryEvents}`);
+
+  console.log(JSON.stringify({
+    runtime: "bun",
+    provider: "sqlite-libsql",
+    crud: "passed",
+    rollback: "passed",
+    transactionClientReuse: "passed",
+    queryEvents,
+  }));
 } finally {
   await prisma.$disconnect();
 }
