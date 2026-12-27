@@ -7,9 +7,9 @@
 #   2. Copy the seeded SQLite database into the stage
 #   3. Dereference symlinked directories (the packer's visited-set skips a
 #      symlink target it has already packed under another path — e.g. the
-#      Turbopack external stub .next/node_modules/@prisma/client-<hash> is a
-#      symlink to node_modules/@prisma/client, which would otherwise be
-#      dropped from the package and break Prisma in the cloud)
+#      Prisma 7 clients are generated under src/generated/prisma for both
+#      SQLite/libSQL and PostgreSQL/pg; Next standalone tracing must retain
+#      the generated modules and their adapter dependencies.
 #   4. Write start.sh (standalone server on 0.0.0.0:$PORT with SQLite in $DATA_DIR)
 #   5. Guard: no .env files in the stage
 set -euo pipefail
