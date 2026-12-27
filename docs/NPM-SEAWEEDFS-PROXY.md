@@ -4,7 +4,7 @@ This deployment uses **Nginx Proxy Manager (NPM)** as the public HTTPS edge. It 
 
 ## Network contract
 
-The application is attached to the external Docker network `myworldconnect-proxy` and listens on container port `3000`. NPM must join that same network. Configure the NPM container's Compose service with the external network so the attachment survives container recreation:
+The application is attached to the external Docker network `myworldconnect-proxy` and listens on container port `3000`. NPM must join that same network. Publish NPM's HTTP/HTTPS listener ports (80/443) as required, but keep its administration UI (normally port 81) restricted to loopback or a trusted VPN/management network. Do not expose the NPM administration interface to the public Internet. Configure the NPM container's Compose service with the external network so the attachment survives container recreation:
 
 ```yaml
 services:
