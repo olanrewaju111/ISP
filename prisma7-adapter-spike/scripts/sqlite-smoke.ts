@@ -57,7 +57,28 @@ try {
   if (rolledBack.length !== 0) {
     throw new Error("SQLite transaction did not roll back parent and nested-service writes");
   }
-  if (queryEvents < 7) throw new Error(`Expected query events, observed ${queryEvents}`);
+
+  // Exercise concurrent interactive transactions, not just atomic updates.
+  // The final value must account for every committed increment without loss.
+  const concurrencyRow = await prisma.adapterProbe.create({
+    data: { name: `concurrency-${suffix}`, count: 0, score: 1, note: "concurrency-probe" },
+  });
+  try {
+    await Promise.all(Array.from({ length: 8 }, () =>
+      prisma.$transaction((tx) => tx.adapterProbe.update({
+        where: { id: concurrencyRow.id },
+        data: { count: { increment: 1 } },
+      })),
+    ));
+    const concurrencyResult = await prisma.adapterProbe.findUniqueOrThrow({ where: { id: concurrencyRow.id } });
+    if (concurrencyResult.count !== 8) {
+      throw new Error(`SQLite concurrent transactions lost updates: expected 8, got ${concurrencyResult.count}`);
+    }
+  } finally {
+    await prisma.adapterProbe.deleteMany({ where: { id: concurrencyRow.id } });
+  }
+
+  if (queryEvents < 15) throw new Error(`Expected query events including concurrency probe, observed ${queryEvents}`);
 
   console.log(JSON.stringify({
     runtime: "bun",
