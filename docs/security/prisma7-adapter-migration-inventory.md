@@ -225,3 +225,17 @@ The separate draft PR #107 now contains the isolated Prisma 7.10.1 adapter proof
 Important scope boundary: these are isolated adapter proofs and existing-app CI on the spike branch. The root app still uses Prisma 6; its Prisma dependency findings remain unresolved until the application-wide migration is completed and audited on the exact root lockfile. The full latest docs-only head is being revalidated in run 52110236054. Do not interpret the isolated clean audit as clearing the root application audit.
 
 Transaction coverage proves rollback and transaction-client reuse; it does not yet prove high-contention concurrent transaction semantics on both adapters. Existing app PostgreSQL concurrency tests pass under the current Prisma 6 runtime. Those critical wallet/payment/voucher/session concurrency journeys must be repeated after the root Prisma 7 migration before acceptance.
+
+
+## Runtime module-format audit (2026-12-27)
+
+A recursive Git tree audit of the PR #105 baseline found 11 tracked `.js` files. Ten contain CommonJS `require()` usage; the review-report generator and its helpers also use `module.exports`. One `.js` file (`scripts/dev/test-guard-creative-image-url.js`) is already ESM. The legacy `scripts/dev/probe-stage-prisma.js` is an isolated CommonJS deploy-stage probe; it verifies a packaged standalone client without parent `node_modules`.
+
+Consequences:
+- Do not add root `"type": "module"` as a blanket Prisma 7 fix. It would reinterpret the 10 CommonJS files and could break document/report tooling and the stage probe.
+- Prefer keeping the root package module mode unchanged. Prisma CLI config and generated-client execution must be tested under the actual CLI/Bun/Node ESM loaders.
+- If a future tool genuinely requires package-wide ESM, first rename each CommonJS entrypoint/module to `.cjs` (including internal `require("./...")` graph references) and update every caller; do not rename only the top-level script.
+- Production Node `.mjs` utilities can be tested with the Node ESM loader approach in the spike (`node --import tsx ...`) before making that loader part of production commands. Keep `tsx` in production dependencies only if those production utilities require it.
+- The isolated legacy stage probe is not an app runtime constructor. Preserve its standalone-layout verification or replace it with an equivalent test of the new generated-client output; do not silently drop it.
+
+This audit narrows the migration: root-wide ESM conversion is not justified merely by Prisma 7's ESM generated client. The actual generated-client loader and every production utility still require an explicit CI proof.
