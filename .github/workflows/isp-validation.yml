@@ -256,6 +256,11 @@ jobs:
           HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
         run: bun scripts/dev/verify-auth-session-concurrency.ts
       - name: Production application build
+        # Next evaluates database-backed route modules during build. Supply a
+        # disposable URL so production mode fails closed without using SQLite;
+        # this build-only URL is never a production credential or live database.
+        env:
+          DATABASE_URL: postgresql://build:build@127.0.0.1:5432/build
         run: bun run build
 
   infrastructure:
