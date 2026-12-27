@@ -1,0 +1,20 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/postgres"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model AdapterProbe {
+  id        String   @id @default(cuid())
+  name      String
+  count     Int      @default(0)
+  score     Float
+  note      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([name])
+}
