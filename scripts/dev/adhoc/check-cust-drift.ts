@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 import { buildFinanceIntegrity } from "@/lib/reports/finance";
 const db = new PrismaClient();
 const integ = await buildFinanceIntegrity();
