@@ -55,8 +55,7 @@ Required in both Compose stacks:
 - `SEAWEEDFS_ADMIN_PASSWORD` — SeaweedFS admin password.
 - `SEAWEEDFS_FILER_SIGNING_KEY` — independent 256-bit signing key; Compose maps it to `WEED_JWT_FILER_SIGNING_KEY` to require admin Bearer authentication for filer IAM gRPC.
 - `SEAWEEDFS_S3_BUCKET` — defaults to `mwc-ad-creatives`.
-- `SEAWEEDFS_IMAGE` — defaults to the version-tagged `chrislusf/seaweedfs:4.59_full` release.
-- `SEAWEEDFS_PROXY_IMAGE` — defaults to `nginx:1.28-alpine`.
+- SeaweedFS and Nginx image references are pinned by immutable multi-platform digests in both Compose files and CI; they are intentionally not configurable through `.env`.
 - `SEAWEEDFS_S3_REGION` — defaults to `us-east-1`.
 
 Generate independent values, keep the `.env` file mode 0600, and never put credentials in browser code, logs, screenshots or Git. The app connects to the internal S3-only gateway at `http://seaweedfs-s3-proxy:8333`; the gateway forwards to SeaweedFS on the private backend network.
