@@ -1,0 +1,28 @@
+{
+  "name": "heedfx-prisma7-adapter-spike",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "generate:sqlite": "prisma7 generate --schema prisma/schema.sqlite.prisma",
+    "generate:postgres": "prisma7 generate --schema prisma/schema.postgres.prisma",
+    "smoke:sqlite": "bun scripts/sqlite-smoke.ts",
+    "smoke:postgres": "node scripts/postgres-smoke.mjs"
+  },
+  "dependencies": {
+    "@libsql/client": "0.17.4",
+    "@prisma/adapter-libsql": "7.10.1",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "pg": "8.16.3"
+  },
+  "devDependencies": {
+    "@prisma/prisma7": "7.10.1",
+    "@types/node": "22.19.7",
+    "@types/pg": "8.15.6",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "effect": "3.22.1"
+  }
+}
