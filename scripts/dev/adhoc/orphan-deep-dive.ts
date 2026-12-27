@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const ref = "AGS-MWMMGMMG-8C481E32";
 const txns = await db.voucherTransaction.findMany({ where: { note: { contains: ref } }, include: { voucher: { select: { code: true, wholesaleCost: true, ownerAgentId: true } } } });
