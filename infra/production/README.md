@@ -94,6 +94,12 @@ BACKUP_DIR="/opt/myworldconnect/backups/seaweedfs-$STAMP"
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 
+# Do not snapshot while an operator migration is running.
+if [ -n "$(docker compose --profile maintenance ps -q storage-migrate)" ]; then
+  echo "storage-migrate is running; wait for it to finish before backing up" >&2
+  exit 1
+fi
+
 # Quiesce all application and scheduled writers before taking the snapshots.
 docker compose stop app hotspot-enforcement fup-reconcile ad-creative-cleanup radius-client-render
 
