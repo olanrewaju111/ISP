@@ -61,7 +61,7 @@ TICKET=$(python3 -c "import json;print(json.load(open('/tmp/m-ticket.json'))['da
 curl -s -H "$AUTH" "$BASE/api/mobile/support/$TICKET" | head -c 300; echo ""
 
 step "13. Cross-tenant guard (FR-CUS-010): buy on a service NOT owned -> 404"
-OTHER=$(bun -e 'import {PrismaClient} from "@prisma/client"; const db=new PrismaClient(); const a=await db.customerAccount.findFirst({where:{accountNumber:{not:"HFX-A-0001"}}}); const s=await db.service.findFirst({where:{customerAccountId:a.id}}); console.log(s.id); await db.$disconnect();' 2>/dev/null)
+OTHER=$(bun -e 'import {PrismaClient} from "./src/lib/prisma-client"; const db=new PrismaClient(); const a=await db.customerAccount.findFirst({where:{accountNumber:{not:"HFX-A-0001"}}}); const s=await db.service.findFirst({where:{customerAccountId:a.id}}); console.log(s.id); await db.$disconnect();' 2>/dev/null)
 curl -s -o /tmp/m-cross.json -w "HTTP %{http_code}\n" -H "$AUTH" -H "$H" -X POST "$BASE/api/mobile/subscriptions" -d "{\"productId\":\"$PRODUCT\",\"serviceId\":\"$OTHER\",\"activationMode\":\"NOW\"}"
 head -c 200 /tmp/m-cross.json; echo ""
 

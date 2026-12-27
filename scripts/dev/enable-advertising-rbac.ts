@@ -6,7 +6,7 @@
 // Idempotent — safe to re-run. Works against SQLite (dev) and PostgreSQL
 // (prod): point DATABASE_URL at the target database.
 // Usage: bun scripts/dev/enable-advertising-rbac.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 const db = new PrismaClient();
 
 const perms: [string, string, string, string][] = [

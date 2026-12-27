@@ -7,7 +7,7 @@
 // RESERVED+pin → expiry sweep → back to AVAILABLE, buyer sees EXPIRED).
 // Usage:
 //   bun scripts/dev/verify-portal-purchase.ts [mac]
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { settlePayment } from "../../src/lib/payments/settle";
 import { runAllProcessors } from "../../src/lib/processors";
 import { RESERVATION_RELEASED_TX_TYPE, RESERVATION_TX_TYPE, refGuard } from "../../src/lib/hotspot-purchase";

@@ -104,6 +104,7 @@ services:
       dockerfile: infra/production/Dockerfile
     environment:
       DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+      HFX_DATABASE_POOL_MAX: ${HFX_DATABASE_POOL_MAX:-10}
       REDIS_URL: redis://redis:6379
       NODE_ENV: production
       # Secure cookies are the production default; set false only for an explicitly HTTP-only deployment.
@@ -229,6 +230,7 @@ services:
       target: radius-config
     environment:
       DATABASE_URL: postgresql://heedfx:${POSTGRES_PASSWORD}@postgres:5432/heedfx
+      HFX_DATABASE_POOL_MAX: ${HFX_DATABASE_POOL_MAX:-10}
       HFX_NAS_CREDENTIAL_KEY: ${HFX_NAS_CREDENTIAL_KEY:?set HFX_NAS_CREDENTIAL_KEY in .env}
       RADIUS_REST_SECRET: ${RADIUS_REST_SECRET:?set RADIUS_REST_SECRET in .env}
     volumes:

@@ -1,7 +1,7 @@
 import { createDecipheriv } from "node:crypto";
 import { chmod, copyFile, lstat, rename, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client.ts";
 
 const PREFIX = "enc:v1:";
 const AAD_PREFIX = "myWorldConnect:nas-credential:v1:";

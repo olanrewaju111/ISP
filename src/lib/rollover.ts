@@ -19,7 +19,7 @@
 //   - when rolloverExpiresAt passes, the unconsumed pool remainder forfeits
 //     (runRolloverSweep) — a ROLLOVER_FORFEITED event is written per subscription.
 import { db } from "@/lib/db";
-import type { Prisma } from "@prisma/client";
+import type { Prisma } from "@/lib/prisma-client";
 import { getNumberSetting } from "@/lib/settings";
 
 export type BillingCycle = "DAILY" | "WEEKLY" | "MONTHLY";

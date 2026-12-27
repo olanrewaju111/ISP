@@ -2,9 +2,9 @@ name: ISP validation
 
 on:
   pull_request:
-    branches: [main, "review/**"]
+    branches: [main, "review/**", "security/**"]
   push:
-    branches: [main, "review/**"]
+    branches: [main, "review/**", "security/**"]
   workflow_dispatch:
 
 permissions:
@@ -37,6 +37,8 @@ jobs:
         run: npm install --global npm@11.21.3 --no-audit --no-fund
       - name: Install locked dependencies
         run: npm ci
+      - name: Enforce blocking root dependency audit
+        run: npm audit --audit-level=moderate
       - name: Report complete npm dependency audit
         if: always()
         continue-on-error: true
@@ -111,7 +113,9 @@ jobs:
           bun run db:postgres:check
           bunx prisma validate --schema prisma/schema.prisma
           DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma validate --schema prisma/schema.postgres.prisma
-          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.postgres.prisma --script > /dev/null
+          DATABASE_URL="postgresql://ci:ci@127.0.0.1:5432/isp" bunx prisma migrate diff --from-empty --to-schema prisma/schema.postgres.prisma --script > /dev/null
+      - name: Generate both Prisma 7 provider clients
+        run: npm run db:generate
       - name: Unit tests
         run: bun run test:unit
       - name: TypeScript check
@@ -252,6 +256,11 @@ jobs:
           HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
         run: bun scripts/dev/verify-auth-session-concurrency.ts
       - name: Production application build
+        # Next evaluates database-backed route modules during build. Supply a
+        # disposable URL so production mode fails closed without using SQLite;
+        # this build-only URL is never a production credential or live database.
+        env:
+          DATABASE_URL: postgresql://build:build@127.0.0.1:5432/build
         run: bun run build
 
   infrastructure:
@@ -334,6 +343,7 @@ jobs:
         run: |
           docker build --target run -f infra/production/Dockerfile -t myworldconnect-app-ci .
           docker build --target migrate -f infra/production/Dockerfile -t myworldconnect-migrate-ci .
+          docker build --target bootstrap -f infra/production/Dockerfile -t myworldconnect-bootstrap-ci .
 
       - name: Run production container with isolated PostgreSQL and Redis
         env:
@@ -408,3 +418,78 @@ jobs:
             401|403) echo "Production runtime health and unauthenticated API wall passed." ;;
             *) echo "Expected unauthenticated dashboard denial, got HTTP $AUTH_CODE"; cat /tmp/isp-production-auth-wall.json; exit 1 ;;
           esac
+
+  prisma7-adapter-spike:
+    name: Isolated Prisma 7 dual-runtime adapter proof
+    if: github.event_name == 'push' && github.ref == 'refs/heads/security/prisma7-adapter-spike'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: prisma_spike
+          POSTGRES_PASSWORD: prisma_spike
+          POSTGRES_DB: prisma_spike
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U prisma_spike -d prisma_spike"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: prisma7-adapter-spike
+    env:
+      DATABASE_URL: "file:./prisma7-adapter-spike.sqlite.db"
+      PRISMA7_SQLITE_URL: "file:./prisma7-adapter-spike.sqlite.db"
+      PRISMA7_POSTGRES_URL: "postgresql://prisma_spike:prisma_spike@127.0.0.1:5432/prisma_spike"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Pin npm
+        run: npm install --global npm@11.21.3 --no-audit --no-fund
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.4"
+      - name: Generate lockfile with trusted npm
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Clean install
+        run: npm ci --no-audit --no-fund
+      - name: Verify resolved Prisma and security dependency graph
+        run: |
+          npx prisma7 --version
+          npm ls @prisma/prisma7 @prisma/client @prisma/adapter-libsql @prisma/adapter-pg @prisma/config effect deepmerge-ts @libsql/client pg
+      - name: Generate SQLite client and create disposable SQLite schema
+        run: |
+          npm run generate:sqlite
+          npx prisma7 db push --schema prisma/schema.sqlite.prisma
+      - name: Generate PostgreSQL client and create disposable PostgreSQL schema
+        run: |
+          DATABASE_URL="$PRISMA7_POSTGRES_URL" npm run generate:postgres
+          DATABASE_URL="$PRISMA7_POSTGRES_URL" npx prisma7 db push --schema prisma/schema.postgres.prisma
+      - name: Bun 1.3 + SQLite/libSQL CRUD and query-event smoke
+        run: npm run smoke:sqlite
+      - name: Node 22 + PostgreSQL/pg CRUD, query-event and pool smoke
+        run: npm run smoke:postgres
+      - name: Capture machine-readable npm audit report
+        if: always()
+        run: npm audit --json > audit-report.json || true
+      - name: Enforce dependency audit
+        run: npm audit --audit-level=moderate
+      - name: Upload lockfile and audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prisma7-adapter-spike-evidence
+          path: |
+            prisma7-adapter-spike/package-lock.json
+            prisma7-adapter-spike/audit-report.json
+          if-no-files-found: warn
+          retention-days: 14

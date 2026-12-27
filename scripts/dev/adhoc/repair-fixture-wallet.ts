@@ -15,7 +15,7 @@
 //
 // The repair uses the platform's own creditWallet API (guarded, append-only ledger)
 // with an explicit TEST-REPAIR reference so the correction itself is auditable.
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const { creditWallet } = await import("../../../src/lib/wallet");
 

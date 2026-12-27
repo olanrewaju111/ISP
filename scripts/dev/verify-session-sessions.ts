@@ -15,7 +15,7 @@
 // Dedicated probe identity — the demo customer's data is only READ (its
 // session id serves as the foreign-id fixture); the SUPER_ADMIN staff probe
 // is the documented demo credential (ceiling-live-test convention).
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { hashSessionToken } from "@/lib/session-token";
 import { hashCustomerPassword } from "@/lib/customer-auth";
 

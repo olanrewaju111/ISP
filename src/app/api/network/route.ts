@@ -5,7 +5,7 @@
 import { NextRequest } from "next/server";
 import { isIP } from "node:net";
 import { timingSafeEqual } from "node:crypto";
-import type { Prisma } from "@prisma/client";
+import type { Prisma } from "@/lib/prisma-client";
 import { requirePermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit, newCorrelationId } from "@/lib/audit";

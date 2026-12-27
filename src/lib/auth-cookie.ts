@@ -1,8 +1,14 @@
-/** Central fail-closed policy for authentication and bearer cookies. */
+/** Central policy for authentication and bearer cookies. */
 export function shouldUseSecureCookie(
   nodeEnv: string | undefined = process.env.NODE_ENV,
   configured: string | undefined = process.env.AUTH_COOKIE_SECURE,
 ): boolean {
-  // TLS is mandatory for production even if an environment override is wrong.
-  return nodeEnv === "production" || configured === "true";
+  const value = configured?.trim().toLowerCase();
+
+  // An explicit, validated environment setting controls cookie transport.
+  if (value === "true") return true;
+  if (value === "false") return false;
+
+  // Secure is the safe default in production; local HTTP development stays usable.
+  return nodeEnv === "production";
 }

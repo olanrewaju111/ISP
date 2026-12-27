@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../../src/lib/prisma-client";
 const db = new PrismaClient();
 const agents = await db.agent.findMany({ select: { id: true, code: true, status: true, commissionRate: true, monthlySpendKobo: true, spendMonth: true } });
 console.log("agents:", agents.length);

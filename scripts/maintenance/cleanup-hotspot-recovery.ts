@@ -8,7 +8,7 @@
  * remain available for forensic review for at least 24 hours after creation.
  * Recovery credential rows are intentionally retained.
  */
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 import { randomUUID } from "node:crypto";
 import { logEvent } from "../../src/lib/observability";
 

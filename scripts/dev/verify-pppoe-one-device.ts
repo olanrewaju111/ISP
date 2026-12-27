@@ -13,7 +13,7 @@
 //
 // Prereq: bash scripts/dev/boot-portal-lab.sh   (app :3000 + FreeRADIUS :1812)
 // Usage:  bun scripts/dev/verify-pppoe-one-device.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "../../src/lib/prisma-client";
 
 const db = new PrismaClient();
 const BASE = "http://127.0.0.1:3000";
