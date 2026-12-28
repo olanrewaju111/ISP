@@ -3,7 +3,6 @@
 // resolves the caller through requireCustomer() and can only ever touch the
 // customer's own account (FR-CUS-010).
 import { db } from "@/lib/db";
-import { promisify } from "node:util";
 import { randomBytes, createHash, createHmac, scrypt, timingSafeEqual, randomInt } from "node:crypto";
 import { NextRequest } from "next/server";
 import { ApiError, assertBrowserMutationOrigin } from "@/lib/api";
@@ -15,7 +14,13 @@ import { CUSTOMER_SESSION_CAP, isSessionExpired, pickSessionEvictions } from "@/
 import { maxNumericSuffix } from "@/lib/sequence";
 import type { Customer, CustomerAccount, CustomerPortalUser } from "@/lib/prisma-client";
 
-const scryptAsync = promisify(scrypt);
+const scryptAsync = (password: string, salt: string, keylen: number): Promise<Buffer> =>
+  new Promise((resolve, reject) => {
+    scrypt(password, salt, keylen, (error, derivedKey) => {
+      if (error) reject(error);
+      else resolve(derivedKey);
+    });
+  });
 
 export const CUSTOMER_COOKIE = "hfx_customer_session";
 const SESSION_MIN = 60 * 24 * 14; // customer apps get long-lived sessions
