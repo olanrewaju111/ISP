@@ -4194,3 +4194,36 @@ local integration script; it does not substitute for a physical MikroTik /
 FreeRADIUS staging run with real clients. Do not approve production until the
 live NAS CHAP path, Calling-Station-Id, Disconnect-ACK and subscriber balances
 are confirmed on staging.
+
+
+---
+
+## Payment initiation reconciliation worker
+
+Both Compose stacks include a private payment-reconcile worker. It polls the app every five minutes with a batch limit of 10. It considers real Flutterwave and OPay payments stale after two minutes in INITIATED or ten minutes in PENDING.
+
+The worker calls each provider's server-to-server status API using the immutable local payment reference. It never trusts a browser redirect and never creates a second checkout. A provider-confirmed success goes through the existing atomic settlement engine, including captured amount, currency and provider-reference checks. Explicit provider terminal failures can move the payment to FAILED. Pending, not-found, unknown and provider-error responses do not fail or expire a payment.
+
+Each payment has a compare-and-swap lease/cooldown stored in SystemSetting. This prevents concurrent app replicas from polling the same payment at once; a crashed worker's lease expires automatically. A five-minute cooldown bounds repeated provider calls. A successful provider response with missing or mismatched reconciliation fields is audited and left for finance review; it is never credited.
+
+### Secret
+
+The worker accepts PAYMENT_RECONCILE_CRON_SECRET when configured. If unset, it uses the existing HOTSPOT_ENFORCEMENT_CRON_SECRET shared with private internal workers. Prefer a dedicated independent value:
+
+```sh
+openssl rand -hex 32  # PAYMENT_RECONCILE_CRON_SECRET
+```
+
+Keep the secret only in the deployment environment. Never expose the endpoint publicly through the customer portal or browser.
+
+### Manual verification
+
+```sh
+curl --fail --silent --show-error -X POST \
+  -H "Authorization: Bearer $PAYMENT_RECONCILE_CRON_SECRET" \
+  "http://127.0.0.1:3000/api/cron/payment-reconcile?limit=10"
+```
+
+Expected response contains examined, claimed, settled, failed, pending, mismatched, skipped and errors counters. The operation is safe to repeat. Do not manually change payment statuses or wallet ledger rows to clear a reconciliation exception; use the finance reconciliation process and preserve the provider evidence reference.
+
+The worker cannot recreate a lost hosted-checkout URL. An INITIATED payment that the provider cannot find remains unchanged for later polling/manual review; this is deliberate to avoid unsafe duplicate checkout creation. Provider idempotency semantics and a dedicated recovery UX remain a separate follow-up.
