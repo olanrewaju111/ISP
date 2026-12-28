@@ -11,6 +11,7 @@ import { createHash, randomBytes } from "node:crypto";
 // §38: single source of truth for the funding-instruction keys/labels/defaults
 // (pure module — safe to import from the seed).
 import { FUNDING_CATEGORY, FUNDING_DEMO, FUNDING_SETTING_SPECS } from "../src/lib/funding";
+import { ROLE_PERMISSION_MAP } from "../src/lib/rbac";
 
 const db = new PrismaClient();
 
@@ -107,6 +108,7 @@ async function main() {
     ["finance.read", "FINANCE", "read", "View wallets & payments"],
     ["finance.fund", "FINANCE", "write", "Fund/adjust wallets"],
     ["finance.confirm", "FINANCE", "write", "Confirm provider payments"],
+    ["finance.invoice", "FINANCE", "write", "Manage invoices"],
     ["agents.read", "AGENTS", "read", "View agents"],
     ["agents.write", "AGENTS", "write", "Onboard/manage agents"],
     ["vouchers.read", "VOUCHERS", "read", "View voucher inventory"],
@@ -118,6 +120,8 @@ async function main() {
     ["support.write", "SUPPORT", "write", "Handle tickets"],
     ["support.assign", "SUPPORT", "approve", "Assign/escalate tickets"],
     ["hotspot.device_rebind", "SUPPORT", "approve", "Issue audited hotspot device-rebind claims"],
+    ["hotspot.service_bind", "NETWORK", "approve", "Bind eligible hotspot services to verified network identities"],
+    ["fup.write", "NETWORK", "write", "Manage fair usage policy enforcement"],
     ["reports.view", "REPORTS", "read", "Run reports"],
     ["audit.view", "SYSTEM", "read", "View audit trail"],
     ["settings.write", "SYSTEM", "admin", "Platform settings"],
@@ -128,21 +132,19 @@ async function main() {
     const p = await db.permission.create({ data: { code, module, action, description } });
     permIds[code] = p.id;
   }
-  const rolePerms: Record<string, string[]> = {
-    SUPER_ADMIN: perms.map((p) => p[0]),
-    ISP_ADMIN: ["dashboard.view", "customers.read", "customers.write", "services.write", "subscriptions.read", "subscriptions.write", "products.read", "agents.read", "vouchers.read", "vouchers.generate", "vouchers.redeem", "network.read", "support.read", "reports.view", "audit.view", "finance.read", "hotspot.device_rebind"],
-    FINANCE_MANAGER: ["dashboard.view", "customers.read", "subscriptions.read", "finance.read", "finance.fund", "finance.confirm", "reports.view", "audit.view"],
-    NETWORK_ADMIN: ["dashboard.view", "customers.read", "subscriptions.read", "network.read", "network.write", "reports.view"],
-    MARKETING_MANAGER: ["dashboard.view", "customers.read", "products.read", "products.write", "promotions.read", "promotions.write", "advertising.read", "advertising.write", "reports.view"],
-    SUPPORT_MANAGER: ["dashboard.view", "customers.read", "subscriptions.read", "support.read", "support.write", "support.assign", "reports.view", "hotspot.device_rebind"],
-    SUPPORT_AGENT: ["customers.read", "subscriptions.read", "support.read", "support.write"],
-    AGENT_MANAGER: ["dashboard.view", "agents.read", "agents.write", "vouchers.read", "reports.view"],
-    AGENT: ["agent.portal"],
-    AUDITOR: ["audit.view", "reports.view"],
-  };
-  for (const [roleCode, codes] of Object.entries(rolePerms)) {
+  // The static server-side policy in src/lib/rbac.ts is the authority.
+  // Persist the same grants for reporting/administration; never maintain a
+  // second hand-edited permission matrix here.
+  for (const [roleCode, configuredCodes] of Object.entries(ROLE_PERMISSION_MAP)) {
+    const codes = configuredCodes.includes("*")
+      ? perms.map(([code]) => code)
+      : configuredCodes;
     for (const code of codes) {
-      await db.rolePermission.create({ data: { roleCode, permissionId: permIds[code] } });
+      const permissionId = permIds[code];
+      if (!permissionId) {
+        throw new Error(`RBAC permission catalog is missing "${code}" required by role "${roleCode}"`);
+      }
+      await db.rolePermission.create({ data: { roleCode, permissionId } });
     }
   }
 
