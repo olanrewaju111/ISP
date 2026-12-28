@@ -3,12 +3,12 @@
 // simulation) with idempotency (FR-PAY-004). Settlement only happens after a verified
 // provider callback (see /api/payments/flutterwave/webhook and settle.ts).
 import { NextRequest } from "next/server";
-import { createHash } from "node:crypto";
 import { requirePermission, handle, ok, ApiError, listPage, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { maxNumericSuffix } from "@/lib/sequence";
+import { staffFundingIdempotencyKey } from "@/lib/staff-funding-idempotency";
 import { isDefinitePaymentInitiationFailure, safePaymentInitiationFailure } from "@/lib/payment-errors";
 
 export async function GET(req: NextRequest) {
@@ -73,16 +73,8 @@ export async function POST(req: NextRequest) {
     // Hash it and scope it to the authenticated staff user before persistence.
     const rawIdempotencyKey = req.headers.get("idempotency-key") ??
       (typeof body.idempotencyKey === "string" ? body.idempotencyKey : "");
-    if (
-      rawIdempotencyKey.length < 16 ||
-      rawIdempotencyKey.length > 128 ||
-      rawIdempotencyKey.trim() !== rawIdempotencyKey ||
-      !/^[A-Za-z0-9._~-]+$/.test(rawIdempotencyKey)
-    ) {
-      throw new ApiError("VALIDATION", "A stable 16-128 character idempotency key is required");
-    }
-    const idemDigest = createHash("sha256").update(rawIdempotencyKey).digest("hex");
-    const idem = `staff:${user.userId}:${idemDigest}`;
+    const idem = staffFundingIdempotencyKey(user.userId, rawIdempotencyKey);
+    if (!idem) throw new ApiError("VALIDATION", "A stable 16-128 character idempotency key is required");
     const existing = await db.payment.findUnique({ where: { idempotencyKey: idem } });
     const replay = (candidate: NonNullable<typeof existing>) => {
       // An idempotency key identifies one immutable funding intent. Reusing it
