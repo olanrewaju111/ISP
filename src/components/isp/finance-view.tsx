@@ -1022,7 +1022,7 @@ function InitiatePaymentDialog({ open, onClose, onDone, providers }: { open: boo
         return;
       }
       if (res.payment.status === "INITIATED" && !res.payment.checkoutUrl) {
-        setError(res.note ?? "The provider outcome is still being reconciled. Do not create another payment yet.");
+        toast.warning(res.note ?? "The provider outcome is still being reconciled. Do not create another payment yet.");
         onDone();
         return;
       }
