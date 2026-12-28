@@ -13,7 +13,7 @@ const INITIATED_STALE_MS = 2 * 60_000;
 const PENDING_STALE_MS = 10 * 60_000;
 
 function authorized(req: NextRequest): boolean {
-  const expected = (process.env.PAYMENT_RECONCILE_CRON_SECRET ?? process.env.HOTSPOT_ENFORCEMENT_CRON_SECRET ?? "").trim();
+  const expected = (process.env.PAYMENT_RECONCILE_CRON_SECRET || process.env.HOTSPOT_ENFORCEMENT_CRON_SECRET || "").trim();
   const received = req.headers.get("authorization") ?? "";
   if (expected.length < 32 || !received.startsWith("Bearer ")) return false;
   const a = Buffer.from(received.slice(7));
