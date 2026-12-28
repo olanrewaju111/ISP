@@ -20,9 +20,10 @@
 //   • dispatch never throws: a messaging outage degrades the registration
 //     response (delivery summary reports the failure honestly), it never 500s
 //     an account creation that already succeeded.
+import { createHmac } from "node:crypto";
 import { db } from "@/lib/db";
 import { enforceRateLimitStrict } from "@/lib/rate-limit";
-import { commtunnelWhatsApp, commtunnelEmail } from "@/lib/commtunnel";
+import { commtunnelWhatsApp, commtunnelEmail, normalizeCommTunnelPhone } from "@/lib/commtunnel";
 import {
   maskEmail, maskPhone, otpEmailSubject, otpLogBody, otpOutboundText, OTP_TTL_MINUTES,
   type OtpPurpose, otpRecipientBudgetKey,
@@ -63,22 +64,33 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
   const attempts: OtpDeliveryAttempt[] = [];
   const email = opts.email.trim().toLowerCase();
   const phone = opts.phone?.trim() || null;
+  const canonicalPhone = phone ? normalizeCommTunnelPhone(phone) : null;
   const purpose = opts.purpose;
   const text = otpOutboundText(purpose, opts.code, opts.ttlMinutes ?? OTP_TTL_MINUTES);
   const budgetPepper = process.env.HFX_PORTAL_OTP_PEPPER
     || process.env.AUTH_SECRET
     || process.env.NEXTAUTH_SECRET
     || (process.env.NODE_ENV === "production" ? "" : "myworldconnect-local-otp-budget-pepper-2026");
+  // Stable, opaque per-challenge keys make provider retries safe without putting
+  // the OTP or raw contact into CommTunnel metadata. Same challenge + channel
+  // reuses its key; a newly minted OTP gets a different key.
+  const deliveryKey = (channel: OtpChannel, recipient: string) => createHmac("sha256", budgetPepper)
+    .update(`myworldconnect:commtunnel-otp:v1:${purpose}:${channel}:${recipient.trim().toLowerCase()}:${opts.code}`)
+    .digest("hex");
 
   // 1. WhatsApp leg — failure must not prevent the email fallback.
   if (phone) {
     const masked = maskPhone(phone);
-    try {
-      await enforceRateLimitStrict(otpRecipientBudgetKey("wa", phone, budgetPepper), WHATSAPP_BUDGET_PER_HOUR, 3_600_000);
-      const result = await commtunnelWhatsApp(phone, text);
-      attempts.push({ channel: "WHATSAPP", to: masked, ...result });
-    } catch {
-      attempts.push({ channel: "WHATSAPP", to: masked, sent: false, detail: "WhatsApp OTP budget or delivery service is temporarily unavailable" });
+    if (!canonicalPhone) {
+      attempts.push({ channel: "WHATSAPP", to: masked, sent: false, detail: "WhatsApp recipient is not a valid international phone number" });
+    } else {
+      try {
+        await enforceRateLimitStrict(otpRecipientBudgetKey("wa", canonicalPhone, budgetPepper), WHATSAPP_BUDGET_PER_HOUR, 3_600_000);
+        const result = await commtunnelWhatsApp(canonicalPhone, text, deliveryKey("WHATSAPP", canonicalPhone));
+        attempts.push({ channel: "WHATSAPP", to: masked, ...result });
+      } catch {
+        attempts.push({ channel: "WHATSAPP", to: masked, sent: false, detail: "WhatsApp OTP budget or delivery service is temporarily unavailable" });
+      }
     }
   }
 
@@ -87,7 +99,7 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
     const masked = maskEmail(email);
     try {
       await enforceRateLimitStrict(otpRecipientBudgetKey("email", email, budgetPepper), EMAIL_BUDGET_PER_HOUR, 3_600_000);
-      const result = await commtunnelEmail(email, otpEmailSubject(purpose), `${text}\n\n— MyWorldConnect`);
+      const result = await commtunnelEmail(email, otpEmailSubject(purpose), `${text}\n\n— MyWorldConnect`, deliveryKey("EMAIL", email));
       attempts.push({ channel: "EMAIL", to: masked, ...result });
     } catch {
       attempts.push({ channel: "EMAIL", to: masked, sent: false, detail: "Email OTP budget or delivery service is temporarily unavailable" });

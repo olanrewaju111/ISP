@@ -50,7 +50,8 @@ const stub = Bun.serve({
     const bodyText = req.text ? null : null; // placeholder to satisfy types in older bun
     return req.text().then((text) => {
       captured.push({ path: url.pathname, auth: req.headers.get("authorization"), body: JSON.parse(text || "{}") });
-      return Response.json({ ok: true, id: `stub-${captured.length}` });
+      const status = url.pathname.includes("/emails/") ? 202 : 201;
+      return Response.json({ id: `stub-${captured.length}`, status: "QUEUED" }, { status });
     });
   },
 });
@@ -105,12 +106,17 @@ try {
   ]);
   check("duplicate registration creates no partial customer/account/portal/wallet rows", duplicateCounts.every((count) => count === 1), JSON.stringify(duplicateCounts));
 
-  banner("2. the wire — stub saw bearer auth + raw recipients + code in the MESSAGE only");
+  banner("2. the wire — public API endpoints, bearer auth, recipients and code in body/text only");
   const waWire = captured.find((c) => c.path.includes("whatsapp"));
   const emWire = captured.find((c) => c.path.includes("email"));
+  check("WhatsApp: public API endpoint", waWire?.path === "/v1/public/whatsapp/send", waWire?.path);
   check("WhatsApp: Bearer key present", waWire?.auth === `Bearer ${process.env.COMMTUNNEL_API_KEY}`);
   check("WhatsApp: raw phone as recipient", waWire?.body.to === PHONE, JSON.stringify(waWire?.body.to));
-  check("WhatsApp: message carries the code", String(waWire?.body.message ?? "").includes(reg.verifyCode));
+  check("WhatsApp: body carries the code", String(waWire?.body.body ?? "").includes(reg.verifyCode));
+  check("WhatsApp: opaque idempotency key present", typeof waWire?.body.idempotencyKey === "string" && String(waWire.body.idempotencyKey).length === 64 && !String(waWire.body.idempotencyKey).includes(reg.verifyCode));
+  check("email: public API endpoint", emWire?.path === "/v1/public/emails/send", emWire?.path);
+  check("email: sender present", typeof emWire?.body.from === "string" && String(emWire.body.from).includes("@"));
+  check("email: opaque idempotency key present", typeof emWire?.body.idempotencyKey === "string" && String(emWire.body.idempotencyKey).length === 64 && !String(emWire.body.idempotencyKey).includes(reg.verifyCode));
   check("email: raw email as recipient", emWire?.body.to === EMAIL, JSON.stringify(emWire?.body.to));
   check("email: subject present", String(emWire?.body.subject ?? "").length > 0);
   check("email: body carries the code", String(emWire?.body.text ?? "").includes(reg.verifyCode));
@@ -234,7 +240,7 @@ try {
   const waDisp = sn.dispatched.find((d) => d.channel === "WHATSAPP");
   check("WHATSAPP channel accepted by the stub gateway", waDisp?.sent === true, JSON.stringify(waDisp));
   const wa9 = captured.slice(before9).find((c) => c.path.includes("whatsapp"));
-  check("engine payload carried the notification text", String(wa9?.body.message ?? "").includes("renews tomorrow"));
+  check("engine payload carried the notification text", String(wa9?.body.body ?? "").includes("renews tomorrow"));
   const engineRow = await db.notification.findFirst({ where: { customerAccountId: reg.accountId, channel: "WHATSAPP", title: "Renewal reminder" } });
   check("engine WHATSAPP dispatch row recorded", engineRow?.status === "SENT");
 } catch (err) {
