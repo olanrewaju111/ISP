@@ -30,6 +30,7 @@ class _WalletTabState extends State<WalletTab> {
   Future<void> _load() async {
     setState(() { loading = true; });
     try {
+      if (!mounted) return;
       final token = context.read<AppState>().api.token;
       final d = await ApiClient(token).get('/api/mobile/wallet') as Map<String, dynamic>;
       setState(() {
@@ -174,6 +175,7 @@ class _FundSheetState extends State<FundSheet> {
     setState(() { busy = true; note = null; });
     try {
       final preferences = await SharedPreferences.getInstance();
+      if (!mounted) return;
       if (_fundIdempotencyKey == null || _fundIntentFingerprint != fingerprint) {
         final storedFingerprint = preferences.getString(_pendingFundingFingerprintKey);
         final storedKey = preferences.getString(_pendingFundingKey);
@@ -195,12 +197,14 @@ class _FundSheetState extends State<FundSheet> {
         'provider': provider,
         'idempotencyKey': _fundIdempotencyKey,
       }) as Map<String, dynamic>;
+      if (!mounted) return;
       final p = res['payment'] as Map<String, dynamic>;
       final status = p['status'] as String? ?? 'INITIATED';
 
       if (status == 'FAILED' || status == 'EXPIRED') {
         await preferences.remove(_pendingFundingKey);
         await preferences.remove(_pendingFundingFingerprintKey);
+        if (!mounted) return;
         _fundIdempotencyKey = null;
         _fundIntentFingerprint = null;
         setState(() {
@@ -223,6 +227,7 @@ class _FundSheetState extends State<FundSheet> {
 
       await preferences.remove(_pendingFundingKey);
       await preferences.remove(_pendingFundingFingerprintKey);
+      if (!mounted) return;
       _fundIdempotencyKey = null;
       _fundIntentFingerprint = null;
       setState(() {
