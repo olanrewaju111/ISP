@@ -400,6 +400,8 @@ jobs:
             src/lib/payment-initiation-classification.ts \
             src/lib/payment-errors.ts \
             src/app/api/payments/route.ts \
+            src/lib/staff-funding-idempotency.ts \
+            scripts/dev/unit/staff-funding-idempotency.test.ts \
             src/app/api/mobile/wallet/fund/route.ts \
             src/components/isp/finance-view.tsx \
             --rule 'react-hooks/set-state-in-effect: off'
