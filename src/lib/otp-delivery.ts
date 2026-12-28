@@ -23,7 +23,7 @@
 import { createHmac } from "node:crypto";
 import { db } from "@/lib/db";
 import { enforceRateLimitStrict } from "@/lib/rate-limit";
-import { commtunnelWhatsApp, commtunnelEmail } from "@/lib/commtunnel";
+import { commtunnelWhatsApp, commtunnelEmail, normalizeCommTunnelPhone } from "@/lib/commtunnel";
 import {
   maskEmail, maskPhone, otpEmailSubject, otpLogBody, otpOutboundText, OTP_TTL_MINUTES,
   type OtpPurpose, otpRecipientBudgetKey,
@@ -64,6 +64,7 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
   const attempts: OtpDeliveryAttempt[] = [];
   const email = opts.email.trim().toLowerCase();
   const phone = opts.phone?.trim() || null;
+  const canonicalPhone = phone ? normalizeCommTunnelPhone(phone) : null;
   const purpose = opts.purpose;
   const text = otpOutboundText(purpose, opts.code, opts.ttlMinutes ?? OTP_TTL_MINUTES);
   const budgetPepper = process.env.HFX_PORTAL_OTP_PEPPER
@@ -80,12 +81,16 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
   // 1. WhatsApp leg — failure must not prevent the email fallback.
   if (phone) {
     const masked = maskPhone(phone);
-    try {
-      await enforceRateLimitStrict(otpRecipientBudgetKey("wa", phone, budgetPepper), WHATSAPP_BUDGET_PER_HOUR, 3_600_000);
-      const result = await commtunnelWhatsApp(phone, text, deliveryKey("WHATSAPP", phone));
-      attempts.push({ channel: "WHATSAPP", to: masked, ...result });
-    } catch {
-      attempts.push({ channel: "WHATSAPP", to: masked, sent: false, detail: "WhatsApp OTP budget or delivery service is temporarily unavailable" });
+    if (!canonicalPhone) {
+      attempts.push({ channel: "WHATSAPP", to: masked, sent: false, detail: "WhatsApp recipient is not a valid international phone number" });
+    } else {
+      try {
+        await enforceRateLimitStrict(otpRecipientBudgetKey("wa", canonicalPhone, budgetPepper), WHATSAPP_BUDGET_PER_HOUR, 3_600_000);
+        const result = await commtunnelWhatsApp(canonicalPhone, text, deliveryKey("WHATSAPP", canonicalPhone));
+        attempts.push({ channel: "WHATSAPP", to: masked, ...result });
+      } catch {
+        attempts.push({ channel: "WHATSAPP", to: masked, sent: false, detail: "WhatsApp OTP budget or delivery service is temporarily unavailable" });
+      }
     }
   }
 
