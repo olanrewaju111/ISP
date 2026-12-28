@@ -6,7 +6,7 @@
 //   2. register-first → device B registers before ever connecting → its
 //      HOTSPOT service is provisioned directly under its account.
 //   3. future vouchers on a linked device land in the customer's own history.
-//   4. no-MAC registration creates the account but links nothing (lab guard).
+//   4. no-MAC and invalid-MAC registrations create accounts but never link devices.
 //   5. a second registration can NEVER steal an already-owned device service.
 //   6. reconnect through a claimed service still works (BR-016 regression).
 //   7. a foreign device on a live code is still refused (BR-016 regression).
@@ -29,6 +29,7 @@ const EMAIL_A = `walkin-reg-a-${ts}@heedfx.ng`;
 const EMAIL_B = `walkin-reg-b-${ts}@heedfx.ng`;
 const EMAIL_C = `walkin-reg-c-${ts}@heedfx.ng`;
 const EMAIL_D = `walkin-reg-d-${ts}@heedfx.ng`;
+const EMAIL_E = `walkin-reg-e-${ts}@heedfx.ng`;
 // Run-unique client IPs: the register limiter is per-IP/60s — a back-to-back
 // re-run must never inherit the previous run's buckets. Low timestamp byte
 // (1ms granularity) → per-run unique.
@@ -147,6 +148,14 @@ check("register 201", regC.status === 201);
 check("linked=false, device=null", regC.json.data?.linked === false && regC.json.data?.device === null);
 const svcC = await db.service.count({ where: { account: { accountNumber: regC.json.data?.accountNumber } } });
 check("no service provisioned for the no-MAC account", svcC === 0);
+const regInvalidMac = await api("POST", "/api/hotspot/register", {
+  name: "E Invalid MAC", email: EMAIL_E, password: "hotspot-pass-5",
+  mac: "01:00:5E:00:00:01", nas: "NAS-LKK-01",
+}, stepIp(9));
+check("invalid-MAC registration still creates account", regInvalidMac.status === 201);
+check("invalid multicast MAC is not echoed or linked", regInvalidMac.json.data?.linked === false && regInvalidMac.json.data?.device === null);
+const invalidMacServices = await db.service.count({ where: { account: { accountNumber: regInvalidMac.json.data?.accountNumber } } });
+check("invalid-MAC account has no provisioned service", invalidMacServices === 0);
 
 // --- 6. a second registration can NEVER steal device A ---
 banner("6. anti-steal: different customer registers with device A's MAC");
