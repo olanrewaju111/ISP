@@ -19,7 +19,7 @@ ACCT=$(bun -e 'import {PrismaClient} from "./src/lib/prisma-client"; const db=ne
 echo "demo account: $ACCT"
 curl -s -b "$JAR" -o /tmp/flw-guard.json -w "HTTP %{http_code}\n" -X POST "$BASE/api/payments" \
   -H 'Content-Type: application/json' \
-  -d "{\"accountId\":\"$ACCT\",\"amountNaira\":5000,\"provider\":\"FLUTTERWAVE\"}"
+  -d "{\"accountId\":\"$ACCT\",\"amountNaira\":5000,\"provider\":\"FLUTTERWAVE\",\"idempotencyKey\":\"verify-suite-flw-guard-001\"}"
 cat /tmp/flw-guard.json; echo ""
 
 step "4. Initiate PAYSTACK (simulated) -> expect 201 + checkoutUrl"

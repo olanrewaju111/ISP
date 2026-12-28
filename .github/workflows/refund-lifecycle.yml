@@ -74,6 +74,18 @@ jobs:
             src/app/api/payments/refund/reconcile/route.ts \
             src/app/api/payments/refund/enforcement/retry/route.ts \
             src/app/api/payments/flutterwave/webhook/route.ts \
+            src/app/api/cron/payment-reconcile/route.ts \
+            src/lib/payment-reconciliation.ts \
+            src/lib/payment-errors.ts \
+            src/lib/staff-funding-idempotency.ts \
+            src/lib/staff-funding-intent-storage.ts \
+            src/lib/payments/flutterwave.ts \
+            src/lib/payments/opay.ts \
+            src/app/api/payments/route.ts \
+            src/components/isp/finance-view.tsx \
+            scripts/dev/unit/payment-reconciliation.test.ts \
+            scripts/dev/unit/payment-initiation-failure.test.ts \
+            scripts/dev/unit/staff-funding-idempotency.test.ts \
             src/app/api/payments/opay/webhook/route.ts \
             src/app/api/payments/route.ts \
             src/app/api/payments/[id]/route.ts \

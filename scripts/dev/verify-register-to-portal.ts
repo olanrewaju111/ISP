@@ -5,6 +5,7 @@
 // Usage: bun scripts/dev/verify-register-to-portal.ts
 import { PrismaClient } from "../../src/lib/prisma-client";
 import { disconnectHotspotCredentialSessions } from "../../src/lib/hotspot-recovery";
+import { staffFundingIdempotencyKey } from "../../src/lib/staff-funding-idempotency";
 if (process.env.NODE_ENV === "production") {
   throw new Error("Register-to-portal integration verification creates test customers and must never run in production");
 }
@@ -685,6 +686,7 @@ banner("10. payment initiation idempotency intent and concurrent replay");
   const key = `ci-payment-idem-${ts}`;
   const keys = [key, `${key}-race`];
   const createdPaymentIds: string[] = [];
+  let persistedKeys: Array<string | null> = [];
   try {
     const staffLogin = await fetch(`${BASE}/api/auth/login`, {
       method: "POST",
@@ -693,6 +695,13 @@ banner("10. payment initiation idempotency intent and concurrent replay");
     });
     const staffBody = await staffLogin.json().catch(() => ({}));
     const staffCookie = /hfx_session=([^;]+)/.exec(staffLogin.headers.get("set-cookie") ?? "")?.[1];
+    const staffUserId = typeof staffBody?.data?.user?.id === "string" ? staffBody.data.user.id : "";
+    // Payment rows persist a user-scoped HMAC, never the raw client key.
+    // Verify the returned payment ID and this exact digest rather than querying by raw key.
+    persistedKeys = keys.map((rawKey) => staffFundingIdempotencyKey(staffUserId, rawKey));
+    if (!staffUserId || persistedKeys.some((value) => value === null)) {
+      throw new Error("staff identity or idempotency digest fixture is unavailable");
+    }
     const accounts = (await db.customerAccount.findMany({
       include: { wallet: true },
       orderBy: { createdAt: "asc" },
@@ -736,18 +745,30 @@ banner("10. payment initiation idempotency intent and concurrent replay");
       postPayment(accounts[0].id, 234.56, keys[1]),
       postPayment(accounts[0].id, 234.56, keys[1]),
     ]);
-    const raceRows = await db.payment.findMany({ where: { idempotencyKey: keys[1] } });
-    createdPaymentIds.push(...raceRows.map((payment) => payment.id));
+    const raceIds = race
+      .map((result) => result.body?.data?.payment?.id)
+      .filter((id): id is string => typeof id === "string");
+    const uniqueRaceIds = [...new Set(raceIds)];
+    createdPaymentIds.push(...uniqueRaceIds);
+    const raceRow = uniqueRaceIds.length === 1
+      ? await db.payment.findUnique({ where: { id: uniqueRaceIds[0] } })
+      : null;
+    const raceKeyMatches = !!raceRow && raceRow.idempotencyKey === persistedKeys[1];
     check("concurrent identical payment requests both resolve without a duplicate payment",
       race.filter((result) => result.status === 201).length === 1
         && race.filter((result) => result.status === 200 && result.body?.data?.deduplicated === true).length === 1
-        && raceRows.length === 1,
-      `HTTP=[${race.map((result) => result.status).join(",")}], rows=${raceRows.length}`);
+        && raceIds.length === 2
+        && uniqueRaceIds.length === 1
+        && !!raceRow
+        && raceKeyMatches
+        && raceRow.amount === 23456
+        && raceRow.customerAccountId === accounts[0].id,
+      `HTTP=[${race.map((result) => result.status).join(",")}], responseIds=${raceIds.length}, uniqueIds=${uniqueRaceIds.length}, persisted=${!!raceRow}, scopedKeyMatch=${raceKeyMatches}`);
   } catch (error) {
     check("payment idempotency integration prerequisites and requests complete", false,
       error instanceof Error ? error.message : String(error));
   } finally {
-    const rows = await db.payment.findMany({ where: { idempotencyKey: { in: keys } }, select: { id: true } });
+    const rows = await db.payment.findMany({ where: { idempotencyKey: { in: persistedKeys.filter((value): value is string => value !== null) } }, select: { id: true } });
     const ids = [...new Set([...createdPaymentIds, ...rows.map((payment) => payment.id)])];
     if (ids.length) {
       await db.auditLog.deleteMany({ where: { entityType: "Payment", entityId: { in: ids }, action: { in: ["PAYMENT_INITIATE", "PAYMENT_INITIATE_FAILED"] } } });

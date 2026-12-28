@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { api, post, patch } from "@/lib/client";
 import { naira, fmtDateTime } from "@/lib/format";
+import { clearStaffFundingIntent, readStaffFundingIntent, writeStaffFundingIntent } from "@/lib/staff-funding-intent-storage";
 import { StatusBadge, Spinner, EmptyState, ErrorNote, StatCard } from "@/components/isp/shared";
 import { ConfirmActionDialog } from "@/components/isp/confirm-action";
 import type { ViewProps } from "@/components/isp/console";
@@ -988,6 +989,7 @@ function InitiatePaymentDialog({ open, onClose, onDone, providers }: { open: boo
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
+  const fundingIntentRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const [optsError, setOptsError] = useState<string | null>(null);
   const flw = providers.find((p) => p.code === "FLUTTERWAVE");
 
@@ -1004,21 +1006,44 @@ function InitiatePaymentDialog({ open, onClose, onDone, providers }: { open: boo
   }, [open, loadOptions]);
 
   const submit = async () => {
+    const fingerprint = `${accountId}:${Number(amount)}:${provider}`;
+    if (!fundingIntentRef.current || fundingIntentRef.current.fingerprint !== fingerprint) {
+      fundingIntentRef.current = readStaffFundingIntent(fingerprint) ?? {
+        fingerprint,
+        key: crypto.randomUUID(),
+      };
+      writeStaffFundingIntent(fundingIntentRef.current);
+    }
     setBusy(true);
     setError(null);
     try {
-      const res = await post<{ payment: { reference: string; amountNaira: number; checkoutUrl?: string | null; providerMode?: string } }>("/api/payments", {
+      const res = await post<{ payment: { reference: string; status: string; amountNaira: number; checkoutUrl?: string | null; providerMode?: string }; note?: string }>("/api/payments", {
         accountId, amountNaira: Number(amount), provider,
-        idempotencyKey: `console-${accountId}-${amount}-${provider}`,
+        idempotencyKey: fundingIntentRef.current.key,
       });
+      if (res.payment.status === "FAILED" || res.payment.status === "EXPIRED") {
+        fundingIntentRef.current = null;
+        clearStaffFundingIntent();
+        setError("That payment attempt did not complete. Start a new funding request to try again.");
+        return;
+      }
+      if (res.payment.status === "INITIATED" && !res.payment.checkoutUrl) {
+        toast.warning(res.note ?? "The provider outcome is still being reconciled. Do not create another payment yet.");
+        onDone();
+        return;
+      }
+      fundingIntentRef.current = null;
+      clearStaffFundingIntent();
       if (res.payment.checkoutUrl) {
         setCheckoutUrl(res.payment.checkoutUrl);
-        toast.success(`Payment ${res.payment.reference} initiated (${naira(res.payment.amountNaira, false)}) — open the Flutterwave checkout link to pay`);
+        toast.success(`Payment ${res.payment.reference} initiated (${naira(res.payment.amountNaira, false)}) — open the provider checkout link to pay`);
       } else {
         toast.success(`Payment ${res.payment.reference} initiated (${naira(res.payment.amountNaira, false)}) — awaiting provider callback`);
         onDone();
       }
     } catch (e) {
+      // Keep the key after a timeout/network failure so the next click replays
+      // the same immutable intent instead of creating a second payment.
       setError(e instanceof Error ? e.message : "Initiation failed");
     } finally {
       setBusy(false);
