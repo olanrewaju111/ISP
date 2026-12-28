@@ -126,7 +126,7 @@ class _UsageScreenState extends State<UsageScreen> {
                             ]),
                           ),
                         ),
-                      ] else if (sub?['allowanceMb'] == null)
+                      ] else if (sub['allowanceMb'] == null)
                         const Padding(
                           padding: EdgeInsets.all(8),
                           child: Text('No FUP policy applies to this plan.'),
