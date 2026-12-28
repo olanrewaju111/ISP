@@ -30,6 +30,7 @@ jobs:
             src/app/api/ready/route.ts \
             src/lib/customer-auth.ts \
             src/lib/mobile-funding-idempotency.ts \
+            src/lib/funding-intent-storage.ts \
             src/lib/payment-initiation-classification.ts \
             scripts/dev/unit/payment-initiation-classification.test.ts \
             src/lib/password-hash.mjs \
