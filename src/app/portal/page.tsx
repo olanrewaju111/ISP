@@ -81,6 +81,7 @@ type ProductRow = {
 export default function CustomerPortalPage() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [home, setHome] = useState<HomeData | null>(null);
+  const fundIntentRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const [tab, setTab] = useState<PortalTab>("home");
 
   const load = useCallback(async () => {
@@ -1561,11 +1562,17 @@ function PortalWallet({ home, reloadHome, go }: { home: HomeData | null; reloadH
   const fund = async () => {
     setBusy(true);
     try {
+      const fingerprint = `${Number(amount)}:${provider}`;
+      if (!fundIntentRef.current || fundIntentRef.current.fingerprint !== fingerprint) {
+        fundIntentRef.current = { fingerprint, key: crypto.randomUUID() };
+      }
       const res = await post<{ payment: { reference: string; checkoutUrl?: string | null } }>("/api/mobile/wallet/fund", {
         amountNaira: Number(amount),
         provider,
         redirectUrl: "/portal",
+        idempotencyKey: fundIntentRef.current.key,
       });
+      fundIntentRef.current = null;
       if (res.payment.checkoutUrl) {
         toast.success(provider === "OPAY"
           ? "OPay cashier ready — continue in the OPay app and return here after approval."
