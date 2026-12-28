@@ -181,9 +181,9 @@ try {
   ]);
   check("one-time reset OTP succeeds exactly once under concurrency", concurrent.filter((x) => x.status === "fulfilled").length === 1 && concurrent.filter((x) => x.status === "rejected").length === 1, JSON.stringify(concurrent.map((x) => x.status)));
   const finalPortalUser = await db.customerPortalUser.findUnique({ where: { email: EMAIL } });
-  check("only the winning password reset is persisted", !!finalPortalUser && (verifyCustomerPassword("concurrent-reset-one", finalPortalUser.passwordHash) !== verifyCustomerPassword("concurrent-reset-two", finalPortalUser.passwordHash)));
+  check("only the winning password reset is persisted", !!finalPortalUser && (await verifyCustomerPassword("concurrent-reset-one", finalPortalUser.passwordHash) !== await verifyCustomerPassword("concurrent-reset-two", finalPortalUser.passwordHash)));
   check("successful password reset consumes the reset OTP", await db.systemSetting.findUnique({ where: { key: resetKey } }) === null);
-  const winnerPassword = verifyCustomerPassword("concurrent-reset-one", finalPortalUser!.passwordHash)
+  const winnerPassword = await verifyCustomerPassword("concurrent-reset-one", finalPortalUser!.passwordHash)
     ? "concurrent-reset-one"
     : "concurrent-reset-two";
   const raceReset = await requestPasswordReset(EMAIL);
@@ -201,8 +201,8 @@ try {
     !!afterLoginResetRace && !racedSessionContext && remainingSessions === 0,
     JSON.stringify(loginResetRace.map((x) => x.status)));
   check("password reset wins over any stale-password login race",
-    !!afterLoginResetRace && verifyCustomerPassword("password-reset-race-winner", afterLoginResetRace.passwordHash)
-      && !verifyCustomerPassword(winnerPassword, afterLoginResetRace.passwordHash));
+    !!afterLoginResetRace && await verifyCustomerPassword("password-reset-race-winner", afterLoginResetRace.passwordHash)
+      && !await verifyCustomerPassword(winnerPassword, afterLoginResetRace.passwordHash));
 
   banner("7. per-recipient budget — 4th WhatsApp send inside an hour is refused, no provider call");
   resetRateLimiter(); // fresh budget window for this stage
