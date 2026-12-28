@@ -66,16 +66,16 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
   const phone = opts.phone?.trim() || null;
   const purpose = opts.purpose;
   const text = otpOutboundText(purpose, opts.code, opts.ttlMinutes ?? OTP_TTL_MINUTES);
+  const budgetPepper = process.env.HFX_PORTAL_OTP_PEPPER
+    || process.env.AUTH_SECRET
+    || process.env.NEXTAUTH_SECRET
+    || (process.env.NODE_ENV === "production" ? "" : "myworldconnect-local-otp-budget-pepper-2026");
   // Stable, opaque per-challenge keys make provider retries safe without putting
   // the OTP or raw contact into CommTunnel metadata. Same challenge + channel
   // reuses its key; a newly minted OTP gets a different key.
   const deliveryKey = (channel: OtpChannel, recipient: string) => createHmac("sha256", budgetPepper)
     .update(`myworldconnect:commtunnel-otp:v1:${purpose}:${channel}:${recipient.trim().toLowerCase()}:${opts.code}`)
     .digest("hex");
-  const budgetPepper = process.env.HFX_PORTAL_OTP_PEPPER
-    || process.env.AUTH_SECRET
-    || process.env.NEXTAUTH_SECRET
-    || (process.env.NODE_ENV === "production" ? "" : "myworldconnect-local-otp-budget-pepper-2026");
 
   // 1. WhatsApp leg — failure must not prevent the email fallback.
   if (phone) {
