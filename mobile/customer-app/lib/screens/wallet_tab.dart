@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 /// Wallet (UI-UX §6.8): overview, fund wallet, funding history, transaction detail.
 /// Monetary funds are always clearly distinguished from data allowance.
 import 'package:flutter/material.dart';
@@ -6,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../api/api_client.dart';
 import '../state/app_state.dart';
+import '../utils/idempotency.dart';
 import '../widgets/common.dart';
 
 class WalletTab extends StatefulWidget {
@@ -165,18 +165,11 @@ class _FundSheetState extends State<FundSheet> {
     await launchUrl(Uri.parse(checkoutUrl!), mode: LaunchMode.externalApplication);
   }
 
-  String _newIdempotencyKey() {
-    final random = math.Random.secure();
-    return List<int>.generate(32, (_) => random.nextInt(256))
-        .map((value) => value.toRadixString(16).padLeft(2, '0'))
-        .join();
-  }
-
   Future<void> _submit() async {
     final amountNaira = num.tryParse(_amount.text) ?? 0;
     final fingerprint = '${amountNaira.toStringAsFixed(2)}:$provider';
     if (_fundIdempotencyKey == null || _fundIntentFingerprint != fingerprint) {
-      _fundIdempotencyKey = _newIdempotencyKey();
+      _fundIdempotencyKey = newFundingIdempotencyKey();
       _fundIntentFingerprint = fingerprint;
     }
     setState(() { busy = true; note = null; });
