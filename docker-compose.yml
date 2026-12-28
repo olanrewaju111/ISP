@@ -277,8 +277,8 @@ services:
     command:
       - |
         while true; do
-          secret="${PAYMENT_RECONCILE_CRON_SECRET:-${HOTSPOT_ENFORCEMENT_CRON_SECRET}}"
-          curl --silent --show-error --fail --max-time 180 --write-out '\\nHTTP_STATUS=%{http_code}\\n' -X POST -H "Authorization: Bearer $secret" "http://app:3000/api/cron/payment-reconcile?limit=10" || { rc=$?; echo "PAYMENT_RECONCILE_FAILED curl_exit=$rc"; }
+          secret="$${PAYMENT_RECONCILE_CRON_SECRET:-$${HOTSPOT_ENFORCEMENT_CRON_SECRET}}"
+          curl --silent --show-error --fail --max-time 180 --write-out '\nHTTP_STATUS=%{http_code}\n' -X POST -H "Authorization: Bearer $$secret" "http://app:3000/api/cron/payment-reconcile?limit=10" || { rc=$$?; echo "PAYMENT_RECONCILE_FAILED curl_exit=$$rc"; }
           sleep 300
         done
     restart: unless-stopped
