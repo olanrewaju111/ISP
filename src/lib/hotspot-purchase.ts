@@ -22,6 +22,7 @@ import { db } from "@/lib/db";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { timingSafeEqual, randomBytes } from "node:crypto";
 import { ensureWalkinProvision, HOTSPOT_WALKIN_CUSTOMER_CODE, deviceIdentity } from "@/lib/hotspot";
+import { normalizeHotspotClientMac } from "@/lib/hotspot-mac";
 import { flutterwaveAdapter } from "@/lib/payments/flutterwave";
 import { mockAdapter } from "@/lib/payments/simulated";
 import { maxNumericSuffix } from "@/lib/sequence";
@@ -258,6 +259,10 @@ export async function initiatePortalPurchase(opts: {
   promoCode?: string | null;
 }): Promise<PortalPurchaseInitiation> {
   const correlation = newCorrelationId("hsp");
+  const mac = normalizeHotspotClientMac(opts.mac);
+  if (!mac) {
+    throw Object.assign(new Error("We couldn't identify your device. Reconnect to the myWorldConnect Wi-Fi network and reopen the hotspot page."), { code: "MISSING_DEVICE_MAC", status: 422 });
+  }
   const planCode = opts.planCode.trim().toUpperCase();
   if (!/^[A-Z0-9][A-Z0-9-]{0,58}$/.test(planCode)) {
     throw Object.assign(new Error("Choose a plan from the board"), { code: "INVALID_PLAN", status: 422 });
@@ -280,7 +285,7 @@ export async function initiatePortalPurchase(opts: {
     throw Object.assign(new Error("This plan is temporarily out of stock online — buy a code from any myWorldConnect agent shop"), { code: "PLAN_OUT_OF_STOCK", status: 422 });
   }
 
-  const identity = deviceIdentity(opts.mac, opts.ip);
+  const identity = deviceIdentity(mac, opts.ip);
   const nas = opts.nas
     ? await db.nASDevice.findFirst({ where: { OR: [{ code: opts.nas.trim().slice(0, 60) }, { ipAddress: opts.nas.trim().slice(0, 60) }] } })
     : null;
