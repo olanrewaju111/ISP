@@ -57,6 +57,23 @@ export function commtunnelConfigured(): boolean {
   return env("COMMTUNNEL_API_KEY").length > 0;
 }
 
+/**
+ * CommTunnel requires an international destination. Customer-entered Nigerian
+ * national numbers (11 digits beginning with 0) are canonicalised to +234;
+ * already international numbers retain their country code. This canonical form
+ * is also used for OTP recipient budgets so formatting cannot bypass limits.
+ */
+export function normalizeCommTunnelPhone(raw: string): string | null {
+  const compact = raw.trim().replace(/[\\s().-]/g, "");
+  if (!compact) return null;
+  let digits = compact;
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  else if (digits.startsWith("+")) digits = digits.slice(1);
+  if (/^0\\d{10}$/.test(digits)) digits = `234${digits.slice(1)}`;
+  if (!/^[1-9]\\d{7,14}$/.test(digits)) return null;
+  return `+${digits}`;
+}
+
 async function commtunnelPost(
   path: string,
   payload: Record<string, unknown>,
@@ -104,9 +121,9 @@ async function commtunnelPost(
 
 /** WhatsApp Cloud text handoff. API accepts international digits, optional +. */
 export function commtunnelWhatsApp(to: string, body: string, idempotencyKey?: string): Promise<ProviderResult> {
-  const recipient = to.trim().replace(/[\s().-]/g, "");
-  if (!/^\+?\d{8,15}$/.test(recipient)) {
-    return Promise.resolve({ sent: false, detail: "WhatsApp recipient must be an international phone number" });
+  const recipient = normalizeCommTunnelPhone(to);
+  if (!recipient) {
+    return Promise.resolve({ sent: false, detail: "WhatsApp recipient must be a valid international phone number" });
   }
   return commtunnelPost(
     DEFAULT_WHATSAPP_PATH,
