@@ -15,6 +15,7 @@ import {
   verifyPurchaseToken,
   withReturnParams,
   newPurchaseToken,
+  initiatePortalPurchase,
 } from "../../../src/lib/hotspot-purchase";
 
 describe("portal purchase purpose payload", () => {
@@ -110,5 +111,16 @@ describe("activation marker + provider return URL", () => {
     const sp = new URL(url);
     expect(sp.searchParams.get("pay")).toBe("PAY-000123");
     expect(sp.searchParams.get("ptok")).toBe("c".repeat(32));
+  });
+});
+
+describe("walk-in purchase device identity gate", () => {
+  test("rejects missing or invalid MAC before provisioning or payment creation", async () => {
+    for (const mac of [null, undefined, "", "not-a-mac", "01:00:5E:00:00:01"]) {
+      await expect(initiatePortalPurchase({ planCode: "PRD-DAY-PASS", mac })).rejects.toMatchObject({
+        code: "MISSING_DEVICE_MAC",
+        status: 422,
+      });
+    }
   });
 });

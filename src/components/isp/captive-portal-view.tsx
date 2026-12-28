@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, post } from "@/lib/client";
 import { safeBrowsingTarget } from "@/lib/portal-url";
+import { normalizeHotspotClientMac } from "@/lib/hotspot-mac";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
@@ -377,6 +378,13 @@ export default function CaptivePortalView() {
   const pollErrors = useRef(0);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Require a valid unicast MAC from the captive-portal NAS redirect.
+  // Browsers cannot discover a Wi-Fi MAC independently; missing context fails closed.
+  const deviceMac = normalizeHotspotClientMac(params?.mac);
+  const deviceMacAvailable = Boolean(deviceMac);
+  // Without a MAC, keep account registration available but force the account tab.
+  const activeMode = deviceMacAvailable ? mode : "account";
+
   // NAS params come from the redirect URL — read them once on the client.
   // A provider return leg (?pay=&ptok=) re-opens the page AFTER checkout and
   // resumes the poll right here — the buyer never re-picks her plan. Without a
@@ -404,7 +412,7 @@ export default function CaptivePortalView() {
   // binding, and returns only a challenge-bound response.
   useEffect(() => {
     if (
-      !params?.mac || !params.nas || !params.chapIdHex || !params.chapChallengeHex ||
+      !normalizeHotspotClientMac(params?.mac) || !params?.nas || !params.chapIdHex || !params.chapChallengeHex ||
       autoReconnectAttempted.current
     ) return;
     autoReconnectAttempted.current = true;
@@ -507,14 +515,18 @@ export default function CaptivePortalView() {
     }
   };
 
-  useEffect(() => { if (params) { loadPlans(); loadStatus(params); } }, [params, loadPlans, loadStatus]);
+  useEffect(() => { if (params && normalizeHotspotClientMac(params.mac)) { loadPlans(); loadStatus(params); } }, [params, loadPlans, loadStatus]);
 
   const connect = async (codeArg?: string) => {
+    const connectionParams = params;
+    setError(null);
+    if (!connectionParams || !normalizeHotspotClientMac(connectionParams.mac)) {
+      setError("We couldn't identify your device. Reconnect to the myWorldConnect Wi-Fi network and reopen the hotspot page.");
+      return;
+    }
     manualConnectStarted.current = true;
     const theCode = (codeArg ?? code).trim().toUpperCase();
     if (!theCode) return;
-    const connectionParams = params;
-    setError(null);
     // Do not consume a voucher until a RouterOS CHAP challenge is available.
     // Previously the code was redeemed first, then the missing challenge was
     // detected, leaving the customer activated but unable to log in.
@@ -624,6 +636,10 @@ export default function CaptivePortalView() {
   // ---- online purchase: initiate at the SERVER price, then watch settlement ----
   const startPurchase = async () => {
     setError(null);
+    if (!params || !normalizeHotspotClientMac(params.mac)) {
+      setError("We couldn't identify your device. Reconnect to the myWorldConnect Wi-Fi network and reopen the hotspot page.");
+      return;
+    }
     setBusy(true);
     try {
       const d = await post<PurchaseStart>("/api/hotspot/purchase", {
@@ -660,6 +676,9 @@ export default function CaptivePortalView() {
         password: regPassword,
         phone: regPhone.trim() || undefined,
         ...(params ?? {}),
+        // Registration remains available without a MAC, but never bind an
+        // invalid/multicast MAC as the new account's device identity.
+        mac: deviceMac,
       });
       setRegResult(d);
     } catch (err) {
@@ -778,7 +797,7 @@ export default function CaptivePortalView() {
         </div>
 
         {/* device session, current subscription, balance and history */}
-        {status.loading && !status.data ? (
+        {deviceMacAvailable && (status.loading && !status.data ? (
           <Card><CardContent className="flex items-center gap-2 py-3 text-sm text-muted-foreground"><Spinner label="Checking this device…" /></CardContent></Card>
         ) : status.data ? (
           <Card>
@@ -922,42 +941,47 @@ export default function CaptivePortalView() {
               ) : null}
             </CardContent>
           </Card>
-        ) : null}
+        ) : null)}
 
         {/* sponsored slider (all tabs) — renders only when servable creatives exist */}
-        <CaptiveAdSlider />
+        {deviceMacAvailable ? <CaptiveAdSlider /> : null}
 
-        {/* voucher login / online buy */}
+        {/* Voucher and purchase UI requires a NAS-supplied device MAC. */}
         <Card>
           <CardContent className="space-y-4 pt-6">
-            <div className="grid grid-cols-3 gap-2">
-              <Button
-                variant={mode === "code" ? "default" : "outline"}
+            {!deviceMacAvailable ? (
+              <p role="status" className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                We couldn&apos;t identify your device. Reconnect to the myWorldConnect Wi-Fi network and reopen this page to load vouchers or buy a plan. You can still register here or log in through the customer portal.
+              </p>
+            ) : null}
+            <div className={deviceMacAvailable ? "grid grid-cols-3 gap-2" : "grid grid-cols-1 gap-2"}>
+              {deviceMacAvailable ? <Button
+                variant={activeMode === "code" ? "default" : "outline"}
                 size="sm"
-                className={mode === "code" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
+                className={activeMode === "code" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
                 onClick={() => setMode("code")}
               >
                 <Ticket className="h-4 w-4" /> Code
-              </Button>
-              <Button
-                variant={mode === "buy" ? "default" : "outline"}
+              </Button> : null}
+              {deviceMacAvailable ? <Button
+                variant={activeMode === "buy" ? "default" : "outline"}
                 size="sm"
-                className={mode === "buy" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
+                className={activeMode === "buy" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
                 onClick={() => setMode("buy")}
               >
                 <CreditCard className="h-4 w-4" /> Buy
-              </Button>
+              </Button> : null}
               <Button
-                variant={mode === "account" ? "default" : "outline"}
+                variant={activeMode === "account" ? "default" : "outline"}
                 size="sm"
-                className={mode === "account" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
+                className={activeMode === "account" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
                 onClick={() => setMode("account")}
               >
                 <UserPlus className="h-4 w-4" /> Account
               </Button>
             </div>
 
-            {mode === "code" ? (
+            {activeMode === "code" ? (
               <div className="space-y-4">
                 <div className="space-y-2">
                   <Label htmlFor="vcode" className="flex items-center gap-2"><Ticket className="h-4 w-4 text-sky-700" /> Enter your voucher code</Label>
@@ -1024,7 +1048,7 @@ export default function CaptivePortalView() {
                   </span>
                 </p>
               </div>
-            ) : mode === "buy" ? (
+            ) : activeMode === "buy" ? (
               <div className="space-y-4">
                 <div className="space-y-2">
                   <Label htmlFor="plansearch" className="flex items-center gap-2"><CreditCard className="h-4 w-4 text-sky-700" /> Pick a plan and pay online</Label>
@@ -1300,7 +1324,7 @@ export default function CaptivePortalView() {
         </Card>
 
         {/* success receipt */}
-        {receipt ? (
+        {deviceMacAvailable && receipt ? (
           <div ref={receiptRef}>
             <Card className={receipt.reconnected ? "border-emerald-200 bg-emerald-50/60" : "border-emerald-200"}>
               <CardContent className="space-y-3 pt-6">
@@ -1367,7 +1391,7 @@ export default function CaptivePortalView() {
         ) : null}
 
         {/* walk-in promos banner — server-projected active promotions */}
-        {plans.promos.length > 0 ? (
+        {deviceMacAvailable && plans.promos.length > 0 ? (
           <Card className="border-emerald-200 bg-emerald-50/60">
             <CardContent className="space-y-2 pt-6">
               <h2 className="flex items-center gap-1.5 text-sm font-semibold text-emerald-800">
@@ -1389,7 +1413,7 @@ export default function CaptivePortalView() {
         ) : null}
 
         {/* plan board — what codes are sold for */}
-        <Card>
+        {deviceMacAvailable ? <Card>
           <CardContent className="space-y-3 pt-6">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold">Plans you can buy as codes</h2>
@@ -1463,7 +1487,7 @@ export default function CaptivePortalView() {
               </div>
             )}
           </CardContent>
-        </Card>
+        </Card> : null}
 
         {/* footer */}
         <div className="space-y-2 pb-4 pt-2 text-center">
