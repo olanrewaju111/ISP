@@ -53,12 +53,13 @@ try {
   });
   // Two concurrent administrators must not be able to remove one another
   // and leave the platform with zero active SUPER_ADMIN accounts.
+  const lastAdminPasswordHash = await hashPassword("CI-only-last-admin-password-NotForProduction-2026");
   const lastAdminFixtures = await Promise.all([0, 1].map((index) =>
     db.user.create({
       data: {
         email: `ci-last-admin-${index}-${suffix}@example.invalid`,
         name: `CI Last Admin ${index}`,
-        passwordHash: hashPassword("CI-only-last-admin-password-NotForProduction-2026"),
+        passwordHash: lastAdminPasswordHash,
         roleCode: "SUPER_ADMIN",
         status: "ACTIVE",
       },
@@ -100,7 +101,7 @@ try {
     },
   });
   agentId = agency.id;
-  const agentPasswordHash = hashPassword("CI-only-agent-password-NotForProduction-2026");
+  const agentPasswordHash = await hashPassword("CI-only-agent-password-NotForProduction-2026");
   const agentUser = await db.user.create({
     data: {
       email: `ci-agent-session-${suffix}@example.invalid`,
@@ -135,7 +136,7 @@ try {
     `agency suspension cannot leave a reusable agent session after reactivation (login=${agentLoginRace[0].status})`,
   );
 
-  const initialStaffPasswordHash = hashPassword("CI-only-staff-password-NotForProduction-2026");
+  const initialStaffPasswordHash = await hashPassword("CI-only-staff-password-NotForProduction-2026");
   const staff = await db.user.create({
     data: {
       email: staffEmail,
@@ -165,7 +166,7 @@ try {
 
   // A password reset must revoke all sessions in the same transaction as the
   // password change. A later login holding the old verified hash must fail.
-  const resetStaffPasswordHash = hashPassword("CI-only-reset-staff-password-NotForProduction-2026");
+  const resetStaffPasswordHash = await hashPassword("CI-only-reset-staff-password-NotForProduction-2026");
   await db.$transaction(async (tx) => {
     await tx.user.update({ where: { id: staff.id }, data: { passwordHash: resetStaffPasswordHash } });
     await tx.userSession.updateMany({
@@ -209,7 +210,7 @@ try {
   const portalUser = await db.customerPortalUser.create({
     data: {
       email: customerEmail,
-      passwordHash: hashCustomerPassword("CI-only-password-NotForProduction-2026"),
+      passwordHash: await hashCustomerPassword("CI-only-password-NotForProduction-2026"),
       customerAccountId: account.id,
       status: "ACTIVE",
     },
@@ -263,8 +264,8 @@ try {
   const racedCustomerContext = racedCustomerLogin ? await customerFromToken(racedCustomerLogin.token) : null;
   assert(
     !!afterCustomerReset &&
-      verifyCustomerPassword(newCustomerPassword, afterCustomerReset.passwordHash) &&
-      !verifyCustomerPassword(oldCustomerPassword, afterCustomerReset.passwordHash) &&
+      await verifyCustomerPassword(newCustomerPassword, afterCustomerReset.passwordHash) &&
+      !await verifyCustomerPassword(oldCustomerPassword, afterCustomerReset.passwordHash) &&
       liveCustomerSessionsAfterReset === 0 &&
       !racedCustomerContext,
     `customer password reset wins PostgreSQL login race; all sessions dead (outcomes=${customerResetRace.map((result) => result.status).join(",")})`,

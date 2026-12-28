@@ -23,7 +23,6 @@ class HomeTab extends StatelessWidget {
     final selected = state.selectedService;
     final active = selected?['activeSubscription'] as Map<String, dynamic>?;
     final expiring = ((home['expiringSubscriptions'] ?? []) as List).cast<Map<String, dynamic>>();
-    final scheduled = ((home['scheduledActivations'] ?? []) as List).cast<Map<String, dynamic>>();
     final unread = state.notifications.where((n) => n['readAt'] == null).length;
 
     return Scaffold(

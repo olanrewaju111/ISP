@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, post, patch } from "@/lib/client";
 import { naira } from "@/lib/format";
+import { clearPortalFundingIntent, readPortalFundingIntent, writePortalFundingIntent } from "@/lib/funding-intent-storage";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatVoucherCodeInputWithCaret } from "@/lib/voucher-format";
@@ -1538,6 +1539,7 @@ function PortalBuy({ reloadHome, go }: { reloadHome: () => void; go: (t: PortalT
 }
 
 function PortalWallet({ home, reloadHome, go }: { home: HomeData | null; reloadHome: () => void; go: (t: PortalTab) => void }) {
+  const fundIntentRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const [amount, setAmount] = useState("");
   const [provider, setProvider] = useState<"FLUTTERWAVE" | "OPAY">("FLUTTERWAVE");
   const [busy, setBusy] = useState(false);
@@ -1561,11 +1563,30 @@ function PortalWallet({ home, reloadHome, go }: { home: HomeData | null; reloadH
   const fund = async () => {
     setBusy(true);
     try {
-      const res = await post<{ payment: { reference: string; checkoutUrl?: string | null } }>("/api/mobile/wallet/fund", {
+      const fingerprint = `${Number(amount)}:${provider}`;
+      if (!fundIntentRef.current || fundIntentRef.current.fingerprint !== fingerprint) {
+        const restored = readPortalFundingIntent(fingerprint);
+        fundIntentRef.current = restored ?? { fingerprint, key: crypto.randomUUID() };
+        writePortalFundingIntent(fundIntentRef.current);
+      }
+      const res = await post<{ payment: { reference: string; status: string; checkoutUrl?: string | null }; note?: string }>("/api/mobile/wallet/fund", {
         amountNaira: Number(amount),
         provider,
         redirectUrl: "/portal",
+        idempotencyKey: fundIntentRef.current.key,
       });
+      if (res.payment.status === "FAILED" || res.payment.status === "EXPIRED") {
+        fundIntentRef.current = null;
+        clearPortalFundingIntent();
+        toast.error("That funding attempt did not complete. Start a new funding request to try again.");
+        return;
+      }
+      if (res.payment.status === "INITIATED" && !res.payment.checkoutUrl) {
+        toast.info(res.note ?? "Your funding request is still processing. Do not submit another payment yet.");
+        return;
+      }
+      fundIntentRef.current = null;
+      clearPortalFundingIntent();
       if (res.payment.checkoutUrl) {
         toast.success(provider === "OPAY"
           ? "OPay cashier ready — continue in the OPay app and return here after approval."

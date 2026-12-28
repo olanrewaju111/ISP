@@ -3,7 +3,7 @@
 /// under /api/mobile/* and enforce own-records access server-side (FR-CUS-010).
 import 'dart:convert';
 import 'package:http/http.dart' as http;
-import 'config.dart';
+import '../config.dart';
 
 class ApiException implements Exception {
   final String code;

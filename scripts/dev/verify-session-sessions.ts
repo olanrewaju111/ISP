@@ -61,7 +61,7 @@ const account = await db.customerAccount.upsert({
 });
 const portalUser = await db.customerPortalUser.upsert({
   where: { email: PROBE_EMAIL },
-  create: { email: PROBE_EMAIL, passwordHash: hashCustomerPassword(PROBE_PASS), customerAccountId: account.id },
+  create: { email: PROBE_EMAIL, passwordHash: await hashCustomerPassword(PROBE_PASS), customerAccountId: account.id },
   update: { status: "ACTIVE" },
 });
 await db.customerSession.updateMany({ where: { portalUserId: portalUser.id, revokedAt: null }, data: { revokedAt: new Date() } });

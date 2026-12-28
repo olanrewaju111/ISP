@@ -2,9 +2,11 @@
 /// Monetary funds are always clearly distinguished from data allowance.
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../api/api_client.dart';
 import '../state/app_state.dart';
+import '../utils/idempotency.dart';
 import '../widgets/common.dart';
 
 class WalletTab extends StatefulWidget {
@@ -28,6 +30,7 @@ class _WalletTabState extends State<WalletTab> {
   Future<void> _load() async {
     setState(() { loading = true; });
     try {
+      if (!mounted) return;
       final token = context.read<AppState>().api.token;
       final d = await ApiClient(token).get('/api/mobile/wallet') as Map<String, dynamic>;
       setState(() {
@@ -144,12 +147,16 @@ class FundSheet extends StatefulWidget {
 }
 
 class _FundSheetState extends State<FundSheet> {
+  static const _pendingFundingKey = 'mwc.pending_funding_idempotency_key';
+  static const _pendingFundingFingerprintKey = 'mwc.pending_funding_fingerprint';
   final _amount = TextEditingController(text: '2000');
   String provider = 'FLUTTERWAVE';
   bool busy = false;
   String? checkoutUrl;
   String? note;
   String? pendingRef;
+  String? _fundIdempotencyKey;
+  String? _fundIntentFingerprint;
 
   bool get isOpay => provider == 'OPAY';
 
@@ -163,14 +170,66 @@ class _FundSheetState extends State<FundSheet> {
   }
 
   Future<void> _submit() async {
+    final amountNaira = num.tryParse(_amount.text) ?? 0;
+    final fingerprint = '${amountNaira.toStringAsFixed(2)}:$provider';
     setState(() { busy = true; note = null; });
     try {
+      final preferences = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      if (_fundIdempotencyKey == null || _fundIntentFingerprint != fingerprint) {
+        final storedFingerprint = preferences.getString(_pendingFundingFingerprintKey);
+        final storedKey = preferences.getString(_pendingFundingKey);
+        if (storedFingerprint == fingerprint &&
+            storedKey != null &&
+            RegExp(r'^[A-Za-z0-9._~-]{16,128}$').hasMatch(storedKey)) {
+          _fundIdempotencyKey = storedKey;
+        } else {
+          _fundIdempotencyKey = newFundingIdempotencyKey();
+          await preferences.setString(_pendingFundingKey, _fundIdempotencyKey!);
+          await preferences.setString(_pendingFundingFingerprintKey, fingerprint);
+        }
+        _fundIntentFingerprint = fingerprint;
+      }
+
       final token = context.read<AppState>().api.token;
       final res = await ApiClient(token).post('/api/mobile/wallet/fund', {
-        'amountNaira': num.tryParse(_amount.text) ?? 0,
+        'amountNaira': amountNaira,
         'provider': provider,
+        'idempotencyKey': _fundIdempotencyKey,
       }) as Map<String, dynamic>;
+      if (!mounted) return;
       final p = res['payment'] as Map<String, dynamic>;
+      final status = p['status'] as String? ?? 'INITIATED';
+
+      if (status == 'FAILED' || status == 'EXPIRED') {
+        await preferences.remove(_pendingFundingKey);
+        await preferences.remove(_pendingFundingFingerprintKey);
+        if (!mounted) return;
+        _fundIdempotencyKey = null;
+        _fundIntentFingerprint = null;
+        setState(() {
+          checkoutUrl = null;
+          pendingRef = p['reference'] as String?;
+          note = 'This funding attempt did not complete. Start a new funding request to try again.';
+        });
+        return;
+      }
+
+      if (status == 'INITIATED' && p['checkoutUrl'] == null) {
+        setState(() {
+          checkoutUrl = null;
+          pendingRef = p['reference'] as String?;
+          note = res['note'] as String? ??
+              'Your funding request is still processing. Do not submit another payment yet.';
+        });
+        return;
+      }
+
+      await preferences.remove(_pendingFundingKey);
+      await preferences.remove(_pendingFundingFingerprintKey);
+      if (!mounted) return;
+      _fundIdempotencyKey = null;
+      _fundIntentFingerprint = null;
       setState(() {
         checkoutUrl = p['checkoutUrl'] as String?;
         note = res['note'] as String?;

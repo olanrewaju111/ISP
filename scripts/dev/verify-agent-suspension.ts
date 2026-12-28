@@ -39,7 +39,7 @@ const PROBE_PW = "probe-pass-2026";
 let probeUser = await db.user.findUnique({ where: { email: PROBE_EMAIL } });
 if (!probeUser) {
   probeUser = await db.user.create({
-    data: { email: PROBE_EMAIL, name: "Suspension Probe (AG-002)", passwordHash: hashPassword(PROBE_PW), roleCode: "AGENT", agentId: ag2.id, status: "ACTIVE" },
+    data: { email: PROBE_EMAIL, name: "Suspension Probe (AG-002)", passwordHash: await hashPassword(PROBE_PW), roleCode: "AGENT", agentId: ag2.id, status: "ACTIVE" },
   });
   console.log("probe user created (idempotent fixture, persists for re-runs)");
 } else {

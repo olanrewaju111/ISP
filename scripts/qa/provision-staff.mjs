@@ -69,7 +69,7 @@ try {
       const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } });
       const data = {
         name: `${label} ${n}`, email, roleCode: code,
-        passwordHash: hashPassword(secret), status: "ACTIVE",
+        passwordHash: await hashPassword(secret), status: "ACTIVE",
         agentId: code === "AGENT" ? agencies[n - 1].id : null,
       };
       if (existing) {

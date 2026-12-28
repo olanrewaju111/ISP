@@ -10,6 +10,9 @@ import { audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { safePaymentInitiationFailure } from "@/lib/payment-errors";
+import { isDefinitePaymentInitiationFailureCode } from "@/lib/payment-initiation-classification";
+import { maxNumericSuffix } from "@/lib/sequence";
+import { matchesMobileFundingIntent, mobileFundingIdempotencyKey } from "@/lib/mobile-funding-idempotency";
 
 const MAX_FUND_NAIRA = 1_000_000; // Int(4-byte) kobo column guard + provider sanity
 
@@ -39,30 +42,52 @@ export async function POST(req: NextRequest) {
       );
     }
     const amountNaira = amountKobo / 100;
+    const providerCode = String(body.provider ?? "FLUTTERWAVE").toUpperCase();
+    const adapter = getAdapter(providerCode);
+    const idem = mobileFundingIdempotencyKey(ctx.account.id, body.idempotencyKey);
 
     const wallet = await db.wallet.findUnique({ where: { customerAccountId: ctx.account.id } });
     if (!wallet) throw new ApiError("NO_WALLET", "Account has no wallet", 400);
 
-    const providerCode = String(body.provider ?? "FLUTTERWAVE").toUpperCase();
-    const adapter = getAdapter(providerCode);
+    const replay = (p: { id: string; reference: string; status: string; checkoutUrl: string | null; customerAccountId: string; walletId: string | null; amount: number; provider: string; purpose: string; currency: string }) => {
+      if (!matchesMobileFundingIntent(p, {
+        accountId: ctx.account.id,
+        walletId: wallet.id,
+        amount: amountKobo,
+        provider: adapter.code,
+      })) {
+        throw new ApiError("IDEMPOTENCY_CONFLICT", "This idempotency key was already used for a different funding request", 409);
+      }
+      return ok({
+        payment: {
+          id: p.id,
+          reference: p.reference,
+          status: p.status,
+          amountNaira: p.amount / 100,
+          checkoutUrl: p.checkoutUrl,
+        },
+        deduplicated: true,
+        note: p.status === "INITIATED"
+          ? "This funding request is still being processed. Do not submit a new payment; refresh your payment history shortly."
+          : undefined,
+      });
+    };
+
+    const existing = await db.payment.findUnique({ where: { idempotencyKey: idem } });
+    if (existing) return replay(existing);
     if (!adapter.isConfigured()) {
       throw new ApiError("PROVIDER_NOT_CONFIGURED", `${adapter.label} is not configured yet. Set the provider secret in .env and restart, or pick another channel.`, 503);
     }
 
-    const seq = await db.payment.count() + 1;
-    const idem = `mobile-${ctx.account.id}-${amountNaira}-${String(body.idempotencyKey ?? Date.now()).slice(0, 80)}`;
-
-    const replay = (p: { reference: string; status: string; checkoutUrl: string | null }) =>
-      ok({ payment: { reference: p.reference, status: p.status, checkoutUrl: p.checkoutUrl }, deduplicated: true });
-
-    const existing = await db.payment.findUnique({ where: { idempotencyKey: idem } });
-    if (existing) return replay(existing);
-
-    // Reference generation races (two concurrent count()+1) hit the unique
-    // constraint — retry with a suffix so a legit concurrent fund never 500s.
+    // Prefix-scoped allocation avoids count()+1 reuse when payment rows are
+    // deleted/archived or other reference families are added.
     let payment: Awaited<ReturnType<typeof db.payment.create>> | null = null;
-    for (let attempt = 0; attempt < 3 && !payment; attempt++) {
-      const reference = `PAY-${String(seq + attempt).padStart(6, "0")}`;
+    for (let attempt = 0; attempt < 5 && !payment; attempt++) {
+      const recent = await db.payment.findMany({
+        where: { reference: { startsWith: "PAY-" } },
+        select: { reference: true },
+      });
+      const reference = `PAY-${String(maxNumericSuffix(recent, "PAY-") + 1 + attempt).padStart(6, "0")}`;
       try {
         payment = await db.payment.create({
           data: {
@@ -77,15 +102,11 @@ export async function POST(req: NextRequest) {
           },
         });
       } catch (err) {
-        // Concurrent same-idempotency-key request won the unique race (adversarial
-        // sweep robustness finding) — replay the winner instead of a 500.
         const e = err as { code?: string };
-        if (e?.code === "P2002") {
-          const winner = await db.payment.findUnique({ where: { idempotencyKey: idem } });
-          if (winner) return replay(winner);
-          continue; // reference collision with a different idempotency key — retry
-        }
-        throw err;
+        if (e?.code !== "P2002") throw err;
+        const winner = await db.payment.findUnique({ where: { idempotencyKey: idem } });
+        if (winner) return replay(winner);
+        // A different request claimed the generated PAY reference. Retry.
       }
     }
     if (!payment) throw new ApiError("PROVIDER_ERROR", "Could not allocate a payment reference, please retry", 503);
@@ -103,9 +124,27 @@ export async function POST(req: NextRequest) {
       });
     } catch (err) {
       const failure = safePaymentInitiationFailure(err);
-      await db.payment.update({
-        where: { id: payment.id },
-        data: { status: "FAILED", failureReason: failure.failureReason },
+      const definiteFailure = isDefinitePaymentInitiationFailureCode(failure.code);
+      if (definiteFailure) {
+        await db.payment.update({
+          where: { id: payment.id },
+          data: { status: "FAILED", failureReason: failure.failureReason },
+        });
+      }
+      await audit({
+        actor: null,
+        action: definiteFailure ? "PAYMENT_INITIATE_FAILED" : "PAYMENT_INITIATION_OUTCOME_UNKNOWN",
+        entityType: "Payment",
+        entityId: payment.id,
+        after: {
+          reference,
+          provider: adapter.code,
+          errorCode: failure.code,
+          errorClass: failure.errorClass,
+          status: definiteFailure ? "FAILED" : "INITIATED",
+          requiresReconciliation: !definiteFailure,
+        },
+        source: "customer_app",
       });
       throw new ApiError(failure.code, failure.publicMessage, 502);
     }
