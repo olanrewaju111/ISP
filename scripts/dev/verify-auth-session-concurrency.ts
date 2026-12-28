@@ -58,7 +58,7 @@ try {
       data: {
         email: `ci-last-admin-${index}-${suffix}@example.invalid`,
         name: `CI Last Admin ${index}`,
-        passwordHash: hashPassword("CI-only-last-admin-password-NotForProduction-2026"),
+        passwordHash: await hashPassword("CI-only-last-admin-password-NotForProduction-2026"),
         roleCode: "SUPER_ADMIN",
         status: "ACTIVE",
       },
@@ -209,7 +209,7 @@ try {
   const portalUser = await db.customerPortalUser.create({
     data: {
       email: customerEmail,
-      passwordHash: hashCustomerPassword("CI-only-password-NotForProduction-2026"),
+      passwordHash: await hashCustomerPassword("CI-only-password-NotForProduction-2026"),
       customerAccountId: account.id,
       status: "ACTIVE",
     },
@@ -263,8 +263,8 @@ try {
   const racedCustomerContext = racedCustomerLogin ? await customerFromToken(racedCustomerLogin.token) : null;
   assert(
     !!afterCustomerReset &&
-      verifyCustomerPassword(newCustomerPassword, afterCustomerReset.passwordHash) &&
-      !verifyCustomerPassword(oldCustomerPassword, afterCustomerReset.passwordHash) &&
+      await verifyCustomerPassword(newCustomerPassword, afterCustomerReset.passwordHash) &&
+      !await verifyCustomerPassword(oldCustomerPassword, afterCustomerReset.passwordHash) &&
       liveCustomerSessionsAfterReset === 0 &&
       !racedCustomerContext,
     `customer password reset wins PostgreSQL login race; all sessions dead (outcomes=${customerResetRace.map((result) => result.status).join(",")})`,
