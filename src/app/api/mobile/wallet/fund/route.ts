@@ -9,7 +9,7 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
-import { safePaymentInitiationFailure } from "@/lib/payment-errors";
+import { isDefinitePaymentInitiationFailure, safePaymentInitiationFailure } from "@/lib/payment-errors";
 
 const MAX_FUND_NAIRA = 1_000_000; // Int(4-byte) kobo column guard + provider sanity
 
@@ -103,9 +103,27 @@ export async function POST(req: NextRequest) {
       });
     } catch (err) {
       const failure = safePaymentInitiationFailure(err);
-      await db.payment.update({
-        where: { id: payment.id },
-        data: { status: "FAILED", failureReason: failure.failureReason },
+      const definiteFailure = isDefinitePaymentInitiationFailure(failure.code);
+      if (definiteFailure) {
+        await db.payment.update({
+          where: { id: payment.id },
+          data: { status: "FAILED", failureReason: failure.failureReason },
+        });
+      }
+      await audit({
+        actor: null,
+        action: definiteFailure ? "PAYMENT_INITIATE_FAILED" : "PAYMENT_INITIATION_OUTCOME_UNKNOWN",
+        entityType: "Payment",
+        entityId: payment.id,
+        after: {
+          reference,
+          provider: adapter.code,
+          errorCode: failure.code,
+          errorClass: failure.errorClass,
+          status: definiteFailure ? "FAILED" : "INITIATED",
+          requiresReconciliation: !definiteFailure,
+        },
+        source: "customer_app",
       });
       throw new ApiError(failure.code, failure.publicMessage, 502);
     }
