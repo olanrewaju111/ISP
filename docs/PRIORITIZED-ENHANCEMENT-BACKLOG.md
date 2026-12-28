@@ -12,13 +12,13 @@ This document tracks the security and reliability follow-ups identified in the a
 - Use bounded retries, a lease/claim mechanism, idempotent state transitions, and an operator-visible exception queue.
 - Acceptance: crash/timeout injected before send, after provider acceptance, and before local persistence; no duplicate wallet credit, no lost successful payment, no automatic re-initiation while outcome is unknown.
 
-### P0.2 Payment reconciliation — PARTIAL
+### P0.2 Payment reconciliation — IMPLEMENTED IN PR #118; CI / PROVIDER SANDBOX PENDING
 Existing safeguards include provider webhook signature validation, server-to-server verification, amount/currency/reference checks, atomic settlement, duplicate callback handling, and refund reconciliation with reservations.
 Remaining:
-- Scheduled reconciliation for stale INITIATED / PENDING payments and ambiguous provider outcomes.
-- Explicit exception states and operator workflows for amount/reference mismatches.
-- Provider-specific reconciliation coverage for Flutterwave and OPay.
-- Acceptance: reconciliation is safe to run repeatedly and concurrently; mismatches never credit wallets; every exception is auditable and actionable.
+- PR #118 adds a private five-minute worker for stale INITIATED / PENDING Flutterwave and OPay payments, provider server-to-server verification, CAS leases/cooldowns, and safe atomic settlement.
+- Pending/unknown/not-found provider responses remain non-terminal; amount/reference mismatches are audited and never credited.
+- Remaining: provider sandbox acceptance and richer finance exception/recovery UX.
+- Acceptance: CI is green and provider sandbox confirms success, failure, pending, timeout, mismatch, duplicate and concurrent worker cases.
 
 ## P1 — customer operations and release confidence
 
@@ -26,7 +26,7 @@ Remaining:
 - Server derives an account-scoped digest from a client key; raw keys are not persisted.
 - Replays are accepted only for the exact same account, wallet, amount, provider, purpose, and currency.
 - Conflicting reuse returns HTTP 409.
-- Portal and Flutter clients reuse the same key after an ambiguous network failure while the funding intent remains unchanged.
+- Portal and Flutter clients reuse the same key after an ambiguous network failure while the funding intent remains unchanged in the current UI session. The key is not persisted across browser reload or app-process restart yet.
 - Acceptance: same-key concurrent requests create one payment; changed intent with same key conflicts; lost response retry returns the original payment.
 
 ### P1.2 Customer session lifecycle — EXISTING IMPLEMENTATION
