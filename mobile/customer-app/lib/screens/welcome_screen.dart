@@ -1,6 +1,7 @@
 /// Welcome + authentication entry (UI-UX §6.3: welcome, registration, login,
 /// contact verification, password reset, terms consent).
 import 'package:flutter/material.dart';
+import '../config.dart';
 import 'login_screen.dart';
 import 'register_screen.dart';
 
