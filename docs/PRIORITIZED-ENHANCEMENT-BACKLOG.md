@@ -29,9 +29,9 @@ Remaining:
 - Portal keys persist in sessionStorage and Flutter keys in SharedPreferences, so an unchanged intent reuses the same key across page reloads and app-process restarts. Keys are cleared after a terminal result or a completed initiation with a usable checkout/known pending state.
 - Acceptance: same-key concurrent requests create one payment; changed intent with same key conflicts; lost response retry returns the original payment.
 
-### P1.2 Customer session lifecycle — EXISTING IMPLEMENTATION
-GET/POST /api/mobile/auth/sessions provides owner-scoped session listing, revoke-one and revoke-others, audit records, and rate limits. Password reset remains the kill-all-sessions path.
-- Remaining: add end-to-end mobile UI coverage and device-label quality checks if the release review finds gaps.
+### P1.2 Customer session lifecycle — IMPLEMENTED ON THIS BRANCH; CI PENDING
+GET/POST /api/mobile/auth/sessions provides owner-scoped session listing, revoke-one and revoke-others, audit records, and rate limits. The Flutter Account tab now exposes signed-in devices, per-device revoke and revoke-others while protecting the current session. Password reset remains the kill-all-sessions path.
+- Remaining: staging verification across multiple real devices and device-label quality checks.
 
 ### P1.3 Liveness/readiness probes — IMPLEMENTED ON THIS BRANCH; CI PENDING
 - /api/live is dependency-free process liveness.
