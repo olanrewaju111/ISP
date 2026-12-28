@@ -2,7 +2,6 @@
 /// contact verification, password reset, terms consent).
 import 'package:flutter/material.dart';
 import '../config.dart';
-import '../config.dart';
 import 'login_screen.dart';
 import 'register_screen.dart';
 
