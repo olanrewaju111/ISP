@@ -2,6 +2,7 @@
 /// Monetary funds are always clearly distinguished from data allowance.
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../api/api_client.dart';
 import '../state/app_state.dart';
@@ -145,6 +146,8 @@ class FundSheet extends StatefulWidget {
 }
 
 class _FundSheetState extends State<FundSheet> {
+  static const _pendingFundingKey = 'mwc.pending_funding_idempotency_key';
+  static const _pendingFundingFingerprintKey = 'mwc.pending_funding_fingerprint';
   final _amount = TextEditingController(text: '2000');
   String provider = 'FLUTTERWAVE';
   bool busy = false;
@@ -168,8 +171,105 @@ class _FundSheetState extends State<FundSheet> {
   Future<void> _submit() async {
     final amountNaira = num.tryParse(_amount.text) ?? 0;
     final fingerprint = '${amountNaira.toStringAsFixed(2)}:$provider';
+    final preferences = await SharedPreferences.getInstance();
     if (_fundIdempotencyKey == null || _fundIntentFingerprint != fingerprint) {
-      _fundIdempotencyKey = newFundingIdempotencyKey();
+      final storedFingerprint = preferences.getString(_pendingFundingFingerprintKey);
+      final storedKey = preferences.getString(_pendingFundingKey);
+      if (storedFingerprint == fingerprint &&
+          storedKey != null &&
+          RegExp(r'^[A-Za-z0-9._~-]{16,128}
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() { busy = false; });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(context).viewInsets.bottom + 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('Fund wallet', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          const Text('Payment is credited after the provider verifies your payment.',
+              style: TextStyle(fontSize: 11, color: Colors.grey)),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _amount,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(hintText: 'Amount in ₦', prefixText: '₦ '),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            children: [
+              ChoiceChip(label: const Text('Flutterwave'), selected: provider == 'FLUTTERWAVE', onSelected: (_) => setState(() { provider = 'FLUTTERWAVE'; })),
+              ChoiceChip(
+                label: const Text('OPay app'),
+                selected: isOpay,
+                avatar: const Icon(Icons.phone_iphone, size: 16),
+                onSelected: (_) => setState(() { provider = 'OPAY'; }),
+              ),
+              ChoiceChip(label: const Text('Bank transfer'), selected: provider == 'BANK_TRANSFER', onSelected: (_) => setState(() { provider = 'BANK_TRANSFER'; })),
+            ],
+          ),
+          if (isOpay && checkoutUrl == null)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('You will authorize in your OPay app — tap pay, approve the request there, then come back.',
+                  style: TextStyle(fontSize: 11, color: Color(0xFF92400E))),
+            ),
+          const SizedBox(height: 14),
+          if (checkoutUrl != null) ...[
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: const Color(0xFFF0FDF4), borderRadius: BorderRadius.circular(10)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Checkout link for $pendingRef:', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                Text(checkoutUrl!, style: const TextStyle(fontSize: 11, color: Color(0xFF065F46))),
+              ]),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              onPressed: _openCheckout,
+              icon: Icon(isOpay ? Icons.open_in_new : Icons.language),
+              label: Text(isOpay ? 'Open the OPay app to pay' : 'Open checkout page'),
+            ),
+            if (isOpay)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('Approved the payment in your OPay app? Your wallet is credited automatically once OPay confirms — pull down to refresh.',
+                    style: TextStyle(fontSize: 11, color: Color(0xFF065F46))),
+              ),
+          ] else ...[
+            FilledButton(
+              onPressed: busy ? null : _submit,
+              child: busy
+                  ? const SizedBox(height: 22, width: 22, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Text('Start payment'),
+            ),
+          ],
+          if (note != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(note!, style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+            ),
+        ],
+      ),
+    );
+  }
+}
+).hasMatch(storedKey)) {
+        _fundIdempotencyKey = storedKey;
+      } else {
+        _fundIdempotencyKey = newFundingIdempotencyKey();
+        await preferences.setString(_pendingFundingKey, _fundIdempotencyKey!);
+        await preferences.setString(_pendingFundingFingerprintKey, fingerprint);
+      }
       _fundIntentFingerprint = fingerprint;
     }
     setState(() { busy = true; note = null; });
@@ -180,13 +280,13 @@ class _FundSheetState extends State<FundSheet> {
         'provider': provider,
         'idempotencyKey': _fundIdempotencyKey,
       }) as Map<String, dynamic>;
-      _fundIdempotencyKey = null;
-      _fundIntentFingerprint = null;
       final p = res['payment'] as Map<String, dynamic>;
       final status = p['status'] as String? ?? 'INITIATED';
       if (status == 'FAILED' || status == 'EXPIRED') {
         _fundIdempotencyKey = null;
         _fundIntentFingerprint = null;
+        await preferences.remove(_pendingFundingKey);
+        await preferences.remove(_pendingFundingFingerprintKey);
         setState(() {
           checkoutUrl = null;
           pendingRef = p['reference'] as String?;
@@ -194,10 +294,22 @@ class _FundSheetState extends State<FundSheet> {
         });
         return;
       }
+      if (status == 'INITIATED' && p['checkoutUrl'] == null) {
+        setState(() {
+          checkoutUrl = null;
+          pendingRef = p['reference'] as String?;
+          note = res['note'] as String? ??
+              'Your funding request is still processing. Do not submit another payment yet.';
+        });
+        return;
+      }
+      _fundIdempotencyKey = null;
+      _fundIntentFingerprint = null;
+      await preferences.remove(_pendingFundingKey);
+      await preferences.remove(_pendingFundingFingerprintKey);
       setState(() {
         checkoutUrl = p['checkoutUrl'] as String?;
-        note = res['note'] as String? ??
-            (status == 'INITIATED' ? 'Your funding request is still processing. Do not submit another payment yet.' : null);
+        note = res['note'] as String?;
         pendingRef = p['reference'] as String?;
       });
     } catch (e) {
