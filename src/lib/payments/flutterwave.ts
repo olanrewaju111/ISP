@@ -199,6 +199,9 @@ class FlutterwaveAdapter implements PaymentProviderAdapter {
       return { verified: false, status: "ERROR", reason: String(res.body.message ?? `HTTP ${res.status}`) };
     }
     const data = (res.body.data ?? {}) as Record<string, unknown>;
+    if (typeof data.tx_ref !== "string" || data.tx_ref !== reference) {
+      return { verified: false, status: "REFERENCE_MISMATCH", reason: "Flutterwave returned a different or missing merchant reference" };
+    }
     // FR-PAY-007: reconcile against the CAPTURED amount (amount_charged), not the
     // requested amount — a partial/under capture with status "successful" must not
     // credit the full initiated amount (adversarial sweep finding).
