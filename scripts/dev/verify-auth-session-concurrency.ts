@@ -135,7 +135,7 @@ try {
     `agency suspension cannot leave a reusable agent session after reactivation (login=${agentLoginRace[0].status})`,
   );
 
-  const initialStaffPasswordHash = hashPassword("CI-only-staff-password-NotForProduction-2026");
+  const initialStaffPasswordHash = await hashPassword("CI-only-staff-password-NotForProduction-2026");
   const staff = await db.user.create({
     data: {
       email: staffEmail,
