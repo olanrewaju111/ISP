@@ -6,7 +6,7 @@
 // against the lab DB + a stub Commtunnel in scripts/dev/verify-otp-delivery.ts.
 import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
-import { commtunnelEmail, commtunnelWhatsApp } from "../../../src/lib/commtunnel";
+import { commtunnelEmail, commtunnelWhatsApp, normalizeCommTunnelPhone } from "../../../src/lib/commtunnel";
 import {
   codeDigest, codeDigestHmac, storedCodeValue, storedCodeValueHmac, parseStoredCodeValue,
   maskPhone, maskEmail,
@@ -186,6 +186,20 @@ describe("otpLogBody — structurally incapable of leaking the code", () => {
   });
 });
 
+
+describe("CommTunnel international phone normalization", () => {
+  test("canonicalizes Nigerian national format to international +234", () => {
+    expect(normalizeCommTunnelPhone("0801 234 5678")).toBe("+2348012345678");
+    expect(normalizeCommTunnelPhone("002348012345678")).toBe("+2348012345678");
+    expect(normalizeCommTunnelPhone("+2348012345678")).toBe("+2348012345678");
+  });
+
+  test("rejects local numbers that cannot be safely canonicalized", () => {
+    expect(normalizeCommTunnelPhone("0801234567")).toBeNull();
+    expect(normalizeCommTunnelPhone("00000000000")).toBeNull();
+    expect(normalizeCommTunnelPhone("not-a-number")).toBeNull();
+  });
+});
 
 describe("CommTunnel public API contract", () => {
   const saved = {
