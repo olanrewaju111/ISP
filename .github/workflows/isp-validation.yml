@@ -53,17 +53,8 @@ jobs:
           cache: true
       - name: Resolve Flutter dependencies
         run: flutter pub get
-      - name: Analyze changed customer app modules
-        run: >-
-          flutter analyze
-          lib/api/api_client.dart
-          lib/screens/buy_tab.dart
-          lib/screens/home_tab.dart
-          lib/screens/usage_screen.dart
-          lib/screens/wallet_tab.dart
-          lib/screens/welcome_screen.dart
-          lib/state/app_state.dart
-          lib/utils/idempotency.dart
+      - name: Analyze customer app
+        run: flutter analyze
       - name: Run Flutter unit tests
         run: flutter test
 
