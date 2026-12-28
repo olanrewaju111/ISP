@@ -12,7 +12,8 @@
 import { NextRequest } from "next/server";
 import { createHash } from "node:crypto";
 import { ApiError, handle, ok } from "@/lib/api";
-import { connectVoucher, normalizeMac } from "@/lib/hotspot";
+import { connectVoucher } from "@/lib/hotspot";
+import { normalizeHotspotClientMac } from "@/lib/hotspot-mac";
 import { ensureHotspotPortalCredential, type HotspotPortalCredential } from "@/lib/hotspot-portal";
 import {
   HOTSPOT_RECONNECT_COOKIE_OPTIONS,
@@ -45,10 +46,13 @@ export async function POST(req: NextRequest) {
     const voucherKey = createHash("sha256").update(code).digest("hex");
     const mac = str(body.mac, 40) ?? "";
     const nas = str(body.nas, 60);
-    const normalizedMac = normalizeMac(mac);
-    const deviceScope = normalizedMac && nas
+    const normalizedMac = normalizeHotspotClientMac(mac);
+    if (!normalizedMac) {
+      throw new ApiError("MISSING_DEVICE_MAC", "We couldn't identify your device. Reconnect to the myWorldConnect Wi-Fi network and reopen the hotspot page.", 422);
+    }
+    const deviceScope = nas
       ? `nas:${nas.toUpperCase()}:mac:${normalizedMac}`
-      : `ip:${ip}`;
+      : `mac:${normalizedMac}`;
     if (normalizedMac && nas) {
       // A per-device ceiling protects the NAS from request floods. Keep it
       // high enough for captive-portal retries on shared public NAT addresses.
@@ -58,7 +62,7 @@ export async function POST(req: NextRequest) {
     try {
       result = await connectVoucher({
         code,
-        mac,
+        mac: normalizedMac,
         ip: str(body.ip, 45),
         nas,
         dst: str(body.dst, 512),
