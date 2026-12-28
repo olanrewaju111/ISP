@@ -388,6 +388,14 @@ jobs:
         run: bun run test:unit
       - name: TypeScript check
         run: bunx tsc --noEmit
+      - name: Targeted ESLint for payment reconciliation
+        run: |
+          npx eslint \
+            src/app/api/cron/payment-reconcile/route.ts \
+            src/lib/payment-reconciliation.ts \
+            src/lib/payments/flutterwave.ts \
+            scripts/dev/unit/payment-reconciliation.test.ts \
+            --rule 'react-hooks/set-state-in-effect: off'
       - name: Prepare isolated hotspot recovery integration database
         env:
           DATABASE_URL: file:./ci-hotspot-recovery.db
