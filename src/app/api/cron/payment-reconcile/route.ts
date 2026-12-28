@@ -50,7 +50,7 @@ async function claimPaymentLease(paymentId: string): Promise<{ key: string; valu
   const existing = await db.systemSetting.findUnique({ where: { key } });
   if (!existing) {
     try {
-      await db.systemSetting.create({ data: { key, value, description: "Internal payment reconciliation lease/cooldown" } });
+      await db.systemSetting.create({ data: { key, value, category: "INTERNAL", label: "Internal payment reconciliation lease/cooldown" } });
       return { key, value };
     } catch (error) {
       if ((error as { code?: string }).code !== "P2002") throw error;
