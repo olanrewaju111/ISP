@@ -13,7 +13,7 @@ const INITIATED_STALE_MS = 2 * 60_000;
 const PENDING_STALE_MS = 10 * 60_000;
 
 function authorized(req: NextRequest): boolean {
-  const expected = (process.env.PAYMENT_RECONCILE_CRON_SECRET ?? "").trim();
+  const expected = (process.env.PAYMENT_RECONCILE_CRON_SECRET ?? process.env.HOTSPOT_ENFORCEMENT_CRON_SECRET ?? "").trim();
   const received = req.headers.get("authorization") ?? "";
   if (expected.length < 32 || !received.startsWith("Bearer ")) return false;
   const a = Buffer.from(received.slice(7));
@@ -92,7 +92,7 @@ function json(status: number, body: Record<string, unknown>) {
  * redirects. It only settles from a provider's server-to-server verification.
  */
 export async function POST(req: NextRequest) {
-  if (!(process.env.PAYMENT_RECONCILE_CRON_SECRET ?? "").trim()) {
+  if (!(process.env.PAYMENT_RECONCILE_CRON_SECRET ?? process.env.HOTSPOT_ENFORCEMENT_CRON_SECRET ?? "").trim()) {
     return json(503, { ok: false, error: "Payment reconciliation is not configured" });
   }
   if (!authorized(req)) return json(401, { ok: false, error: "Unauthorized" });
