@@ -157,6 +157,8 @@ export async function POST(req: NextRequest) {
       const disposition = paymentReconciliationDisposition(payment.provider, verification.status);
 
       if (disposition === "SETTLE_SUCCESS") {
+        const providerReferenceMismatch = payment.provider === "OPAY" &&
+          (!payment.providerRef || verification.providerRef !== payment.providerRef);
         if (
           !verification.verified ||
           !Number.isSafeInteger(verification.amount) ||
@@ -164,7 +166,8 @@ export async function POST(req: NextRequest) {
           verification.amount <= 0 ||
           verification.currency !== "NGN" ||
           typeof verification.providerRef !== "string" ||
-          !verification.providerRef.trim()
+          !verification.providerRef.trim() ||
+          providerReferenceMismatch
         ) {
           counts.mismatched++;
           await audit({
@@ -172,7 +175,11 @@ export async function POST(req: NextRequest) {
             action: "PAYMENT_RECONCILIATION_FAILED",
             entityType: "Payment",
             entityId: payment.id,
-            after: { reason: "PROVIDER_SUCCESS_WITH_INCOMPLETE_VERIFICATION", provider: payment.provider, status: verification.status },
+            after: {
+              reason: providerReferenceMismatch ? "PROVIDER_REFERENCE_MISMATCH" : "PROVIDER_SUCCESS_WITH_INCOMPLETE_VERIFICATION",
+              provider: payment.provider,
+              status: verification.status,
+            },
             source: "PAYMENT_RECONCILIATION_CRON",
             correlationId,
           });
