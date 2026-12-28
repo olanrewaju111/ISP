@@ -1882,14 +1882,14 @@ who registered through the captive portal received no code anywhere, and the
 password-reset flow had the same hole. BR-044 closes it: codes ride the
 customer's own contacts — **WhatsApp and email through the Commtunnel gateway**
 (the request named "Commtunnel.colud"; read as the .cloud domain typo it is —
-`COMMTUNNEL_API_BASE` defaults to `https://api.commtunnel.cloud` and is
-overridable for private deployments).
+`COMMTUNNEL_API_BASE` defaults to `https://api.commtunnel.cloud`; production
+is pinned to that HTTPS origin to prevent bearer-key exfiltration to an arbitrary host).
 
 ### Design — three modules, one doctrine
 
 | Module | Role |
 | --- | --- |
-| `src/lib/otp.ts` | Pure wire format: `codeDigest` (sha256 at rest), `h1:` storage rows + legacy-plaintext normalisation, `maskPhone`/`maskEmail`, outbound message copy (`otpOutboundText`/`otpEmailSubject`), and `otpLogBody` — the log-side builder whose signature has NO code parameter, so the inbox/audit structurally cannot leak a code |
+| `src/lib/otp.ts` | Pure wire format: `codeDigestHmac` (keyed digest at rest), `h2:` storage rows + legacy-plaintext normalisation, `maskPhone`/`maskEmail`, outbound message copy (`otpOutboundText`/`otpEmailSubject`), and `otpLogBody` — the log-side builder whose signature has NO code parameter, so the inbox/audit structurally cannot leak a code |
 | `src/lib/commtunnel.ts` | The gateway adapter, wired like every other provider (Resend/Termii): environment-gated, honest `{ sent: false, detail: "… not configured (COMMTUNNEL_API_KEY)" }` failures, defensive ack parsing, bearer auth, and a hard `AbortSignal.timeout` (default 10 s) — a hung gateway must never stall a registration response |
 | `src/lib/otp-delivery.ts` | Orchestration: channel policy (WhatsApp when a phone is on file, email always — the reset flow is keyed on email), per-RECIPIENT send budgets, code-free Notification + audit rows, masked recipients in every response |
 
@@ -1901,8 +1901,8 @@ Channel policy and guards:
   `otp-email:<email>` (6/hour) — WhatsApp terminates cost real money, so the
   budget trips BEFORE the provider call and the blocked leg makes no request.
 - **Codes are now real credentials, so they are hashed at rest.**
-  `SystemSetting` rows are `h1:<sha256>:<expiryMs>:<attempts>`; a dump of the
-  settings table yields no usable OTP. Pre-BR-044 plaintext rows normalise on
+  `SystemSetting` rows are `h2:<hmac-sha256>:<expiryMs>:<attempts>`; a dump of the
+  settings table yields no usable OTP. Older `h1:` and pre-BR-044 plaintext rows normalise on
   read and die within one 15-minute TTL — no migration, no in-flight code
   breaks across the deploy. The failed-attempt counter rewrites only the last
   segment (`lastIndexOf(":")`), which is format-safe for both layouts.
@@ -1949,18 +1949,11 @@ tail segment, with a regression test pinning both.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `COMMTUNNEL_API_KEY` | — | bearer token; the adapter's on/off switch |
-| `COMMTUNNEL_API_BASE` | `https://api.commtunnel.cloud` | gateway base (private deployments override) |
-| `COMMTUNNEL_WHATSAPP_PATH` | `/v1/whatsapp/send` | WhatsApp send endpoint |
-| `COMMTUNNEL_EMAIL_PATH` | `/v1/email/send` | email send endpoint |
-| `COMMTUNNEL_WHATSAPP_SENDER` | — | WhatsApp sender id/number |
+| `COMMTUNNEL_API_BASE` | `https://api.commtunnel.cloud` | production is pinned to the official HTTPS origin; local non-production may use loopback for tests |
 | `COMMTUNNEL_FROM_EMAIL` | `NOTIFICATIONS_FROM_EMAIL` → platform default | email envelope from |
 | `COMMTUNNEL_TIMEOUT_MS` | `10000` | hard fetch timeout (1000–60000 clamped) |
 
-Passthrough added to both compose files (root + `infra/production`) and
-documented in `.env.example`. Since the gateway's exact contract is private,
-the two path variables exist so the endpoints can be aligned to the account's
-documentation without code changes; payloads follow the unified send
-convention (`{ channel, to, sender?, type, message }` / `{ from, to, subject, text }`).
+Compose passthrough is present in both stacks (root + `infra/production`), including `COMMTUNNEL_FROM_EMAIL`; configuration is documented in `.env.example`. The adapter follows the supplied CommTunnel Public API OpenAPI 3.0.3 contract: WhatsApp `POST /v1/public/whatsapp/send` with `{ to, body, idempotencyKey }` (HTTP 200 duplicate / 201 handed to Meta Graph), and email `POST /v1/public/emails/send` with `{ from, to, subject, text, idempotencyKey }` (HTTP 202 queued). These are acceptance states, not recipient delivery confirmation. Endpoint paths are pinned in code; production API traffic must use `https://api.commtunnel.cloud`.
 
 ### Verification (live, this lifecycle)
 
@@ -1968,7 +1961,7 @@ convention (`{ channel, to, sender?, type, message }` / `{ from, to, subject, te
 | --- | --- |
 | `tsc --noEmit` | clean |
 | Unit suite | **171/171** (18 new §28 tests: digest vector + determinism, h1 round-trip + 4-segment format + legacy normalisation + malformed rejection, tail-segment counter rewrite, masking degradation, outbound copy carries code/TTL/safety line, log body structurally code-free) |
-| §28 acceptance (`verify-otp-delivery.ts`) | **30/30 PASS, back-to-back ×2** — masked delivery summary; wire shape (Bearer key, raw recipients, code in the MESSAGE only); redaction (code row hashed `h1:`, inbox/audit rows code-free + masked); wrong-code reject + attempt bump + right-code verify + row delete; legacy plaintext row still verifies; anti-enumeration silence; reset dispatch reaches the phone on file; 4th WhatsApp send budget-blocked with NO provider call; unconfigured → honest FAILED legs; engine WHATSAPP channel routes through Commtunnel |
+| §28 acceptance (`verify-otp-delivery.ts`) | **30/30 PASS, back-to-back ×2** — masked delivery summary; wire shape (Bearer key, documented endpoint paths and payload fields, raw recipients only in provider requests, code in message body/text); redaction (code row keyed-HMAC `h2:`, inbox/audit rows code-free + masked); wrong-code reject + attempt bump + right-code verify + row delete; legacy plaintext row still verifies; anti-enumeration silence; reset dispatch reaches the phone on file; 4th WhatsApp send budget-blocked with NO provider call; unconfigured → honest FAILED legs; engine WHATSAPP channel routes through Commtunnel |
 | Lab DB | cleaned up after every run (customer/account/portal user/wallet/inbox/audit/code rows deleted) |
 
 Evidence: `download/otp-delivery-acceptance.log` (30/30, twice).
@@ -1978,7 +1971,7 @@ Evidence: `download/otp-delivery-acceptance.log` (30/30, twice).
 ```bash
 bun test scripts/dev/unit/otp.test.ts          # 18/18 wire-format pins
 bun scripts/dev/verify-otp-delivery.ts         # 30/30 — stub gateway + lab DB, back-to-back
-# real gateway: set COMMTUNNEL_API_KEY (+ base/paths per the account docs) and
+# real gateway: set COMMTUNNEL_API_KEY (+ optional COMMTUNNEL_FROM_EMAIL) and
 # register through the portal — the success card names the masked recipients
 ```
 
