@@ -1,7 +1,7 @@
 /** Strict validation for a client MAC supplied by the captive-portal NAS redirect. */
 export function normalizeHotspotClientMac(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;
-  const hex = raw.trim().replace(/[:.\\-\\s]/g, "");
+  const hex = raw.trim().replace(/[:.\-\s]/g, "");
   if (!/^[0-9a-fA-F]{12}$/.test(hex)) return null;
   const canonical = hex.toUpperCase();
   const octets = canonical.match(/.{2}/g);
