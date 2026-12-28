@@ -11,7 +11,7 @@ import { createHash, randomBytes } from "node:crypto";
 // §38: single source of truth for the funding-instruction keys/labels/defaults
 // (pure module — safe to import from the seed).
 import { FUNDING_CATEGORY, FUNDING_DEMO, FUNDING_SETTING_SPECS } from "../src/lib/funding";
-import { ROLE_PERMISSION_MAP } from "../src/lib/rbac";
+import { ROLE_PERMISSION_MAP, permissionCodesForSeed } from "../src/lib/rbac";
 
 const db = new PrismaClient();
 
@@ -135,15 +135,11 @@ async function main() {
   // The static server-side policy in src/lib/rbac.ts is the authority.
   // Persist the same grants for reporting/administration; never maintain a
   // second hand-edited permission matrix here.
-  for (const [roleCode, configuredCodes] of Object.entries(ROLE_PERMISSION_MAP)) {
-    const codes = configuredCodes.includes("*")
-      ? perms.map(([code]) => code)
-      : configuredCodes;
+  for (const roleCode of Object.keys(ROLE_PERMISSION_MAP)) {
+    const codes = permissionCodesForSeed(roleCode, perms.map(([code]) => code));
     for (const code of codes) {
       const permissionId = permIds[code];
-      if (!permissionId) {
-        throw new Error(`RBAC permission catalog is missing "${code}" required by role "${roleCode}"`);
-      }
+      if (!permissionId) throw new Error(`RBAC permission "${code}" was not persisted for role "${roleCode}"`);
       await db.rolePermission.create({ data: { roleCode, permissionId } });
     }
   }
