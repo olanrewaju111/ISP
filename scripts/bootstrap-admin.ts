@@ -65,7 +65,7 @@ async function main() {
       data: {
         email,
         name,
-        passwordHash: hashPassword(password),
+        passwordHash: await hashPassword(password),
         roleCode: "SUPER_ADMIN",
         status: "ACTIVE",
       },

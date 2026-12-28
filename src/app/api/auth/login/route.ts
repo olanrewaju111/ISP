@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
     await enforceRateLimitStrict(`login:staff-acct:${createHash("sha256").update(email).digest("hex")}`, 10);
 
     const user = await db.user.findUnique({ where: { email } });
-    if (!user || !verifyPassword(password, user.passwordHash)) {
+    if (!user || !await verifyPassword(password, user.passwordHash)) {
       await recordAuthEvent("LOGIN_FAILED", email, false, "Invalid credentials");
       throw new ApiError("INVALID_CREDENTIALS", "Invalid email or password", 401);
     }
@@ -48,7 +48,7 @@ export async function POST(req: NextRequest) {
     // reset must not be overwritten by a login that verified the old hash.
     let authenticatedPasswordHash = user.passwordHash;
     if (isLegacyHash(user.passwordHash)) {
-      authenticatedPasswordHash = hashPassword(password);
+      authenticatedPasswordHash = await hashPassword(password);
       const upgraded = await db.user.updateMany({
         where: { id: user.id, passwordHash: user.passwordHash, status: "ACTIVE" },
         data: { passwordHash: authenticatedPasswordHash },

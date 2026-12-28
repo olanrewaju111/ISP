@@ -3,7 +3,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../api/api_client.dart';
-import '../config.dart';
 
 class AppState extends ChangeNotifier {
   final ApiClient api = ApiClient(null);
@@ -85,6 +84,7 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> get promotions =>
       ((home?['promotions'] ?? []) as List).cast<Map<String, dynamic>>();
   Map<String, dynamic>? get customer => home?['customer'] as Map<String, dynamic>?;
+  bool get serviceSelectorRequired => services.length > 1;
 
   /// The service the customer is currently focused on (UI-UX 6.4 service selector).
   String? selectedServiceId;

@@ -185,7 +185,7 @@ class _PurchaseSheetState extends State<PurchaseSheet> {
         if (scheduled) 'scheduledActivationTime': scheduledTime.toIso8601String(),
         'autoRenew': autoRenew,
       }) as Map<String, dynamic>;
-      setState(() { confirmation = res['confirmation'] as Map<String, dynamic>? ?? res as Map<String, dynamic>; });
+      setState(() { confirmation = res['confirmation'] as Map<String, dynamic>? ?? res; });
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -249,7 +249,7 @@ class _PurchaseSheetState extends State<PurchaseSheet> {
               )
             else
               DropdownButtonFormField<String>(
-                value: serviceId,
+                initialValue: serviceId,
                 items: widget.services.map((s) => DropdownMenuItem(
                       value: s['id'] as String,
                       child: Text('${s['name']} (${s['status'] == 'PENDING_INSTALL' ? 'pending install' : s['status'].toString().toLowerCase()})'),

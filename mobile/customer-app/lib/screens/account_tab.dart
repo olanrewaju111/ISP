@@ -9,6 +9,7 @@ import 'support_screen.dart';
 import 'notifications_screen.dart';
 import 'promotions_screen.dart';
 import 'verify_screen.dart';
+import 'sessions_screen.dart';
 
 class AccountTab extends StatelessWidget {
   const AccountTab({super.key});
@@ -17,6 +18,8 @@ class AccountTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
     final customer = state.customer;
+    final customerName = (customer?['name'] as String?)?.trim() ?? '';
+    final avatarInitial = customerName.isEmpty ? '?' : customerName.substring(0, 1).toUpperCase();
     return Scaffold(
       appBar: AppBar(title: const Text('Account')),
       body: ListView(
@@ -30,7 +33,7 @@ class AccountTab extends StatelessWidget {
                   radius: 26,
                   backgroundColor: const Color(0xFF059669),
                   child: Text(
-                    (((customer?['name'] as String?) ?? '?').substring(0, 1)).toUpperCase(),
+                    avatarInitial,
                     style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 20),
                   ),
                 ),
@@ -65,6 +68,8 @@ class AccountTab extends StatelessWidget {
               'Promotional balances and offers', () => _push(context, const PromotionsScreen())),
           _tile(context, Icons.notifications_outlined, 'Notifications',
               'Service, payment and FUP alerts', () => _push(context, const NotificationsScreen())),
+          _tile(context, Icons.devices_outlined, 'Signed-in devices',
+              'Review and revoke devices using your account', () => _push(context, const SessionsScreen())),
           _tile(context, Icons.support_agent_outlined, 'Support',
               'Raise tickets and follow progress', () => _push(context, const SupportScreen())),
           if (customer != null && customer['contactVerified'] != true)

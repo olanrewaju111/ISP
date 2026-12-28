@@ -77,11 +77,11 @@ async function main() {
     // email exists but on another account — move it here (unique on both sides)
     await db.customerPortalUser.update({
       where: { email: VERIFY_EMAIL },
-      data: { customerAccountId: acct.id, passwordHash: hashCustomerPassword(VERIFY_PASSWORD), contactVerified: true, status: "ACTIVE" },
+      data: { customerAccountId: acct.id, passwordHash: await hashCustomerPassword(VERIFY_PASSWORD), contactVerified: true, status: "ACTIVE" },
     });
   } else {
     await db.customerPortalUser.create({
-      data: { email: VERIFY_EMAIL, passwordHash: hashCustomerPassword(VERIFY_PASSWORD), customerAccountId: acct.id, contactVerified: true },
+      data: { email: VERIFY_EMAIL, passwordHash: await hashCustomerPassword(VERIFY_PASSWORD), customerAccountId: acct.id, contactVerified: true },
     });
   }
   await db.customerAccount.update({ where: { id: acct.id }, data: { adConsent: true } });

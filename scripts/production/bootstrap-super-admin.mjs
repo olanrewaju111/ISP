@@ -79,7 +79,7 @@ async function main() {
   if (password.length < 16) throw new Error("Password must be at least 16 characters.");
   if (password !== confirmation) throw new Error("Passwords do not match.");
 
-  const passwordHash = hashPassword(password);
+  const passwordHash = await hashPassword(password);
   const created = await prisma.$transaction(async (tx) => {
     // The role row is the bootstrap mutex. FOR UPDATE serializes concurrent
     // attempts; selecting text avoids deserializing PostgreSQL's void lock result.
