@@ -165,6 +165,7 @@ export async function POST(req: NextRequest) {
           verification.amount === undefined ||
           verification.amount <= 0 ||
           verification.currency !== "NGN" ||
+          payment.currency !== "NGN" ||
           typeof verification.providerRef !== "string" ||
           !verification.providerRef.trim() ||
           providerReferenceMismatch
