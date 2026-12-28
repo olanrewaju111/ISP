@@ -190,9 +190,21 @@ class _FundSheetState extends State<FundSheet> {
       _fundIdempotencyKey = null;
       _fundIntentFingerprint = null;
       final p = res['payment'] as Map<String, dynamic>;
+      final status = p['status'] as String? ?? 'INITIATED';
+      if (status == 'FAILED' || status == 'EXPIRED') {
+        _fundIdempotencyKey = null;
+        _fundIntentFingerprint = null;
+        setState(() {
+          checkoutUrl = null;
+          pendingRef = p['reference'] as String?;
+          note = 'This funding attempt did not complete. Start a new funding request to try again.';
+        });
+        return;
+      }
       setState(() {
         checkoutUrl = p['checkoutUrl'] as String?;
-        note = res['note'] as String?;
+        note = res['note'] as String? ??
+            (status == 'INITIATED' ? 'Your funding request is still processing. Do not submit another payment yet.' : null);
         pendingRef = p['reference'] as String?;
       });
     } catch (e) {
