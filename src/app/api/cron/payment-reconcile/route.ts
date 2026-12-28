@@ -111,6 +111,9 @@ export async function POST(req: NextRequest) {
       OR: [
         { status: "INITIATED", createdAt: { lt: initiatedBefore } },
         { status: "PENDING", updatedAt: { lt: pendingBefore } },
+        // Recover legacy rows that the previous implementation marked FAILED
+        // for ambiguous transport/malformed provider initiation outcomes.
+        { status: "FAILED", failureReason: { startsWith: "Payment provider initiation failed (" }, updatedAt: { lt: pendingBefore } },
       ],
     },
     orderBy: { updatedAt: "asc" },
@@ -179,6 +182,7 @@ export async function POST(req: NextRequest) {
             providerRef: verification.providerRef,
             capturedAmount: verification.amount,
             correlationId,
+            allowRescue: true,
           });
           counts.settled++;
         } catch (error) {
@@ -195,15 +199,29 @@ export async function POST(req: NextRequest) {
           });
         }
       } else if (disposition === "SETTLE_FAILURE") {
-        await settlePayment({
-          reference: payment.reference,
-          outcome: "FAILED",
-          source: payment.provider === "OPAY" ? "OPAY_WEBHOOK" : "FLW_WEBHOOK",
-          failureReason: "Provider server-to-server reconciliation reported a terminal failure",
-          providerRef: verification.providerRef,
-          correlationId,
+        const changed = await db.payment.updateMany({
+          where: { id: payment.id, status: { in: ["INITIATED", "PENDING"] } },
+          data: {
+            status: "FAILED",
+            failureReason: "Provider server-to-server reconciliation reported a terminal failure",
+            providerRef: verification.providerRef ?? payment.providerRef,
+          },
         });
-        counts.failed++;
+        if (changed.count === 1) {
+          await audit({
+            actor: null,
+            action: "PAYMENT_RECONCILED_FAILED",
+            entityType: "Payment",
+            entityId: payment.id,
+            before: { status: payment.status },
+            after: { status: "FAILED", provider: payment.provider, providerStatus: verification.status },
+            source: "PAYMENT_RECONCILIATION_CRON",
+            correlationId,
+          });
+          counts.failed++;
+        } else {
+          counts.skipped++;
+        }
       } else if (disposition === "MARK_PENDING") {
         const changed = await db.payment.updateMany({
           where: { id: payment.id, status: "INITIATED" },
