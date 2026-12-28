@@ -314,7 +314,7 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
     ["wrong pw rejected", !await verifyPassword("different", h)],
     ["legacy demo verified", await verifyPassword("demo123", legacy)],
     ["legacy flagged", isLegacyHash(legacy)],
-    ["portal scrypt roundtrip", await verifyCustomerPassword("portal-pass-9", hashCustomerPassword("portal-pass-9"))],
+    ["portal scrypt roundtrip", await await verifyCustomerPassword("portal-pass-9", await hashCustomerPassword("portal-pass-9"))],
     ["portal legacy verified", await verifyCustomerPassword("demo123", (await import("node:crypto")).createHash("sha256").update("hfx-portal:demo123").digest("hex"))],
   ] as [string, boolean][];
   const bad = sub.filter(([, ok]) => !ok).map(([n]) => n);
