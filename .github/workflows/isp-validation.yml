@@ -687,6 +687,13 @@ jobs:
             exit 1
           fi
 
+          LIVE_CODE=$(curl -sS --max-time 5 -o /tmp/isp-production-live.json -w "%{http_code}" http://127.0.0.1:3000/api/live)
+          READY_CODE=$(curl -sS --max-time 5 -o /tmp/isp-production-ready.json -w "%{http_code}" http://127.0.0.1:3000/api/ready)
+          test "$LIVE_CODE" = "200"
+          test "$READY_CODE" = "200"
+          grep -q '"status":"alive"' /tmp/isp-production-live.json
+          grep -q '"status":"ready"' /tmp/isp-production-ready.json
+
           AUTH_CODE=$(curl -sS --max-time 8 -o /tmp/isp-production-auth-wall.json -w "%{http_code}" http://127.0.0.1:3000/api/dashboard)
           case "$AUTH_CODE" in
             401|403) echo "Production runtime health and unauthenticated API wall passed." ;;
