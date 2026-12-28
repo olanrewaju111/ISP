@@ -11,6 +11,48 @@ permissions:
   contents: read
 
 jobs:
+  targeted-lint:
+    name: Targeted ESLint for enhancement changes
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Lint changed server, portal and test modules
+        run: |
+          npx eslint \
+            src/app/api/auth/login/route.ts \
+            src/app/api/mobile/wallet/fund/route.ts \
+            src/app/api/live/route.ts \
+            src/app/api/ready/route.ts \
+            src/lib/customer-auth.ts \
+            src/lib/mobile-funding-idempotency.ts \
+            src/lib/password-hash.mjs \
+            scripts/dev/unit/mobile-funding-idempotency.test.ts \
+            scripts/dev/unit/password-hash.test.ts \
+            src/app/portal/page.tsx \
+            --rule 'react-hooks/set-state-in-effect: off'
+
+  flutter-analysis:
+    name: Flutter customer app analysis
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: mobile/customer-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Resolve Flutter dependencies
+        run: flutter pub get
+      - name: Analyze customer app
+        run: flutter analyze
+
   application:
     # Playwright's pinned Chromium build does not support Ubuntu 26.04 yet.
     runs-on: ubuntu-24.04
