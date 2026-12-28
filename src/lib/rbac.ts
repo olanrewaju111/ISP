@@ -59,6 +59,22 @@ export function isSuperAdmin(role: RoleCode | string): boolean {
 
 export const ROLE_PERMISSION_MAP = ROLE_PERMISSIONS;
 
+/**
+ * Expand the authoritative runtime policy into persisted role-permission rows.
+ * SUPER_ADMIN's wildcard is represented by granting every catalogued code;
+ * unknown codes fail seed/startup loudly rather than silently drifting.
+ */
+export function permissionCodesForSeed(role: RoleCode | string, catalogCodes: string[]): string[] {
+  const configured = ROLE_PERMISSIONS[role as RoleCode];
+  if (!configured) return [];
+  const expanded = configured.includes("*") ? catalogCodes : configured;
+  const missing = expanded.filter((code) => !catalogCodes.includes(code));
+  if (missing.length) {
+    throw new Error(`RBAC permission catalog is missing codes for ${role}: ${missing.join(", ")}`);
+  }
+  return [...new Set(expanded)];
+}
+
 export function assertPermission(role: RoleCode | string, permission: string): void {
   if (!hasPermission(role, permission)) {
     throw Object.assign(new Error(`Forbidden: requires '${permission}'`), {
