@@ -46,11 +46,11 @@ GET/POST /api/mobile/auth/sessions provides owner-scoped session listing, revoke
 
 ## P2 — identity and authorization architecture
 
-### P2.1 RBAC permission-source consistency — OPEN
-- Audit the code permission map, persisted role/permission records, UI module visibility and every server authorization guard.
-- Establish one authoritative permission source and fail closed for missing/unknown roles or permissions.
-- Add matrix tests for all roles and sensitive actions; UI visibility must never be treated as authorization.
-- Acceptance: no permission drift between staff API guards, navigation, seed data and admin role management.
+### P2.1 RBAC permission-source consistency — IMPLEMENTED IN PR #119; CI GREEN
+- Runtime guards and /api/auth/me use the static server-side role policy as the authority; UI modules remain navigation hints only.
+- Prisma seed now derives persisted RolePermission mirror rows from that same map, expands SUPER_ADMIN wildcard grants, and fails if any permission lacks catalog metadata.
+- Added tests for unknown-role denial, sensitive role boundaries, wildcard expansion and missing catalog metadata.
+- PR #119 application, infrastructure, unit-test, TypeScript and refund validation CI passed. Existing production DB mirror rows still require an approved seed run to refresh.
 
 ### P2.2 Asynchronous scrypt — IMPLEMENTED ON THIS BRANCH; CI PENDING
 - Staff and customer password hashing/verification use asynchronous Node scrypt APIs, avoiding synchronous CPU work on the request event loop.
