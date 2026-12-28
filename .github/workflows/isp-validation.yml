@@ -396,9 +396,12 @@ jobs:
             src/lib/payments/flutterwave.ts \
             scripts/dev/unit/payment-reconciliation.test.ts \
             scripts/dev/unit/payment-initiation-failure.test.ts \
+            scripts/dev/unit/payment-initiation-classification.test.ts \
+            src/lib/payment-initiation-classification.ts \
             src/lib/payment-errors.ts \
             src/app/api/payments/route.ts \
             src/app/api/mobile/wallet/fund/route.ts \
+            src/components/isp/finance-view.tsx \
             --rule 'react-hooks/set-state-in-effect: off'
       - name: Prepare isolated hotspot recovery integration database
         env:
