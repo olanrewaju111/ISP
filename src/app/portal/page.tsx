@@ -1566,13 +1566,21 @@ function PortalWallet({ home, reloadHome, go }: { home: HomeData | null; reloadH
       if (!fundIntentRef.current || fundIntentRef.current.fingerprint !== fingerprint) {
         fundIntentRef.current = { fingerprint, key: crypto.randomUUID() };
       }
-      const res = await post<{ payment: { reference: string; checkoutUrl?: string | null } }>("/api/mobile/wallet/fund", {
+      const res = await post<{ payment: { reference: string; status: string; checkoutUrl?: string | null }; note?: string }>("/api/mobile/wallet/fund", {
         amountNaira: Number(amount),
         provider,
         redirectUrl: "/portal",
         idempotencyKey: fundIntentRef.current.key,
       });
       fundIntentRef.current = null;
+      if (res.payment.status === "FAILED" || res.payment.status === "EXPIRED") {
+        toast.error("That funding attempt did not complete. Start a new funding request to try again.");
+        return;
+      }
+      if (res.payment.status === "INITIATED" && !res.payment.checkoutUrl) {
+        toast.info(res.note ?? "Your funding request is still processing. Do not submit another payment yet.");
+        return;
+      }
       if (res.payment.checkoutUrl) {
         toast.success(provider === "OPAY"
           ? "OPay cashier ready — continue in the OPay app and return here after approval."
