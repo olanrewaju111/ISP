@@ -8,8 +8,6 @@
 // Environment:
 //   COMMTUNNEL_API_KEY       Bearer API key (required)
 //   COMMTUNNEL_API_BASE      default https://api.commtunnel.cloud
-//   COMMTUNNEL_WHATSAPP_PATH default /v1/public/whatsapp/send
-//   COMMTUNNEL_EMAIL_PATH    default /v1/public/emails/send
 //   COMMTUNNEL_FROM_EMAIL    falls back to NOTIFICATIONS_FROM_EMAIL
 //   COMMTUNNEL_TIMEOUT_MS    default 10000
 const DEFAULT_BASE = "https://api.commtunnel.cloud";
@@ -64,13 +62,13 @@ export function commtunnelConfigured(): boolean {
  * is also used for OTP recipient budgets so formatting cannot bypass limits.
  */
 export function normalizeCommTunnelPhone(raw: string): string | null {
-  const compact = raw.trim().replace(/[\\s().-]/g, "");
+  const compact = raw.trim().replace(/[\s().-]/g, "");
   if (!compact) return null;
   let digits = compact;
   if (digits.startsWith("00")) digits = digits.slice(2);
   else if (digits.startsWith("+")) digits = digits.slice(1);
-  if (/^0\\d{10}$/.test(digits)) digits = `234${digits.slice(1)}`;
-  if (!/^[1-9]\\d{7,14}$/.test(digits)) return null;
+  if (/^0\d{10}$/.test(digits)) digits = `234${digits.slice(1)}`;
+  if (!/^[1-9]\d{7,14}$/.test(digits)) return null;
   return `+${digits}`;
 }
 
