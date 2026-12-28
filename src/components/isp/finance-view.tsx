@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { api, post, patch } from "@/lib/client";
 import { naira, fmtDateTime } from "@/lib/format";
-import { clearStaffFundingIntent, readStaffFundingIntent, writeStaffFundingIntent } from "@/lib/funding-intent-storage";
+import { clearStaffFundingIntent, readStaffFundingIntent, writeStaffFundingIntent } from "@/lib/staff-funding-intent-storage";
 import { StatusBadge, Spinner, EmptyState, ErrorNote, StatCard } from "@/components/isp/shared";
 import { ConfirmActionDialog } from "@/components/isp/confirm-action";
 import type { ViewProps } from "@/components/isp/console";
