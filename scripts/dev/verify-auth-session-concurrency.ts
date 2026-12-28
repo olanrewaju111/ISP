@@ -100,7 +100,7 @@ try {
     },
   });
   agentId = agency.id;
-  const agentPasswordHash = hashPassword("CI-only-agent-password-NotForProduction-2026");
+  const agentPasswordHash = await hashPassword("CI-only-agent-password-NotForProduction-2026");
   const agentUser = await db.user.create({
     data: {
       email: `ci-agent-session-${suffix}@example.invalid`,
@@ -165,7 +165,7 @@ try {
 
   // A password reset must revoke all sessions in the same transaction as the
   // password change. A later login holding the old verified hash must fail.
-  const resetStaffPasswordHash = hashPassword("CI-only-reset-staff-password-NotForProduction-2026");
+  const resetStaffPasswordHash = await hashPassword("CI-only-reset-staff-password-NotForProduction-2026");
   await db.$transaction(async (tx) => {
     await tx.user.update({ where: { id: staff.id }, data: { passwordHash: resetStaffPasswordHash } });
     await tx.userSession.updateMany({
