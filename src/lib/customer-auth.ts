@@ -3,7 +3,8 @@
 // resolves the caller through requireCustomer() and can only ever touch the
 // customer's own account (FR-CUS-010).
 import { db } from "@/lib/db";
-import { randomBytes, createHash, createHmac, scryptSync, timingSafeEqual, randomInt } from "node:crypto";
+import { promisify } from "node:util";
+import { randomBytes, createHash, createHmac, scrypt, timingSafeEqual, randomInt } from "node:crypto";
 import { NextRequest } from "next/server";
 import { ApiError, assertBrowserMutationOrigin } from "@/lib/api";
 import { codeDigest, codeDigestHmac, OTP_TTL_MINUTES, parseStoredCodeValue, storedCodeValueHmac } from "@/lib/otp";
@@ -13,6 +14,8 @@ import { bearerTokenFromHeader } from "@/lib/logout-policy";
 import { CUSTOMER_SESSION_CAP, isSessionExpired, pickSessionEvictions } from "@/lib/session-policy";
 import { maxNumericSuffix } from "@/lib/sequence";
 import type { Customer, CustomerAccount, CustomerPortalUser } from "@/lib/prisma-client";
+
+const scryptAsync = promisify(scrypt);
 
 export const CUSTOMER_COOKIE = "hfx_customer_session";
 const SESSION_MIN = 60 * 24 * 14; // customer apps get long-lived sessions
@@ -31,9 +34,9 @@ export type CustomerContext = {
 };
 
 /** v2 format: `cfx2:<salt-hex>:<scrypt-hex>` — salted customer-portal hash. */
-export function hashCustomerPassword(pw: string): string {
+export async function hashCustomerPassword(pw: string): Promise<string> {
   const salt = randomBytes(16).toString("hex");
-  const hash = scryptSync(pw, salt, 32).toString("hex");
+  const hash = (await scryptAsync(pw, salt, 32)).toString("hex");
   return `cfx2:${salt}:${hash}`;
 }
 
@@ -42,12 +45,13 @@ export function hashCustomerPassword(pw: string): string {
  *  - `cfx2:` scrypt (current)
  *  - legacy: bare 64-hex sha256 digest of `hfx-portal:<pw>`
  */
-export function verifyCustomerPassword(pw: string, stored: string): boolean {
+export async function verifyCustomerPassword(pw: string, stored: string): Promise<boolean> {
   try {
     if (stored.startsWith("cfx2:")) {
       const [, salt, hash] = stored.split(":");
       if (!salt || !hash) return false;
-      const given = scryptSync(pw, salt, 32);
+      if (!/^[a-f0-9]{32}$/i.test(salt ?? "") || !/^[a-f0-9]{64}$/i.test(hash ?? "")) return false;
+      const given = await scryptAsync(pw, salt, 32);
       const expect = Buffer.from(hash, "hex");
       return given.length === expect.length && timingSafeEqual(given, expect);
     }
@@ -245,7 +249,7 @@ export async function registerCustomerIdentity(opts: {
           data: {
             email,
             phone: phone ?? null,
-            passwordHash: hashCustomerPassword(opts.password),
+            passwordHash: await hashCustomerPassword(opts.password),
             customerAccountId: account.id,
           },
         });
@@ -293,14 +297,14 @@ export async function registerCustomerIdentity(opts: {
 export async function loginCustomer(email: string, password: string, deviceLabel?: string, ip?: string): Promise<{ token: string; expiresAt: Date; evicted: number }> {
   const portalUser = await db.customerPortalUser.findUnique({ where: { email: email.trim().toLowerCase() } });
   if (!portalUser || portalUser.status !== "ACTIVE") throw new ApiError("UNAUTHENTICATED", "Invalid credentials", 401);
-  if (!verifyCustomerPassword(password, portalUser.passwordHash)) {
+  if (!await verifyCustomerPassword(password, portalUser.passwordHash)) {
     await db.auditLog.create({
       data: { actorType: "CUSTOMER", actorId: null, actorName: portalUser.email, action: "PORTAL_LOGIN_FAILED", entityType: "CustomerPortalUser", entityId: portalUser.id, source: "customer_app" },
     });
     throw new ApiError("UNAUTHENTICATED", "Invalid credentials", 401);
   }
   const passwordHash = isLegacyCustomerHash(portalUser.passwordHash)
-    ? hashCustomerPassword(password)
+    ? await hashCustomerPassword(password)
     : portalUser.passwordHash;
   const token = randomBytes(32).toString("hex");
   // Sweep round 3: hashed at rest (s1: digest) — a DB dump no longer yields
@@ -440,7 +444,7 @@ export async function resetPassword(email: string, code: string, newPassword: st
     include: { account: { select: { customerId: true } } },
   });
   if (!portalUser) throw new ApiError("NOT_FOUND", "No portal account for this email", 404);
-  const passwordHash = hashCustomerPassword(newPassword);
+  const passwordHash = await hashCustomerPassword(newPassword);
 
   // Consume the OTP, change the password, mark the verified contact and revoke
   // every existing session atomically. A competing reset loses the CAS delete.
