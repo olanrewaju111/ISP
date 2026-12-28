@@ -3,6 +3,7 @@
 // simulation) with idempotency (FR-PAY-004). Settlement only happens after a verified
 // provider callback (see /api/payments/flutterwave/webhook and settle.ts).
 import { NextRequest } from "next/server";
+import { createHash } from "node:crypto";
 import { requirePermission, handle, ok, ApiError, listPage, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
@@ -68,16 +69,20 @@ export async function POST(req: NextRequest) {
 
     const providerCode = String(body.provider ?? "FLUTTERWAVE").toUpperCase();
     const adapter = getAdapter(providerCode);
-    if (!adapter.isConfigured()) {
-      throw new ApiError(
-        "PROVIDER_NOT_CONFIGURED",
-        `${adapter.label} is not configured. ${adapter.configSummary().hint ?? "Set the provider keys in .env and restart."} Or pick a simulated provider.`,
-        503,
-      );
+    // A client-generated key identifies one immutable funding intent.
+    // Hash it and scope it to the authenticated staff user before persistence.
+    const rawIdempotencyKey = req.headers.get("idempotency-key") ??
+      (typeof body.idempotencyKey === "string" ? body.idempotencyKey : "");
+    if (
+      rawIdempotencyKey.length < 16 ||
+      rawIdempotencyKey.length > 128 ||
+      rawIdempotencyKey.trim() !== rawIdempotencyKey ||
+      !/^[A-Za-z0-9._~-]+$/.test(rawIdempotencyKey)
+    ) {
+      throw new ApiError("VALIDATION", "A stable 16-128 character idempotency key is required");
     }
-
-    // FR-PAY-004 idempotency: same idempotencyKey returns the existing record
-    const idem = body.idempotencyKey ? String(body.idempotencyKey) : `web-${user.userId}-${Date.now()}`;
+    const idemDigest = createHash("sha256").update(rawIdempotencyKey).digest("hex");
+    const idem = `staff:${user.userId}:${idemDigest}`;
     const existing = await db.payment.findUnique({ where: { idempotencyKey: idem } });
     const replay = (candidate: NonNullable<typeof existing>) => {
       // An idempotency key identifies one immutable funding intent. Reusing it
@@ -100,9 +105,20 @@ export async function POST(req: NextRequest) {
       return ok({
         payment: { id: candidate.id, reference: candidate.reference, status: candidate.status, amountNaira: candidate.amount / 100, checkoutUrl: candidate.checkoutUrl },
         deduplicated: true,
+        note: candidate.status === "INITIATED" && !candidate.checkoutUrl
+          ? "This funding request is still being reconciled. Do not create another payment with a new key yet."
+          : undefined,
       }, 200);
     };
     if (existing) return replay(existing);
+    if (!adapter.isConfigured()) {
+      throw new ApiError(
+        "PROVIDER_NOT_CONFIGURED",
+        `${adapter.label} is not configured. ${adapter.configSummary().hint ?? "Set the provider keys in .env and restart."} Or pick a simulated provider.`,
+        503,
+      );
+    }
+
 
     // Reference allocation is collision-recovering (sweep round 3): two clerks
     // funding concurrently raced count()+1 onto the unique PAY- reference; the
