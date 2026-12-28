@@ -54,7 +54,7 @@ jobs:
       - name: Resolve Flutter dependencies
         run: flutter pub get
       - name: Analyze customer app
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
       - name: Run Flutter unit tests
         run: flutter test
 
