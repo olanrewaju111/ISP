@@ -24,7 +24,24 @@ function env(name: string): string {
 }
 
 function commtunnelBase(): string {
-  return (env("COMMTUNNEL_API_BASE") || DEFAULT_BASE).replace(/\/+$/, "");
+  const configured = env("COMMTUNNEL_API_BASE") || DEFAULT_BASE;
+  let url: URL;
+  try {
+    url = new URL(configured);
+  } catch {
+    throw new Error("CommTunnel API base URL is invalid");
+  }
+  if (url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) {
+    throw new Error("CommTunnel API base URL must be an origin without credentials, path, query, or fragment");
+  }
+  if (process.env.NODE_ENV === "production") {
+    if (url.protocol !== "https:" || url.hostname !== "api.commtunnel.cloud") {
+      throw new Error("Production CommTunnel API base must be https://api.commtunnel.cloud");
+    }
+  } else if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "::1"].includes(url.hostname))) {
+    throw new Error("Non-production CommTunnel API base must use HTTPS (HTTP is allowed only for loopback tests)");
+  }
+  return url.origin;
 }
 
 function commtunnelTimeoutMs(): number {
@@ -64,12 +81,12 @@ async function commtunnelPost(
     // The OpenAPI contract defines channel-specific accepted HTTP statuses.
     // Do not treat arbitrary 2xx responses, HTML proxies, or malformed JSON as
     // accepted: those are commonly misconfigured gateways and false positives.
-    const accepted = acceptedStatuses.includes(res.status) && !!data && typeof data === "object";
+    const accepted = acceptedStatuses.includes(res.status) && !!data && typeof data === "object" && !Array.isArray(data);
     if (!accepted) {
       const code = typeof data?.code === "string" ? data.code : "";
-      const error = typeof data?.error === "string" ? data.error : "";
-      const requestId = typeof data?.requestId === "string" ? data.requestId : "";
-      const reason = [code, error].filter(Boolean).join(": ") || `HTTP ${res.status}`;
+      const safeCode = /^[A-Z0-9_:-]{1,80}$/.test(code) ? code : "";
+      const requestId = typeof data?.requestId === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(data.requestId) ? data.requestId : "";
+      const reason = safeCode || `HTTP ${res.status}`;
       return { sent: false, detail: `${label} rejected by CommTunnel: ${reason.slice(0, 160)}${requestId ? ` (request ${requestId.slice(0, 40)})` : ""}` };
     }
 
@@ -92,7 +109,7 @@ export function commtunnelWhatsApp(to: string, body: string, idempotencyKey?: st
     return Promise.resolve({ sent: false, detail: "WhatsApp recipient must be an international phone number" });
   }
   return commtunnelPost(
-    env("COMMTUNNEL_WHATSAPP_PATH") || DEFAULT_WHATSAPP_PATH,
+    DEFAULT_WHATSAPP_PATH,
     { to: recipient, body, ...(idempotencyKey ? { idempotencyKey } : {}) },
     "WhatsApp",
     [200, 201],
@@ -107,7 +124,7 @@ export function commtunnelEmail(to: string, subject: string, text: string, idemp
     return Promise.resolve({ sent: false, detail: "Email sender or recipient address is invalid" });
   }
   return commtunnelPost(
-    env("COMMTUNNEL_EMAIL_PATH") || DEFAULT_EMAIL_PATH,
+    DEFAULT_EMAIL_PATH,
     { from, to: recipient, subject, text, ...(idempotencyKey ? { idempotencyKey } : {}) },
     "EMAIL",
     [202],
