@@ -97,7 +97,7 @@ if (!SUPER.cookie || !AGENT.cookie) { console.log("FATAL: dev server not reachab
 
 // staff login upgrade evidence (legacy seeded hash -> hfx2 after successful login)
 const superUser = await db.user.findUnique({ where: { email: "adebayo.ogundimu@heedfx.ng" } });
-check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && superUser.passwordHash.startsWith("hfx2:") && verifyPassword("demo123", superUser.passwordHash),
+check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && superUser.passwordHash.startsWith("hfx2:") && await verifyPassword("demo123", superUser.passwordHash),
   `passwordHash prefix ${superUser?.passwordHash.slice(0, 5) ?? "?"}`);
 
 // ---------------------------------------------------------------- A. authz walls
@@ -308,14 +308,14 @@ check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && supe
 }
 {
   const legacy = (await import("node:crypto")).createHash("sha256").update("hfx-demo:demo123").digest("hex");
-  const h = hashPassword("probe-pw-1");
+  const h = await hashPassword("probe-pw-1");
   const sub = [
-    ["fresh scrypt verify", verifyPassword("probe-pw-1", h)],
-    ["wrong pw rejected", !verifyPassword("different", h)],
-    ["legacy demo verified", verifyPassword("demo123", legacy)],
+    ["fresh scrypt verify", await verifyPassword("probe-pw-1", h)],
+    ["wrong pw rejected", !await verifyPassword("different", h)],
+    ["legacy demo verified", await verifyPassword("demo123", legacy)],
     ["legacy flagged", isLegacyHash(legacy)],
-    ["portal scrypt roundtrip", verifyCustomerPassword("portal-pass-9", hashCustomerPassword("portal-pass-9"))],
-    ["portal legacy verified", verifyCustomerPassword("demo123", (await import("node:crypto")).createHash("sha256").update("hfx-portal:demo123").digest("hex"))],
+    ["portal scrypt roundtrip", await verifyCustomerPassword("portal-pass-9", hashCustomerPassword("portal-pass-9"))],
+    ["portal legacy verified", await verifyCustomerPassword("demo123", (await import("node:crypto")).createHash("sha256").update("hfx-portal:demo123").digest("hex"))],
   ] as [string, boolean][];
   const bad = sub.filter(([, ok]) => !ok).map(([n]) => n);
   check("AX-17", "scrypt hashing: fresh hfx2/cfx2 verify, legacy verified", h.startsWith("hfx2:") && bad.length === 0,
