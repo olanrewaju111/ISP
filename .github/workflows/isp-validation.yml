@@ -62,6 +62,9 @@ jobs:
           lib/screens/wallet_tab.dart
           lib/screens/welcome_screen.dart
           lib/state/app_state.dart
+          lib/utils/idempotency.dart
+      - name: Run Flutter unit tests
+        run: flutter test
 
   application:
     # Playwright's pinned Chromium build does not support Ubuntu 26.04 yet.
