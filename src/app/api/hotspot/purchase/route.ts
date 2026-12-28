@@ -19,6 +19,7 @@ import { handle, ok, ApiError } from "@/lib/api";
 import { initiatePortalPurchase } from "@/lib/hotspot-purchase";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
+import { normalizeHotspotClientMac } from "@/lib/hotspot-mac";
 
 function str(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
@@ -35,16 +36,28 @@ export async function POST(req: NextRequest) {
     await enforceRateLimitStrict(`hotspot-buy:${ip}`, 5, 60_000);
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
     const planCode = str(body.planCode, 60) ?? "";
+    const normalizedMac = normalizeHotspotClientMac(str(body.mac, 40));
+    if (!normalizedMac) {
+      throw new ApiError("MISSING_DEVICE_MAC", "We couldn't identify your device. Reconnect to the myWorldConnect Wi-Fi network and reopen the hotspot page.", 422);
+    }
     // Tighter per-plan bucket: a repeated single plan stalls after 3 — an
     // initiator hammering one plan cannot spam provider sessions either.
     await enforceRateLimitStrict(`hotspot-buy:${ip}:${planCode.slice(0, 20)}`, 3, 60_000);
     const origin = process.env.HFX_PUBLIC_BASE_URL ? new URL(process.env.HFX_PUBLIC_BASE_URL).origin : req.nextUrl.origin;
     // Provider redirect lands back on the portal page itself, preserving the
     // NAS context and carrying the buyer's ref+token for the status poll.
-    const redirectUrl = `${origin}/hotspot`;
+    const returnUrl = new URL("/hotspot", origin);
+    // Preserve the RouterOS/CoovaChilli context across hosted checkout. The
+    // portal must resume with the same NAS parameter names after provider return.
+    for (const key of ["nas", "ip", "dst", "uamip", "uamport", "chapIdHex", "chapChallengeHex"] as const) {
+      const value = str(body[key], key === "dst" ? 512 : key === "nas" ? 60 : 45);
+      if (value) returnUrl.searchParams.set(key, value);
+    }
+    returnUrl.searchParams.set("mac", normalizedMac);
+    const redirectUrl = returnUrl.toString();
     const result = await initiatePortalPurchase({
       planCode,
-      mac: str(body.mac, 40),
+      mac: normalizedMac,
       ip: str(body.ip, 45),
       nas: str(body.nas, 60),
       redirectUrl,
