@@ -5,6 +5,7 @@
 // Usage: bun scripts/dev/verify-register-to-portal.ts
 import { PrismaClient } from "../../src/lib/prisma-client";
 import { disconnectHotspotCredentialSessions } from "../../src/lib/hotspot-recovery";
+import { staffFundingIdempotencyKey } from "../../src/lib/staff-funding-idempotency";
 if (process.env.NODE_ENV === "production") {
   throw new Error("Register-to-portal integration verification creates test customers and must never run in production");
 }
@@ -693,6 +694,11 @@ banner("10. payment initiation idempotency intent and concurrent replay");
     });
     const staffBody = await staffLogin.json().catch(() => ({}));
     const staffCookie = /hfx_session=([^;]+)/.exec(staffLogin.headers.get("set-cookie") ?? "")?.[1];
+    const staffUserId = typeof staffBody?.data?.user?.id === "string" ? staffBody.data.user.id : "";
+    const persistedKeys = keys.map((rawKey) => staffFundingIdempotencyKey(staffUserId, rawKey));
+    if (!staffUserId || persistedKeys.some((value) => value === null)) {
+      throw new Error("staff identity or idempotency digest fixture is unavailable");
+    }
     const accounts = (await db.customerAccount.findMany({
       include: { wallet: true },
       orderBy: { createdAt: "asc" },
@@ -736,7 +742,7 @@ banner("10. payment initiation idempotency intent and concurrent replay");
       postPayment(accounts[0].id, 234.56, keys[1]),
       postPayment(accounts[0].id, 234.56, keys[1]),
     ]);
-    const raceRows = await db.payment.findMany({ where: { idempotencyKey: keys[1] } });
+    const raceRows = await db.payment.findMany({ where: { idempotencyKey: persistedKeys[1] as string } });
     createdPaymentIds.push(...raceRows.map((payment) => payment.id));
     check("concurrent identical payment requests both resolve without a duplicate payment",
       race.filter((result) => result.status === 201).length === 1
@@ -747,7 +753,7 @@ banner("10. payment initiation idempotency intent and concurrent replay");
     check("payment idempotency integration prerequisites and requests complete", false,
       error instanceof Error ? error.message : String(error));
   } finally {
-    const rows = await db.payment.findMany({ where: { idempotencyKey: { in: keys } }, select: { id: true } });
+    const rows = await db.payment.findMany({ where: { idempotencyKey: { in: persistedKeys.filter((value): value is string => value !== null) } }, select: { id: true } });
     const ids = [...new Set([...createdPaymentIds, ...rows.map((payment) => payment.id)])];
     if (ids.length) {
       await db.auditLog.deleteMany({ where: { entityType: "Payment", entityId: { in: ids }, action: { in: ["PAYMENT_INITIATE", "PAYMENT_INITIATE_FAILED"] } } });
