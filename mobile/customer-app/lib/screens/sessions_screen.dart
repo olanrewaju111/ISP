@@ -159,9 +159,16 @@ class _SessionsScreenState extends State<SessionsScreen> {
             if (loading)
               const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator()))
             else if (error != null)
-              ErrorCard(message: error!, onRetry: _load)
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.error_outline, color: Color(0xFFDC2626)),
+                  title: const Text('Could not load device sessions'),
+                  subtitle: Text(error!, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  trailing: TextButton(onPressed: _load, child: const Text('Retry')),
+                ),
+              )
             else if (sessions.isEmpty)
-              const EmptyState(icon: Icons.devices, title: 'No active sessions', message: 'Sign in again to create a device session.')
+              emptyState('No active sessions', 'Sign in again to create a device session.')
             else
               ...sessions.map((session) {
                 final current = session['current'] == true;
