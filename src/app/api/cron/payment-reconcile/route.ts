@@ -67,7 +67,11 @@ async function claimPaymentLease(paymentId: string): Promise<{ key: string; valu
   return changed.count === 1 ? { key, value } : null;
 }
 
-async function finishPaymentLease(lease: { key: string; value: string }): Promise<void> {
+async function finishPaymentLease(lease: { key: string; value: string }, terminal: boolean): Promise<void> {
+  if (terminal) {
+    await db.systemSetting.deleteMany({ where: { key: lease.key, value: lease.value } });
+    return;
+  }
   const cooldown = JSON.stringify({
     token: "",
     leaseUntil: 0,
@@ -140,6 +144,7 @@ export async function POST(req: NextRequest) {
 
   for (const payment of payments) {
     let lease: { key: string; value: string } | null = null;
+    let terminal = false;
     try {
       lease = await claimPaymentLease(payment.id);
       if (!lease) {
@@ -197,6 +202,7 @@ export async function POST(req: NextRequest) {
             allowRescue: true,
           });
           counts.settled++;
+          terminal = true;
         } catch (error) {
           counts.mismatched++;
           await audit({
@@ -231,6 +237,7 @@ export async function POST(req: NextRequest) {
             correlationId,
           });
           counts.failed++;
+          terminal = true;
         } else {
           counts.skipped++;
         }
@@ -257,7 +264,7 @@ export async function POST(req: NextRequest) {
       });
     } finally {
       if (lease) {
-        try { await finishPaymentLease(lease); } catch {
+        try { await finishPaymentLease(lease, terminal); } catch {
           logEvent("warn", "provider", "payment.reconciliation.lease_release_failed", {
             correlationId,
             paymentId: payment.id,
