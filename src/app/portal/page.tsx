@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, post, patch } from "@/lib/client";
 import { naira } from "@/lib/format";
+import { clearPortalFundingIntent, readPortalFundingIntent, writePortalFundingIntent } from "@/lib/funding-intent-storage";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatVoucherCodeInputWithCaret } from "@/lib/voucher-format";
@@ -1564,7 +1565,9 @@ function PortalWallet({ home, reloadHome, go }: { home: HomeData | null; reloadH
     try {
       const fingerprint = `${Number(amount)}:${provider}`;
       if (!fundIntentRef.current || fundIntentRef.current.fingerprint !== fingerprint) {
-        fundIntentRef.current = { fingerprint, key: crypto.randomUUID() };
+        const restored = readPortalFundingIntent(fingerprint);
+        fundIntentRef.current = restored ?? { fingerprint, key: crypto.randomUUID() };
+        writePortalFundingIntent(fundIntentRef.current);
       }
       const res = await post<{ payment: { reference: string; status: string; checkoutUrl?: string | null }; note?: string }>("/api/mobile/wallet/fund", {
         amountNaira: Number(amount),
@@ -1572,8 +1575,9 @@ function PortalWallet({ home, reloadHome, go }: { home: HomeData | null; reloadH
         redirectUrl: "/portal",
         idempotencyKey: fundIntentRef.current.key,
       });
-      fundIntentRef.current = null;
       if (res.payment.status === "FAILED" || res.payment.status === "EXPIRED") {
+        fundIntentRef.current = null;
+        clearPortalFundingIntent();
         toast.error("That funding attempt did not complete. Start a new funding request to try again.");
         return;
       }
@@ -1581,6 +1585,8 @@ function PortalWallet({ home, reloadHome, go }: { home: HomeData | null; reloadH
         toast.info(res.note ?? "Your funding request is still processing. Do not submit another payment yet.");
         return;
       }
+      fundIntentRef.current = null;
+      clearPortalFundingIntent();
       if (res.payment.checkoutUrl) {
         toast.success(provider === "OPAY"
           ? "OPay cashier ready — continue in the OPay app and return here after approval."
