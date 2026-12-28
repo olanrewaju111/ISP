@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 /// Wallet (UI-UX §6.8): overview, fund wallet, funding history, transaction detail.
 /// Monetary funds are always clearly distinguished from data allowance.
 import 'package:flutter/material.dart';
@@ -150,6 +151,8 @@ class _FundSheetState extends State<FundSheet> {
   String? checkoutUrl;
   String? note;
   String? pendingRef;
+  String? _fundIdempotencyKey;
+  String? _fundIntentFingerprint;
 
   bool get isOpay => provider == 'OPAY';
 
@@ -162,14 +165,30 @@ class _FundSheetState extends State<FundSheet> {
     await launchUrl(Uri.parse(checkoutUrl!), mode: LaunchMode.externalApplication);
   }
 
+  String _newIdempotencyKey() {
+    final random = math.Random.secure();
+    return List<int>.generate(32, (_) => random.nextInt(256))
+        .map((value) => value.toRadixString(16).padLeft(2, '0'))
+        .join();
+  }
+
   Future<void> _submit() async {
+    final amountNaira = num.tryParse(_amount.text) ?? 0;
+    final fingerprint = '${amountNaira.toStringAsFixed(2)}:$provider';
+    if (_fundIdempotencyKey == null || _fundIntentFingerprint != fingerprint) {
+      _fundIdempotencyKey = _newIdempotencyKey();
+      _fundIntentFingerprint = fingerprint;
+    }
     setState(() { busy = true; note = null; });
     try {
       final token = context.read<AppState>().api.token;
       final res = await ApiClient(token).post('/api/mobile/wallet/fund', {
-        'amountNaira': num.tryParse(_amount.text) ?? 0,
+        'amountNaira': amountNaira,
         'provider': provider,
+        'idempotencyKey': _fundIdempotencyKey,
       }) as Map<String, dynamic>;
+      _fundIdempotencyKey = null;
+      _fundIntentFingerprint = null;
       final p = res['payment'] as Map<String, dynamic>;
       setState(() {
         checkoutUrl = p['checkoutUrl'] as String?;
