@@ -113,7 +113,7 @@ export async function POST(req: NextRequest) {
         { status: "PENDING", updatedAt: { lt: pendingBefore } },
         // Recover legacy rows that the previous implementation marked FAILED
         // for ambiguous transport/malformed provider initiation outcomes.
-        { status: "FAILED", failureReason: { startsWith: "Payment provider initiation failed (" }, updatedAt: { lt: pendingBefore } },
+        { status: "FAILED", failureReason: { in: [\n          "Payment provider initiation failed (PROVIDER_ERROR)",\n          "Payment provider initiation failed (PROVIDER_MALFORMED)",\n          "Payment provider initiation failed (PROVIDER_REJECTED)",\n        ] }, updatedAt: { lt: pendingBefore } },
       ],
     },
     orderBy: { updatedAt: "asc" },
