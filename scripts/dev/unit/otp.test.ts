@@ -4,8 +4,9 @@
 // the log-side message builder can never carry a plaintext code. The DB
 // orchestration (dispatch legs, budgets, redacted rows) is verified live
 // against the lab DB + a stub Commtunnel in scripts/dev/verify-otp-delivery.ts.
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
+import { commtunnelEmail, commtunnelWhatsApp } from "../../../src/lib/commtunnel";
 import {
   codeDigest, codeDigestHmac, storedCodeValue, storedCodeValueHmac, parseStoredCodeValue,
   maskPhone, maskEmail,
@@ -182,5 +183,111 @@ describe("otpLogBody — structurally incapable of leaking the code", () => {
     // recipient slot by mistake, the log body must not show a bare 6-digit OTP
     const b = otpLogBody("PASSWORD_RESET", "EMAIL", maskEmail("victim@example.com"));
     expect(b).not.toMatch(/\b\d{6}\b/);
+  });
+});
+
+
+describe("CommTunnel public API contract", () => {
+  const saved = {
+    key: process.env.COMMTUNNEL_API_KEY,
+    base: process.env.COMMTUNNEL_API_BASE,
+    from: process.env.COMMTUNNEL_FROM_EMAIL,
+    nodeEnv: process.env.NODE_ENV,
+  };
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    process.env.COMMTUNNEL_API_KEY = "unit-test-bearer";
+    process.env.COMMTUNNEL_API_BASE = "https://api.commtunnel.cloud";
+    process.env.COMMTUNNEL_FROM_EMAIL = "noreply@example.com";
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of Object.entries({
+      COMMTUNNEL_API_KEY: saved.key,
+      COMMTUNNEL_API_BASE: saved.base,
+      COMMTUNNEL_FROM_EMAIL: saved.from,
+      NODE_ENV: saved.nodeEnv,
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  test("WhatsApp uses the documented path, body field and 201 handoff response", async () => {
+    let requestUrl = "";
+    let requestBody: Record<string, unknown> = {};
+    let authorization = "";
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requestUrl = String(input);
+      requestBody = JSON.parse(String(init?.body ?? "{}"));
+      authorization = new Headers(init?.headers).get("authorization") ?? "";
+      return Response.json({ id: "wa-123", status: "QUEUED" }, { status: 201 });
+    }) as typeof fetch;
+
+    const result = await commtunnelWhatsApp("+234 801-234-5678", "OTP 123456", "opaque-key");
+    expect(result.sent).toBe(true);
+    expect(result.detail).toContain("delivery not yet confirmed");
+    expect(requestUrl).toBe("https://api.commtunnel.cloud/v1/public/whatsapp/send");
+    expect(authorization).toBe("Bearer unit-test-bearer");
+    expect(requestBody).toEqual({ to: "+2348012345678", body: "OTP 123456", idempotencyKey: "opaque-key" });
+  });
+
+  test("email uses the documented queue path and 202 response", async () => {
+    let requestUrl = "";
+    let requestBody: Record<string, unknown> = {};
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requestUrl = String(input);
+      requestBody = JSON.parse(String(init?.body ?? "{}"));
+      return Response.json({ id: "email-123", status: "QUEUED" }, { status: 202 });
+    }) as typeof fetch;
+
+    const result = await commtunnelEmail("Person@Example.com", "Verify", "OTP 123456", "opaque-email-key");
+    expect(result.sent).toBe(true);
+    expect(result.detail).toContain("delivery not yet confirmed");
+    expect(requestUrl).toBe("https://api.commtunnel.cloud/v1/public/emails/send");
+    expect(requestBody).toEqual({
+      from: "noreply@example.com", to: "person@example.com", subject: "Verify",
+      text: "OTP 123456", idempotencyKey: "opaque-email-key",
+    });
+  });
+
+  test("rejects an undocumented success status for email", async () => {
+    globalThis.fetch = (async () => Response.json({ id: "not-queued" }, { status: 200 })) as typeof fetch;
+    const result = await commtunnelEmail("person@example.com", "Verify", "OTP");
+    expect(result.sent).toBe(false);
+    expect(result.detail).toContain("HTTP 200");
+  });
+
+  test("rejects malformed JSON even when WhatsApp returns HTTP 201", async () => {
+    globalThis.fetch = (async () => new Response("not-json", { status: 201 })) as typeof fetch;
+    const result = await commtunnelWhatsApp("+2348012345678", "OTP");
+    expect(result.sent).toBe(false);
+  });
+
+  test("rejects a production API base outside the official HTTPS origin", async () => {
+    process.env.NODE_ENV = "production";
+    process.env.COMMTUNNEL_API_BASE = "https://attacker.example";
+    let called = false;
+    globalThis.fetch = (async () => {
+      called = true;
+      return Response.json({ id: "unexpected" }, { status: 201 });
+    }) as typeof fetch;
+    const result = await commtunnelWhatsApp("+2348012345678", "OTP");
+    expect(result.sent).toBe(false);
+    expect(called).toBe(false);
+    expect(result.detail).toContain("Production CommTunnel API base");
+  });
+
+  test("invalid WhatsApp recipient is rejected before network dispatch", async () => {
+    let called = false;
+    globalThis.fetch = (async () => {
+      called = true;
+      return Response.json({ id: "unexpected" }, { status: 201 });
+    }) as typeof fetch;
+    const result = await commtunnelWhatsApp("not-a-number", "OTP");
+    expect(result.sent).toBe(false);
+    expect(called).toBe(false);
   });
 });
