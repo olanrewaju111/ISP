@@ -26,7 +26,7 @@ Remaining:
 - Server derives an account-scoped digest from a client key; raw keys are not persisted.
 - Replays are accepted only for the exact same account, wallet, amount, provider, purpose, and currency.
 - Conflicting reuse returns HTTP 409.
-- Portal and Flutter clients reuse the same key after an ambiguous network failure while the funding intent remains unchanged in the current UI session. The key is not persisted across browser reload or app-process restart yet.
+- Portal keys persist in sessionStorage and Flutter keys in SharedPreferences, so an unchanged intent reuses the same key across page reloads and app-process restarts. Keys are cleared after a terminal result or a completed initiation with a usable checkout/known pending state.
 - Acceptance: same-key concurrent requests create one payment; changed intent with same key conflicts; lost response retry returns the original payment.
 
 ### P1.2 Customer session lifecycle — EXISTING IMPLEMENTATION
