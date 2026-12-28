@@ -37,6 +37,6 @@ describe("authoritative RBAC policy", () => {
   });
 
   test("missing permission metadata fails instead of silently dropping a grant", () => {
-    expect(() => permissionCodesForSeed("FINANCE_MANAGER", ["dashboard.view"])).toThrow(/finance.read/);
+    expect(() => permissionCodesForSeed("FINANCE_MANAGER", ["dashboard.view"])).toThrow(/missing codes/);
   });
 });
