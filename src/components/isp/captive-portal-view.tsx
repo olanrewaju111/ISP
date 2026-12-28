@@ -412,7 +412,7 @@ export default function CaptivePortalView() {
   // binding, and returns only a challenge-bound response.
   useEffect(() => {
     if (
-      !params?.mac || !params.nas || !params.chapIdHex || !params.chapChallengeHex ||
+      !normalizeHotspotClientMac(params?.mac) || !params?.nas || !params.chapIdHex || !params.chapChallengeHex ||
       autoReconnectAttempted.current
     ) return;
     autoReconnectAttempted.current = true;
@@ -515,7 +515,7 @@ export default function CaptivePortalView() {
     }
   };
 
-  useEffect(() => { if (params) { loadPlans(); loadStatus(params); } }, [params, loadPlans, loadStatus]);
+  useEffect(() => { if (params && normalizeHotspotClientMac(params.mac)) { loadPlans(); loadStatus(params); } }, [params, loadPlans, loadStatus]);
 
   const connect = async (codeArg?: string) => {
     const connectionParams = params;
