@@ -23,7 +23,8 @@ import { NextRequest } from "next/server";
 import { handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { otpEchoEnabled, registerCustomerIdentity } from "@/lib/customer-auth";
-import { normalizeMac, ensureWalkinProvision } from "@/lib/hotspot";
+import { ensureWalkinProvision } from "@/lib/hotspot";
+import { normalizeHotspotClientMac } from "@/lib/hotspot-mac";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 
@@ -53,7 +54,7 @@ export async function POST(req: NextRequest) {
     });
 
     // Device linking — same identity the connect flow uses, MAC-backed only.
-    const deviceMac = normalizeMac(str(body.mac, 40));
+    const deviceMac = normalizeHotspotClientMac(str(body.mac, 40));
     const nas = str(body.nas, 60);
     let linked = false;
     let provisioned = false;
