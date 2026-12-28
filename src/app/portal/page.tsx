@@ -81,7 +81,6 @@ type ProductRow = {
 export default function CustomerPortalPage() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [home, setHome] = useState<HomeData | null>(null);
-  const fundIntentRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const [tab, setTab] = useState<PortalTab>("home");
 
   const load = useCallback(async () => {
@@ -1539,6 +1538,7 @@ function PortalBuy({ reloadHome, go }: { reloadHome: () => void; go: (t: PortalT
 }
 
 function PortalWallet({ home, reloadHome, go }: { home: HomeData | null; reloadHome: () => void; go: (t: PortalTab) => void }) {
+  const fundIntentRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const [amount, setAmount] = useState("");
   const [provider, setProvider] = useState<"FLUTTERWAVE" | "OPAY">("FLUTTERWAVE");
   const [busy, setBusy] = useState(false);
