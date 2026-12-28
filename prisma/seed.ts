@@ -107,6 +107,7 @@ async function main() {
     ["advertising.write", "ADVERTISING", "write", "Manage advertising & approve creatives"],
     ["finance.read", "FINANCE", "read", "View wallets & payments"],
     ["finance.fund", "FINANCE", "write", "Fund/adjust wallets"],
+    ["finance.refund", "FINANCE", "approve", "Approve and reconcile refunds"],
     ["finance.confirm", "FINANCE", "write", "Confirm provider payments"],
     ["finance.invoice", "FINANCE", "write", "Manage invoices"],
     ["agents.read", "AGENTS", "read", "View agents"],
