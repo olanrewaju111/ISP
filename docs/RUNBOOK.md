@@ -4204,6 +4204,8 @@ Both Compose stacks include a private payment-reconcile worker. It polls the app
 
 The worker calls each provider's server-to-server status API using the immutable local payment reference. It never trusts a browser redirect and never creates a second checkout. A provider-confirmed success goes through the existing atomic settlement engine, including captured amount, currency and provider-reference checks. Explicit provider terminal failures can move the payment to FAILED. Pending, not-found, unknown and provider-error responses do not fail or expire a payment.
 
+Provider initiation errors are also classified conservatively: local preflight/configuration failures and explicit provider 4xx rejections may mark a payment FAILED; transport timeouts, 5xx responses, malformed provider replies and unknown exceptions leave it INITIATED and emit PAYMENT_INITIATION_OUTCOME_UNKNOWN for reconciliation. Staff and mobile funding clients must reuse their same idempotency key after an ambiguous response. A new key represents a new funding intent.
+
 Each payment has a compare-and-swap lease/cooldown stored in SystemSetting. This prevents concurrent app replicas from polling the same payment at once; a crashed worker's lease expires automatically. A five-minute cooldown bounds repeated provider calls. A successful provider response with missing or mismatched reconciliation fields is audited and left for finance review; it is never credited.
 
 ### Secret
