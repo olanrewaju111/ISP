@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { api, post, patch } from "@/lib/client";
 import { naira, fmtDateTime } from "@/lib/format";
+import { clearStaffFundingIntent, readStaffFundingIntent, writeStaffFundingIntent } from "@/lib/funding-intent-storage";
 import { StatusBadge, Spinner, EmptyState, ErrorNote, StatCard } from "@/components/isp/shared";
 import { ConfirmActionDialog } from "@/components/isp/confirm-action";
 import type { ViewProps } from "@/components/isp/console";
@@ -1007,7 +1008,11 @@ function InitiatePaymentDialog({ open, onClose, onDone, providers }: { open: boo
   const submit = async () => {
     const fingerprint = `${accountId}:${Number(amount)}:${provider}`;
     if (!fundingIntentRef.current || fundingIntentRef.current.fingerprint !== fingerprint) {
-      fundingIntentRef.current = { fingerprint, key: crypto.randomUUID() };
+      fundingIntentRef.current = readStaffFundingIntent(fingerprint) ?? {
+        fingerprint,
+        key: crypto.randomUUID(),
+      };
+      writeStaffFundingIntent(fundingIntentRef.current);
     }
     setBusy(true);
     setError(null);
@@ -1018,6 +1023,7 @@ function InitiatePaymentDialog({ open, onClose, onDone, providers }: { open: boo
       });
       if (res.payment.status === "FAILED" || res.payment.status === "EXPIRED") {
         fundingIntentRef.current = null;
+        clearStaffFundingIntent();
         setError("That payment attempt did not complete. Start a new funding request to try again.");
         return;
       }
@@ -1027,6 +1033,7 @@ function InitiatePaymentDialog({ open, onClose, onDone, providers }: { open: boo
         return;
       }
       fundingIntentRef.current = null;
+      clearStaffFundingIntent();
       if (res.payment.checkoutUrl) {
         setCheckoutUrl(res.payment.checkoutUrl);
         toast.success(`Payment ${res.payment.reference} initiated (${naira(res.payment.amountNaira, false)}) — open the provider checkout link to pay`);
