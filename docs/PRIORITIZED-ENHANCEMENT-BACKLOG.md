@@ -40,7 +40,7 @@ GET/POST /api/mobile/auth/sessions provides owner-scoped session listing, revoke
 - Acceptance: production runtime CI validates live and ready responses; dependency outage makes readiness fail without turning liveness into a restart loop.
 
 ### P1.4 Flutter CI and ESLint — IMPLEMENTED ON THIS BRANCH; CI PENDING
-- Add a Flutter stable-channel analysis job.
+- Add a Flutter stable-channel analysis and unit-test job, including cryptographically secure funding-key tests.
 - Add blocking targeted ESLint for changed server, portal and test modules.
 - Acceptance: both jobs pass; repository-wide lint debt is separately measured and progressively made blocking rather than hidden behind a permanently non-blocking baseline.
 
