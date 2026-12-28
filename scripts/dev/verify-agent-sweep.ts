@@ -58,7 +58,7 @@ if (!probeAg) {
 const probeEmail = "probe.payouts@heedfx.test";
 let probeUser = await db.user.findUnique({ where: { email: probeEmail } });
 if (!probeUser) {
-  probeUser = await db.user.create({ data: { email: probeEmail, name: "Payout Probe (AG-901)", passwordHash: hashPassword("probe-pass-2026"), roleCode: "AGENT", agentId: probeAg.id, status: "ACTIVE" } });
+  probeUser = await db.user.create({ data: { email: probeEmail, name: "Payout Probe (AG-901)", passwordHash: await hashPassword("probe-pass-2026"), roleCode: "AGENT", agentId: probeAg.id, status: "ACTIVE" } });
   console.log("AG-901 probe user created (idempotent, persists for re-runs)");
 } else {
   await db.user.update({ where: { id: probeUser.id }, data: { agentId: probeAg.id, status: "ACTIVE", roleCode: "AGENT" } });
