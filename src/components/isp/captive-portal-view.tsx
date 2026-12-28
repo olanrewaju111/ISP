@@ -382,6 +382,8 @@ export default function CaptivePortalView() {
   // Browsers cannot discover a Wi-Fi MAC independently; missing context fails closed.
   const deviceMac = normalizeHotspotClientMac(params?.mac);
   const deviceMacAvailable = Boolean(deviceMac);
+  // Without a MAC, keep account registration available but force the account tab.
+  const activeMode = deviceMacAvailable ? mode : "account";
 
   // NAS params come from the redirect URL — read them once on the client.
   // A provider return leg (?pay=&ptok=) re-opens the page AFTER checkout and
@@ -942,37 +944,41 @@ export default function CaptivePortalView() {
         {deviceMacAvailable ? <CaptiveAdSlider /> : null}
 
         {/* Voucher and purchase UI requires a NAS-supplied device MAC. */}
-        {deviceMacAvailable ? (
         <Card>
           <CardContent className="space-y-4 pt-6">
-            <div className="grid grid-cols-3 gap-2">
-              <Button
-                variant={mode === "code" ? "default" : "outline"}
+            {!deviceMacAvailable ? (
+              <p role="status" className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                We couldn&apos;t identify your device. Reconnect to the myWorldConnect Wi-Fi network and reopen this page to load vouchers or buy a plan. You can still register here or log in through the customer portal.
+              </p>
+            ) : null}
+            <div className={deviceMacAvailable ? "grid grid-cols-3 gap-2" : "grid grid-cols-1 gap-2"}>
+              {deviceMacAvailable ? <Button
+                variant={activeMode === "code" ? "default" : "outline"}
                 size="sm"
-                className={mode === "code" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
+                className={activeMode === "code" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
                 onClick={() => setMode("code")}
               >
                 <Ticket className="h-4 w-4" /> Code
-              </Button>
-              <Button
-                variant={mode === "buy" ? "default" : "outline"}
+              </Button> : null}
+              {deviceMacAvailable ? <Button
+                variant={activeMode === "buy" ? "default" : "outline"}
                 size="sm"
-                className={mode === "buy" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
+                className={activeMode === "buy" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
                 onClick={() => setMode("buy")}
               >
                 <CreditCard className="h-4 w-4" /> Buy
-              </Button>
+              </Button> : null}
               <Button
-                variant={mode === "account" ? "default" : "outline"}
+                variant={activeMode === "account" ? "default" : "outline"}
                 size="sm"
-                className={mode === "account" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
+                className={activeMode === "account" ? "h-11 bg-sky-600 hover:bg-sky-700" : "h-11"}
                 onClick={() => setMode("account")}
               >
                 <UserPlus className="h-4 w-4" /> Account
               </Button>
             </div>
 
-            {mode === "code" ? (
+            {activeMode === "code" ? (
               <div className="space-y-4">
                 <div className="space-y-2">
                   <Label htmlFor="vcode" className="flex items-center gap-2"><Ticket className="h-4 w-4 text-sky-700" /> Enter your voucher code</Label>
@@ -1039,7 +1045,7 @@ export default function CaptivePortalView() {
                   </span>
                 </p>
               </div>
-            ) : mode === "buy" ? (
+            ) : activeMode === "buy" ? (
               <div className="space-y-4">
                 <div className="space-y-2">
                   <Label htmlFor="plansearch" className="flex items-center gap-2"><CreditCard className="h-4 w-4 text-sky-700" /> Pick a plan and pay online</Label>
@@ -1313,23 +1319,6 @@ export default function CaptivePortalView() {
             )}
           </CardContent>
         </Card>
-        ) : (
-          <Card>
-            <CardContent className="space-y-3 py-6">
-              <div className="flex items-start gap-3">
-                <CircleAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
-                <div className="space-y-1">
-                  <p className="font-semibold text-slate-900">We couldn&apos;t identify your device</p>
-                  <p className="text-sm text-muted-foreground">Reconnect to the myWorldConnect Wi-Fi network and reopen the hotspot page. Voucher loading and plan purchases are unavailable until the hotspot router provides your device MAC address.</p>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-3 text-sm">
-                <a href="/portal" className={portalLinkClass}>Register</a>
-                <a href="/portal" className={portalLinkClass}>Log in</a>
-              </div>
-            </CardContent>
-          </Card>
-        )}
 
         {/* success receipt */}
         {deviceMacAvailable && receipt ? (
