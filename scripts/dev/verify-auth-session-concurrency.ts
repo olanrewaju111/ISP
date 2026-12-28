@@ -53,12 +53,13 @@ try {
   });
   // Two concurrent administrators must not be able to remove one another
   // and leave the platform with zero active SUPER_ADMIN accounts.
+  const lastAdminPasswordHash = await hashPassword("CI-only-last-admin-password-NotForProduction-2026");
   const lastAdminFixtures = await Promise.all([0, 1].map((index) =>
     db.user.create({
       data: {
         email: `ci-last-admin-${index}-${suffix}@example.invalid`,
         name: `CI Last Admin ${index}`,
-        passwordHash: await hashPassword("CI-only-last-admin-password-NotForProduction-2026"),
+        passwordHash: lastAdminPasswordHash,
         roleCode: "SUPER_ADMIN",
         status: "ACTIVE",
       },
