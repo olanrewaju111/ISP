@@ -676,6 +676,9 @@ export default function CaptivePortalView() {
         password: regPassword,
         phone: regPhone.trim() || undefined,
         ...(params ?? {}),
+        // Registration remains available without a MAC, but never bind an
+        // invalid/multicast MAC as the new account's device identity.
+        mac: deviceMac,
       });
       setRegResult(d);
     } catch (err) {
