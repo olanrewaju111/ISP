@@ -142,7 +142,7 @@ class FlutterwaveAdapter implements PaymentProviderAdapter {
       const e = new Error(
         `Flutterwave checkout rejected: ${String((res.body.message as string) ?? `HTTP ${res.status}`)}`
       ) as Error & { code?: string };
-      e.code = "PROVIDER_REJECTED";
+      e.code = [400, 401, 403, 404, 422].includes(res.status) ? "PROVIDER_REJECTED" : "PROVIDER_ERROR";
       throw e;
     }
     const data = (res.body.data ?? {}) as { link?: string };
