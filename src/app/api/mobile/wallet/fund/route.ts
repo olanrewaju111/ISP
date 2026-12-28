@@ -43,9 +43,6 @@ export async function POST(req: NextRequest) {
     const amountNaira = amountKobo / 100;
     const providerCode = String(body.provider ?? "FLUTTERWAVE").toUpperCase();
     const adapter = getAdapter(providerCode);
-    if (!adapter.isConfigured()) {
-      throw new ApiError("PROVIDER_NOT_CONFIGURED", `${adapter.label} is not configured yet. Set the provider secret in .env and restart, or pick another channel.`, 503);
-    }
     const idem = mobileFundingIdempotencyKey(ctx.account.id, body.idempotencyKey);
 
     const wallet = await db.wallet.findUnique({ where: { customerAccountId: ctx.account.id } });
@@ -77,6 +74,9 @@ export async function POST(req: NextRequest) {
 
     const existing = await db.payment.findUnique({ where: { idempotencyKey: idem } });
     if (existing) return replay(existing);
+    if (!adapter.isConfigured()) {
+      throw new ApiError("PROVIDER_NOT_CONFIGURED", `${adapter.label} is not configured yet. Set the provider secret in .env and restart, or pick another channel.`, 503);
+    }
 
     // Prefix-scoped allocation avoids count()+1 reuse when payment rows are
     // deleted/archived or other reference families are added.
