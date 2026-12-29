@@ -6,6 +6,7 @@ import { NextRequest } from "next/server";
 import { requirePermission, handle, ok } from "@/lib/api";
 import { db } from "@/lib/db";
 import { permissionCodesForRole } from "@/lib/role-authorization";
+import { modulesForPermissions } from "@/lib/rbac";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -15,6 +16,7 @@ export async function GET(req: NextRequest) {
     const role = user.role;
     const grants = new Set(await permissionCodesForRole(role));
     const can = (p: string) => grants.has(p);
+    const mods = modulesForPermissions([...grants]);
     const canFinance = can("finance.read");
     const canNetwork = can("network.read");
     const canMarketing = can("promotions.write");
