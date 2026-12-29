@@ -11,19 +11,18 @@ export async function permissionCodesForRole(roleCode: string): Promise<string[]
   const grants = await db.rolePermission.findMany({
     where: { roleCode },
     select: { permission: { select: { code: true } } },
-    orderBy: { permission: { code: "asc" } },
   });
-  return grants.map((grant) => grant.permission.code);
+  return grants.map((grant) => grant.permission.code).sort();
 }
 
 export async function hasRolePermission(roleCode: string, permission: string): Promise<boolean> {
   if (roleCode === "SUPER_ADMIN") return true;
   if (!roleCode || !permission) return false;
-  const grant = await db.rolePermission.findFirst({
-    where: { roleCode, permission: { code: permission } },
-    select: { roleCode: true },
+  const grants = await db.rolePermission.findMany({
+    where: { roleCode },
+    select: { permission: { select: { code: true } } },
   });
-  return grant !== null;
+  return grants.some((grant) => grant.permission.code === permission);
 }
 
 export async function assertRolePermission(roleCode: string, permission: string): Promise<void> {
