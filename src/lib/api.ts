@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { SESSION_COOKIE, getSessionUser, type SessionUser } from "@/lib/auth";
 import { assertPermission as assertPerm } from "@/lib/rbac";
-import { logHttpResponse } from "@/lib/observability";
+import { logEvent, logHttpResponse } from "@/lib/observability";
 
 export class ApiError extends Error {
   status: number;
@@ -16,20 +16,63 @@ export class ApiError extends Error {
 }
 
 
+/** Return bounded, syntax-checked proxy metadata for security diagnostics only. */
+function safeDiagnosticHeader(value: string | null, pattern: RegExp): string | null {
+  if (!value) return null;
+  const normalized = value.trim().toLowerCase();
+  return normalized.length <= 255 && pattern.test(normalized) ? normalized : "[invalid]";
+}
+
+/** Record the reason for rejecting a browser mutation without exposing credentials or request bodies. */
+function logBrowserMutationOriginRejection(
+  req: NextRequest,
+  reason: "missing_origin" | "malformed_origin" | "origin_mismatch" | "cross_site_fetch",
+  parsedOrigin: string | null,
+): void {
+  try {
+    const fetchSite = req.headers.get("sec-fetch-site");
+    logEvent("warn", "security", "browser_mutation_origin.rejected", {
+      reason,
+      method: req.method.toUpperCase(),
+      originPresent: req.headers.has("origin"),
+      origin: parsedOrigin,
+      requestOrigin: req.nextUrl.origin,
+      host: safeDiagnosticHeader(req.headers.get("host"), /^[a-z0-9.[\]:,_-]+$/i),
+      forwardedHost: safeDiagnosticHeader(req.headers.get("x-forwarded-host"), /^[a-z0-9.[\]:,_-]+$/i),
+      forwardedProto: safeDiagnosticHeader(req.headers.get("x-forwarded-proto"), /^[a-z, -]+$/i),
+      fetchSite: fetchSite && /^(same-origin|same-site|cross-site|none)$/i.test(fetchSite) ? fetchSite.toLowerCase() : fetchSite ? "other" : null,
+    });
+  } catch {
+    // Security diagnostics must never change the enforcement decision.
+  }
+}
+
 /** Reject cross-origin browser mutations authenticated by ambient cookies.
  * Native clients authenticate with explicit bearer tokens and are not subject to this browser-only check.
  */
 export function assertBrowserMutationOrigin(req: NextRequest): void {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase())) return;
   const origin = req.headers.get("origin");
-  if (!origin) throw new ApiError("FORBIDDEN", "Request origin is required", 403);
+  if (!origin) {
+    logBrowserMutationOriginRejection(req, "missing_origin", null);
+    throw new ApiError("FORBIDDEN", "Request origin is required", 403);
+  }
   let parsed: URL;
-  try { parsed = new URL(origin); } catch { throw new ApiError("FORBIDDEN", "Invalid request origin", 403); }
+  try {
+    parsed = new URL(origin);
+  } catch {
+    logBrowserMutationOriginRejection(req, "malformed_origin", null);
+    throw new ApiError("FORBIDDEN", "Invalid request origin", 403);
+  }
   if (parsed.origin !== req.nextUrl.origin) {
+    logBrowserMutationOriginRejection(req, "origin_mismatch", parsed.origin);
     throw new ApiError("FORBIDDEN", "Invalid request origin", 403);
   }
   const fetchSite = req.headers.get("sec-fetch-site");
-  if (fetchSite === "cross-site") throw new ApiError("FORBIDDEN", "Cross-site requests are not allowed", 403);
+  if (fetchSite === "cross-site") {
+    logBrowserMutationOriginRejection(req, "cross_site_fetch", parsed.origin);
+    throw new ApiError("FORBIDDEN", "Cross-site requests are not allowed", 403);
+  }
 }
 
 export async function currentUser(req: NextRequest): Promise<SessionUser | null> {
@@ -46,7 +89,21 @@ export async function requireUser(req: NextRequest): Promise<SessionUser> {
 
 export async function requirePermission(req: NextRequest, permission: string): Promise<SessionUser> {
   const user = await requireUser(req);
-  assertPerm(user.role, permission);
+  try {
+    assertPerm(user.role, permission);
+  } catch (error) {
+    try {
+      logEvent("warn", "security", "authorization.permission_denied", {
+        method: req.method.toUpperCase(),
+        role: user.role,
+        permission,
+        reason: "role_permission_missing",
+      });
+    } catch {
+      // Diagnostics must never alter authorization behavior.
+    }
+    throw error;
+  }
   return user;
 }
 
