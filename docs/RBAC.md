@@ -15,7 +15,7 @@ The Role, Permission and RolePermission tables are now operational authorization
 
 - `SUPER_ADMIN` is immutable and always retains platform-wide access.
 - `AGENT` is an external agency-scoped identity. Its only grant is the required `agent.portal` capability; self-scoped API paths also enforce that capability. Remove individual access by suspending or deactivating the user, not by broadening or deleting the role grant.
-- `AUDITOR` remains read-only. The API rejects any write, approve or admin grant even if stale database rows exist.
+- `AUDITOR` remains read-only and cannot receive the agency-scoped `agent.portal` capability. The API rejects any write, approve, admin or agent-portal grant even if stale database rows exist.
 - Other staff roles can be moderated against the existing permission catalog. Granting a capability does not create a new API capability: application routes must already enforce that permission code.
 - User deletion is a soft deactivation (`DEACTIVATED`), preserving the identity and audit history while revoking active sessions. The final active Super Admin cannot be demoted, suspended or deactivated.
 
