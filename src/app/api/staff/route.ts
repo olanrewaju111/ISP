@@ -44,11 +44,11 @@ export async function POST(req: NextRequest) {
     if (name.length < 2 || name.length > 120 || !email || !roleCode || !password) {
       throw new ApiError("VALIDATION", "A valid name, email, roleCode and password are required");
     }
-    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
       throw new ApiError("VALIDATION", "email must be a valid email address");
     }
     if (!ROLE_CODES.includes(roleCode)) throw new ApiError("VALIDATION", `Unknown role '${roleCode}'`);
-    if (password.length < 8) throw new ApiError("VALIDATION", "Password must be at least 8 characters");
+    if (password.length < 8 || password.length > 128) throw new ApiError("VALIDATION", "Password must be between 8 and 128 characters");
     const exists = await db.user.findUnique({ where: { email } });
     if (exists) throw new ApiError("EMAIL_TAKEN", "A staff user with that email already exists");
 
