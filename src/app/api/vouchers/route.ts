@@ -10,7 +10,8 @@ export async function GET(req: NextRequest) {
   return handle(async () => {
     const user = await requireUser(req);
     const selfOnly = user.role === "AGENT";
-    if (!selfOnly) await assertPermission(user.role, "vouchers.read");
+    if (selfOnly) await assertPermission(user.role, "agent.portal");
+    else await assertPermission(user.role, "vouchers.read");
     const url = new URL(req.url);
     const status = url.searchParams.get("status");
     const batchId = url.searchParams.get("batchId");
