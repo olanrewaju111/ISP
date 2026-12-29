@@ -5,7 +5,7 @@ import { NextRequest } from "next/server";
 import { requireUser, handle, ok, ApiError } from "@/lib/api";
 import { isSuperAdmin } from "@/lib/rbac";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
+import { audit, auditInTx } from "@/lib/audit";
 import { hashPassword } from "@/lib/auth";
 import { assertAnotherActiveSuperAdmin } from "@/lib/staff-admin-policy";
 
