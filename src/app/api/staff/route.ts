@@ -94,6 +94,7 @@ export async function PATCH(req: NextRequest) {
     // a stale role/status snapshot.
     const data: Record<string, unknown> = {};
     let action = "STAFF_UPDATE";
+    let revokeSessions = false;
     if (body.name !== undefined) {
       const name = String(body.name).trim();
       if (name.length < 2 || name.length > 120) throw new ApiError("VALIDATION", "name must be between 2 and 120 characters");
@@ -117,7 +118,6 @@ export async function PATCH(req: NextRequest) {
       if (phone && phone.length > 30) throw new ApiError("VALIDATION", "phone must not exceed 30 characters");
       data.phone = phone || null;
     }
-    let revokeSessions = false;
     let resultingRoleCode = target.roleCode;
     let resultingAgentId = target.agentId;
     if (body.roleCode) {
