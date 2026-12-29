@@ -2,13 +2,14 @@
 
 ## Authority
 
-The server-side policy in src/lib/rbac.ts is the single source of truth for staff authorization:
-- requirePermission and direct assertPermission guards evaluate ROLE_PERMISSION_MAP.
-- /api/auth/me returns the same role permission map and modulesForRole output for UI navigation.
-- Sidebar modules are presentation hints only; hiding or showing a module never authorizes an API request.
-- Unknown roles and unknown permissions fail closed.
+The database-backed RolePermission table is the runtime source of truth for staff authorization:
+- `requirePermission` and `assertPermission` resolve the current role grants from the database for each request. Unknown roles and unknown permission codes fail closed.
+- `/api/auth/me` returns the same persisted grants used by API guards, and derives console modules from those grants. Navigation remains a presentation hint; it never authorizes an API request.
+- Permission changes are applied atomically, audited in the same transaction, and revoke active sessions for every user assigned to the changed role. The new grants apply on the next sign-in.
+- The permission catalog is read-only in the console. A permission code must first be implemented and enforced by application code before it can be assigned to a role.
+- `SUPER_ADMIN` is an immutable break-glass role. Its wildcard access cannot be reduced through the role editor; role-permission administration is restricted to active Super Admin sessions.
 
-The Role, Permission and RolePermission database tables are a persisted mirror used for reporting, administration and seed consistency. They are not an independent authorization source. There is currently no runtime role-permission mutation API; any future role editor must update the authoritative policy through reviewed code/configuration and must not silently mutate only the database mirror.
+The Role, Permission and RolePermission tables are now operational authorization data rather than a reporting-only mirror. The static policy in `src/lib/rbac.ts` remains the seed/bootstrap baseline and test fixture; it is not consulted by runtime API authorization.
 
 ## Seed consistency
 
