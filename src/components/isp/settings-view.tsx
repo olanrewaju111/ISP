@@ -20,6 +20,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
+import { RolePermissionsAdminSection } from "@/components/isp/role-permissions-admin";
 import { RefreshCcw, Save, Settings2, UserPlus, Users } from "lucide-react";
 
 type Data = {
@@ -477,7 +478,8 @@ export function SettingsView({ me }: ViewProps) {
             </div>
           </div>
 
-          {canWrite ? <StaffAdminSection /> : null}
+          {me.role === "SUPER_ADMIN" ? <StaffAdminSection /> : null}
+          {me.role === "SUPER_ADMIN" ? <RolePermissionsAdminSection /> : null}
 
           <div className="rounded-xl border bg-white p-4 shadow-sm">
             <SectionTitle>Role permission matrix</SectionTitle>
