@@ -107,6 +107,7 @@ const MODULE_PERMISSION_REQUIREMENTS: Record<SidebarModule, string[]> = {
 
 export function modulesForPermissions(permissions: string[]): SidebarModule[] {
   const grants = new Set(permissions);
+  if (grants.has("*")) return [...SIDEBAR_MODULES];
   return SIDEBAR_MODULES.filter((module) =>
     MODULE_PERMISSION_REQUIREMENTS[module].some((permission) => grants.has(permission)),
   );
