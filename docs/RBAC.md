@@ -26,6 +26,22 @@ prisma/seed.ts imports ROLE_PERMISSION_MAP and expands it through permissionCode
 
 The catalog includes the runtime-only permissions finance.invoice, fup.write and hotspot.service_bind so the persisted mirror matches the current runtime policy.
 
+## Production catalogue provisioning
+
+Use the dedicated provisioner; never run the demo seed against production.
+
+```bash
+# Read-only preflight (default; no writes)
+bun scripts/production/provision-rbac-catalog.mjs
+
+# Explicitly apply missing catalogue rows
+bun scripts/production/provision-rbac-catalog.mjs --apply
+```
+
+The first apply creates the canonical role and permission catalogue and baseline grants only when the database contains exactly one `SUPER_ADMIN` role and has zero `Permission` and `RolePermission` rows. It rechecks that condition inside a serializable transaction.
+
+On any already-initialized or partially initialized catalogue, apply is additive for missing Role/Permission rows only. It never changes existing role metadata or grants, never restores revoked permissions, and never creates users or demo data. Review the preflight output and take the normal verified database backup before any production apply. The provisioner writes a system audit event for an apply.
+
 ## Security tests
 
 scripts/dev/unit/rbac.test.ts covers:
