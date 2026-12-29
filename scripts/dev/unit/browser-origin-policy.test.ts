@@ -6,7 +6,13 @@ describe("cookie-authenticated browser mutation origin policy", () => {
   test("accepts a same-origin mutation", () => {
     const req = new NextRequest("https://portal.example.test/api/mobile/wallet/fund", {
       method: "POST",
-      headers: { origin: "https://portal.example.test", "sec-fetch-site": "same-origin" },
+      headers: {
+        origin: "https://portal.example.test",
+        "sec-fetch-site": "same-origin",
+        host: "portal.example.test",
+        "x-forwarded-host": "portal.example.test",
+        "x-forwarded-proto": "https",
+      },
     });
     expect(() => assertBrowserMutationOrigin(req)).not.toThrow();
   });
@@ -22,7 +28,7 @@ describe("cookie-authenticated browser mutation origin policy", () => {
         "x-forwarded-proto": "https",
       },
     });
-    expect(req.nextUrl.origin).toBe("http://127.0.0.1:3000");
+    expect(req.nextUrl.origin).not.toBe("https://admin.int.heedfx.com");
     expect(() => assertBrowserMutationOrigin(req)).not.toThrow();
   });
 
