@@ -582,7 +582,7 @@ jobs:
           # first-time apply on a database with no roles or grants.
           bun scripts/production/provision-rbac-catalog.mjs
           bun scripts/production/provision-rbac-catalog.mjs --apply
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          psql "postgresql://ci:ci@127.0.0.1:5432/isp_rbac" -v ON_ERROR_STOP=1 <<'SQL'
           DO $
           DECLARE role_count integer; permission_count integer; grant_count integer;
           BEGIN
@@ -602,7 +602,7 @@ jobs:
             AND p.code = 'finance.refund';
           SQL
           bun scripts/production/provision-rbac-catalog.mjs --apply
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          psql "postgresql://ci:ci@127.0.0.1:5432/isp_rbac" -v ON_ERROR_STOP=1 <<'SQL'
           DO $
           BEGIN
             IF EXISTS (
