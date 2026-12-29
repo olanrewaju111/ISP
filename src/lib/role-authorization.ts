@@ -15,7 +15,7 @@ export async function permissionCodesForRole(roleCode: string): Promise<string[]
   const effective = roleCode === "AGENT"
     ? grants.filter((grant) => grant.permission.code === "agent.portal")
     : roleCode === "AUDITOR"
-      ? grants.filter((grant) => grant.permission.action === "read")
+      ? grants.filter((grant) => grant.permission.action === "read" && grant.permission.code !== "agent.portal")
       : grants;
   return effective.map((grant) => grant.permission.code).sort();
 }
