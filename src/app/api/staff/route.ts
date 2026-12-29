@@ -49,6 +49,10 @@ export async function POST(req: NextRequest) {
     }
     if (!ROLE_CODES.includes(roleCode)) throw new ApiError("VALIDATION", `Unknown role '${roleCode}'`);
     if (password.length < 8 || password.length > 128) throw new ApiError("VALIDATION", "Password must be between 8 and 128 characters");
+    const phone = body.phone === undefined || body.phone === null ? null : String(body.phone).trim();
+    if (phone && (phone.length > 30 || !/^[+0-9().\\-\\s]+$/.test(phone))) {
+      throw new ApiError("VALIDATION", "phone contains unsupported characters or exceeds 30 characters");
+    }
     const exists = await db.user.findUnique({ where: { email } });
     if (exists) throw new ApiError("EMAIL_TAKEN", "A staff user with that email already exists");
 
@@ -77,7 +81,7 @@ export async function POST(req: NextRequest) {
         data: {
           name, email, roleCode,
           passwordHash,
-          phone: body.phone ? String(body.phone).trim().slice(0, 30) : null,
+          phone,
           agentId,
           status: "ACTIVE",
         },
@@ -112,12 +116,14 @@ export async function PATCH(req: NextRequest) {
     let action = "STAFF_UPDATE";
     let revokeSessions = false;
     if (body.name !== undefined) {
-      const name = String(body.name).trim();
+      if (typeof body.name !== "string") throw new ApiError("VALIDATION", "name must be text");
+      const name = body.name.trim();
       if (name.length < 2 || name.length > 120) throw new ApiError("VALIDATION", "name must be between 2 and 120 characters");
       data.name = name;
     }
     if (body.email !== undefined) {
-      const email = String(body.email).trim().toLowerCase();
+      if (typeof body.email !== "string") throw new ApiError("VALIDATION", "email must be text");
+      const email = body.email.trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
         throw new ApiError("VALIDATION", "email must be a valid email address");
       }
@@ -130,8 +136,11 @@ export async function PATCH(req: NextRequest) {
       }
     }
     if (body.phone !== undefined) {
-      const phone = body.phone === null ? null : String(body.phone).trim();
-      if (phone && phone.length > 30) throw new ApiError("VALIDATION", "phone must not exceed 30 characters");
+      if (body.phone !== null && typeof body.phone !== "string") throw new ApiError("VALIDATION", "phone must be text");
+      const phone = body.phone === null ? null : body.phone.trim();
+      if (phone && (phone.length > 30 || !/^[+0-9().\\-\\s]+$/.test(phone))) {
+        throw new ApiError("VALIDATION", "phone contains unsupported characters or exceeds 30 characters");
+      }
       data.phone = phone || null;
     }
     let resultingRoleCode = target.roleCode;
@@ -187,7 +196,9 @@ export async function PATCH(req: NextRequest) {
       if (body.status !== "ACTIVE") revokeSessions = true;
     }
     if (body.newPassword) {
-      if (String(body.newPassword).length < 8) throw new ApiError("VALIDATION", "Password must be at least 8 characters");
+      if (typeof body.newPassword !== "string" || body.newPassword.length < 8 || body.newPassword.length > 128) {
+        throw new ApiError("VALIDATION", "Password must be between 8 and 128 characters");
+      }
       data.passwordHash = await hashPassword(String(body.newPassword));
       action = "STAFF_PASSWORD_RESET";
       revokeSessions = true;
