@@ -570,6 +570,50 @@ jobs:
           NODE_ENV: test
           HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
         run: bun scripts/dev/verify-auth-session-concurrency.ts
+      - name: Prove safe RBAC catalogue provisioning on isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_rbac?schema=public
+          NODE_ENV: test
+        run: |
+          set -Eeuo pipefail
+          PGPASSWORD=ci psql -h 127.0.0.1 -U ci -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE isp_rbac'
+          bunx prisma db push --schema prisma/schema.postgres.prisma --accept-data-loss
+          # Default mode must be read-only; the next command is the explicit
+          # first-time apply on a database with no roles or grants.
+          bun scripts/production/provision-rbac-catalog.mjs
+          bun scripts/production/provision-rbac-catalog.mjs --apply
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $
+          DECLARE role_count integer; permission_count integer; grant_count integer;
+          BEGIN
+            SELECT COUNT(*) INTO role_count FROM "Role";
+            SELECT COUNT(*) INTO permission_count FROM "Permission";
+            SELECT COUNT(*) INTO grant_count FROM "RolePermission";
+            IF role_count <> 10 THEN RAISE EXCEPTION 'Expected 10 roles, got %', role_count; END IF;
+            IF permission_count <> 34 THEN RAISE EXCEPTION 'Expected 34 permissions, got %', permission_count; END IF;
+            IF grant_count = 0 THEN RAISE EXCEPTION 'Initial baseline grants were not created'; END IF;
+          END $;
+          -- Simulate an intentional administrator revocation. A later additive
+          -- provisioner run must not restore this grant.
+          DELETE FROM "RolePermission" rp
+          USING "Permission" p
+          WHERE rp."permissionId" = p.id
+            AND rp."roleCode" = 'FINANCE_MANAGER'
+            AND p.code = 'finance.refund';
+          SQL
+          bun scripts/production/provision-rbac-catalog.mjs --apply
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $
+          BEGIN
+            IF EXISTS (
+              SELECT 1 FROM "RolePermission" rp
+              JOIN "Permission" p ON p.id = rp."permissionId"
+              WHERE rp."roleCode" = 'FINANCE_MANAGER' AND p.code = 'finance.refund'
+            ) THEN
+              RAISE EXCEPTION 'Additive provisioning restored a deliberately revoked grant';
+            END IF;
+          END $;
+          SQL
       - name: Production application build
         # Next evaluates database-backed route modules during build. Supply a
         # disposable URL so production mode fails closed without using SQLite;
