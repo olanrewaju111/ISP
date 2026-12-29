@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
     return ok({
       user: {
         id: user.userId, name: user.name, email: user.email, role: user.role, agentId: user.agentId,
-        modules: modulesForPermissions(permissions),
+        modules: modulesForPermissions(user.role === "SUPER_ADMIN" ? ["*", ...permissions] : permissions),
         permissions: user.role === "SUPER_ADMIN" ? ["*", ...permissions] : permissions,
         agent: agent ? { id: agent.id, code: agent.code, businessName: agent.businessName, status: agent.status } : null,
       },
