@@ -23,7 +23,6 @@ const fixturePermissions = [
   { code: "support.write", module: "SUPPORT", action: "write", description: "CI support write" },
   { code: "agent.portal", module: "AGENTS", action: "read", description: "CI agent portal" },
 ];
-const fixtureEmails: string[] = [];
 const fixtureUserIds: string[] = [];
 const createdRoleCodes: string[] = [];
 const createdPermissionCodes: string[] = [];
@@ -60,7 +59,6 @@ function request(method: string, path: string, token: string, body?: unknown): N
 
 async function createFixtureUser(roleCode: string, label: string): Promise<{ id: string; token: string }> {
   const email = `ci-rbac-${label}-${suffix}@example.invalid`;
-  fixtureEmails.push(email);
   const passwordHash = await hashPassword(fixturePassword);
   const user = await db.user.create({
     data: { email, name: `CI RBAC ${label}`, passwordHash, roleCode, status: "ACTIVE" },
@@ -198,7 +196,7 @@ try {
   assert(!!createAudit, "staff creation writes its audit record");
 
   const createdUser = await db.user.findUniqueOrThrow({ where: { id: createdId } });
-  const createdSession = await createSession(createdId, "ci-rbac-staff-session", createdUser.passwordHash, createdUser.roleCode, null);
+  await createSession(createdId, "ci-rbac-staff-session", createdUser.passwordHash, createdUser.roleCode, null);
   const suspended = await responseData(await updateStaff(request("PATCH", "/api/staff", actorToken, {
     userId: createdId, status: "SUSPENDED",
   })));
