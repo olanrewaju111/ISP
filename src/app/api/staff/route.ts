@@ -226,6 +226,9 @@ export async function PATCH(req: NextRequest) {
       if ((error as { code?: string })?.code === "P2034") {
         throw new ApiError("CONFLICT", "Another staff update happened concurrently. Reload the account and retry.", 409);
       }
+      if ((error as { code?: string })?.code === "P2002") {
+        throw new ApiError("EMAIL_TAKEN", "A staff user with that email already exists", 409);
+      }
       throw error;
     }
     await audit({ actor: user, action, entityType: "User", entityId: target.id, before: { name: target.name, email: target.email, phone: target.phone, roleCode: target.roleCode, status: target.status }, after: { ...data, passwordHash: data.passwordHash ? "«rotated»" : undefined } });
