@@ -48,6 +48,9 @@ function StaffAdminSection() {
   const [pwValue, setPwValue] = useState("");
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
   const [revokeSession, setRevokeSession] = useState<StaffSession | null>(null);
+  const [editUser, setEditUser] = useState<StaffUser | null>(null);
+  const [editForm, setEditForm] = useState({ name: "", email: "", phone: "" });
+  const [deactivateUser, setDeactivateUser] = useState<StaffUser | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -177,9 +180,17 @@ function StaffAdminSection() {
                     <Button size="sm" variant="outline" className="h-7" onClick={() => updateUser(u.id, { status: "ACTIVE" })}>Activate</Button>
                   )}
                   <Button size="sm" variant="outline" className="h-7"
+                    onClick={() => { setEditUser(u); setEditForm({ name: u.name, email: u.email, phone: u.phone ?? "" }); }}>
+                    Edit
+                  </Button>
+                  <Button size="sm" variant="outline" className="h-7"
                     onClick={() => { setPwReset(u); setPwValue(""); }}>
                     Reset&nbsp;pw
                   </Button>
+                  {u.status !== "DEACTIVATED" ? (
+                    <Button size="sm" variant="outline" className="h-7 text-red-600"
+                      onClick={() => setDeactivateUser(u)}>Delete</Button>
+                  ) : null}
                 </div>
               </TableCell>
             </TableRow>
@@ -230,6 +241,46 @@ function StaffAdminSection() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <Dialog open={!!editUser} onOpenChange={(v) => { if (!v) setEditUser(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Edit staff user</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div><Label>Full name</Label><Input value={editForm.name} onChange={(e) => setEditForm((v) => ({ ...v, name: e.target.value }))} /></div>
+            <div><Label>Email address</Label><Input type="email" value={editForm.email} onChange={(e) => setEditForm((v) => ({ ...v, email: e.target.value }))} /></div>
+            <div><Label>Phone</Label><Input value={editForm.phone} onChange={(e) => setEditForm((v) => ({ ...v, phone: e.target.value }))} /></div>
+            <p className="text-xs text-muted-foreground">Changing the email address revokes active sessions. Role changes are handled separately and also revoke sessions.</p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditUser(null)}>Cancel</Button>
+            <Button disabled={!editUser || editForm.name.trim().length < 2 || !editForm.email.trim()} onClick={async () => {
+              if (!editUser) return;
+              const saved = await updateUser(editUser.id, { name: editForm.name, email: editForm.email, phone: editForm.phone || null });
+              if (saved) setEditUser(null);
+            }}>Save changes</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmActionDialog
+        open={!!deactivateUser}
+        onOpenChange={(v) => { if (!v) setDeactivateUser(null); }}
+        title={"Deactivate " + (deactivateUser?.name ?? "staff user") + "?"}
+        body="This soft-deletes the account, blocks sign-in, and revokes all active sessions. The account and audit history remain available for compliance."
+        confirmLabel="Deactivate account"
+        destructive
+        onConfirm={async () => {
+          if (!deactivateUser) return;
+          try {
+            await api("/api/staff?id=" + encodeURIComponent(deactivateUser.id), { method: "DELETE" });
+            toast.success("Staff account deactivated");
+            setDeactivateUser(null);
+            load();
+          } catch (e) {
+            toast.error(e instanceof Error ? e.message : "Deactivation failed");
+          }
+        }}
+      />
 
       {/* Role change (FR-IAM-005) — changes access and revokes active sessions */}
       <ConfirmActionDialog
