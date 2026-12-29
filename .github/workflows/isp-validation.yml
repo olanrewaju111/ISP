@@ -36,6 +36,7 @@ jobs:
             src/lib/password-hash.mjs \
             scripts/dev/unit/mobile-funding-idempotency.test.ts \
             scripts/dev/unit/password-hash.test.ts \
+            scripts/dev/verify-rbac-route-integration.ts \
             src/app/portal/page.tsx \
             --rule 'react-hooks/set-state-in-effect: off'
 
