@@ -18,6 +18,7 @@ import { toCsv, csvResponse } from "@/lib/reports/csv";
 export async function GET(req: NextRequest) {
   return handle(async () => {
     const user = await requireUser(req);
+    if (user.role === "AGENT") await requirePermission(req, "agent.portal");
     const url = new URL(req.url);
     const section = url.searchParams.get("section");
     const format = url.searchParams.get("format");
