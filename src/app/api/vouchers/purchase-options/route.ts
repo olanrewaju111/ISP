@@ -18,7 +18,7 @@ import { purchaseOptions } from "@/lib/voucher";
 export async function GET(req: NextRequest) {
   return handle(async () => {
     const user = await requireUser(req);
-    if (user.role !== "AGENT") assertPermission(user.role, "agents.write");
+    if (user.role !== "AGENT") await assertPermission(user.role, "agents.write");
     const products = await db.product.findMany({
       where: { status: "ACTIVE", wholesalePrice: { not: null } },
       select: {
