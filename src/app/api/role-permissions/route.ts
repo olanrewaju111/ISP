@@ -22,7 +22,13 @@ export async function GET(req: NextRequest) {
       roles: roles.map((role) => ({
         code: role.code, name: role.name, description: role.description,
         isSystem: role.isSystem,
-        permissionCodes: role.code === "SUPER_ADMIN" ? permissions.map((p) => p.code) : (byRole[role.code] ?? []),
+        permissionCodes: role.code === "SUPER_ADMIN"
+          ? permissions.map((p) => p.code)
+          : role.code === "AGENT"
+            ? (byRole[role.code] ?? []).filter((code) => code === "agent.portal")
+            : role.code === "AUDITOR"
+              ? (byRole[role.code] ?? []).filter((code) => permissions.some((permission) => permission.code === code && permission.action === "read"))
+              : (byRole[role.code] ?? []),
         locked: role.code === "SUPER_ADMIN",
       })),
       permissions: permissions.map((permission) => ({
