@@ -196,7 +196,7 @@ try {
   assert(!!createAudit, "staff creation writes its audit record");
 
   const createdUser = await db.user.findUniqueOrThrow({ where: { id: createdId } });
-  await createSession(createdId, "ci-rbac-staff-session", createdUser.passwordHash, createdUser.roleCode, null);
+  const createdSession = await createSession(createdId, "ci-rbac-staff-session", createdUser.passwordHash, createdUser.roleCode, null);
   const suspended = await responseData(await updateStaff(request("PATCH", "/api/staff", actorToken, {
     userId: createdId, status: "SUSPENDED",
   })));
