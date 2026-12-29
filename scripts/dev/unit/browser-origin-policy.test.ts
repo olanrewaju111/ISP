@@ -11,6 +11,21 @@ describe("cookie-authenticated browser mutation origin policy", () => {
     expect(() => assertBrowserMutationOrigin(req)).not.toThrow();
   });
 
+  test("accepts the public HTTPS origin when the request carries trusted reverse-proxy metadata", () => {
+    const req = new NextRequest("https://admin.int.heedfx.com/api/advertising", {
+      method: "POST",
+      headers: {
+        origin: "https://admin.int.heedfx.com",
+        "sec-fetch-site": "same-origin",
+        host: "admin.int.heedfx.com",
+        "x-forwarded-host": "admin.int.heedfx.com",
+        "x-forwarded-proto": "https",
+      },
+    });
+    expect(req.nextUrl.origin).toBe("https://admin.int.heedfx.com");
+    expect(() => assertBrowserMutationOrigin(req)).not.toThrow();
+  });
+
   test("rejects a sibling-subdomain origin even when it is same-site", () => {
     const req = new NextRequest("https://portal.example.test/api/mobile/wallet/fund", {
       method: "POST",
