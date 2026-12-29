@@ -127,7 +127,7 @@ export async function POST(req: NextRequest) {
         // may associate a sold voucher with a customer account.
         if (body.buyerAccountId) throw new ApiError("FORBIDDEN", "Agents cannot associate retail sales with customer accounts", 403);
       } else {
-        assertPermission(user.role, "agents.write");
+        await assertPermission(user.role, "agents.write");
       }
       if (!body.agentId) throw new ApiError("VALIDATION", "agentId is required");
       // Stage 3 A2: optional agent-set retail price — server-enforced against the
