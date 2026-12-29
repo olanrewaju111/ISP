@@ -578,8 +578,11 @@ jobs:
           set -Eeuo pipefail
           PGPASSWORD=ci psql -h 127.0.0.1 -U ci -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE isp_rbac'
           bunx prisma db push --schema prisma/schema.postgres.prisma --accept-data-loss
+          # Match the production bootstrap state: one SUPER_ADMIN role,
+          # but no permission catalogue or grants yet.
+          psql "postgresql://ci:ci@127.0.0.1:5432/isp_rbac" -v ON_ERROR_STOP=1 -c 'INSERT INTO "Role" ("code", "name", "description") VALUES (\'SUPER_ADMIN\', \'Super Administrator\', \'Full platform access\')'
           # Default mode must be read-only; the next command is the explicit
-          # first-time apply on a database with no roles or grants.
+          # first-time apply on the pristine RBAC catalogue.
           bun scripts/production/provision-rbac-catalog.mjs
           bun scripts/production/provision-rbac-catalog.mjs --apply
           psql "postgresql://ci:ci@127.0.0.1:5432/isp_rbac" -v ON_ERROR_STOP=1 <<'SQL'
