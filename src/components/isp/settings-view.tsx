@@ -30,11 +30,11 @@ type Data = {
 
 type StaffUser = { id: string; name: string; email: string; roleCode: string; status: string; phone?: string | null; agent?: string | null; activeSessions: number; lastLoginAt?: string | null; createdAt: string };
 type StaffSession = { id: string; user: string; email: string; roleCode: string; createdAt: string; expiresAt: string };
-
-const ROLE_LIST = ["SUPER_ADMIN", "ISP_ADMIN", "FINANCE_MANAGER", "NETWORK_ADMIN", "MARKETING_MANAGER", "SUPPORT_MANAGER", "SUPPORT_AGENT", "AGENT_MANAGER", "AGENT", "AUDITOR"];
+type StaffRole = { code: string; name: string; isSystem: boolean };
 
 function StaffAdminSection() {
   const [users, setUsers] = useState<StaffUser[]>([]);
+  const [roles, setRoles] = useState<StaffRole[]>([]);
   const [sessions, setSessions] = useState<StaffSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -56,10 +56,11 @@ function StaffAdminSection() {
     setLoading(true);
     try {
       const [u, s] = await Promise.all([
-        api<{ users: StaffUser[] }>("/api/staff"),
+        api<{ users: StaffUser[]; roles: StaffRole[] }>("/api/staff"),
         api<{ sessions: StaffSession[] }>("/api/staff/sessions"),
       ]);
       setUsers(u.users);
+      setRoles(u.roles);
       setSessions(s.sessions);
       setLoadError(false);
     } catch (e) {
@@ -162,7 +163,7 @@ function StaffAdminSection() {
                   setRoleChange({ userId: u.id, name: u.name, email: u.email, roleCode: v });
                 }}>
                   <SelectTrigger className="h-8 w-44 text-xs"><SelectValue /></SelectTrigger>
-                  <SelectContent>{ROLE_LIST.map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}</SelectContent>
+                  <SelectContent>{roles.map((r) => <SelectItem key={r.code} value={r.code}>{r.name}</SelectItem>)}</SelectContent>
                 </Select>
               </TableCell>
               <TableCell><StatusBadge status={u.status} /></TableCell>
