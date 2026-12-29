@@ -45,7 +45,7 @@ function logBrowserMutationOriginRejection(
       method: req.method.toUpperCase(),
       originPresent: req.headers.has("origin"),
       origin: parsedOrigin,
-      requestOrigin: req.nextUrl.origin,
+      requestOrigin: browserRequestOrigin(req),
       host: safeDiagnosticHeader(req.headers.get("host"), /^[a-z0-9.[\]:,_-]+$/i),
       forwardedHost: safeDiagnosticHeader(req.headers.get("x-forwarded-host"), /^[a-z0-9.[\]:,_-]+$/i),
       forwardedProto: safeDiagnosticHeader(req.headers.get("x-forwarded-proto"), /^[a-z, -]+$/i),
@@ -53,6 +53,41 @@ function logBrowserMutationOriginRejection(
     });
   } catch {
     // Security diagnostics must never change the enforcement decision.
+  }
+}
+
+/**
+ * Resolve the browser-facing origin when the app is behind the trusted host Nginx
+ * reverse proxy. The production app is bound to loopback; Nginx overwrites Host,
+ * X-Forwarded-Host and X-Forwarded-Proto. Require the two host values to agree
+ * and accept only one canonical http(s) proto. Never trust a partial or list-valued
+ * forwarded header. Direct/local requests without proxy metadata use nextUrl.
+ */
+function browserRequestOrigin(req: NextRequest): string | null {
+  const host = req.headers.get("host")?.trim();
+  const forwardedHost = req.headers.get("x-forwarded-host")?.trim();
+  const forwardedProto = req.headers.get("x-forwarded-proto")?.trim().toLowerCase();
+  const hasForwardedMetadata = forwardedHost !== undefined || forwardedProto !== undefined;
+
+  if (!hasForwardedMetadata) return req.nextUrl.origin;
+  if (!host || !forwardedHost || !forwardedProto) return null;
+  if (host.includes(",") || forwardedHost.includes(",") || forwardedProto.includes(",")) return null;
+  if (host.toLowerCase() !== forwardedHost.toLowerCase()) return null;
+  if (forwardedProto !== "http" && forwardedProto !== "https") return null;
+
+  try {
+    const parsed = new URL(`${forwardedProto}://${forwardedHost}`);
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== "/" ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.host.toLowerCase() !== forwardedHost.toLowerCase()
+    ) return null;
+    return parsed.origin;
+  } catch {
+    return null;
   }
 }
 
@@ -73,7 +108,8 @@ export function assertBrowserMutationOrigin(req: NextRequest): void {
     logBrowserMutationOriginRejection(req, "malformed_origin", null);
     throw new ApiError("FORBIDDEN", "Invalid request origin", 403);
   }
-  if (parsed.origin !== req.nextUrl.origin) {
+  const requestOrigin = browserRequestOrigin(req);
+  if (!requestOrigin || parsed.origin !== requestOrigin) {
     logBrowserMutationOriginRejection(req, "origin_mismatch", parsed.origin);
     throw new ApiError("FORBIDDEN", "Invalid request origin", 403);
   }
