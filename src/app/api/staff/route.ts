@@ -94,6 +94,29 @@ export async function PATCH(req: NextRequest) {
     // a stale role/status snapshot.
     const data: Record<string, unknown> = {};
     let action = "STAFF_UPDATE";
+    if (body.name !== undefined) {
+      const name = String(body.name).trim();
+      if (name.length < 2 || name.length > 120) throw new ApiError("VALIDATION", "name must be between 2 and 120 characters");
+      data.name = name;
+    }
+    if (body.email !== undefined) {
+      const email = String(body.email).trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+        throw new ApiError("VALIDATION", "email must be a valid email address");
+      }
+      if (email !== target.email) {
+        const duplicate = await db.user.findUnique({ where: { email }, select: { id: true } });
+        if (duplicate && duplicate.id !== target.id) throw new ApiError("EMAIL_TAKEN", "A staff user with that email already exists", 409);
+        data.email = email;
+        revokeSessions = true;
+        action = "STAFF_EMAIL_UPDATE";
+      }
+    }
+    if (body.phone !== undefined) {
+      const phone = body.phone === null ? null : String(body.phone).trim();
+      if (phone && phone.length > 30) throw new ApiError("VALIDATION", "phone must not exceed 30 characters");
+      data.phone = phone || null;
+    }
     let revokeSessions = false;
     let resultingRoleCode = target.roleCode;
     let resultingAgentId = target.agentId;
@@ -140,12 +163,12 @@ export async function PATCH(req: NextRequest) {
       }
     }
     if (body.status) {
-      if (!["ACTIVE", "SUSPENDED"].includes(String(body.status))) throw new ApiError("VALIDATION", "status must be ACTIVE or SUSPENDED");
-      data.status = String(body.status);
-      action = body.status === "SUSPENDED" ? "STAFF_SUSPEND" : "STAFF_ACTIVATE";
-      if (body.status === "SUSPENDED") {
-        revokeSessions = true;
+      if (!["ACTIVE", "SUSPENDED", "DEACTIVATED"].includes(String(body.status))) {
+        throw new ApiError("VALIDATION", "status must be ACTIVE, SUSPENDED or DEACTIVATED");
       }
+      data.status = String(body.status);
+      action = body.status === "SUSPENDED" ? "STAFF_SUSPEND" : body.status === "DEACTIVATED" ? "STAFF_DEACTIVATE" : "STAFF_ACTIVATE";
+      if (body.status !== "ACTIVE") revokeSessions = true;
     }
     if (body.newPassword) {
       if (String(body.newPassword).length < 8) throw new ApiError("VALIDATION", "Password must be at least 8 characters");
@@ -162,8 +185,11 @@ export async function PATCH(req: NextRequest) {
       await db.$transaction(async (tx) => {
       const currentTarget = await tx.user.findUnique({ where: { id: target.id }, select: { id: true, roleCode: true, status: true, agentId: true } });
       if (!currentTarget) throw new ApiError("NOT_FOUND", "Staff user not found", 404);
-      if (currentTarget.id === user.userId && data.status === "SUSPENDED") {
-        throw new ApiError("VALIDATION", "You cannot suspend your own account");
+      if (currentTarget.id === user.userId && data.status !== undefined && data.status !== "ACTIVE") {
+        throw new ApiError("VALIDATION", "You cannot suspend or deactivate your own account");
+      }
+      if (currentTarget.id === user.userId && data.roleCode !== undefined && data.roleCode !== currentTarget.roleCode) {
+        throw new ApiError("VALIDATION", "You cannot change your own role");
       }
       const effectiveRoleCode = typeof data.roleCode === "string" ? data.roleCode : currentTarget.roleCode;
       const effectiveAgentId = Object.prototype.hasOwnProperty.call(data, "agentId")
@@ -184,8 +210,8 @@ export async function PATCH(req: NextRequest) {
       // Serializable isolation protects the global invariant against two
       // administrators concurrently demoting/suspending different last admins.
       const demoteFromSuper = data.roleCode !== undefined && currentTarget.roleCode === "SUPER_ADMIN" && data.roleCode !== "SUPER_ADMIN";
-      const suspendSuper = data.status === "SUSPENDED" && currentTarget.roleCode === "SUPER_ADMIN";
-      if (demoteFromSuper || suspendSuper) {
+      const deactivateSuper = data.status !== undefined && data.status !== "ACTIVE" && currentTarget.roleCode === "SUPER_ADMIN";
+      if (demoteFromSuper || deactivateSuper) {
         await assertAnotherActiveSuperAdmin(tx, currentTarget.id);
       }
       await tx.user.update({ where: { id: currentTarget.id }, data });
@@ -202,7 +228,46 @@ export async function PATCH(req: NextRequest) {
       }
       throw error;
     }
-    await audit({ actor: user, action, entityType: "User", entityId: target.id, before: { roleCode: target.roleCode, status: target.status }, after: { ...data, passwordHash: data.passwordHash ? "«rotated»" : undefined } });
+    await audit({ actor: user, action, entityType: "User", entityId: target.id, before: { name: target.name, email: target.email, phone: target.phone, roleCode: target.roleCode, status: target.status }, after: { ...data, passwordHash: data.passwordHash ? "«rotated»" : undefined } });
     return ok({ id: target.id, action });
+  });
+}
+
+
+/** Soft-delete only: preserve identity and audit history, revoke every session. */
+export async function DELETE(req: NextRequest) {
+  return handle(async () => {
+    const actor = await requireUser(req);
+    if (!isSuperAdmin(actor.role)) throw new ApiError("FORBIDDEN", "Staff administration requires SUPER_ADMIN", 403);
+    const id = new URL(req.url).searchParams.get("id");
+    if (!id) throw new ApiError("VALIDATION", "user id is required");
+    const target = await db.user.findUnique({ where: { id } });
+    if (!target) throw new ApiError("NOT_FOUND", "Staff user not found", 404);
+    if (target.id === actor.userId) throw new ApiError("VALIDATION", "You cannot deactivate your own account");
+    try {
+      await db.$transaction(async (tx) => {
+        const current = await tx.user.findUnique({ where: { id }, select: { id: true, roleCode: true, status: true } });
+        if (!current) throw new ApiError("NOT_FOUND", "Staff user not found", 404);
+        if (current.roleCode === "SUPER_ADMIN" && current.status === "ACTIVE") {
+          await assertAnotherActiveSuperAdmin(tx, current.id);
+        }
+        await tx.user.update({ where: { id }, data: { status: "DEACTIVATED" } });
+        await tx.userSession.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+        await auditInTx(tx, {
+          actor,
+          action: "STAFF_DEACTIVATE",
+          entityType: "User",
+          entityId: id,
+          before: { roleCode: current.roleCode, status: current.status },
+          after: { status: "DEACTIVATED", sessionsRevoked: true },
+        });
+      }, { isolationLevel: "Serializable" });
+    } catch (error) {
+      if ((error as { code?: string })?.code === "P2034") {
+        throw new ApiError("CONFLICT", "Another staff update happened concurrently. Reload and retry.", 409);
+      }
+      throw error;
+    }
+    return ok({ id, status: "DEACTIVATED" });
   });
 }
