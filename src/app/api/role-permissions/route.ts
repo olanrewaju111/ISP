@@ -62,6 +62,15 @@ export async function PUT(req: NextRequest) {
       if (catalog.length !== uniqueCodes.length) {
         throw new ApiError("VALIDATION", "One or more permission codes are not in the permission catalog");
       }
+      // These two roles carry hard security semantics beyond ordinary RBAC:
+      // AGENT is an external, agency-scoped identity; AUDITOR is read-only.
+      // Do not let a configurable grant bypass those non-negotiable boundaries.
+      if (roleCode === "AGENT" && uniqueCodes.some((code) => code !== "agent.portal")) {
+        throw new ApiError("VALIDATION", "AGENT is an agency-scoped role and may only hold agent.portal");
+      }
+      if (roleCode === "AUDITOR" && catalog.some((permission) => permission.action !== "read")) {
+        throw new ApiError("VALIDATION", "AUDITOR is read-only and cannot receive write, approve or admin permissions");
+      }
       const before = await tx.rolePermission.findMany({
         where: { roleCode },
         select: { permission: { select: { code: true } } },
