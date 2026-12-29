@@ -29,6 +29,7 @@ const createdRoleCodes: string[] = [];
 const createdPermissionCodes: string[] = [];
 const originalPermissions = new Map<string, { module: string; action: string; description: string | null }>();
 let originalGrants: Array<{ roleCode: string; permissionId: string }> = [];
+let grantsMutated = false;
 let actorToken = "";
 let actorId = "";
 
@@ -100,6 +101,7 @@ try {
     where: { roleCode: { in: ["SUPPORT_AGENT", "AGENT", "AUDITOR"] } },
     select: { roleCode: true, permissionId: true },
   });
+  grantsMutated = true;
 
   // Seed intentionally adversarial/stale rows: runtime and GET filtering must
   // not expose AGENT anything but agent.portal or AUDITOR anything but reads.
@@ -121,6 +123,15 @@ try {
   const actor = await createFixtureUser("SUPER_ADMIN", "actor");
   actorId = actor.id;
   actorToken = actor.token;
+
+  const nonAdmin = await createFixtureUser("SUPPORT_AGENT", "non-admin");
+  const deniedRoleView = await responseData(await getRolePermissions(request("GET", "/api/role-permissions", nonAdmin.token)));
+  assert(deniedRoleView.status === 403, "non-Super-Admin cannot read role administration data");
+  const deniedStaffCreate = await responseData(await createStaff(request("POST", "/api/staff", nonAdmin.token, {
+    name: "Should Not Exist", email: `ci-rbac-denied-${suffix}@example.invalid`,
+    roleCode: "SUPPORT_AGENT", password: fixturePassword,
+  })));
+  assert(deniedStaffCreate.status === 403, "non-Super-Admin cannot create staff identities");
 
   const roleView = await responseData(await getRolePermissions(request("GET", "/api/role-permissions", actorToken)));
   assert(roleView.status === 200, "Super Admin can read the role/permission catalog");
@@ -224,18 +235,21 @@ try {
 
   // Two real Super Admin sessions concurrently attempt to deactivate each
   // other. The actual HTTP handlers must never leave zero active admins.
+  await db.user.update({ where: { id: actorId }, data: { status: "SUSPENDED" } });
   const adminA = await createFixtureUser("SUPER_ADMIN", "last-admin-a");
   const adminB = await createFixtureUser("SUPER_ADMIN", "last-admin-b");
+  const otherActiveAdmins = await db.user.count({
+    where: { roleCode: "SUPER_ADMIN", status: "ACTIVE", id: { notIn: [adminA.id, adminB.id] } },
+  });
   const lastAdminResults = await Promise.all([
     deleteStaff(request("DELETE", `/api/staff?id=${adminB.id}`, adminA.token)),
     deleteStaff(request("DELETE", `/api/staff?id=${adminA.id}`, adminB.token)),
   ]);
   const lastAdminStatuses = await Promise.all(lastAdminResults.map((r) => r.status));
-  const activeFixtureAdmins = await db.user.count({
-    where: { id: { in: [adminA.id, adminB.id] }, roleCode: "SUPER_ADMIN", status: "ACTIVE" },
-  });
-  assert(activeFixtureAdmins >= 1 && lastAdminStatuses.some((status) => status !== 200),
-    `concurrent actual staff DELETE handlers preserve an active Super Admin (statuses=${lastAdminStatuses.join(",")}, active=${activeFixtureAdmins})`);
+  const activeAdminsAfterRace = await db.user.count({ where: { roleCode: "SUPER_ADMIN", status: "ACTIVE" } });
+  assert(activeAdminsAfterRace >= Math.max(1, otherActiveAdmins) &&
+    (otherActiveAdmins > 0 || lastAdminStatuses.some((status) => status !== 200)),
+    `concurrent actual staff DELETE handlers preserve an active Super Admin (statuses=${lastAdminStatuses.join(",")}, active=${activeAdminsAfterRace}, pre-existing-other-admins=${otherActiveAdmins})`);
 
   console.log("RBAC and staff route integration verification completed.");
 } catch (error) {
@@ -253,8 +267,10 @@ try {
       await db.userSession.deleteMany({ where: { userId: actorId } });
       await db.user.deleteMany({ where: { id: actorId } });
     }
-    await db.rolePermission.deleteMany({ where: { roleCode: { in: ["SUPPORT_AGENT", "AGENT", "AUDITOR"] } } });
-    if (originalGrants.length) await db.rolePermission.createMany({ data: originalGrants, skipDuplicates: true });
+    if (grantsMutated) {
+      await db.rolePermission.deleteMany({ where: { roleCode: { in: ["SUPPORT_AGENT", "AGENT", "AUDITOR"] } } });
+      if (originalGrants.length) await db.rolePermission.createMany({ data: originalGrants, skipDuplicates: true });
+    }
     for (const [code, original] of originalPermissions) {
       await db.permission.update({ where: { code }, data: original });
     }
