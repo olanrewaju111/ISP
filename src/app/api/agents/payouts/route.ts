@@ -29,7 +29,7 @@
 // row instead of releasing the money). WHOLESALE_SETTLEMENT has no accrual
 // identity to contradict, so the single-entry cap remains its only bound.
 import { NextRequest } from "next/server";
-import { requireUser, requirePermission, handle, ok, ApiError } from "@/lib/api";
+import { requireUser, requirePermission, assertPermission, handle, ok, ApiError } from "@/lib/api";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { parsePeriodKey, payoutKoboFromNaira, payoutRefFromSeq, commissionAccrualKobo } from "@/lib/agent-params";
@@ -48,6 +48,7 @@ export async function GET(req: NextRequest) {
     const isAgent = user.role === "AGENT";
     const where: { agentId?: string } = {};
     if (isAgent) {
+      await assertPermission(user.role, "agent.portal");
       if (!user.agentId) throw new ApiError("NO_AGENT", "Session is not linked to an agent", 403);
       where.agentId = user.agentId;
     } else {
