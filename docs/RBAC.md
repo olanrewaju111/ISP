@@ -11,6 +11,15 @@ The database-backed RolePermission table is the runtime source of truth for staf
 
 The Role, Permission and RolePermission tables are now operational authorization data rather than a reporting-only mirror. The static policy in `src/lib/rbac.ts` remains the seed/bootstrap baseline and test fixture; it is not consulted by runtime API authorization.
 
+## Role invariants
+
+- `SUPER_ADMIN` is immutable and always retains platform-wide access.
+- `AGENT` is an external agency-scoped identity. Its only grant is the required `agent.portal` capability; self-scoped API paths also enforce that capability. Remove individual access by suspending or deactivating the user, not by broadening or deleting the role grant.
+- `AUDITOR` remains read-only. The API rejects any write, approve or admin grant even if stale database rows exist.
+- Other staff roles can be moderated against the existing permission catalog. Granting a capability does not create a new API capability: application routes must already enforce that permission code.
+- User deletion is a soft deactivation (`DEACTIVATED`), preserving the identity and audit history while revoking active sessions. The final active Super Admin cannot be demoted, suspended or deactivated.
+
+
 ## Seed consistency
 
 prisma/seed.ts imports ROLE_PERMISSION_MAP and expands it through permissionCodesForSeed. SUPER_ADMIN's wildcard is materialized as every permission in the catalog. Missing permission metadata throws during seeding rather than silently omitting a grant.
