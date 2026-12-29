@@ -223,7 +223,7 @@ function StaffAdminSection() {
           <div className="space-y-3">
             <div><Label>Full name</Label><Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} /></div>
             <div><Label>Email</Label><Input type="email" value={form.email} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} /></div>
-            <div><Label>Temporary password (min 8)</Label><Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} /></div>
+            <div><Label htmlFor="staff-create-password">Temporary password (min 8)</Label><PasswordInput id="staff-create-password" value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} autoComplete="new-password" /></div>
             <div>
               <Label>Role</Label>
               <Select value={form.roleCode} onValueChange={(v) => setForm((f) => ({ ...f, roleCode: v }))}>
