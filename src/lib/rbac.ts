@@ -83,3 +83,31 @@ export function assertPermission(role: RoleCode | string, permission: string): v
     });
   }
 }
+
+
+/** Derive navigation affordances from the same persisted grants used by API guards. */
+const MODULE_PERMISSION_REQUIREMENTS: Record<SidebarModule, string[]> = {
+  dashboard: ["dashboard.view"],
+  customers: ["customers.read", "customers.write"],
+  subscriptions: ["subscriptions.read", "subscriptions.write"],
+  products: ["products.read", "products.write"],
+  agents: ["agents.read", "agents.write"],
+  vouchers: ["vouchers.read", "vouchers.generate", "vouchers.redeem"],
+  finance: ["finance.read", "finance.fund", "finance.refund", "finance.confirm", "finance.invoice"],
+  promotions: ["promotions.read", "promotions.write"],
+  fup: ["fup.write"],
+  network: ["network.read", "network.write", "hotspot.service_bind"],
+  support: ["support.read", "support.write", "support.assign"],
+  advertising: ["advertising.read", "advertising.write"],
+  reports: ["reports.view"],
+  audit: ["audit.view"],
+  settings: ["settings.write"],
+  "agent-portal": ["agent.portal"],
+};
+
+export function modulesForPermissions(permissions: string[]): SidebarModule[] {
+  const grants = new Set(permissions);
+  return SIDEBAR_MODULES.filter((module) =>
+    MODULE_PERMISSION_REQUIREMENTS[module].some((permission) => grants.has(permission)),
+  );
+}
