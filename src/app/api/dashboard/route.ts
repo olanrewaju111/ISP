@@ -5,7 +5,7 @@
 import { NextRequest } from "next/server";
 import { requirePermission, handle, ok } from "@/lib/api";
 import { db } from "@/lib/db";
-import { hasPermission, modulesForRole } from "@/lib/rbac";
+import { permissionCodesForRole } from "@/lib/role-authorization";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -13,8 +13,8 @@ export async function GET(req: NextRequest) {
     const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
     const d30 = new Date(Date.now() - 30 * 864e5);
     const role = user.role;
-    const mods = modulesForRole(role);
-    const can = (p: string) => hasPermission(role, p);
+    const grants = new Set(await permissionCodesForRole(role));
+    const can = (p: string) => grants.has(p);
     const canFinance = can("finance.read");
     const canNetwork = can("network.read");
     const canMarketing = can("promotions.write");
