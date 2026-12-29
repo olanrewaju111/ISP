@@ -2,7 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { SESSION_COOKIE, getSessionUser, type SessionUser } from "@/lib/auth";
-import { assertPermission as assertPerm } from "@/lib/rbac";
+import { assertRolePermission } from "@/lib/role-authorization";
 import { logEvent, logHttpResponse } from "@/lib/observability";
 
 export class ApiError extends Error {
@@ -99,7 +99,7 @@ export async function requireUser(req: NextRequest): Promise<SessionUser> {
 export async function requirePermission(req: NextRequest, permission: string): Promise<SessionUser> {
   const user = await requireUser(req);
   try {
-    assertPerm(user.role, permission);
+    await assertRolePermission(user.role, permission);
   } catch (error) {
     try {
       logEvent("warn", "security", "authorization.permission_denied", {
@@ -117,7 +117,7 @@ export async function requirePermission(req: NextRequest, permission: string): P
   return user;
 }
 
-export { assertPermission as assertPermission } from "@/lib/rbac";
+export { assertRolePermission as assertPermission } from "@/lib/role-authorization";
 
 export function ok<T>(data: T, status = 200, headers?: Record<string, string>): NextResponse {
   return NextResponse.json({ ok: true, data }, { status, headers });
