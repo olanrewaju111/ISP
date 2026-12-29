@@ -12,7 +12,13 @@ describe("staff logout HTTP handler", () => {
     });
     const response = await post(new NextRequest("http://localhost/api/auth/logout", {
       method: "POST",
-      headers: { cookie: "hfx_session=staff-token", origin: "http://localhost" },
+      headers: {
+        cookie: "hfx_session=staff-token",
+        origin: "http://localhost",
+        host: "localhost",
+        "x-forwarded-host": "localhost",
+        "x-forwarded-proto": "http",
+      },
     }));
     expect(response.status).toBe(200);
     expect(events).toEqual(["revoked:staff-token"]);
@@ -33,7 +39,13 @@ describe("staff logout HTTP handler", () => {
     });
     const response = await post(new NextRequest("http://localhost/api/auth/logout", {
       method: "POST",
-      headers: { cookie: "hfx_session=staff-token", origin: "http://localhost" },
+      headers: {
+        cookie: "hfx_session=staff-token",
+        origin: "http://localhost",
+        host: "localhost",
+        "x-forwarded-host": "localhost",
+        "x-forwarded-proto": "http",
+      },
     }));
     expect(response.status).toBe(500);
     expect(response.headers.get("set-cookie")).toBeNull();
