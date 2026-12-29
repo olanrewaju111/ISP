@@ -114,7 +114,7 @@ export async function GET(req: NextRequest) {
   return handle(async () => {
     const user = await requireUser(req);
     const isAgent = user.role === "AGENT";
-    if (!isAgent) assertPermission(user.role, "products.read");
+    if (!isAgent) await assertPermission(user.role, "products.read");
     const url = new URL(req.url);
     const status = url.searchParams.get("status");
     const where: Record<string, unknown> = {};
