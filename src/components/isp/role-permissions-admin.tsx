@@ -93,6 +93,14 @@ export function RolePermissionsAdminSection() {
         <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           SUPER_ADMIN is a protected break-glass role. Its full access cannot be reduced or modified here.
         </div>
+      ) : activeRole?.code === "AGENT" ? (
+        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+          AGENT identities remain agency-scoped and must retain agent.portal. Suspend or deactivate individual users to remove their access.
+        </div>
+      ) : activeRole?.code === "AUDITOR" ? (
+        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+          AUDITOR is read-only. Write, approval and administrator permissions are blocked for this role.
+        </div>
       ) : null}
       <div className="mt-4 grid gap-3 md:grid-cols-2">
         {groups.map(([module, permissions]) => (
@@ -105,7 +113,7 @@ export function RolePermissionsAdminSection() {
               {permissions.map((permission) => (
                 <label key={permission.code} className="flex cursor-pointer items-start gap-2 text-xs">
                   <input type="checkbox" className="mt-0.5 accent-emerald-600" checked={selected.includes(permission.code)}
-                    disabled={activeRole?.locked || saving}
+                    disabled={activeRole?.locked || saving || (activeRole?.code === "AGENT" && permission.code === "agent.portal")}
                     onChange={(event) => toggle(permission.code, event.target.checked)} />
                   <span className="min-w-0 flex-1">
                     <span className="block font-medium text-slate-800">{permission.code}</span>
