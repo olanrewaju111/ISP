@@ -26,6 +26,13 @@ describe("authoritative RBAC policy", () => {
     expect(hasPermission("AGENT", "finance.read")).toBe(false);
   });
 
+  test("advertising write access is granted to SUPER_ADMIN and MARKETING_MANAGER only", () => {
+    expect(hasPermission("SUPER_ADMIN", "advertising.write")).toBe(true);
+    expect(hasPermission("MARKETING_MANAGER", "advertising.write")).toBe(true);
+    expect(hasPermission("ISP_ADMIN", "advertising.write")).toBe(false);
+    expect(hasPermission("AUDITOR", "advertising.write")).toBe(false);
+  });
+
   test("the persisted seed matrix is derived from the runtime policy", () => {
     const catalog = [...new Set(Object.values(ROLE_PERMISSION_MAP).flat().filter((code) => code !== "*"))];
     for (const role of Object.keys(ROLE_PERMISSION_MAP)) {
