@@ -1,3 +1,4 @@
+import { assertBrowserMutationOrigin } from "@/lib/api";
 import { createHmac, randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
@@ -28,8 +29,9 @@ export async function POST(req: NextRequest) {
   if (!actor) return fail("UNAUTHENTICATED", 401);
   try { await assertRolePermission(actor.role, "hotspot.device_rebind"); } catch { return fail("FORBIDDEN", 403); }
 
-  const origin = req.headers.get("origin");
-  if ((origin && origin !== req.nextUrl.origin) || req.headers.get("sec-fetch-site") === "cross-site") {
+  try {
+    assertBrowserMutationOrigin(req);
+  } catch {
     return fail("FORBIDDEN", 403);
   }
   try {
