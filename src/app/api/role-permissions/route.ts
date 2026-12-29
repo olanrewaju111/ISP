@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
           : role.code === "AGENT"
             ? (byRole[role.code] ?? []).filter((code) => code === "agent.portal")
             : role.code === "AUDITOR"
-              ? (byRole[role.code] ?? []).filter((code) => permissions.some((permission) => permission.code === code && permission.action === "read"))
+              ? (byRole[role.code] ?? []).filter((code) => code !== "agent.portal" && permissions.some((permission) => permission.code === code && permission.action === "read"))
               : (byRole[role.code] ?? []),
         locked: role.code === "SUPER_ADMIN",
       })),
@@ -74,8 +74,8 @@ export async function PUT(req: NextRequest) {
       if (roleCode === "AGENT" && (uniqueCodes.length !== 1 || uniqueCodes[0] !== "agent.portal")) {
         throw new ApiError("VALIDATION", "AGENT is an agency-scoped role and must retain its required agent.portal permission");
       }
-      if (roleCode === "AUDITOR" && catalog.some((permission) => permission.action !== "read")) {
-        throw new ApiError("VALIDATION", "AUDITOR is read-only and cannot receive write, approve or admin permissions");
+      if (roleCode === "AUDITOR" && catalog.some((permission) => permission.action !== "read" || permission.code === "agent.portal")) {
+        throw new ApiError("VALIDATION", "AUDITOR is read-only and cannot receive write, approve, admin or agency-portal permissions");
       }
       const before = await tx.rolePermission.findMany({
         where: { roleCode },
