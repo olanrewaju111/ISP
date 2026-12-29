@@ -5,7 +5,8 @@
 import { NextRequest } from "next/server";
 import { requirePermission, handle, ok } from "@/lib/api";
 import { db } from "@/lib/db";
-import { hasPermission, modulesForRole } from "@/lib/rbac";
+import { permissionCodesForRole } from "@/lib/role-authorization";
+import { modulesForPermissions } from "@/lib/rbac";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -13,21 +14,31 @@ export async function GET(req: NextRequest) {
     const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
     const d30 = new Date(Date.now() - 30 * 864e5);
     const role = user.role;
-    const mods = modulesForRole(role);
-    const can = (p: string) => hasPermission(role, p);
+    // SUPER_ADMIN is the immutable break-glass role. Its dashboard access
+    // must not depend on the permission catalogue having been provisioned yet:
+    // requirePermission already treats this role as an unconditional allow.
+    const grants = new Set(role === "SUPER_ADMIN"
+      ? ["*", ...await permissionCodesForRole(role)]
+      : await permissionCodesForRole(role));
+    const can = (p: string) => grants.has("*") || grants.has(p);
+    const mods = modulesForPermissions([...grants]);
     const canFinance = can("finance.read");
     const canNetwork = can("network.read");
-    const canMarketing = can("promotions.write");
+    const canCustomers = can("customers.read");
+    const canMarketing = can("promotions.read");
+    const canFup = can("fup.write");
     const canAgents = can("agents.read");
     const canSubs = can("subscriptions.read");
     const canSupport = can("support.read");
 
+    // Dashboard access is not an implicit grant to every KPI. Keep each
+    // aggregate behind the same persisted permission that protects its detail.
     const [totalCustomers, activeServices, activeSubs, newCustomers30, expiringSoon] = await Promise.all([
-      db.customer.count(),
-      db.service.count({ where: { status: "ACTIVE" } }),
-      db.subscription.count({ where: { status: "ACTIVE" } }),
-      db.customer.count({ where: { createdAt: { gte: d30 } } }),
-      db.subscription.count({ where: { status: "ACTIVE", expiryTime: { lte: new Date(Date.now() + 3 * 864e5) } } }),
+      canCustomers ? db.customer.count() : Promise.resolve(null),
+      canCustomers ? db.service.count({ where: { status: "ACTIVE" } }) : Promise.resolve(null),
+      canSubs ? db.subscription.count({ where: { status: "ACTIVE" } }) : Promise.resolve(null),
+      canCustomers ? db.customer.count({ where: { createdAt: { gte: d30 } } }) : Promise.resolve(null),
+      canSubs ? db.subscription.count({ where: { status: "ACTIVE", expiryTime: { lte: new Date(Date.now() + 3 * 864e5) } } }) : Promise.resolve(null),
     ]);
 
     const revenueLedger = canFinance
@@ -58,13 +69,15 @@ export async function GET(req: NextRequest) {
         ])
       : [[], [], [], []];
 
-    const [activePromos, promoAllocs, fupRestricted] = canNetwork
+    const [activePromos, promoAllocs] = canMarketing
       ? await Promise.all([
           db.promotion.count({ where: { status: "ACTIVE" } }),
           db.promotionalEntitlement.groupBy({ by: ["status"], _count: true }),
-          db.subscription.count({ where: { fupState: "RESTRICTED" } }),
         ])
-      : [null, [], null];
+      : [null, []];
+    const fupRestricted = canFup
+      ? await db.subscription.count({ where: { fupState: "RESTRICTED" } })
+      : null;
 
     const recentEvents = canSubs
       ? await db.subscriptionEvent.findMany({
@@ -108,9 +121,10 @@ export async function GET(req: NextRequest) {
         refundsNaira: (payBy["REFUNDED"]?.amount ?? 0) / 100,
         agentSales: agentSales?._sum ?? { quantitySold: null, quantity: null },
       } : undefined,
-      network: canNetwork && fupRestricted !== null ? {
-        activeSessions, nasDevices, enforcement, fupRestricted, usageTrend,
+      network: canNetwork ? {
+        activeSessions, nasDevices, enforcement, usageTrend,
       } : undefined,
+      fup: canFup ? { restrictedSubscriptions: fupRestricted } : undefined,
       marketing: canMarketing && activePromos !== null ? {
         activePromos, allocations: Object.fromEntries(promoAllocs.map((s) => [s.status, s._count])),
       } : undefined,

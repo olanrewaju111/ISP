@@ -2,7 +2,7 @@
 // Promotion detail additionally requires promotions.read.
 import { NextRequest } from "next/server";
 import { requirePermission, handle, ok } from "@/lib/api";
-import { hasPermission } from "@/lib/rbac";
+import { hasRolePermission } from "@/lib/role-authorization";
 import { buildMarketingReport } from "@/lib/reports/marketing";
 import { toCsv, csvResponse } from "@/lib/reports/csv";
 import { audit } from "@/lib/audit";
@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
     const user = await requirePermission(req, "reports.view");
     const url = new URL(req.url);
     const wantsPromos = url.searchParams.get("promotions") !== "0";
-    if (wantsPromos && !hasPermission(user.role, "promotions.read")) {
+    if (wantsPromos && !(await hasRolePermission(user.role, "promotions.read"))) {
       throw new ApiError("FORBIDDEN", "Promotion detail requires promotions.read", 403);
     }
     const from = new Date(url.searchParams.get("from") || Date.now() - 30 * 864e5);

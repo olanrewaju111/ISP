@@ -20,9 +20,10 @@ export async function GET(req: NextRequest) {
     const url = new URL(req.url);
     let agentId = url.searchParams.get("agentId") ?? "";
     if (user.role === "AGENT") {
+      await assertPermission(user.role, "agent.portal");
       agentId = user.agentId ?? "none"; // FR-AGT-005: agents only ever see their own stock
     } else {
-      assertPermission(user.role, "vouchers.read");
+      await assertPermission(user.role, "vouchers.read");
       if (!agentId) throw new ApiError("VALIDATION", "agentId is required for staff inventory lookups");
     }
     const status = url.searchParams.get("status") ?? "PURCHASED";

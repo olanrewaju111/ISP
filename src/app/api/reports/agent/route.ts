@@ -9,7 +9,7 @@
 // 500'd (bare Error). All now 400 INVALID_PARAM / 404 NOT_FOUND with reasons.
 import { NextRequest } from "next/server";
 import { requireUser, requirePermission, handle, ok, ApiError } from "@/lib/api";
-import { hasPermission } from "@/lib/rbac";
+import { hasRolePermission } from "@/lib/role-authorization";
 import { audit } from "@/lib/audit";
 import { parseAgentReportRange } from "@/lib/agent-params";
 import { buildAgentReport } from "@/lib/reports/agent";
@@ -18,6 +18,7 @@ import { toCsv, csvResponse } from "@/lib/reports/csv";
 export async function GET(req: NextRequest) {
   return handle(async () => {
     const user = await requireUser(req);
+    if (user.role === "AGENT") await requirePermission(req, "agent.portal");
     const url = new URL(req.url);
     const section = url.searchParams.get("section");
     const format = url.searchParams.get("format");
@@ -33,7 +34,7 @@ export async function GET(req: NextRequest) {
     const { from, to, groupBy } = range.value;
 
     // Scope resolution: agents may only ever see themselves
-    const isManager = hasPermission(user.role, "agents.read") || hasPermission(user.role, "reports.view");
+    const isManager = (await hasRolePermission(user.role, "agents.read")) || (await hasRolePermission(user.role, "reports.view"));
     let agentId = user.agentId ?? "";
     const requested = url.searchParams.get("agentId");
     if (requested && isManager && requested !== agentId) {

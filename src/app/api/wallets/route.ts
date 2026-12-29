@@ -74,8 +74,8 @@ export async function POST(req: NextRequest) {
     const elevated = ["REFUND", "REVERSAL"].includes(requestedType) || isNegative;
 
     if (elevated) {
-      const { hasPermission } = await import("@/lib/rbac");
-      if (!hasPermission(user.role, "finance.refund")) {
+      const { hasRolePermission } = await import("@/lib/role-authorization");
+      if (!(await hasRolePermission(user.role, "finance.refund"))) {
         throw new ApiError("FORBIDDEN", "Refunds, reversals and negative adjustments require the finance.refund permission", 403);
       }
     }

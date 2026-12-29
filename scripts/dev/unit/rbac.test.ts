@@ -4,6 +4,7 @@ import {
   canSeeModule,
   hasPermission,
   modulesForRole,
+  modulesForPermissions,
   permissionCodesForSeed,
   ROLE_PERMISSION_MAP,
 } from "../../../src/lib/rbac";
@@ -14,6 +15,12 @@ describe("authoritative RBAC policy", () => {
     expect(modulesForRole("UNKNOWN_ROLE")).toEqual([]);
     expect(canSeeModule("UNKNOWN_ROLE", "settings")).toBe(false);
     expect(() => assertPermission("UNKNOWN_ROLE", "customers.read")).toThrow();
+  });
+
+  test("permission-derived navigation exposes only modules with at least one grant", () => {
+    expect(modulesForPermissions(["customers.read", "support.write"])).toEqual(["customers", "support"]);
+    expect(modulesForPermissions(["agent.portal"])).toEqual(["agent-portal"]);
+    expect(modulesForPermissions([])).toEqual([]);
   });
 
   test("sensitive role boundaries remain explicit", () => {

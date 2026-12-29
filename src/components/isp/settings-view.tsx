@@ -20,6 +20,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
+import { RolePermissionsAdminSection } from "@/components/isp/role-permissions-admin";
 import { RefreshCcw, Save, Settings2, UserPlus, Users } from "lucide-react";
 
 type Data = {
@@ -29,11 +30,11 @@ type Data = {
 
 type StaffUser = { id: string; name: string; email: string; roleCode: string; status: string; phone?: string | null; agent?: string | null; activeSessions: number; lastLoginAt?: string | null; createdAt: string };
 type StaffSession = { id: string; user: string; email: string; roleCode: string; createdAt: string; expiresAt: string };
-
-const ROLE_LIST = ["SUPER_ADMIN", "ISP_ADMIN", "FINANCE_MANAGER", "NETWORK_ADMIN", "MARKETING_MANAGER", "SUPPORT_MANAGER", "SUPPORT_AGENT", "AGENT_MANAGER", "AGENT", "AUDITOR"];
+type StaffRole = { code: string; name: string; isSystem: boolean };
 
 function StaffAdminSection() {
   const [users, setUsers] = useState<StaffUser[]>([]);
+  const [roles, setRoles] = useState<StaffRole[]>([]);
   const [sessions, setSessions] = useState<StaffSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -47,15 +48,19 @@ function StaffAdminSection() {
   const [pwValue, setPwValue] = useState("");
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
   const [revokeSession, setRevokeSession] = useState<StaffSession | null>(null);
+  const [editUser, setEditUser] = useState<StaffUser | null>(null);
+  const [editForm, setEditForm] = useState({ name: "", email: "", phone: "" });
+  const [deactivateUser, setDeactivateUser] = useState<StaffUser | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const [u, s] = await Promise.all([
-        api<{ users: StaffUser[] }>("/api/staff"),
+        api<{ users: StaffUser[]; roles: StaffRole[] }>("/api/staff"),
         api<{ sessions: StaffSession[] }>("/api/staff/sessions"),
       ]);
       setUsers(u.users);
+      setRoles(u.roles);
       setSessions(s.sessions);
       setLoadError(false);
     } catch (e) {
@@ -158,7 +163,7 @@ function StaffAdminSection() {
                   setRoleChange({ userId: u.id, name: u.name, email: u.email, roleCode: v });
                 }}>
                   <SelectTrigger className="h-8 w-44 text-xs"><SelectValue /></SelectTrigger>
-                  <SelectContent>{ROLE_LIST.map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}</SelectContent>
+                  <SelectContent>{roles.map((r) => <SelectItem key={r.code} value={r.code}>{r.name}</SelectItem>)}</SelectContent>
                 </Select>
               </TableCell>
               <TableCell><StatusBadge status={u.status} /></TableCell>
@@ -176,9 +181,17 @@ function StaffAdminSection() {
                     <Button size="sm" variant="outline" className="h-7" onClick={() => updateUser(u.id, { status: "ACTIVE" })}>Activate</Button>
                   )}
                   <Button size="sm" variant="outline" className="h-7"
+                    onClick={() => { setEditUser(u); setEditForm({ name: u.name, email: u.email, phone: u.phone ?? "" }); }}>
+                    Edit
+                  </Button>
+                  <Button size="sm" variant="outline" className="h-7"
                     onClick={() => { setPwReset(u); setPwValue(""); }}>
                     Reset&nbsp;pw
                   </Button>
+                  {u.status !== "DEACTIVATED" ? (
+                    <Button size="sm" variant="outline" className="h-7 text-red-600"
+                      onClick={() => setDeactivateUser(u)}>Deactivate</Button>
+                  ) : null}
                 </div>
               </TableCell>
             </TableRow>
@@ -210,12 +223,12 @@ function StaffAdminSection() {
           <div className="space-y-3">
             <div><Label>Full name</Label><Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} /></div>
             <div><Label>Email</Label><Input type="email" value={form.email} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} /></div>
-            <div><Label>Temporary password (min 8)</Label><Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} /></div>
+            <div><Label htmlFor="staff-create-password">Temporary password (min 8)</Label><PasswordInput id="staff-create-password" value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} autoComplete="new-password" /></div>
             <div>
               <Label>Role</Label>
               <Select value={form.roleCode} onValueChange={(v) => setForm((f) => ({ ...f, roleCode: v }))}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>{ROLE_LIST.map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}</SelectContent>
+                <SelectContent>{roles.map((r) => <SelectItem key={r.code} value={r.code}>{r.name}</SelectItem>)}</SelectContent>
               </Select>
             </div>
             {form.roleCode === "AGENT" ? (
@@ -229,6 +242,46 @@ function StaffAdminSection() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <Dialog open={!!editUser} onOpenChange={(v) => { if (!v) setEditUser(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Edit staff user</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div><Label>Full name</Label><Input value={editForm.name} onChange={(e) => setEditForm((v) => ({ ...v, name: e.target.value }))} /></div>
+            <div><Label>Email address</Label><Input type="email" value={editForm.email} onChange={(e) => setEditForm((v) => ({ ...v, email: e.target.value }))} /></div>
+            <div><Label>Phone</Label><Input value={editForm.phone} onChange={(e) => setEditForm((v) => ({ ...v, phone: e.target.value }))} /></div>
+            <p className="text-xs text-muted-foreground">Changing the email address revokes active sessions. Role changes are handled separately and also revoke sessions.</p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditUser(null)}>Cancel</Button>
+            <Button disabled={!editUser || editForm.name.trim().length < 2 || !editForm.email.trim()} onClick={async () => {
+              if (!editUser) return;
+              const saved = await updateUser(editUser.id, { name: editForm.name, email: editForm.email, phone: editForm.phone || null });
+              if (saved) setEditUser(null);
+            }}>Save changes</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmActionDialog
+        open={!!deactivateUser}
+        onOpenChange={(v) => { if (!v) setDeactivateUser(null); }}
+        title={"Deactivate " + (deactivateUser?.name ?? "staff user") + "?"}
+        body="This soft-deletes the account, blocks sign-in, and revokes all active sessions. The account and audit history remain available for compliance."
+        confirmLabel="Deactivate account"
+        destructive
+        onConfirm={async () => {
+          if (!deactivateUser) return;
+          try {
+            await api("/api/staff?id=" + encodeURIComponent(deactivateUser.id), { method: "DELETE" });
+            toast.success("Staff account deactivated");
+            setDeactivateUser(null);
+            load();
+          } catch (e) {
+            toast.error(e instanceof Error ? e.message : "Deactivation failed");
+          }
+        }}
+      />
 
       {/* Role change (FR-IAM-005) — changes access and revokes active sessions */}
       <ConfirmActionDialog
@@ -477,23 +530,9 @@ export function SettingsView({ me }: ViewProps) {
             </div>
           </div>
 
-          {canWrite ? <StaffAdminSection /> : null}
+          {me.role === "SUPER_ADMIN" ? <StaffAdminSection /> : null}
+          {me.role === "SUPER_ADMIN" ? <RolePermissionsAdminSection /> : null}
 
-          <div className="rounded-xl border bg-white p-4 shadow-sm">
-            <SectionTitle>Role permission matrix</SectionTitle>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {["SUPER_ADMIN", "ISP_ADMIN", "FINANCE_MANAGER", "NETWORK_ADMIN", "MARKETING_MANAGER", "SUPPORT_MANAGER", "SUPPORT_AGENT", "AGENT_MANAGER", "AGENT", "AUDITOR"].map((r) => (
-                <StatusBadge key={r} status={r === me.role ? "ACTIVE" : "INACTIVE"} className={r === me.role ? "" : "opacity-50"} />
-              ))}
-            </div>
-            <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
-              <li>· Finance: wallet funding/confirmation isolated to FINANCE_MANAGER + admins</li>
-              <li>· Subscriptions: lifecycle transitions validated by the subscription service (SRS 6.1)</li>
-              <li>· Vouchers: generation, wholesale purchase and redemption each carry distinct permissions</li>
-              <li>· Advertising: SUPER_ADMIN + MARKETING_MANAGER hold advertising.write; four-eyes applies — a creator can never approve their own campaign or creative</li>
-              <li>· Agents cannot see subscriber financial records beyond their own inventory</li>
-            </ul>
-          </div>
         </>
       )}
     </div>

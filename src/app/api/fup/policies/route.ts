@@ -3,7 +3,7 @@
 // usage counters remain admin-only under /api/fup (fup.write).
 import { NextRequest } from "next/server";
 import { requireUser, handle, ok } from "@/lib/api";
-import { hasPermission } from "@/lib/rbac";
+import { hasRolePermission } from "@/lib/role-authorization";
 import { db } from "@/lib/db";
 
 export async function GET(req: NextRequest) {
@@ -11,7 +11,7 @@ export async function GET(req: NextRequest) {
     const user = await requireUser(req);
     // Least privilege: anyone who can read products may read the FUP catalogue;
     // full FUP administration (counters, events) still requires fup.write.
-    if (!(hasPermission(user.role, "products.read") || hasPermission(user.role, "fup.write"))) {
+    if (!(await hasRolePermission(user.role, "products.read")) && !(await hasRolePermission(user.role, "fup.write"))) {
       return ok({ policies: [] });
     }
     const policies = await db.fUPPolicy.findMany({

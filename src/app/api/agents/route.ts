@@ -10,7 +10,8 @@ export async function GET(req: NextRequest) {
     const user = await requireUser(req);
     // FR-AGT-005/BR-016: agents may only view their own agent record
     const selfOnly = user.role === "AGENT";
-    if (!selfOnly) assertPermission(user.role, "agents.read");
+    if (selfOnly) await assertPermission(user.role, "agent.portal");
+    else await assertPermission(user.role, "agents.read");
     const agents = await db.agent.findMany({
       where: selfOnly ? { id: user.agentId ?? "none" } : undefined,
       include: {
