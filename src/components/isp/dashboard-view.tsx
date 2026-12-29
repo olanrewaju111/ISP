@@ -12,7 +12,7 @@ import { ArrowUpRight, Wallet, Users, Activity, Radio, Tag, TrendingUp, AlertTri
 
 type Dash = {
   role: string;
-  management: { totalCustomers: number; activeServices: number; activeSubs: number; newCustomers30: number; expiringSoon: number; revenueMonthNaira: number | null; agentSales: { quantitySold: number | null; quantity: number | null } | null };
+  management: { totalCustomers: number | null; activeServices: number | null; activeSubs: number | null; newCustomers30: number | null; expiringSoon: number | null; revenueMonthNaira: number | null; agentSales: { quantitySold: number | null; quantity: number | null } | null };
   finance?: {
     walletLiabilitiesNaira: number; fundedMonthNaira: number;
     payments: Record<string, { count: number; amount: number }>;
@@ -21,9 +21,10 @@ type Dash = {
   };
   network?: {
     activeSessions: number; nasDevices: { code: string; status: string; site: string; vendor: string; lastSeenAt: string }[];
-    enforcement: Record<string, number>; fupRestricted: number;
+    enforcement: Record<string, number>;
     usageTrend: { day: string; gb: number }[];
   };
+  fup?: { restrictedSubscriptions: number };
   marketing?: { activePromos: number; allocations: Record<string, number> };
   recentEvents: { id: string; event: string; at: string; subscription?: string; product?: string; customer?: string; note?: string; actor?: string }[];
   recentTickets: { id: string; reference: string; subject: string; priority: string; status: string; customer?: string; at: string }[];
@@ -61,10 +62,14 @@ export function DashboardView({ me, goto }: ViewProps) {
   if (!dash) return <Spinner label="Loading dashboard..." />;
 
   const mods = me.modules;
-  const showManagement = mods.includes("dashboard") && ["SUPER_ADMIN", "ISP_ADMIN", "SUPPORT_MANAGER", "AGENT_MANAGER", "SUPPORT_AGENT"].includes(me.role) || me.role === "SUPER_ADMIN";
+  const canCustomers = me.permissions.includes("customers.read") || me.role === "SUPER_ADMIN";
+  const canSubscriptions = me.permissions.includes("subscriptions.read") || me.role === "SUPER_ADMIN";
+  const canAgents = me.permissions.includes("agents.read") || me.role === "SUPER_ADMIN";
+  const canFup = me.permissions.includes("fup.write") || me.role === "SUPER_ADMIN";
+  const showManagement = canCustomers || canSubscriptions || canAgents;
   const showFinance = dash.finance !== undefined && (me.permissions.includes("finance.read") || me.role === "SUPER_ADMIN");
   const showNetwork = dash.network !== undefined && (me.permissions.includes("network.read") || me.role === "SUPER_ADMIN");
-  const showMarketing = dash.marketing !== undefined && (me.permissions.includes("promotions.write") || me.role === "SUPER_ADMIN");
+  const showMarketing = dash.marketing !== undefined && (me.permissions.includes("promotions.read") || me.role === "SUPER_ADMIN");
   const payStats = dash.finance?.payments ?? {};
   const successCount = payStats["SUCCESSFUL"]?.count ?? 0;
   const failedCount = (payStats["FAILED"]?.count ?? 0) + (payStats["EXPIRED"]?.count ?? 0);
@@ -86,14 +91,22 @@ export function DashboardView({ me, goto }: ViewProps) {
         <section className="space-y-3">
           <SectionTitle>Operations overview</SectionTitle>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-            <StatCard label="Customers" value={dash.management.totalCustomers} sub={`+${dash.management.newCustomers30} in 30 days`} accent="text-slate-900" onClick={() => goto("customers")} />
-            <StatCard label="Active services" value={dash.management.activeServices} sub="installed & online" onClick={() => goto("customers")} />
-            <StatCard label="Active subscriptions" value={dash.management.activeSubs} sub={`${dash.management.expiringSoon} expiring ≤3 days`} onClick={() => goto("subscriptions")} />
+            {canCustomers && dash.management.totalCustomers !== null ? (
+              <StatCard label="Customers" value={dash.management.totalCustomers} sub={`+${dash.management.newCustomers30 ?? 0} in 30 days`} accent="text-slate-900" onClick={() => goto("customers")} />
+            ) : null}
+            {canCustomers && dash.management.activeServices !== null ? (
+              <StatCard label="Active services" value={dash.management.activeServices} sub="installed & online" onClick={() => goto("customers")} />
+            ) : null}
+            {canSubscriptions && dash.management.activeSubs !== null ? (
+              <StatCard label="Active subscriptions" value={dash.management.activeSubs} sub={`${dash.management.expiringSoon ?? 0} expiring ≤3 days`} onClick={() => goto("subscriptions")} />
+            ) : null}
             {dash.management.revenueMonthNaira !== null ? (
               <StatCard label="Revenue (month)" value={naira(dash.management.revenueMonthNaira, false)} sub="purchases + renewals" accent="text-emerald-700" />
             ) : null}
-            <StatCard label="Expiring soon" value={dash.management.expiringSoon} sub="next 3 days" accent={dash.management.expiringSoon > 0 ? "text-amber-600" : "text-slate-900"} onClick={() => goto("subscriptions")} />
-            {dash.management.agentSales ? (
+            {canSubscriptions && dash.management.expiringSoon !== null ? (
+              <StatCard label="Expiring soon" value={dash.management.expiringSoon} sub="next 3 days" accent={dash.management.expiringSoon > 0 ? "text-amber-600" : "text-slate-900"} onClick={() => goto("subscriptions")} />
+            ) : null}
+            {canAgents && dash.management.agentSales ? (
               <StatCard label="Agent stock sold" value={dash.management.agentSales.quantitySold ?? 0} sub={`of ${dash.management.agentSales.quantity ?? 0} purchased`} onClick={() => goto("agents")} />
             ) : null}
           </div>
@@ -122,7 +135,6 @@ export function DashboardView({ me, goto }: ViewProps) {
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
             <StatCard label="Active sessions" value={dash.network.activeSessions} sub="RADIUS sessions online" accent="text-emerald-700" onClick={() => goto("network")} />
             <StatCard label="NAS devices" value={dash.network.nasDevices.length} sub={`${dash.network.nasDevices.filter((d) => d.status === "ONLINE").length} online`} onClick={() => goto("network")} />
-            <StatCard label="FUP restricted" value={dash.network.fupRestricted} sub="throttled subscribers" accent={dash.network.fupRestricted > 0 ? "text-red-600" : "text-slate-900"} onClick={() => goto("fup")} />
             <StatCard label="Enforcement ok" value={dash.network.enforcement["SUCCESS"] ?? 0} sub="gateway operations" />
             <StatCard label="Enforcement failed" value={dash.network.enforcement["FAILED"] ?? 0} sub="retry/escalate" accent={(dash.network.enforcement["FAILED"] ?? 0) > 0 ? "text-red-600" : "text-slate-900"} />
             <StatCard label="Usage (7d)" value={`${dash.network.usageTrend.reduce((a, b) => a + b.gb, 0)} GB`} sub="accounting aggregates" />
@@ -153,6 +165,16 @@ export function DashboardView({ me, goto }: ViewProps) {
               </div>
             </CardContent>
           </Card>
+        </section>
+      ) : null}
+
+      {/* FUP */}
+      {dash.fup && canFup ? (
+        <section className="space-y-3">
+          <SectionTitle>Fair Usage Policy</SectionTitle>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+            <StatCard label="FUP restricted" value={dash.fup.restrictedSubscriptions} sub="throttled subscribers" accent={dash.fup.restrictedSubscriptions > 0 ? "text-red-600" : "text-slate-900"} onClick={() => goto("fup")} />
+          </div>
         </section>
       ) : null}
 
