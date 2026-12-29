@@ -10,7 +10,7 @@ export async function GET(req: NextRequest) {
   return handle(async () => {
     const user = await requireUser(req);
     const selfOnly = user.role === "AGENT";
-    if (!selfOnly) assertPermission(user.role, "vouchers.read");
+    if (!selfOnly) await assertPermission(user.role, "vouchers.read");
     const url = new URL(req.url);
     const status = url.searchParams.get("status");
     const batchId = url.searchParams.get("batchId");
@@ -103,7 +103,7 @@ export async function POST(req: NextRequest) {
         // Agents transact only for themselves (BR-016)
         if (String(body.agentId) !== user.agentId) throw new ApiError("FORBIDDEN", "Agents may only purchase for their own account", 403);
       } else {
-        assertPermission(user.role, "agents.write");
+        await assertPermission(user.role, "agents.write");
       }
       if (!body.agentId || !body.productId || !body.quantity) throw new ApiError("VALIDATION", "agentId, productId and quantity are required");
       try {
