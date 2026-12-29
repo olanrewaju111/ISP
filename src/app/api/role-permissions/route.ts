@@ -57,7 +57,7 @@ export async function PUT(req: NextRequest) {
       if (!role) throw new ApiError("NOT_FOUND", "Role not found", 404);
       const catalog = await tx.permission.findMany({
         where: { code: { in: uniqueCodes } },
-        select: { id: true, code: true },
+        select: { id: true, code: true, action: true },
       });
       if (catalog.length !== uniqueCodes.length) {
         throw new ApiError("VALIDATION", "One or more permission codes are not in the permission catalog");
