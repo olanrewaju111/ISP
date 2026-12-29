@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
     if (user.role === "AGENT") {
       agentId = user.agentId ?? "none"; // FR-AGT-005: agents only ever see their own stock
     } else {
-      assertPermission(user.role, "vouchers.read");
+      await assertPermission(user.role, "vouchers.read");
       if (!agentId) throw new ApiError("VALIDATION", "agentId is required for staff inventory lookups");
     }
     const status = url.searchParams.get("status") ?? "PURCHASED";
