@@ -228,7 +228,7 @@ function StaffAdminSection() {
               <Label>Role</Label>
               <Select value={form.roleCode} onValueChange={(v) => setForm((f) => ({ ...f, roleCode: v }))}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>{ROLE_LIST.map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}</SelectContent>
+                <SelectContent>{roles.map((r) => <SelectItem key={r.code} value={r.code}>{r.name}</SelectItem>)}</SelectContent>
               </Select>
             </div>
             {form.roleCode === "AGENT" ? (
