@@ -5,7 +5,7 @@ import { NextRequest } from "next/server";
 import { requireUser, handle, ok, ApiError } from "@/lib/api";
 import { isSuperAdmin } from "@/lib/rbac";
 import { db } from "@/lib/db";
-import { audit, auditInTx } from "@/lib/audit";
+import { auditInTx } from "@/lib/audit";
 import { hashPassword } from "@/lib/auth";
 import { assertAnotherActiveSuperAdmin } from "@/lib/staff-admin-policy";
 
@@ -36,11 +36,17 @@ export async function POST(req: NextRequest) {
     const user = await requireUser(req);
     if (!isSuperAdmin(user.role)) throw new ApiError("FORBIDDEN", "Staff administration requires SUPER_ADMIN", 403);
     const body = await req.json();
-    const name = String(body.name ?? "").trim();
-    const email = String(body.email ?? "").trim().toLowerCase();
-    const roleCode = String(body.roleCode ?? "");
-    const password = String(body.password ?? "");
-    if (!name || !email || !roleCode || !password) throw new ApiError("VALIDATION", "name, email, roleCode and password are required");
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError("VALIDATION", "A JSON object is required");
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    const roleCode = typeof body.roleCode === "string" ? body.roleCode : "";
+    const password = typeof body.password === "string" ? body.password : "";
+    if (name.length < 2 || name.length > 120 || !email || !roleCode || !password) {
+      throw new ApiError("VALIDATION", "A valid name, email, roleCode and password are required");
+    }
+    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
+      throw new ApiError("VALIDATION", "email must be a valid email address");
+    }
     if (!ROLE_CODES.includes(roleCode)) throw new ApiError("VALIDATION", `Unknown role '${roleCode}'`);
     if (password.length < 8) throw new ApiError("VALIDATION", "Password must be at least 8 characters");
     const exists = await db.user.findUnique({ where: { email } });
@@ -67,17 +73,26 @@ export async function POST(req: NextRequest) {
           throw new ApiError("AGENT_INACTIVE", "An AGENT user must be linked to an ACTIVE agency", 409);
         }
       }
-      return tx.user.create({
+      const createdUser = await tx.user.create({
         data: {
           name, email, roleCode,
           passwordHash,
-          phone: body.phone ? String(body.phone) : null,
+          phone: body.phone ? String(body.phone).trim().slice(0, 30) : null,
           agentId,
           status: "ACTIVE",
         },
       });
-    }, { isolationLevel: "Serializable" });
-    await audit({ actor: user, action: "STAFF_CREATE", entityType: "User", entityId: created.id, after: { email, roleCode, agentId } });
+      await auditInTx(tx, {
+        actor: user, action: "STAFF_CREATE", entityType: "User", entityId: createdUser.id,
+        after: { email, roleCode, agentId, status: "ACTIVE" },
+      });
+      return createdUser;
+    }, { isolationLevel: "Serializable" }).catch((error) => {
+      if ((error as { code?: string })?.code === "P2002") {
+        throw new ApiError("EMAIL_TAKEN", "A staff user with that email already exists", 409);
+      }
+      throw error;
+    });
     return ok({ id: created.id, email: created.email, roleCode: created.roleCode }, 201);
   });
 }
@@ -87,6 +102,7 @@ export async function PATCH(req: NextRequest) {
     const user = await requireUser(req);
     if (!isSuperAdmin(user.role)) throw new ApiError("FORBIDDEN", "Staff administration requires SUPER_ADMIN", 403);
     const body = await req.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError("VALIDATION", "A JSON object is required");
     const target = await db.user.findUnique({ where: { id: String(body.userId ?? "") } });
     if (!target) throw new ApiError("NOT_FOUND", "Staff user not found", 404);
     // The target lookup above is only an early 404 check. Re-read inside the
@@ -183,7 +199,7 @@ export async function PATCH(req: NextRequest) {
     // first and is included in this revocation sweep.
     try {
       await db.$transaction(async (tx) => {
-      const currentTarget = await tx.user.findUnique({ where: { id: target.id }, select: { id: true, roleCode: true, status: true, agentId: true } });
+      const currentTarget = await tx.user.findUnique({ where: { id: target.id }, select: { id: true, name: true, email: true, phone: true, roleCode: true, status: true, agentId: true } });
       if (!currentTarget) throw new ApiError("NOT_FOUND", "Staff user not found", 404);
       if (currentTarget.id === user.userId && data.status !== undefined && data.status !== "ACTIVE") {
         throw new ApiError("VALIDATION", "You cannot suspend or deactivate your own account");
@@ -221,6 +237,14 @@ export async function PATCH(req: NextRequest) {
           data: { revokedAt: new Date() },
         });
       }
+      await auditInTx(tx, {
+        actor: user,
+        action,
+        entityType: "User",
+        entityId: currentTarget.id,
+        before: { name: currentTarget.name, email: currentTarget.email, phone: currentTarget.phone, roleCode: currentTarget.roleCode, status: currentTarget.status },
+        after: { ...data, passwordHash: data.passwordHash ? "«rotated»" : undefined },
+      });
       }, { isolationLevel: "Serializable" });
     } catch (error) {
       if ((error as { code?: string })?.code === "P2034") {
@@ -231,7 +255,6 @@ export async function PATCH(req: NextRequest) {
       }
       throw error;
     }
-    await audit({ actor: user, action, entityType: "User", entityId: target.id, before: { name: target.name, email: target.email, phone: target.phone, roleCode: target.roleCode, status: target.status }, after: { ...data, passwordHash: data.passwordHash ? "«rotated»" : undefined } });
     return ok({ id: target.id, action });
   });
 }
