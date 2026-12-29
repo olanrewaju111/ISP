@@ -39,6 +39,16 @@ export function safePaymentInitiationFailure(error: unknown): SafePaymentInitiat
 }
 
 
+/**
+ * Only a provider's explicit rejection or a local preflight/configuration
+ * failure proves that no checkout was created. Transport failures, malformed
+ * responses and unknown errors are ambiguous: leave the payment INITIATED so
+ * the server-to-server reconciliation worker can inspect the merchant ref.
+ */
+export function isDefinitePaymentInitiationFailure(code: string): boolean {
+  return ["PROVIDER_NOT_CONFIGURED", "RETURN_URL_NOT_CONFIGURED", "PROVIDER_REJECTED"].includes(code);
+}
+
 /** Provider refund messages are untrusted; persist only an application-owned status summary. */
 export function safeRefundOutcomeReason(status: "SUBMITTED" | "REJECTED" | "UNKNOWN"): string {
   switch (status) {

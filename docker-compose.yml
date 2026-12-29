@@ -181,6 +181,7 @@ services:
       HFX_PORTAL_OTP_PEPPER: ${HFX_PORTAL_OTP_PEPPER:?set HFX_PORTAL_OTP_PEPPER in .env}
       HFX_HOTSPOT_CREDENTIAL_KEY: ${HFX_HOTSPOT_CREDENTIAL_KEY:?set HFX_HOTSPOT_CREDENTIAL_KEY in .env}
       HOTSPOT_ENFORCEMENT_CRON_SECRET: ${HOTSPOT_ENFORCEMENT_CRON_SECRET:?set HOTSPOT_ENFORCEMENT_CRON_SECRET in .env}
+      PAYMENT_RECONCILE_CRON_SECRET: ${PAYMENT_RECONCILE_CRON_SECRET:-}
       # Distinct salt for the advertising viewer pseudonym (BR-042) — reusing
       # the RADIUS secret across subsystems widens blast radius on rotation.
       # Unset falls back to RADIUS_REST_SECRET (documented behavior).
@@ -262,6 +263,26 @@ services:
 
   # Periodic FUP catch-up: recovers threshold enforcement if a post-commit
   # RADIUS accounting call could not complete its immediate FUP evaluation.
+  # Periodically recover stale payment states using provider server-to-server verification.
+  # Uses a dedicated secret when configured, otherwise the existing private cron secret.
+  payment-reconcile:
+    image: curlimages/curl:8.12.1
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      HOTSPOT_ENFORCEMENT_CRON_SECRET: ${HOTSPOT_ENFORCEMENT_CRON_SECRET:?set HOTSPOT_ENFORCEMENT_CRON_SECRET in .env}
+      PAYMENT_RECONCILE_CRON_SECRET: ${PAYMENT_RECONCILE_CRON_SECRET:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          secret="${PAYMENT_RECONCILE_CRON_SECRET:-${HOTSPOT_ENFORCEMENT_CRON_SECRET}}"
+          curl --silent --show-error --fail --max-time 180 --write-out '\nHTTP_STATUS=%{http_code}\n' -X POST -H "Authorization: Bearer $secret" "http://app:3000/api/cron/payment-reconcile?limit=10" || { rc=$?; echo "PAYMENT_RECONCILE_FAILED curl_exit=$rc"; }
+          sleep 300
+        done
+    restart: unless-stopped
+
   fup-reconcile:
     image: curlimages/curl:8.12.1
     depends_on:

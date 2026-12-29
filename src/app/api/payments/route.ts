@@ -8,7 +8,8 @@ import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { maxNumericSuffix } from "@/lib/sequence";
-import { safePaymentInitiationFailure } from "@/lib/payment-errors";
+import { staffFundingIdempotencyKey } from "@/lib/staff-funding-idempotency";
+import { isDefinitePaymentInitiationFailure, safePaymentInitiationFailure } from "@/lib/payment-errors";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -68,16 +69,12 @@ export async function POST(req: NextRequest) {
 
     const providerCode = String(body.provider ?? "FLUTTERWAVE").toUpperCase();
     const adapter = getAdapter(providerCode);
-    if (!adapter.isConfigured()) {
-      throw new ApiError(
-        "PROVIDER_NOT_CONFIGURED",
-        `${adapter.label} is not configured. ${adapter.configSummary().hint ?? "Set the provider keys in .env and restart."} Or pick a simulated provider.`,
-        503,
-      );
-    }
-
-    // FR-PAY-004 idempotency: same idempotencyKey returns the existing record
-    const idem = body.idempotencyKey ? String(body.idempotencyKey) : `web-${user.userId}-${Date.now()}`;
+    // A client-generated key identifies one immutable funding intent.
+    // Hash it and scope it to the authenticated staff user before persistence.
+    const rawIdempotencyKey = req.headers.get("idempotency-key") ??
+      (typeof body.idempotencyKey === "string" ? body.idempotencyKey : "");
+    const idem = staffFundingIdempotencyKey(user.userId, rawIdempotencyKey);
+    if (!idem) throw new ApiError("VALIDATION", "A stable 16-128 character idempotency key is required");
     const existing = await db.payment.findUnique({ where: { idempotencyKey: idem } });
     const replay = (candidate: NonNullable<typeof existing>) => {
       // An idempotency key identifies one immutable funding intent. Reusing it
@@ -100,9 +97,20 @@ export async function POST(req: NextRequest) {
       return ok({
         payment: { id: candidate.id, reference: candidate.reference, status: candidate.status, amountNaira: candidate.amount / 100, checkoutUrl: candidate.checkoutUrl },
         deduplicated: true,
+        note: candidate.status === "INITIATED" && !candidate.checkoutUrl
+          ? "This funding request is still being reconciled. Do not create another payment with a new key yet."
+          : undefined,
       }, 200);
     };
     if (existing) return replay(existing);
+    if (!adapter.isConfigured()) {
+      throw new ApiError(
+        "PROVIDER_NOT_CONFIGURED",
+        `${adapter.label} is not configured. ${adapter.configSummary().hint ?? "Set the provider keys in .env and restart."} Or pick a simulated provider.`,
+        503,
+      );
+    }
+
 
     // Reference allocation is collision-recovering (sweep round 3): two clerks
     // funding concurrently raced count()+1 onto the unique PAY- reference; the
@@ -157,13 +165,16 @@ export async function POST(req: NextRequest) {
       });
     } catch (err) {
       const failure = safePaymentInitiationFailure(err);
-      await db.payment.update({
-        where: { id: payment.id },
-        data: { status: "FAILED", failureReason: failure.failureReason },
-      });
+      const definiteFailure = isDefinitePaymentInitiationFailure(failure.code);
+      if (definiteFailure) {
+        await db.payment.update({
+          where: { id: payment.id },
+          data: { status: "FAILED", failureReason: failure.failureReason },
+        });
+      }
       await audit({
         actor: user,
-        action: "PAYMENT_INITIATE_FAILED",
+        action: definiteFailure ? "PAYMENT_INITIATE_FAILED" : "PAYMENT_INITIATION_OUTCOME_UNKNOWN",
         entityType: "Payment",
         entityId: payment.id,
         after: {
@@ -171,6 +182,8 @@ export async function POST(req: NextRequest) {
           provider: adapter.code,
           errorCode: failure.code,
           errorClass: failure.errorClass,
+          status: definiteFailure ? "FAILED" : "INITIATED",
+          requiresReconciliation: !definiteFailure,
         },
       });
       throw new ApiError(failure.code, failure.publicMessage, 502);
