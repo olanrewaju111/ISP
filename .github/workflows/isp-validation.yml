@@ -570,6 +570,11 @@ jobs:
           NODE_ENV: test
           HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
         run: bun scripts/dev/verify-auth-session-concurrency.ts
+      - name: Exercise Super Admin RBAC and staff routes against PostgreSQL
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_advertising?schema=public
+          NODE_ENV: test
+        run: bun run test:integration:rbac
       - name: Prove safe RBAC catalogue provisioning on isolated PostgreSQL
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_rbac?schema=public
