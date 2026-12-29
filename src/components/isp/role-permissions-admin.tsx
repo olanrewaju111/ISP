@@ -36,7 +36,7 @@ export function RolePermissionsAdminSection() {
     }
   }, [roleCode]);
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void load(); }, [load]);
 
   const activeRole = data?.roles.find((role) => role.code === roleCode);
   const groups = Object.entries((data?.permissions ?? []).reduce<Record<string, RolePermissionData["permissions"]>>((acc, permission) => {
