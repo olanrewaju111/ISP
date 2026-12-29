@@ -39,7 +39,10 @@ export async function PUT(req: NextRequest) {
     const actor = await requireUser(req);
     if (!isSuperAdmin(actor.role)) throw new ApiError("FORBIDDEN", "Role administration requires SUPER_ADMIN", 403);
     const body = await req.json();
-    const roleCode = typeof body.roleCode === "string" ? body.roleCode : "";
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new ApiError("VALIDATION", "A JSON object is required");
+    }
+    const roleCode = typeof body.roleCode === "string" ? body.roleCode.trim() : "";
     const permissionCodes = body.permissionCodes;
     if (!roleCode || !Array.isArray(permissionCodes) || permissionCodes.length > 200 ||
         permissionCodes.some((code: unknown) => typeof code !== "string" || code.length > 128)) {
@@ -65,6 +68,9 @@ export async function PUT(req: NextRequest) {
       });
       const beforeCodes = before.map((grant) => grant.permission.code).sort();
       const afterCodes = [...uniqueCodes].sort();
+      if (JSON.stringify(beforeCodes) === JSON.stringify(afterCodes)) {
+        return { roleCode, permissionCodes: afterCodes, sessionsRevokedForUsers: 0, unchanged: true };
+      }
       await tx.rolePermission.deleteMany({ where: { roleCode } });
       for (const permission of catalog) {
         await tx.rolePermission.create({ data: { roleCode, permissionId: permission.id } });
@@ -85,7 +91,12 @@ export async function PUT(req: NextRequest) {
         after: { permissionCodes: afterCodes, sessionsRevokedForUsers: affected.length },
       });
       return { roleCode, permissionCodes: afterCodes, sessionsRevokedForUsers: affected.length };
-    }, { isolationLevel: "Serializable" });
+    }, { isolationLevel: "Serializable" }).catch((error) => {
+      if ((error as { code?: string })?.code === "P2034") {
+        throw new ApiError("CONFLICT", "Role permissions changed concurrently. Reload and retry.", 409);
+      }
+      throw error;
+    });
     return ok(result);
   });
 }
