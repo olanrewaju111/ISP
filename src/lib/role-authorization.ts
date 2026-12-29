@@ -1,6 +1,4 @@
 import { db } from "@/lib/db";
-import { ApiError } from "@/lib/api";
-
 /**
  * Runtime authorization source for staff roles. SUPER_ADMIN is an immutable
  * platform break-glass role; all other roles are resolved from RolePermission
@@ -30,6 +28,6 @@ export async function hasRolePermission(roleCode: string, permission: string): P
 
 export async function assertRolePermission(roleCode: string, permission: string): Promise<void> {
   if (!(await hasRolePermission(roleCode, permission))) {
-    throw new ApiError("FORBIDDEN", "You do not have permission to complete this action.", 403);
+    throw Object.assign(new Error("Forbidden"), { code: "FORBIDDEN", status: 403 });
   }
 }
