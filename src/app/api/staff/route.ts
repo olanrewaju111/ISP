@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
     if (!ROLE_CODES.includes(roleCode)) throw new ApiError("VALIDATION", `Unknown role '${roleCode}'`);
     if (password.length < 8 || password.length > 128) throw new ApiError("VALIDATION", "Password must be between 8 and 128 characters");
     const phone = body.phone === undefined || body.phone === null ? null : String(body.phone).trim();
-    if (phone && (phone.length > 30 || !/^[+0-9().\\-\\s]+$/.test(phone))) {
+    if (phone && (phone.length > 30 || !/^[0-9+(). -]+$/.test(phone))) {
       throw new ApiError("VALIDATION", "phone contains unsupported characters or exceeds 30 characters");
     }
     const exists = await db.user.findUnique({ where: { email } });
@@ -138,7 +138,7 @@ export async function PATCH(req: NextRequest) {
     if (body.phone !== undefined) {
       if (body.phone !== null && typeof body.phone !== "string") throw new ApiError("VALIDATION", "phone must be text");
       const phone = body.phone === null ? null : body.phone.trim();
-      if (phone && (phone.length > 30 || !/^[+0-9().\\-\\s]+$/.test(phone))) {
+      if (phone && (phone.length > 30 || !/^[0-9+(). -]+$/.test(phone))) {
         throw new ApiError("VALIDATION", "phone contains unsupported characters or exceeds 30 characters");
       }
       data.phone = phone || null;
