@@ -1,3 +1,4 @@
+import { assertBrowserMutationOrigin } from "@/lib/api";
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -17,8 +18,11 @@ export async function POST(req: NextRequest) {
   const actor = await getSessionUser(jar.get(SESSION_COOKIE)?.value);
   if (!actor) return fail("UNAUTHENTICATED", 401);
   try { await assertRolePermission(actor.role, "hotspot.service_bind"); } catch { return fail("FORBIDDEN", 403); }
-  const origin = req.headers.get("origin");
-  if ((origin && origin !== req.nextUrl.origin) || req.headers.get("sec-fetch-site") === "cross-site") return fail("FORBIDDEN", 403);
+  try {
+    assertBrowserMutationOrigin(req);
+  } catch {
+    return fail("FORBIDDEN", 403);
+  }
   try { await enforceRateLimitStrict(`hotspot-service-bind:${actor.userId}:${clientIp(req)}`, 5, 60 * 60_000); }
   catch (error) {
     const code = (error as { code?: string })?.code;
