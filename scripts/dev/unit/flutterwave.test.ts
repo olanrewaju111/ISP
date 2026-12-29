@@ -1,6 +1,6 @@
 // Flutterwave adapter contract tests. Network calls are stubbed; no merchant credentials
 // or external payment requests are used by this suite.
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { flutterwaveAdapter } from "../../../src/lib/payments/flutterwave";
 
 const TEST_KEY = "FLWSECK_TEST-unit-test-secret-X";
@@ -30,6 +30,14 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 beforeAll(() => {
   for (const key of ENV_KEYS) originalEnv.set(key, process.env[key]);
+  setEnv("FLUTTERWAVE_SECRET_KEY", TEST_KEY);
+  setEnv("FLUTTERWAVE_SECRET_HASH", WEBHOOK_HASH);
+  setEnv("FLUTTERWAVE_BASE_URL", undefined);
+  setEnv("HFX_PUBLIC_BASE_URL", "https://qa.myworldconnect.example");
+});
+
+beforeEach(() => {
+  // Tests deliberately mutate provider configuration; isolate every case.
   setEnv("FLUTTERWAVE_SECRET_KEY", TEST_KEY);
   setEnv("FLUTTERWAVE_SECRET_HASH", WEBHOOK_HASH);
   setEnv("FLUTTERWAVE_BASE_URL", undefined);
