@@ -14,8 +14,13 @@ export async function GET(req: NextRequest) {
     const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
     const d30 = new Date(Date.now() - 30 * 864e5);
     const role = user.role;
-    const grants = new Set(await permissionCodesForRole(role));
-    const can = (p: string) => grants.has(p);
+    // SUPER_ADMIN is the immutable break-glass role. Its dashboard access
+    // must not depend on the permission catalogue having been provisioned yet:
+    // requirePermission already treats this role as an unconditional allow.
+    const grants = new Set(role === "SUPER_ADMIN"
+      ? ["*", ...await permissionCodesForRole(role)]
+      : await permissionCodesForRole(role));
+    const can = (p: string) => grants.has("*") || grants.has(p);
     const mods = modulesForPermissions([...grants]);
     const canFinance = can("finance.read");
     const canNetwork = can("network.read");
