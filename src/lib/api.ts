@@ -67,7 +67,7 @@ function browserRequestOrigin(req: NextRequest): string | null {
   const host = req.headers.get("host")?.trim();
   const forwardedHost = req.headers.get("x-forwarded-host")?.trim();
   const forwardedProto = req.headers.get("x-forwarded-proto")?.trim().toLowerCase();
-  const hasForwardedMetadata = forwardedHost !== undefined || forwardedProto !== undefined;
+  const hasForwardedMetadata = forwardedHost !== null || forwardedProto !== null;
 
   if (!hasForwardedMetadata) return req.nextUrl.origin;
   if (!host || !forwardedHost || !forwardedProto) return null;
