@@ -11,8 +11,8 @@ describe("cookie-authenticated browser mutation origin policy", () => {
     expect(() => assertBrowserMutationOrigin(req)).not.toThrow();
   });
 
-  test("accepts the public HTTPS origin when the request carries trusted reverse-proxy metadata", () => {
-    const req = new NextRequest("https://admin.int.heedfx.com/api/advertising", {
+  test("accepts the public HTTPS origin when Next sees an internal upstream URL", () => {
+    const req = new NextRequest("http://127.0.0.1:3000/api/advertising", {
       method: "POST",
       headers: {
         origin: "https://admin.int.heedfx.com",
@@ -22,8 +22,43 @@ describe("cookie-authenticated browser mutation origin policy", () => {
         "x-forwarded-proto": "https",
       },
     });
-    expect(req.nextUrl.origin).toBe("https://admin.int.heedfx.com");
+    expect(req.nextUrl.origin).toBe("http://127.0.0.1:3000");
     expect(() => assertBrowserMutationOrigin(req)).not.toThrow();
+  });
+
+  test("rejects forwarded host metadata that differs from Host", () => {
+    const req = new NextRequest("http://127.0.0.1:3000/api/advertising", {
+      method: "POST",
+      headers: {
+        origin: "https://admin.int.heedfx.com",
+        host: "admin.int.heedfx.com",
+        "x-forwarded-host": "attacker.example",
+        "x-forwarded-proto": "https",
+      },
+    });
+    expect(() => assertBrowserMutationOrigin(req)).toThrow(ApiError);
+  });
+
+  test("rejects incomplete or list-valued forwarded origin metadata", () => {
+    const incomplete = new NextRequest("http://127.0.0.1:3000/api/advertising", {
+      method: "POST",
+      headers: {
+        origin: "https://admin.int.heedfx.com",
+        host: "admin.int.heedfx.com",
+        "x-forwarded-proto": "https",
+      },
+    });
+    const listValued = new NextRequest("http://127.0.0.1:3000/api/advertising", {
+      method: "POST",
+      headers: {
+        origin: "https://admin.int.heedfx.com",
+        host: "admin.int.heedfx.com",
+        "x-forwarded-host": "admin.int.heedfx.com, attacker.example",
+        "x-forwarded-proto": "https",
+      },
+    });
+    expect(() => assertBrowserMutationOrigin(incomplete)).toThrow(ApiError);
+    expect(() => assertBrowserMutationOrigin(listValued)).toThrow(ApiError);
   });
 
   test("rejects a sibling-subdomain origin even when it is same-site", () => {
