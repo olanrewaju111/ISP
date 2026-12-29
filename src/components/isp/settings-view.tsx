@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, patch, post } from "@/lib/client";
 import { fmtDateTime } from "@/lib/format";
-import { Spinner, EmptyState, ErrorNote, SectionTitle, StatusBadge } from "@/components/isp/shared";
+import { Spinner, EmptyState, ErrorNote, SectionTitle } from "@/components/isp/shared";
 import { ConfirmActionDialog } from "@/components/isp/confirm-action";
 import type { ViewProps } from "@/components/isp/console";
 import { Button } from "@/components/ui/button";
@@ -189,7 +189,7 @@ function StaffAdminSection() {
                   </Button>
                   {u.status !== "DEACTIVATED" ? (
                     <Button size="sm" variant="outline" className="h-7 text-red-600"
-                      onClick={() => setDeactivateUser(u)}>Delete</Button>
+                      onClick={() => setDeactivateUser(u)}>Deactivate</Button>
                   ) : null}
                 </div>
               </TableCell>
@@ -532,21 +532,6 @@ export function SettingsView({ me }: ViewProps) {
           {me.role === "SUPER_ADMIN" ? <StaffAdminSection /> : null}
           {me.role === "SUPER_ADMIN" ? <RolePermissionsAdminSection /> : null}
 
-          <div className="rounded-xl border bg-white p-4 shadow-sm">
-            <SectionTitle>Role permission matrix</SectionTitle>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {["SUPER_ADMIN", "ISP_ADMIN", "FINANCE_MANAGER", "NETWORK_ADMIN", "MARKETING_MANAGER", "SUPPORT_MANAGER", "SUPPORT_AGENT", "AGENT_MANAGER", "AGENT", "AUDITOR"].map((r) => (
-                <StatusBadge key={r} status={r === me.role ? "ACTIVE" : "INACTIVE"} className={r === me.role ? "" : "opacity-50"} />
-              ))}
-            </div>
-            <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
-              <li>· Finance: wallet funding/confirmation isolated to FINANCE_MANAGER + admins</li>
-              <li>· Subscriptions: lifecycle transitions validated by the subscription service (SRS 6.1)</li>
-              <li>· Vouchers: generation, wholesale purchase and redemption each carry distinct permissions</li>
-              <li>· Advertising: SUPER_ADMIN + MARKETING_MANAGER hold advertising.write; four-eyes applies — a creator can never approve their own campaign or creative</li>
-              <li>· Agents cannot see subscriber financial records beyond their own inventory</li>
-            </ul>
-          </div>
         </>
       )}
     </div>
