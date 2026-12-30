@@ -884,3 +884,25 @@ jobs:
             prisma7-adapter-spike/audit-report.json
           if-no-files-found: warn
           retention-days: 14
+  validate:
+    name: validate
+    if: always()
+    needs: [targeted-lint, flutter-analysis, application, infrastructure]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Enforce required validation results
+        env:
+          TARGETED_LINT_RESULT: ${{ needs['targeted-lint'].result }}
+          FLUTTER_ANALYSIS_RESULT: ${{ needs['flutter-analysis'].result }}
+          APPLICATION_RESULT: ${{ needs.application.result }}
+          INFRASTRUCTURE_RESULT: ${{ needs.infrastructure.result }}
+        run: |
+          set -eu
+          echo "targeted-lint=$TARGETED_LINT_RESULT"
+          echo "flutter-analysis=$FLUTTER_ANALYSIS_RESULT"
+          echo "application=$APPLICATION_RESULT"
+          echo "infrastructure=$INFRASTRUCTURE_RESULT"
+          test "$TARGETED_LINT_RESULT" = success
+          test "$FLUTTER_ANALYSIS_RESULT" = success
+          test "$APPLICATION_RESULT" = success
+          test "$INFRASTRUCTURE_RESULT" = success
