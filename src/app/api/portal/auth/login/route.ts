@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
-import { handle, ok, ApiError } from "@/lib/api";
+import { handle, ok, ApiError, assertBrowserMutationOrigin } from "@/lib/api";
 import { CUSTOMER_COOKIE, loginCustomer } from "@/lib/customer-auth";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { shouldUseSecureCookie } from "@/lib/auth-cookie";
@@ -10,10 +10,9 @@ import { shouldUseSecureCookie } from "@/lib/auth-cookie";
 // an HttpOnly cookie and never echoed in readable JSON.
 export async function POST(req: NextRequest) {
   return handle(async () => {
-    const origin = req.headers.get("origin");
-    if (!origin || origin !== req.nextUrl.origin) {
-      throw new ApiError("FORBIDDEN", "Invalid request origin", 403);
-    }
+    // Resolve the browser-facing origin using the trusted reverse-proxy
+    // metadata. req.nextUrl may describe the internal HTTP upstream URL.
+    assertBrowserMutationOrigin(req);
     const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (contentType !== "application/json") {
       throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
