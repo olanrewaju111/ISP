@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
-import { handle, ok, assertBrowserMutationOrigin } from "@/lib/api";
+import { handle, ok, ApiError, assertBrowserMutationOrigin } from "@/lib/api";
 import { CUSTOMER_COOKIE, loginCustomer } from "@/lib/customer-auth";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { shouldUseSecureCookie } from "@/lib/auth-cookie";
