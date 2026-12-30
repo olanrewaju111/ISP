@@ -53,6 +53,30 @@ function check(label: string, cond: unknown, detail?: unknown): boolean {
   return ok;
 }
 
+type CoaLogCapture = { events: Record<string, unknown>[]; restore: () => void };
+function captureCoaLogEvents(): CoaLogCapture {
+  const events: Record<string, unknown>[] = [];
+  const original = { log: console.log, warn: console.warn, error: console.error };
+  const collect = (args: unknown[]) => {
+    for (const arg of args) {
+      if (typeof arg !== "string" || !arg.startsWith("{")) continue;
+      try {
+        const parsed = JSON.parse(arg) as Record<string, unknown>;
+        if (parsed.category === "radius" && typeof parsed.event === "string" && parsed.event.startsWith("radius.coa.")) {
+          events.push(parsed);
+        }
+      } catch { /* ordinary console output is not a structured event */ }
+    }
+  };
+  console.log = (...args: Parameters<typeof console.log>) => { collect(args); original.log(...args); };
+  console.warn = (...args: Parameters<typeof console.warn>) => { collect(args); original.warn(...args); };
+  console.error = (...args: Parameters<typeof console.error>) => { collect(args); original.error(...args); };
+  return {
+    events,
+    restore: () => { console.log = original.log; console.warn = original.warn; console.error = original.error; },
+  };
+}
+
 async function api(path: string, init?: RequestInit) {
   // Cookie-authenticated mutations must carry the same-origin proof enforced by
   // the production API. Keep the harness honest instead of bypassing that guard.
@@ -776,11 +800,29 @@ try {
 
   // -------------------------------------------------------- 8. RADIUS CoA leg (RADIUS_COA)
   await db.nASDevice.update({ where: { id: bench.id }, data: { apiBaseUri: null, apiUsername: null, apiSecret: null } });
+  // Enable only the RADIUS category in this isolated lab process so lifecycle
+  // events can be asserted without changing the separately running app.
+  process.env.HFX_LOG_ENABLED = "1";
+  process.env.HFX_LOG_RADIUS_ENABLED = "1";
+  process.env.HFX_LOG_FINGERPRINT_SECRET = "a".repeat(64);
+  const speedLogs = captureCoaLogEvents();
   const speed = await dispatchEnforcement({
     operation: "COA_SPEED_CHANGE", nasDeviceId: bench.id, subscriptionId: undefined,
     networkIdentity: CLIENT_MAC, radiusUserName: code, sessionKey: sid,
     downloadKbps: 8192, uploadKbps: 2048, detail: "Bench speed change (plan upgrade)",
   });
+  speedLogs.restore();
+  const speedEventNames = speedLogs.events.map(event => event.event);
+  const speedEventJson = JSON.stringify(speedLogs.events);
+  check("CoA structured lifecycle emits correlated request-start and validated ACK events",
+    speedEventNames.includes("radius.coa.request_started") && speedEventNames.includes("radius.coa.ack_validated")
+      && speedLogs.events.every(event => event.correlationId === speed.correlationId),
+    speedLogs.events);
+  check("CoA structured events include a keyed NAS fingerprint and exclude raw NAS/subscriber/session/secret values",
+    speedLogs.events.some(event => typeof event.nasFingerprint === "string" && /^[0-9a-f]{16}$/.test(String(event.nasFingerprint)))
+      && !speedEventJson.includes("127.0.0.1") && !speedEventJson.includes(COA_SECRET)
+      && !speedEventJson.includes(code) && !speedEventJson.includes(sid) && !speedEventJson.includes(CLIENT_MAC),
+    speedLogs.events);
   check("RADIUS CoA speed change → validated CoA-ACK (Response Authenticator per RFC 5176 §4.2)",
     speed.status === "SUCCESS" && speed.adapter === "RADIUS_COA" && /CoA-ACK/.test(speed.detail), speed);
   const st1 = await simStatus();
@@ -795,11 +837,16 @@ try {
     { returned: { correlationId: speed.correlationId, durationMs: speed.durationMs }, persisted: log1 });
 
   // -------------------------------------------------------- 9. CoA negative: unknown session NAKs
+  const nakLogs = captureCoaLogEvents();
   const bad = await dispatchEnforcement({
     operation: "DISCONNECT", nasDeviceId: bench.id,
     radiusUserName: "unknown-voucher", sessionKey: "unknown-session",
     detail: "Bench negative — session that never existed",
   });
+  nakLogs.restore();
+  check("authenticated Disconnect-NAK is visible as a correlated structured failure",
+    nakLogs.events.some(event => event.event === "radius.coa.nak_validated" && event.correlationId === bad.correlationId),
+    nakLogs.events);
   const badLog = await db.enforcementLog.findFirst({ where: { nasDeviceId: bench.id, operation: "DISCONNECT", status: "FAILED" }, orderBy: { createdAt: "desc" } });
   check("CoA Disconnect for an unknown session → NAK → dispatch recorded FAILED (BR-037, never a silent success)",
     bad.status === "FAILED" && bad.adapter === "RADIUS_COA" && badLog?.status === "FAILED", bad);
@@ -809,10 +856,15 @@ try {
     { returned: bad, persisted: badLog });
 
   // -------------------------------------------------------- 10. CoA disconnect of the live session
+  const disconnectLogs = captureCoaLogEvents();
   const disc = await dispatchEnforcement({
     operation: "DISCONNECT", nasDeviceId: bench.id,
     radiusUserName: code, sessionKey: sid, detail: "Bench disconnect (FUP BLOCK emulation)",
   });
+  disconnectLogs.restore();
+  check("Disconnect-ACK is separately recorded with the same enforcement correlation ID",
+    disconnectLogs.events.some(event => event.event === "radius.coa.ack_validated" && event.correlationId === disc.correlationId),
+    disconnectLogs.events);
   check("RADIUS CoA Disconnect → Disconnect-ACK, NAS closes the hotspot session", disc.status === "SUCCESS" && disc.adapter === "RADIUS_COA", disc);
   let stopped: { status: string; sessionTimeSec: number } | null = null;
   for (let i = 0; i < 15; i++) {
