@@ -13,6 +13,7 @@ import { newCorrelationId } from "@/lib/audit";
 import { buildSocialRuleset, socialRuleComment } from "@/lib/social-bundles";
 import { fetchPinnedNasHttp } from "@/lib/pinned-http";
 import { decryptNasSecret } from "@/lib/nas-credentials";
+import { fingerprintLogValue, logEvent } from "@/lib/observability";
 
 export type RouterOsDisconnectTarget =
   | { kind: "PPPOE_USERNAME"; value: string }
@@ -142,12 +143,40 @@ function assertMikrotikCoaSecretShape(vendor: string, coaSecret: string): void {
   }
 }
 
-function sendCoa(nasIp: string, port: number, secret: string, packet: Buffer, expectAck: number, expectNak: number, timeoutMs = 5000): Promise<void> {
+type CoaLogContext = { correlationId: string; operation: string; nasFingerprint: string | null };
+
+/** Logging is deliberately best-effort: observability must never change NAS enforcement outcomes. */
+function emitCoaEvent(level: "debug" | "info" | "warn" | "error", event: string, data: Record<string, unknown>): void {
+  try { logEvent(level, "radius", event, data); } catch { /* never mask the NAS result */ }
+}
+
+function sendCoa(
+  nasIp: string,
+  port: number,
+  secret: string,
+  packet: Buffer,
+  expectAck: number,
+  expectNak: number,
+  timeoutMs = 5000,
+  context?: CoaLogContext,
+): Promise<void> {
   return new Promise((resolve, reject) => {
+    const startedAt = Date.now();
+    let invalidPeerResponses = 0;
+    let invalidAuthenticatorResponses = 0;
+    const eventContext = context ?? { correlationId: "unavailable", operation: "UNKNOWN", nasFingerprint: fingerprintLogValue(nasIp) };
+    emitCoaEvent("info", "radius.coa.request_started", {
+      ...eventContext, requestCode: packet[0], expectedAckCode: expectAck, expectedNakCode: expectNak,
+      timeoutMs,
+    });
     const sock = createSocket("udp4");
     const requestAuth = packet.subarray(4, 20); // Request Authenticator we sent
     const timer = setTimeout(() => {
       try { sock.close(); } catch { /* already closed */ }
+      emitCoaEvent("warn", "radius.coa.response_timeout", {
+        ...eventContext, durationMs: Date.now() - startedAt, timeoutMs,
+        invalidPeerResponses, invalidAuthenticatorResponses,
+      });
       reject(new Error(`CoA timeout after ${timeoutMs}ms — no validated ACK from ${nasIp}:${port}`));
     }, timeoutMs);
     sock.on("message", (msg: Buffer, rinfo: RemoteInfo) => {
@@ -155,24 +184,50 @@ function sendCoa(nasIp: string, port: number, secret: string, packet: Buffer, ex
         // RFC 5176: validate the Response Authenticator before trusting ACK/NAK.
         // Spoofed or corrupt datagrams are silently ignored — keep listening for
         // the genuine reply until the timeout closes the window.
-        if (!coaResponsePeerMatches(nasIp, rinfo.address)) return;
-        if (!coaAckAuthenticatorValid(msg, requestAuth, secret, packet[1])) return;
+        if (!coaResponsePeerMatches(nasIp, rinfo.address)) {
+          invalidPeerResponses++;
+          return;
+        }
+        if (!coaAckAuthenticatorValid(msg, requestAuth, secret, packet[1])) {
+          invalidAuthenticatorResponses++;
+          return;
+        }
         clearTimeout(timer);
         try { sock.close(); } catch { /* already closed */ }
-        if (msg[0] === expectAck) resolve(); // CoA-ACK / Disconnect-ACK
-        else reject(new Error(`CoA-NAK from NAS (code ${msg[0]}, authenticator verified) — attributes not applied`));
+        const durationMs = Date.now() - startedAt;
+        if (msg[0] === expectAck) {
+          emitCoaEvent("info", "radius.coa.ack_validated", {
+            ...eventContext, responseCode: msg[0], durationMs,
+            invalidPeerResponses, invalidAuthenticatorResponses,
+          });
+          resolve(); // CoA-ACK / Disconnect-ACK
+        } else {
+          emitCoaEvent("warn", "radius.coa.nak_validated", {
+            ...eventContext, responseCode: msg[0], durationMs,
+            invalidPeerResponses, invalidAuthenticatorResponses,
+          });
+          reject(new Error(`CoA-NAK from NAS (code ${msg[0]}, authenticator verified) — attributes not applied`));
+        }
       }
       // other codes: ignore and keep listening
     });
     sock.on("error", (err) => {
       clearTimeout(timer);
       try { sock.close(); } catch { /* already closed */ }
+      emitCoaEvent("error", "radius.coa.transport_failed", {
+        ...eventContext, durationMs: Date.now() - startedAt,
+        errorName: err instanceof Error ? err.name : "unknown",
+      });
       reject(err);
     });
     sock.send(packet, port, nasIp, (err) => {
       if (err) {
         clearTimeout(timer);
         try { sock.close(); } catch { /* already closed */ }
+        emitCoaEvent("error", "radius.coa.transport_failed", {
+          ...eventContext, durationMs: Date.now() - startedAt,
+          errorName: err instanceof Error ? err.name : "unknown",
+        });
         reject(err);
       }
     });
@@ -662,6 +717,8 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
         packet,
         disconnect ? DISCONNECT_ACK : COA_ACK,
         disconnect ? DISCONNECT_NAK : COA_NAK,
+        5000,
+        { correlationId, operation: opts.operation, nasFingerprint: fingerprintLogValue(device.ipAddress) },
       );
 
       outcome.status = "SUCCESS";
@@ -763,6 +820,8 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
         packet,
         disconnect ? DISCONNECT_ACK : COA_ACK,
         disconnect ? DISCONNECT_NAK : COA_NAK,
+        5000,
+        { correlationId, operation: opts.operation, nasFingerprint: fingerprintLogValue(device.ipAddress) },
       );
 
       outcome.status = "SUCCESS";
