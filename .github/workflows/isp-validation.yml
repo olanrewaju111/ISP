@@ -898,8 +898,10 @@ jobs:
           INFRASTRUCTURE_RESULT: ${{ needs.infrastructure.result }}
         run: |
           set -eu
-          printf 'targeted-lint=%s\\nflutter-analysis=%s\\napplication=%s\\ninfrastructure=%s\\n' \\
-            "$TARGETED_LINT_RESULT" "$FLUTTER_ANALYSIS_RESULT" "$APPLICATION_RESULT" "$INFRASTRUCTURE_RESULT"
+          echo "targeted-lint=$TARGETED_LINT_RESULT"
+          echo "flutter-analysis=$FLUTTER_ANALYSIS_RESULT"
+          echo "application=$APPLICATION_RESULT"
+          echo "infrastructure=$INFRASTRUCTURE_RESULT"
           test "$TARGETED_LINT_RESULT" = success
           test "$FLUTTER_ANALYSIS_RESULT" = success
           test "$APPLICATION_RESULT" = success
