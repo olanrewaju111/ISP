@@ -5,7 +5,7 @@
 import { NextRequest } from "next/server";
 import { requirePermission, handle, ok, ApiError, listPage, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
+import { audit, newCorrelationId } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { maxNumericSuffix } from "@/lib/sequence";
 import { staffFundingIdempotencyKey } from "@/lib/staff-funding-idempotency";
@@ -153,6 +153,7 @@ export async function POST(req: NextRequest) {
 
     // FR-PAY-001: provider call happens after the record exists so provider
     // responses (including failures) stay reconcilable (FR-PAY-007).
+    const correlationId = newCorrelationId("payment-init");
     let initiation;
     try {
       initiation = await adapter.initiate({
@@ -162,7 +163,7 @@ export async function POST(req: NextRequest) {
         purpose: "WALLET_FUNDING",
         customer: { name: acct.customer.name, email: acct.customer.email, phone: acct.customer.phone },
         redirectUrl: body.redirectUrl ? String(body.redirectUrl) : "/",
-        correlationId: `payment-init-${payment.id}`,
+        correlationId,
       });
     } catch (err) {
       const failure = safePaymentInitiationFailure(err);
