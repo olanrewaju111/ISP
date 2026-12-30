@@ -114,9 +114,7 @@ export async function POST(req: NextRequest) {
   const correlationId = newCorrelationId("payment-reconcile");
 
   safeLog("info", "payment.reconciliation.started", { correlationId, limit });
-  let payments: Awaited<ReturnType<typeof db.payment.findMany>>;
-  try {
-    payments = await db.payment.findMany({
+  const loadPayments = () => db.payment.findMany({
     where: {
       provider: { in: ["FLUTTERWAVE", "OPAY"] },
       OR: [
@@ -144,8 +142,10 @@ export async function POST(req: NextRequest) {
       purpose: true,
       createdAt: true,
       updatedAt: true,
-    },
-    });
+  });
+  let payments: Awaited<ReturnType<typeof loadPayments>>;
+  try {
+    payments = await loadPayments();
   } catch (error) {
     safeLog("error", "payment.reconciliation.query_failed", {
       correlationId,
