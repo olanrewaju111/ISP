@@ -10,6 +10,7 @@ The structured application logger is disabled by default. Enable it in a control
     HFX_LOG_DATABASE_ENABLED=0
     HFX_LOG_PROCESS_ENABLED=1
     HFX_LOG_CRON_ENABLED=1
+    HFX_LOG_RADIUS_ENABLED=1
     HFX_LOG_SERVICE=myworldconnect-staging
 
 Keep HFX_LOG_REDACT_SENSITIVE=1 in production. Do not disable production redaction. Database query timing/fingerprinting runs only when database debug logging is explicitly enabled; raw SQL and parameter values are never emitted.
@@ -24,6 +25,7 @@ If the key is missing or malformed, fingerprints are omitted rather than generat
 - The Next.js proxy generates/validates UUIDv4 request correlation and forwards it as X-MWC-Trace-Id. Shared API handlers log response status, sanitized redirect location, content type/cache policy and duration; they return the validated trace ID in the response header.
 - Captive portal voucher-connect and MikroTik CHAP hand-back events use the same validated trace ID across the flow. They use bounded JSON parsing and structured stage events; they do not create multiple durable audit rows per public request.
 - RADIUS authorize/accounting REST requests emit structured, correlated lifecycle events. Subscriber, session, MAC and IP identifiers are fingerprinted or masked; raw credentials, CHAP values and packet bodies are not logged.
+- Outbound RFC 5176 CoA/Disconnect emits `radius.coa.request_started`, `radius.coa.ack_validated`, `radius.coa.nak_validated`, `radius.coa.response_timeout` and `radius.coa.transport_failed`. Events carry the enforcement correlation ID, operation, request/response code, duration and (only when the dedicated fingerprint key is configured) a keyed NAS-IP fingerprint. Rejected peer/authenticator response counts are aggregated until timeout; individual hostile datagrams are never logged.
 - Scheduled workers emit bounded lifecycle events for claim, success, retry, escalation and duration. Provider/transport errors are reduced to safe error classes or application-owned reasons.
 - NAS management health is separate from RADIUS activity. Successful RouterOS REST probes update managementLastSeenAt only; lastSeenAt remains tied to RADIUS/control-plane activity and operator-managed ONLINE/OFFLINE status is never auto-mutated.
 - Optional RouterOS syslog is collected by Vector and stored in local Loki. Loki query access is loopback-only; UDP/5514 is bound to the private management interface and must be firewalled to exact registered NAS source IPs. NAS IP and router identity remain JSON fields, not Loki labels.
