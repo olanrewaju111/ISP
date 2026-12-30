@@ -458,6 +458,7 @@ export async function initiatePortalPurchase(opts: {
       purpose: portalPurchasePurpose(product.code),
       customer: { name: `Hotspot walk-in ${identity}`, email: null, phone: null },
       redirectUrl: opts.redirectUrl ? withReturnParams(opts.redirectUrl, reference, token) : undefined,
+      correlationId: correlation,
     });
   } catch (err) {
     const failure = safePaymentInitiationFailure(err);
