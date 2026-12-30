@@ -283,9 +283,11 @@ describe("OPay registry wiring", () => {
 
   test("propagates payment correlation into provider lifecycle logs without logging the merchant reference", async () => {
     const envKeys = ["HFX_LOG_ENABLED", "HFX_LOG_PROVIDER_ENABLED", "HFX_LOG_LEVEL"] as const;
-    const previous = new Map(envKeys.map((key) => [key, process.env[key]]));
+    const previous = new Map<string, string | undefined>();
+    for (const key of envKeys) previous.set(key, process.env[key]);
     const lines: string[] = [];
     const originalLog = console.log, originalWarn = console.warn, originalError = console.error;
+    const originalFetch = globalThis.fetch;
     process.env.HFX_LOG_ENABLED = "1";
     process.env.HFX_LOG_PROVIDER_ENABLED = "1";
     process.env.HFX_LOG_LEVEL = "debug";
@@ -310,6 +312,7 @@ describe("OPay registry wiring", () => {
       expect(lines.join("\n")).not.toContain(PRIV);
     } finally {
       console.log = originalLog; console.warn = originalWarn; console.error = originalError;
+      globalThis.fetch = originalFetch;
       for (const [key, value] of previous) {
         if (value === undefined) delete process.env[key]; else process.env[key] = value;
       }
