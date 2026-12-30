@@ -121,6 +121,7 @@ export async function POST(req: NextRequest) {
         purpose: "WALLET_FUNDING",
         customer: { name: ctx.account.customer.name, email: ctx.portalUser.email, phone: ctx.portalUser.phone ?? ctx.account.customer.phone },
         redirectUrl: body.redirectUrl ? String(body.redirectUrl) : "/",
+        correlationId: `payment-init-${payment.id}`,
       });
     } catch (err) {
       const failure = safePaymentInitiationFailure(err);
