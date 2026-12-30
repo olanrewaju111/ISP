@@ -83,6 +83,10 @@ async function finishPaymentLease(lease: { key: string; value: string }, termina
   });
 }
 
+function safeLog(level: "info" | "warn" | "error", event: string, data: Record<string, unknown> = {}): void {
+  try { logEvent(level, "provider", event, data); } catch { /* observability must not affect reconciliation */ }
+}
+
 function json(status: number, body: Record<string, unknown>) {
   return NextResponse.json(body, {
     status,
@@ -109,7 +113,7 @@ export async function POST(req: NextRequest) {
   const pendingBefore = new Date(now - PENDING_STALE_MS);
   const correlationId = newCorrelationId("payment-reconcile");
 
-  logEvent("info", "provider", "payment.reconciliation.started", { correlationId, limit });
+  safeLog("info", "payment.reconciliation.started", { correlationId, limit });
   let payments: Awaited<ReturnType<typeof db.payment.findMany>>;
   try {
     payments = await db.payment.findMany({
@@ -143,7 +147,7 @@ export async function POST(req: NextRequest) {
     },
     });
   } catch (error) {
-    logEvent("error", "provider", "payment.reconciliation.query_failed", {
+    safeLog("error", "payment.reconciliation.query_failed", {
       correlationId,
       errorName: error instanceof Error ? error.name : "UnknownError",
     });
@@ -266,7 +270,7 @@ export async function POST(req: NextRequest) {
       }
     } catch (error) {
       counts.errors++;
-      logEvent("error", "provider", "payment.reconciliation.item_failed", {
+      safeLog("error", "payment.reconciliation.item_failed", {
         correlationId,
         paymentId: payment.id,
         provider: payment.provider,
@@ -275,7 +279,7 @@ export async function POST(req: NextRequest) {
     } finally {
       if (lease) {
         try { await finishPaymentLease(lease, terminal); } catch {
-          logEvent("warn", "provider", "payment.reconciliation.lease_release_failed", {
+          safeLog("warn", "payment.reconciliation.lease_release_failed", {
             correlationId,
             paymentId: payment.id,
           });
@@ -284,6 +288,6 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  logEvent("info", "provider", "payment.reconciliation.completed", { correlationId, ...counts });
+  safeLog("info", "payment.reconciliation.completed", { correlationId, ...counts });
   return json(200, { ok: true, correlationId, ...counts });
 }
