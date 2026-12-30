@@ -8,6 +8,7 @@ import { runFupSweep } from "@/lib/fup";
 import { runRolloverSweep } from "@/lib/rollover";
 import { sendNotification } from "@/lib/notifications";
 import { derivedSpendKobo } from "@/lib/advertising";
+import { logEvent } from "@/lib/observability";
 
 export type ProcessorReport = {
   correlationId: string;
@@ -200,6 +201,11 @@ async function runReportMaterialisation(correlationId: string): Promise<{ snapsh
 
 export async function runAllProcessors(): Promise<ProcessorReport> {
   const correlationId = newCorrelationId("ops");
+  const startedAt = Date.now();
+  const safeLog = (level: "info" | "error", event: string, data: Record<string, unknown> = {}) => {
+    try { logEvent(level, "process", event, { correlationId, ...data }); } catch { /* observability must never change processor outcomes */ }
+  };
+  safeLog("info", "processor.run.started");
   try {
     // Sequential execution: SQLite serialises writes, concurrent processor chains
     // contend for the single writer lock (P1008 timeouts under Promise.all).
@@ -231,8 +237,26 @@ export async function runAllProcessors(): Promise<ProcessorReport> {
       actor: null, action: "PROCESSOR_RUN_COMPLETED", entityType: "ProcessorRun", entityId: correlationId,
       after: report, source: "processor", correlationId,
     }).catch(() => console.error(JSON.stringify({ event: "PROCESSOR_AUDIT_WRITE_FAILED", correlationId, action: "PROCESSOR_RUN_COMPLETED" })));
+    safeLog("info", "processor.run.completed", {
+      durationMs: Date.now() - startedAt,
+      activationCount: activation.activated,
+      renewalAttempted: renewal.attempted,
+      renewalFailed: renewal.failed,
+      expiredSubscriptions: expiry.expired,
+      accountingSessions: accounting.sessions,
+      fupEvaluated: fup.evaluated,
+      fupEnforced: fup.enforced,
+      paymentExpired: paymentExpiry.expired,
+      voucherExpired: voucherExpiry.expired,
+      ticketEscalated: ticketSla.escalated,
+      adCampaignsEnded: adCampaignSweep.endedExpired + adCampaignSweep.endedExhausted,
+    });
     return report;
   } catch (err) {
+    safeLog("error", "processor.run.failed", {
+      durationMs: Date.now() - startedAt,
+      errorName: err instanceof Error ? err.name : "UnknownError",
+    });
     await audit({
       actor: null, action: "PROCESSOR_RUN_FAILED", entityType: "ProcessorRun", entityId: correlationId,
       after: { error: err instanceof Error ? err.message.slice(0, 240) : "unknown" },
