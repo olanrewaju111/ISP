@@ -83,7 +83,7 @@ export async function POST(req: NextRequest) {
   }
 
   // 3. FR-PAY-003: confirm server-to-server with Flutterwave before money moves.
-  const verification = await flutterwaveAdapter.verifyTransaction(reference);
+  const verification = await flutterwaveAdapter.verifyTransaction(reference, { correlationId, operation: "verification" });
   if (!verification.verified) {
     logEvent("warn", "provider", "flutterwave.webhook.verification_failed", { requestId, correlationId, durationMs: Date.now() - started });
     const providerStatus = String(data.status ?? verification.status ?? "unknown");
@@ -176,7 +176,7 @@ export async function POST(req: NextRequest) {
       try {
         const adapter = getAdapter("FLUTTERWAVE");
         outcome = adapter.refundTransaction && adapter.isConfigured() && verification.providerRef
-          ? await adapter.refundTransaction(verification.providerRef, verification.amount)
+          ? await adapter.refundTransaction(verification.providerRef, verification.amount, { correlationId, operation: "refund" })
           : { status: "REJECTED", reason: "Automated provider refund is unavailable; manual reconciliation required" };
       } catch {
         outcome = { status: "UNKNOWN", reason: "Provider refund outcome is unknown; reconciliation is required" };

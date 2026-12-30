@@ -6,7 +6,7 @@ import { NextRequest } from "next/server";
 import { handle, ok, ApiError, money2dp } from "@/lib/api";
 import { requireCustomer } from "@/lib/customer-auth";
 import { db } from "@/lib/db";
-import { audit } from "@/lib/audit";
+import { audit, newCorrelationId } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { safePaymentInitiationFailure } from "@/lib/payment-errors";
@@ -112,6 +112,7 @@ export async function POST(req: NextRequest) {
     if (!payment) throw new ApiError("PROVIDER_ERROR", "Could not allocate a payment reference, please retry", 503);
     const reference = payment.reference;
 
+    const correlationId = newCorrelationId("payment-init");
     let initiation;
     try {
       initiation = await adapter.initiate({
@@ -121,6 +122,7 @@ export async function POST(req: NextRequest) {
         purpose: "WALLET_FUNDING",
         customer: { name: ctx.account.customer.name, email: ctx.portalUser.email, phone: ctx.portalUser.phone ?? ctx.account.customer.phone },
         redirectUrl: body.redirectUrl ? String(body.redirectUrl) : "/",
+        correlationId,
       });
     } catch (err) {
       const failure = safePaymentInitiationFailure(err);

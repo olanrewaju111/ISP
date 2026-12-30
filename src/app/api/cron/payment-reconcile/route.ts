@@ -158,7 +158,7 @@ export async function POST(req: NextRequest) {
         continue;
       }
 
-      const verification = await adapter.verifyTransaction(payment.reference);
+      const verification = await adapter.verifyTransaction(payment.reference, { correlationId, operation: "verification" });
       const disposition = paymentReconciliationDisposition(payment.provider, verification.status);
 
       if (disposition === "SETTLE_SUCCESS") {

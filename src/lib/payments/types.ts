@@ -38,6 +38,11 @@ export type VerificationResult = {
   raw?: unknown;
 };
 
+export type ProviderCallContext = {
+  correlationId?: string;
+  operation?: "initiation" | "verification" | "refund";
+};
+
 export type RefundResult = {
   /** SUBMITTED means the provider accepted the request, not that money was returned. */
   status: "SUBMITTED" | "REJECTED" | "UNKNOWN";
@@ -54,7 +59,7 @@ export interface PaymentProviderAdapter {
   configSummary(): { code: string; label: string; real: boolean; mode: ProviderMode; configured: boolean; hint?: string };
   initiate(ctx: InitiateContext): Promise<ProviderInitiation>;
   verifyWebhook(headers: Record<string, string>, rawBody: string): WebhookVerdict;
-  verifyTransaction(reference: string): Promise<VerificationResult>;
+  verifyTransaction(reference: string, context?: ProviderCallContext): Promise<VerificationResult>;
   /** Optional refund rail. SUBMITTED is not proof of settlement; UNKNOWN must remain reserved for reconciliation. */
-  refundTransaction?(reference: string, amountKobo?: number): Promise<RefundResult>;
+  refundTransaction?(reference: string, amountKobo?: number, context?: ProviderCallContext): Promise<RefundResult>;
 }

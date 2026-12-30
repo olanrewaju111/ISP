@@ -36,6 +36,7 @@ import type {
   PaymentProviderAdapter,
   ProviderInitiation,
   ProviderMode,
+  ProviderCallContext,
   VerificationResult,
   WebhookVerdict,
 } from "./types";
@@ -272,11 +273,11 @@ export function mapOpayStatus(
   };
 }
 
-async function opayFetch(path: string, bodyJson: string, bearer: string): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
+async function opayFetch(path: string, bodyJson: string, bearer: string, context: ProviderCallContext = {}): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
   const callId = randomUUID();
   const started = Date.now();
   const endpoint = path.split("?")[0];
-  logEvent("debug", "provider", "opay.request_started", { callId, method: "POST", endpoint });
+  logEvent("debug", "provider", "opay.request_started", { callId, correlationId: context.correlationId, operation: context.operation, method: "POST", endpoint });
   let res: Response;
   try {
     res = await fetch(`${baseUrl()}${path}`, {
@@ -292,7 +293,7 @@ async function opayFetch(path: string, bodyJson: string, bearer: string): Promis
     });
   } catch (error) {
     logEvent("error", "provider", "opay.request_failed", {
-      callId, method: "POST", endpoint, durationMs: Date.now() - started,
+      callId, correlationId: context.correlationId, operation: context.operation, method: "POST", endpoint, durationMs: Date.now() - started,
       errorName: error instanceof Error ? error.name : "unknown",
     });
     throw error;
@@ -304,7 +305,7 @@ async function opayFetch(path: string, bodyJson: string, bearer: string): Promis
     body = { code: "PARSE", message: `Unparseable provider response (HTTP ${res.status})` };
   }
   logEvent(res.ok ? "info" : "warn", "provider", "opay.response_received", {
-    callId, method: "POST", endpoint, httpStatus: res.status, durationMs: Date.now() - started,
+    callId, correlationId: context.correlationId, operation: context.operation, method: "POST", endpoint, httpStatus: res.status, durationMs: Date.now() - started,
   });
   return { ok: res.ok, status: res.status, body };
 }
@@ -360,7 +361,7 @@ class OpayAdapter implements PaymentProviderAdapter {
       callbackUrl: base ? `${base}/api/payments/opay/webhook` : undefined,
     });
     // cashier/create auth = the PUBLIC key as bearer (per the OPay Cashier API).
-    const res = await opayFetch("/cashier/create", sortedJson(payload), publicKey());
+    const res = await opayFetch("/cashier/create", sortedJson(payload), publicKey(), { correlationId: ctx.correlationId, operation: "initiation" });
     if (!res.ok || res.body.code !== "00000") {
       const e = new Error(
         `OPay cashier rejected the order: ${String((res.body.message as string) ?? res.body.reason ?? `HTTP ${res.status}`)}`,
@@ -467,7 +468,7 @@ class OpayAdapter implements PaymentProviderAdapter {
    * server-to-server. Status auth = HMAC-SHA512(sorted body, PRIVATE_KEY) as
    * the bearer token plus the MerchantId header.
    */
-  async verifyTransaction(reference: string): Promise<VerificationResult> {
+  async verifyTransaction(reference: string, context: ProviderCallContext = {}): Promise<VerificationResult> {
     if (!this.isConfigured()) {
       return { verified: false, status: "UNCONFIGURED", reason: "OPay keys not configured" };
     }
@@ -482,6 +483,7 @@ class OpayAdapter implements PaymentProviderAdapter {
       "/cashier/status",
       sortedJson(body),
       opayHmac(sortedJson(body), privateKey()),
+      { ...context, operation: context.operation ?? "verification" },
     );
 
     if (!res.ok || res.body.code !== "00000") {

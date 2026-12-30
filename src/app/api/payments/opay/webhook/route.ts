@@ -170,7 +170,7 @@ export async function POST(req: NextRequest) {
   }
 
   // Server-to-server verification is authoritative; the callback alone never moves money.
-  const verification = await opayAdapter.verifyTransaction(reference);
+  const verification = await opayAdapter.verifyTransaction(reference, { correlationId, operation: "verification" });
 
   if (!verification.verified) {
     logEvent("warn", "provider", "opay.webhook.verification_failed", { requestId, correlationId, durationMs: Date.now() - started });

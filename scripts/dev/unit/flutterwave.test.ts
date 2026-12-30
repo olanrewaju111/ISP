@@ -226,4 +226,40 @@ describe("Flutterwave server-to-server transaction verification", () => {
     expect((await flutterwaveAdapter.verifyTransaction("PAY-UNIT-8")).status).toBe("UNCONFIGURED");
     expect(called).toBe(false);
   });
+
+  test("propagates payment correlation into provider lifecycle logs without logging the merchant reference", async () => {
+    const envKeys = ["HFX_LOG_ENABLED", "HFX_LOG_PROVIDER_ENABLED", "HFX_LOG_LEVEL"] as const;
+    const previous = new Map<string, string | undefined>();
+    for (const key of envKeys) previous.set(key, process.env[key]);
+    const lines: string[] = [];
+    const originalLog = console.log, originalWarn = console.warn, originalError = console.error;
+    process.env.HFX_LOG_ENABLED = "1";
+    process.env.HFX_LOG_PROVIDER_ENABLED = "1";
+    process.env.HFX_LOG_LEVEL = "debug";
+    console.log = ((line: string) => lines.push(String(line))) as typeof console.log;
+    console.warn = ((line: string) => lines.push(String(line))) as typeof console.warn;
+    console.error = ((line: string) => lines.push(String(line))) as typeof console.error;
+    try {
+      globalThis.fetch = (async () => jsonResponse({
+        status: "success",
+        data: { tx_ref: "PAY-PRIVATE-REFERENCE", status: "successful", currency: "NGN", amount_charged: 100 },
+      })) as typeof fetch;
+      await flutterwaveAdapter.verifyTransaction("PAY-PRIVATE-REFERENCE", {
+        correlationId: "payment-correlation-unit-123", operation: "verification",
+      });
+      const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(events.some((event) => event.event === "flutterwave.request_started" &&
+        event.correlationId === "payment-correlation-unit-123" && event.operation === "verification")).toBe(true);
+      expect(events.some((event) => event.event === "flutterwave.response_received" &&
+        event.correlationId === "payment-correlation-unit-123")).toBe(true);
+      expect(lines.join("\n")).not.toContain("PAY-PRIVATE-REFERENCE");
+      expect(lines.join("\n")).not.toContain(TEST_KEY);
+    } finally {
+      console.log = originalLog; console.warn = originalWarn; console.error = originalError;
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+    }
+  });
+
 });

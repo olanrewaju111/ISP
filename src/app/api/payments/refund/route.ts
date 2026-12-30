@@ -6,7 +6,7 @@ import { NextRequest } from "next/server";
 import type { Prisma } from "@/lib/prisma-client";
 import { requirePermission, handle, ok, ApiError, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
-import { auditInTx, audit } from "@/lib/audit";
+import { auditInTx, audit, newCorrelationId } from "@/lib/audit";
 import { getAdapter } from "@/lib/payments";
 import { creditWalletInTx, debitWalletInTx, WalletError, notifyAccount } from "@/lib/wallet";
 import { remainingRefundableKobo, refundDispatchClaimable } from "@/lib/payments/refund-lifecycle";
@@ -70,7 +70,7 @@ function refundPayload(refund: {
  * external request. Once claimed, the row moves to UNKNOWN before network I/O,
  * so a crash or timeout can never cause an automatic duplicate provider call.
  */
-async function dispatchPendingProviderRefund(refundId: string, actorId: string) {
+async function dispatchPendingProviderRefund(refundId: string, actorId: string, correlationId = newCorrelationId("refund")) {
   const claim = await db.$transaction(async (tx) => {
     const refund = await tx.refund.findUnique({
       where: { id: refundId },
@@ -111,7 +111,7 @@ async function dispatchPendingProviderRefund(refundId: string, actorId: string) 
     if (!adapter.refundTransaction || !adapter.isConfigured()) {
       outcome = { status: "REJECTED", reason: "Provider refund rail is unavailable" };
     } else {
-      outcome = await adapter.refundTransaction(providerRef!, refund.amount);
+      outcome = await adapter.refundTransaction(providerRef!, refund.amount, { correlationId, operation: "refund" });
     }
   } catch {
     outcome = { status: "UNKNOWN", reason: "Provider refund outcome is unknown; reconciliation is required" };
@@ -353,7 +353,7 @@ export async function POST(req: NextRequest) {
     if (deduplicated) return ok({ refund: refundPayload(created), deduplicated: true });
     let result = created;
     if (providerCanSubmit) {
-      result = await dispatchPendingProviderRefund(created.id, user.userId) ?? created;
+      result = await dispatchPendingProviderRefund(created.id, user.userId, correlationId) ?? created;
     }
 
     await audit({
