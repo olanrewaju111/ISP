@@ -109,7 +109,10 @@ export async function POST(req: NextRequest) {
   const pendingBefore = new Date(now - PENDING_STALE_MS);
   const correlationId = newCorrelationId("payment-reconcile");
 
-  const payments = await db.payment.findMany({
+  logEvent("info", "provider", "payment.reconciliation.started", { correlationId, limit });
+  let payments: Awaited<ReturnType<typeof db.payment.findMany>>;
+  try {
+    payments = await db.payment.findMany({
     where: {
       provider: { in: ["FLUTTERWAVE", "OPAY"] },
       OR: [
@@ -138,7 +141,14 @@ export async function POST(req: NextRequest) {
       createdAt: true,
       updatedAt: true,
     },
-  });
+    });
+  } catch (error) {
+    logEvent("error", "provider", "payment.reconciliation.query_failed", {
+      correlationId,
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    });
+    return json(500, { ok: false, correlationId, error: "Payment reconciliation could not load candidates" });
+  }
 
   const counts = { examined: payments.length, claimed: 0, settled: 0, failed: 0, pending: 0, mismatched: 0, skipped: 0, errors: 0 };
 
