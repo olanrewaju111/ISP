@@ -142,6 +142,7 @@ export async function POST(req: NextRequest) {
       purpose: true,
       createdAt: true,
       updatedAt: true,
+    },
   });
   let payments: Awaited<ReturnType<typeof loadPayments>>;
   try {
