@@ -83,7 +83,7 @@ export async function POST(req: NextRequest) {
   }
 
   // 3. FR-PAY-003: confirm server-to-server with Flutterwave before money moves.
-  const verification = await flutterwaveAdapter.verifyTransaction(reference);
+  const verification = await flutterwaveAdapter.verifyTransaction(reference, { correlationId, operation: "verification" });
   if (!verification.verified) {
     logEvent("warn", "provider", "flutterwave.webhook.verification_failed", { requestId, correlationId, durationMs: Date.now() - started });
     const providerStatus = String(data.status ?? verification.status ?? "unknown");
