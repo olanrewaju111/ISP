@@ -12,8 +12,32 @@ import { GET as getRolePermissions, PUT as putRolePermissions } from "../../src/
 import { POST as createStaff, PATCH as updateStaff, DELETE as deleteStaff } from "../../src/app/api/staff/route";
 import { GET as getStaffSessions, POST as revokeStaffSession } from "../../src/app/api/staff/sessions/route";
 
-if (process.env.NODE_ENV === "production") throw new Error("RBAC route integration tests must never run in production");
-if (!process.env.DATABASE_URL?.startsWith("postgres")) throw new Error("RBAC route integration tests require PostgreSQL");
+// This test mutates roles, permissions, grants, users, sessions and audit rows.
+// Fail closed unless it is explicitly opted in to a loopback-only disposable DB.
+if (process.env.NODE_ENV === "production") {
+  throw new Error("RBAC route integration tests must never run in production");
+}
+if (process.env.RBAC_INTEGRATION_TEST_ALLOW_MUTATIONS !== "true") {
+  throw new Error("Set RBAC_INTEGRATION_TEST_ALLOW_MUTATIONS=true only for the dedicated disposable RBAC test database");
+}
+const integrationDatabaseUrl = process.env.DATABASE_URL;
+if (!integrationDatabaseUrl) throw new Error("DATABASE_URL is required");
+let integrationDatabase: URL;
+try {
+  integrationDatabase = new URL(integrationDatabaseUrl);
+} catch {
+  throw new Error("DATABASE_URL must be a valid PostgreSQL URL");
+}
+const integrationDatabaseName = decodeURIComponent(integrationDatabase.pathname.replace(/^\\/+/, ""));
+if (!["postgres:", "postgresql:"].includes(integrationDatabase.protocol)) {
+  throw new Error("RBAC route integration tests require PostgreSQL");
+}
+if (!["localhost", "127.0.0.1", "::1"].includes(integrationDatabase.hostname)) {
+  throw new Error("RBAC route integration tests may connect only to loopback PostgreSQL");
+}
+if (integrationDatabaseName !== "isp_rbac_routes") {
+  throw new Error("RBAC route integration tests may use only the dedicated isp_rbac_routes database");
+}
 
 const suffix = randomUUID().replace(/-/g, "").slice(0, 12);
 const fixturePassword = "CI-only-RBAC-password-NotForProduction-2026";
