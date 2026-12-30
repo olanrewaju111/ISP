@@ -28,7 +28,7 @@ try {
 } catch {
   throw new Error("DATABASE_URL must be a valid PostgreSQL URL");
 }
-const integrationDatabaseName = decodeURIComponent(integrationDatabase.pathname.replace(/^\\/+/, ""));
+const integrationDatabaseName = decodeURIComponent(integrationDatabase.pathname.replace(/^\/+/, ""));
 if (!["postgres:", "postgresql:"].includes(integrationDatabase.protocol)) {
   throw new Error("RBAC route integration tests require PostgreSQL");
 }
