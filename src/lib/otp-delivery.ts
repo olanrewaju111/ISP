@@ -144,8 +144,10 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
         actorId: null,
         actorName: "Customer", // never persist raw contact details in OTP audit metadata
         action: `OTP_${a.channel}${a.sent ? "" : "_FAILED"}`,
-        entityType: "CustomerPortalUser",
-        entityId: opts.customerAccountId ?? null,
+        entityType: opts.customerAccountId ? "CustomerPortalUser" : "OtpDelivery",
+        // AuditLog.entityId is required; use the opaque dispatch correlation ID
+        // when no customer account exists (e.g. password-reset lookup/budget probes).
+        entityId: opts.customerAccountId ?? correlationId,
         afterJson: JSON.stringify({ purpose, to: a.to, detail: a.detail }),
         source: "otp_delivery",
         correlationId,
