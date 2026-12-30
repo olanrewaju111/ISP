@@ -273,7 +273,6 @@ export async function POST(req: NextRequest) {
       counts.errors++;
       safeLog("error", "payment.reconciliation.item_failed", {
         correlationId,
-        paymentId: payment.id,
         provider: payment.provider,
         errorName: error instanceof Error ? error.name : "UnknownError",
       });
@@ -282,7 +281,6 @@ export async function POST(req: NextRequest) {
         try { await finishPaymentLease(lease, terminal); } catch {
           safeLog("warn", "payment.reconciliation.lease_release_failed", {
             correlationId,
-            paymentId: payment.id,
           });
         }
       }
