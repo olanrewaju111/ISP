@@ -571,10 +571,18 @@ jobs:
           NODE_ENV: test
           HFX_PORTAL_OTP_PEPPER: ci-only-not-a-production-secret-portal-otp-pepper-2026
         run: bun scripts/dev/verify-auth-session-concurrency.ts
-      - name: Exercise Super Admin RBAC and staff routes against PostgreSQL
+      - name: Prepare isolated PostgreSQL RBAC route database
         env:
-          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_advertising?schema=public
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_rbac_routes?schema=public
+        run: |
+          set -Eeuo pipefail
+          PGPASSWORD=ci psql -h 127.0.0.1 -U ci -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE isp_rbac_routes'
+          bunx prisma db push --schema prisma/schema.postgres.prisma --accept-data-loss
+      - name: Exercise Super Admin RBAC and staff routes against isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_rbac_routes?schema=public
           NODE_ENV: test
+          RBAC_INTEGRATION_TEST_ALLOW_MUTATIONS: "true"
         run: bun run test:integration:rbac
       - name: Prove safe RBAC catalogue provisioning on isolated PostgreSQL
         env:
