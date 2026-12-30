@@ -176,7 +176,7 @@ export async function POST(req: NextRequest) {
       try {
         const adapter = getAdapter("FLUTTERWAVE");
         outcome = adapter.refundTransaction && adapter.isConfigured() && verification.providerRef
-          ? await adapter.refundTransaction(verification.providerRef, verification.amount)
+          ? await adapter.refundTransaction(verification.providerRef, verification.amount, { correlationId, operation: "refund" })
           : { status: "REJECTED", reason: "Automated provider refund is unavailable; manual reconciliation required" };
       } catch {
         outcome = { status: "UNKNOWN", reason: "Provider refund outcome is unknown; reconciliation is required" };
