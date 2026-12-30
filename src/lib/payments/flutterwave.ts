@@ -17,6 +17,7 @@ import type {
   PaymentProviderAdapter,
   ProviderInitiation,
   ProviderMode,
+  ProviderCallContext,
   RefundResult,
   VerificationResult,
   WebhookVerdict,
@@ -46,12 +47,12 @@ function modeFor(key: string): ProviderMode {
   return key.endsWith("-X") ? "TEST" : "LIVE";
 }
 
-async function flwFetch(path: string, init?: RequestInit): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
+async function flwFetch(path: string, init?: RequestInit, context: ProviderCallContext = {}): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
   const callId = randomUUID();
   const started = Date.now();
   const method = init?.method ?? "GET";
   const endpoint = path.split("?")[0];
-  logEvent("debug", "provider", "flutterwave.request_started", { callId, method, endpoint });
+  logEvent("debug", "provider", "flutterwave.request_started", { callId, correlationId: context.correlationId, operation: context.operation, method, endpoint });
   let res: Response;
   try {
     res = await fetch(`${baseUrl()}${path}`, {
@@ -66,7 +67,7 @@ async function flwFetch(path: string, init?: RequestInit): Promise<{ ok: boolean
     });
   } catch (error) {
     logEvent("error", "provider", "flutterwave.request_failed", {
-      callId, method, endpoint, durationMs: Date.now() - started,
+      callId, correlationId: context.correlationId, operation: context.operation, method, endpoint, durationMs: Date.now() - started,
       errorName: error instanceof Error ? error.name : "unknown",
     });
     throw error;
@@ -78,7 +79,7 @@ async function flwFetch(path: string, init?: RequestInit): Promise<{ ok: boolean
     body = { status: "error", message: `Unparseable provider response (HTTP ${res.status})` };
   }
   logEvent(res.ok ? "info" : "warn", "provider", "flutterwave.response_received", {
-    callId, method, endpoint, httpStatus: res.status, durationMs: Date.now() - started,
+    callId, correlationId: context.correlationId, operation: context.operation, method, endpoint, httpStatus: res.status, durationMs: Date.now() - started,
   });
   return { ok: res.ok, status: res.status, body };
 }
@@ -137,7 +138,7 @@ class FlutterwaveAdapter implements PaymentProviderAdapter {
       },
       meta: { reference: ctx.reference, purpose: ctx.purpose },
     };
-    const res = await flwFetch("/v3/payments", { method: "POST", body: JSON.stringify(payload) });
+    const res = await flwFetch("/v3/payments", { method: "POST", body: JSON.stringify(payload) }, { correlationId: ctx.correlationId, operation: "initiation" });
     if (!res.ok || res.body.status !== "success") {
       const e = new Error(
         `Flutterwave checkout rejected: ${String((res.body.message as string) ?? `HTTP ${res.status}`)}`
@@ -187,11 +188,11 @@ class FlutterwaveAdapter implements PaymentProviderAdapter {
    * FR-PAY-003: never trust client success messages — confirm the transaction
    * server-to-server against Flutterwave before any money moves.
    */
-  async verifyTransaction(reference: string): Promise<VerificationResult> {
+  async verifyTransaction(reference: string, context: ProviderCallContext = {}): Promise<VerificationResult> {
     if (!this.isConfigured()) {
       return { verified: false, status: "UNCONFIGURED", reason: "Flutterwave secret key not configured" };
     }
-    const res = await flwFetch(`/v3/transactions/verify_by_reference?reference=${encodeURIComponent(reference)}`, { method: "GET" });
+    const res = await flwFetch(`/v3/transactions/verify_by_reference?reference=${encodeURIComponent(reference)}`, { method: "GET" }, { ...context, operation: context.operation ?? "verification" });
     if (res.status === 404 || (res.body.status === "error" && /no transaction/i.test(String(res.body.message ?? "")))) {
       return { verified: false, status: "NOT_FOUND", reason: "Provider has no transaction for this reference (yet)" };
     }
@@ -229,7 +230,7 @@ class FlutterwaveAdapter implements PaymentProviderAdapter {
   }
 
   /** Submit a provider refund. A successful HTTP response is only SUBMITTED, never CONFIRMED. */
-  async refundTransaction(reference: string, amountKobo?: number): Promise<RefundResult> {
+  async refundTransaction(reference: string, amountKobo?: number, context: ProviderCallContext = {}): Promise<RefundResult> {
     if (!this.isConfigured()) {
       return { status: "REJECTED", reason: "Flutterwave secret key not configured" };
     }
@@ -242,7 +243,7 @@ class FlutterwaveAdapter implements PaymentProviderAdapter {
     const res = await flwFetch(`/v3/transactions/${txId}/refund`, {
       method: "POST",
       body: JSON.stringify(amountKobo !== undefined ? { amount: amountKobo / 100 } : {}),
-    });
+    }, { ...context, operation: context.operation ?? "refund" });
     const detail = `Flutterwave refund request returned HTTP ${res.status}`;
     if (res.status >= 500) return { status: "UNKNOWN", reason: detail };
     if (!res.ok || res.body.status !== "success") return { status: "REJECTED", reason: detail };
