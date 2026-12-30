@@ -21,6 +21,8 @@
 //     response (delivery summary reports the failure honestly), it never 500s
 //     an account creation that already succeeded.
 import { createHmac } from "node:crypto";
+import { newCorrelationId } from "@/lib/audit";
+import { logEvent } from "@/lib/observability";
 import { db } from "@/lib/db";
 import { enforceRateLimitStrict } from "@/lib/rate-limit";
 import { commtunnelWhatsApp, commtunnelEmail, normalizeCommTunnelPhone } from "@/lib/commtunnel";
@@ -52,6 +54,7 @@ export type DispatchOtpOpts = {
   code: string;
   customerAccountId?: string | null;
   ttlMinutes?: number;
+  correlationId?: string;
 };
 
 /**
@@ -62,6 +65,12 @@ export type DispatchOtpOpts = {
  */
 export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAttempt[]> {
   const attempts: OtpDeliveryAttempt[] = [];
+  const correlationId = opts.correlationId || newCorrelationId("otp-delivery");
+  const dispatchStartedAt = Date.now();
+  const safeLog = (level: "info" | "warn" | "error", event: string, data: Record<string, unknown> = {}) => {
+    try { logEvent(level, "provider", event, { correlationId, purpose: opts.purpose, ...data }); } catch { /* observability must never change delivery outcome */ }
+  };
+  safeLog("info", "otp.delivery.started", { hasWhatsApp: Boolean(opts.phone), hasEmail: Boolean(opts.email) });
   const email = opts.email.trim().toLowerCase();
   const phone = opts.phone?.trim() || null;
   const canonicalPhone = phone ? normalizeCommTunnelPhone(phone) : null;
@@ -80,29 +89,36 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
 
   // 1. WhatsApp leg — failure must not prevent the email fallback.
   if (phone) {
+    const channelStartedAt = Date.now();
     const masked = maskPhone(phone);
     if (!canonicalPhone) {
       attempts.push({ channel: "WHATSAPP", to: masked, sent: false, detail: "WhatsApp recipient is not a valid international phone number" });
+      safeLog("warn", "otp.delivery.channel_completed", { channel: "WHATSAPP", sent: false, reason: "INVALID_RECIPIENT", durationMs: Date.now() - channelStartedAt });
     } else {
       try {
         await enforceRateLimitStrict(otpRecipientBudgetKey("wa", canonicalPhone, budgetPepper), WHATSAPP_BUDGET_PER_HOUR, 3_600_000);
         const result = await commtunnelWhatsApp(canonicalPhone, text, deliveryKey("WHATSAPP", canonicalPhone));
         attempts.push({ channel: "WHATSAPP", to: masked, ...result });
+        safeLog(result.sent ? "info" : "warn", "otp.delivery.channel_completed", { channel: "WHATSAPP", sent: result.sent, durationMs: Date.now() - channelStartedAt });
       } catch {
         attempts.push({ channel: "WHATSAPP", to: masked, sent: false, detail: "WhatsApp OTP budget or delivery service is temporarily unavailable" });
+        safeLog("warn", "otp.delivery.channel_failed", { channel: "WHATSAPP", reason: "BUDGET_OR_PROVIDER_UNAVAILABLE", durationMs: Date.now() - channelStartedAt });
       }
     }
   }
 
   // 2. Email leg — always attempted independently.
   {
+    const channelStartedAt = Date.now();
     const masked = maskEmail(email);
     try {
       await enforceRateLimitStrict(otpRecipientBudgetKey("email", email, budgetPepper), EMAIL_BUDGET_PER_HOUR, 3_600_000);
       const result = await commtunnelEmail(email, otpEmailSubject(purpose), `${text}\n\n— MyWorldConnect`, deliveryKey("EMAIL", email));
       attempts.push({ channel: "EMAIL", to: masked, ...result });
+      safeLog(result.sent ? "info" : "warn", "otp.delivery.channel_completed", { channel: "EMAIL", sent: result.sent, durationMs: Date.now() - channelStartedAt });
     } catch {
       attempts.push({ channel: "EMAIL", to: masked, sent: false, detail: "Email OTP budget or delivery service is temporarily unavailable" });
+      safeLog("warn", "otp.delivery.channel_failed", { channel: "EMAIL", reason: "BUDGET_OR_PROVIDER_UNAVAILABLE", durationMs: Date.now() - channelStartedAt });
     }
   }
 
@@ -126,15 +142,24 @@ export async function dispatchOtp(opts: DispatchOtpOpts): Promise<OtpDeliveryAtt
       data: {
         actorType: "CUSTOMER",
         actorId: null,
-        actorName: email, // customer-context audit rows are name-identified (AuditLog.actorId is staff-FK)
+        actorName: "Customer", // never persist raw contact details in OTP audit metadata
         action: `OTP_${a.channel}${a.sent ? "" : "_FAILED"}`,
-        entityType: "CustomerPortalUser",
-        entityId: opts.customerAccountId ?? email,
+        entityType: opts.customerAccountId ? "CustomerPortalUser" : "OtpDelivery",
+        // AuditLog.entityId is required; use the opaque dispatch correlation ID
+        // when no customer account exists (e.g. password-reset lookup/budget probes).
+        entityId: opts.customerAccountId ?? correlationId,
         afterJson: JSON.stringify({ purpose, to: a.to, detail: a.detail }),
         source: "otp_delivery",
+        correlationId,
       },
     }).catch(() => { /* audit is best-effort here, same as notifications.ts */ });
   }
 
+  safeLog(attempts.every((attempt) => attempt.sent) ? "info" : "warn", "otp.delivery.completed", {
+    channelCount: attempts.length,
+    sentCount: attempts.filter((attempt) => attempt.sent).length,
+    failedCount: attempts.filter((attempt) => !attempt.sent).length,
+    durationMs: Date.now() - dispatchStartedAt,
+  });
   return attempts;
 }

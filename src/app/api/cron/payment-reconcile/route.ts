@@ -83,6 +83,10 @@ async function finishPaymentLease(lease: { key: string; value: string }, termina
   });
 }
 
+function safeLog(level: "info" | "warn" | "error", event: string, data: Record<string, unknown> = {}): void {
+  try { logEvent(level, "provider", event, data); } catch { /* observability must not affect reconciliation */ }
+}
+
 function json(status: number, body: Record<string, unknown>) {
   return NextResponse.json(body, {
     status,
@@ -109,7 +113,8 @@ export async function POST(req: NextRequest) {
   const pendingBefore = new Date(now - PENDING_STALE_MS);
   const correlationId = newCorrelationId("payment-reconcile");
 
-  const payments = await db.payment.findMany({
+  safeLog("info", "payment.reconciliation.started", { correlationId, limit });
+  const loadPayments = () => db.payment.findMany({
     where: {
       provider: { in: ["FLUTTERWAVE", "OPAY"] },
       OR: [
@@ -139,6 +144,16 @@ export async function POST(req: NextRequest) {
       updatedAt: true,
     },
   });
+  let payments: Awaited<ReturnType<typeof loadPayments>>;
+  try {
+    payments = await loadPayments();
+  } catch (error) {
+    safeLog("error", "payment.reconciliation.query_failed", {
+      correlationId,
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    });
+    return json(500, { ok: false, correlationId, error: "Payment reconciliation could not load candidates" });
+  }
 
   const counts = { examined: payments.length, claimed: 0, settled: 0, failed: 0, pending: 0, mismatched: 0, skipped: 0, errors: 0 };
 
@@ -256,24 +271,22 @@ export async function POST(req: NextRequest) {
       }
     } catch (error) {
       counts.errors++;
-      logEvent("error", "provider", "payment.reconciliation.item_failed", {
+      safeLog("error", "payment.reconciliation.item_failed", {
         correlationId,
-        paymentId: payment.id,
         provider: payment.provider,
         errorName: error instanceof Error ? error.name : "UnknownError",
       });
     } finally {
       if (lease) {
         try { await finishPaymentLease(lease, terminal); } catch {
-          logEvent("warn", "provider", "payment.reconciliation.lease_release_failed", {
+          safeLog("warn", "payment.reconciliation.lease_release_failed", {
             correlationId,
-            paymentId: payment.id,
           });
         }
       }
     }
   }
 
-  logEvent("info", "provider", "payment.reconciliation.completed", { correlationId, ...counts });
+  safeLog("info", "payment.reconciliation.completed", { correlationId, ...counts });
   return json(200, { ok: true, correlationId, ...counts });
 }

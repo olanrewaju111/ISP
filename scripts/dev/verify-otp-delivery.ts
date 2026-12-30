@@ -60,12 +60,21 @@ process.env.COMMTUNNEL_API_BASE = `http://127.0.0.1:${stub.port}`;
 // paths stay at their defaults — the stub accepts anything
 
 const CODE_IN_FLIGHT = new Map<string, string>(); // email → code (issue-time echo, dev parity)
+const testCorrelationIds: string[] = [];
+function trackedCorrelationId(label: string): string {
+  const id = `otp-test-${label}-${ts}-${testCorrelationIds.length + 1}`;
+  testCorrelationIds.push(id);
+  return id;
+}
 
 async function cleanup() {
   const accounts = await db.customerAccount.findMany({ where: { customer: { email: EMAIL } }, select: { id: true } });
   const ids = accounts.map((a) => a.id);
   await db.notification.deleteMany({ where: { customerAccountId: { in: ids } } });
-  await db.auditLog.deleteMany({ where: { actorName: { in: [EMAIL, EMAIL_UNKNOWN] } } });
+  if (testCorrelationIds.length) {
+    await db.auditLog.deleteMany({ where: { source: "otp_delivery", correlationId: { in: testCorrelationIds } } });
+  }
+  await db.auditLog.deleteMany({ where: { entityId: { in: ids }, action: { startsWith: "OTP_" } } });
   await db.systemSetting.deleteMany({ where: { key: { contains: EMAIL } } });
   await db.wallet.deleteMany({ where: { customerAccountId: { in: ids } } });
   await db.customerSession.deleteMany({ where: { portalUser: { email: EMAIL } } });
@@ -130,12 +139,14 @@ try {
   check("one inbox row per leg (WHATSAPP+EMAIL)", inbox.length === 2 && inbox.every((n) => n.channel === "WHATSAPP" || n.channel === "EMAIL"), `${inbox.length} rows`);
   check("inbox rows SENT and code-free", inbox.every((n) => n.status === "SENT" && !n.body.includes(reg.verifyCode) && !n.title.includes(reg.verifyCode)));
   check("inbox rows mask the recipient", inbox.every((n) => !n.body.includes(PHONE) && !n.body.includes(EMAIL)));
-  const audits = await db.auditLog.findMany({ where: { actorName: EMAIL, action: { startsWith: "OTP_" } } });
+  const audits = await db.auditLog.findMany({ where: { entityId: reg.accountId, action: { startsWith: "OTP_" } } });
   check("OTP audit rows recorded for both legs", audits.length === 2, `${audits.length} rows`);
+  check("OTP audit metadata uses generic actor identity and correlation IDs", audits.every((a) => a.actorName === "Customer" && !!a.correlationId));
   check("audit rows: no code, no raw contact anywhere; each leg masked", audits.every((a) => {
     const j = a.afterJson ?? "";
     return !j.includes(reg.verifyCode) && !j.includes(PHONE) && !j.includes(EMAIL)
-      && (j.includes(maskPhone(PHONE)) || j.includes(maskEmail(EMAIL)));
+      && (j.includes(maskPhone(PHONE)) || j.includes(maskEmail(EMAIL)))
+      && a.actorName !== EMAIL && a.entityId !== EMAIL;
   }), JSON.stringify(audits.map((a) => a.afterJson)));
 
   banner("4. HMAC-at-rest verification, purpose isolation, atomic one-time use (+ legacy compatibility)");
@@ -220,7 +231,7 @@ try {
   const before = captured.length;
   let blockedDetail = "";
   for (let i = 0; i < 4; i++) {
-    const r = await dispatchOtp({ purpose: "CONTACT_VERIFY", email: EMAIL, phone: PHONE, code: `${100000 + i}` });
+    const r = await dispatchOtp({ purpose: "CONTACT_VERIFY", email: EMAIL, phone: PHONE, code: `${100000 + i}`, correlationId: trackedCorrelationId("budget") });
     if (i === 3) blockedDetail = r.find((d) => d.channel === "WHATSAPP")?.detail ?? "";
   }
   check("4th WhatsApp leg blocked by recipient budget", blockedDetail.includes("temporarily unavailable"), blockedDetail);
@@ -231,7 +242,7 @@ try {
   resetRateLimiter(); // isolate from stage 7's budget window — this stage tests the provider gap, not budgets
   const realKey = process.env.COMMTUNNEL_API_KEY;
   process.env.COMMTUNNEL_API_KEY = "";
-  const r2 = await dispatchOtp({ purpose: "CONTACT_VERIFY", email: EMAIL, phone: PHONE, code: "999999" });
+  const r2 = await dispatchOtp({ purpose: "CONTACT_VERIFY", email: EMAIL, phone: PHONE, code: "999999", correlationId: trackedCorrelationId("unconfigured") });
   process.env.COMMTUNNEL_API_KEY = realKey;
   check("both legs FAILED with the named gap", r2.every((d) => !d.sent && d.detail.includes("not configured")), JSON.stringify(r2.map((d) => d.detail)));
 
