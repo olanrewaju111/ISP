@@ -60,11 +60,20 @@ process.env.COMMTUNNEL_API_BASE = `http://127.0.0.1:${stub.port}`;
 // paths stay at their defaults — the stub accepts anything
 
 const CODE_IN_FLIGHT = new Map<string, string>(); // email → code (issue-time echo, dev parity)
+const testCorrelationIds: string[] = [];
+function trackedCorrelationId(label: string): string {
+  const id = `otp-test-${label}-${ts}-${testCorrelationIds.length + 1}`;
+  testCorrelationIds.push(id);
+  return id;
+}
 
 async function cleanup() {
   const accounts = await db.customerAccount.findMany({ where: { customer: { email: EMAIL } }, select: { id: true } });
   const ids = accounts.map((a) => a.id);
   await db.notification.deleteMany({ where: { customerAccountId: { in: ids } } });
+  if (testCorrelationIds.length) {
+    await db.auditLog.deleteMany({ where: { source: "otp_delivery", correlationId: { in: testCorrelationIds } } });
+  }
   await db.auditLog.deleteMany({ where: { entityId: { in: ids }, action: { startsWith: "OTP_" } } });
   await db.systemSetting.deleteMany({ where: { key: { contains: EMAIL } } });
   await db.wallet.deleteMany({ where: { customerAccountId: { in: ids } } });
@@ -222,7 +231,7 @@ try {
   const before = captured.length;
   let blockedDetail = "";
   for (let i = 0; i < 4; i++) {
-    const r = await dispatchOtp({ purpose: "CONTACT_VERIFY", email: EMAIL, phone: PHONE, code: `${100000 + i}` });
+    const r = await dispatchOtp({ purpose: "CONTACT_VERIFY", email: EMAIL, phone: PHONE, code: `${100000 + i}`, correlationId: trackedCorrelationId("budget") });
     if (i === 3) blockedDetail = r.find((d) => d.channel === "WHATSAPP")?.detail ?? "";
   }
   check("4th WhatsApp leg blocked by recipient budget", blockedDetail.includes("temporarily unavailable"), blockedDetail);
@@ -233,7 +242,7 @@ try {
   resetRateLimiter(); // isolate from stage 7's budget window — this stage tests the provider gap, not budgets
   const realKey = process.env.COMMTUNNEL_API_KEY;
   process.env.COMMTUNNEL_API_KEY = "";
-  const r2 = await dispatchOtp({ purpose: "CONTACT_VERIFY", email: EMAIL, phone: PHONE, code: "999999" });
+  const r2 = await dispatchOtp({ purpose: "CONTACT_VERIFY", email: EMAIL, phone: PHONE, code: "999999", correlationId: trackedCorrelationId("unconfigured") });
   process.env.COMMTUNNEL_API_KEY = realKey;
   check("both legs FAILED with the named gap", r2.every((d) => !d.sent && d.detail.includes("not configured")), JSON.stringify(r2.map((d) => d.detail)));
 
