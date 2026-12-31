@@ -146,6 +146,8 @@ jobs:
           grep -Eiq '^set-cookie: hfx_customer_session=.*httponly' "$WORK/login.headers" || {
             echo "Login did not issue the required HttpOnly customer session cookie"; exit 1;
           }
+          SESSION_TOKEN="$(sed -nE 's/^[Ss]et-[Cc]ookie: hfx_customer_session=([^;]+).*/\\1/p' "$WORK/login.headers" | head -n 1)"
+          test -n "$SESSION_TOKEN" || { echo "Could not capture the issued customer session for revocation verification"; exit 1; }
 
           for endpoint in /api/mobile/home /api/mobile/services /api/mobile/products; do
             STATUS="$(curl --silent --show-error --max-time 15 -o "$WORK/response.json" -w '%{http_code}' \
@@ -164,8 +166,12 @@ jobs:
           grep -Eiq '^set-cookie: hfx_customer_session=.*max-age=0' "$WORK/logout.headers" || {
             echo "Logout did not clear the browser session cookie"; exit 1;
           }
+          # Replay the exact pre-logout credential after the cookie jar has
+          # been cleared. A 401 here proves server-side revocation, not just
+          # client-side cookie deletion.
           HOME_AFTER_LOGOUT="$(curl --silent --show-error --max-time 15 -o "$WORK/after-logout.json" -w '%{http_code}' \
-            -b "$WORK/cookies.txt" https://portal.int.heedfx.com/api/mobile/home)"
+            -H "Cookie: hfx_customer_session=$SESSION_TOKEN" \
+            https://portal.int.heedfx.com/api/mobile/home)"
           test "$HOME_AFTER_LOGOUT" = "401" || {
             echo "Revoked customer session still accesses protected home: HTTP $HOME_AFTER_LOGOUT"
             cat "$WORK/after-logout.json"
