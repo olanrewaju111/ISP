@@ -36,7 +36,7 @@ The `.github/workflows/production-deploy.yml` workflow is manual-only. It:
 4. Waits at the GitHub `production` environment protection gate.
 5. Builds the app image from the exact checked-out SHA and labels it with `org.opencontainers.image.revision`.
 6. Replaces only the application container; it does not recreate PostgreSQL, Redis, FreeRADIUS, Nginx, or scheduled workers.
-7. Runs an HTTPS proxy smoke journey: browser login, HttpOnly cookie, protected home/services/products, logout, and post-logout denial.
+7. Runs HTTPS proxy smoke journeys with both curl and real Chromium: browser login, HttpOnly cookie, protected home/services/products, voucher redemption panel/catalogue loading, logout, and replayed-session denial.
 8. Restores the previous application image if the post-deploy health or portal smoke step fails; the deployment remains failed for investigation even if rollback succeeds.
 
 This portal fix has no schema migration. The deployment workflow intentionally does not run schema migrations or alter the production `.env`. In particular, it preserves the existing `AUTH_COOKIE_SECURE=false` setting.
@@ -48,7 +48,7 @@ Before enabling production deployment, a repository administrator must configure
 - Required reviewers (at least one independent approver).
 - Prevent self-review, where supported.
 - Deployment branch restriction to `main`.
-- Environment secrets `PORTAL_SMOKE_EMAIL` and `PORTAL_SMOKE_PASSWORD` for a dedicated, active, non-privileged customer smoke identity. Do not use a staff account or a real customer's credentials.
+- Environment secrets `PORTAL_SMOKE_EMAIL` and `PORTAL_SMOKE_PASSWORD` for a dedicated, active, non-privileged customer smoke identity with at least one active service line. Do not use a staff account or a real customer's credentials.
 
 The deployment runner must be the self-hosted Linux x64 runner on the production host and must be able to read `/opt/myworldconnect/ISP/.env`, access Docker, and reach `https://portal.int.heedfx.com` through the configured private proxy.
 
