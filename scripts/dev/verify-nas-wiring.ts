@@ -272,7 +272,7 @@ try {
   // -------------------------------------------------------- 4. sell fresh codes (agent rail)
   const login = await api("/api/auth/login", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email: "agent.freedomnet@heedfx.ng", password: "demo123" }),
+    body: JSON.stringify({ email: "agent.freedomnet@heedfx.ng", password: process.env.HFX_DEMO_SEED_PASSWORD ?? "demo123" }),
   });
   if (login.status !== 200 || !login.body?.ok) {
     throw new Error(`agent login failed: HTTP ${login.status} ${login.body?.error?.code ?? "UNKNOWN"}`);
