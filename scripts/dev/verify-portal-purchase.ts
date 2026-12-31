@@ -35,14 +35,14 @@ banner("1. purchase init (server price, labelled simulation in the lab)");
 const init = await api("POST", "/api/hotspot/purchase", {
   planCode: "PRD-DAY-PASS", mac: MAC, ip: "10.5.50.88", nas: "NAS-LKK-01",
 });
-console.log("HTTP", init.status, JSON.stringify(init.json, null, 2).slice(0, 400));
+console.log("HTTP", init.status, { ok: init.status === 201, provider: init.json.data?.provider, providerMode: init.json.data?.providerMode, checkoutUrlPresent: Boolean(init.json.data?.checkoutUrl), referencePresent: Boolean(init.json.data?.reference), tokenPresent: Boolean(init.json.data?.token) });
 if (init.status !== 201) { console.log("FAILED at init"); process.exit(1); }
 const d = init.json.data;
-console.log(`provider=${d.provider} mode=${d.providerMode} checkoutUrl=${d.checkoutUrl} ref=${d.reference} token=${d.token}`);
+console.log(`provider=${d.provider} mode=${d.providerMode} checkoutUrlPresent=${Boolean(d.checkoutUrl)} referencePresent=${Boolean(d.reference)} tokenPresent=${Boolean(d.token)}`);
 
 banner("2. poll before settlement");
 const poll0 = await api("GET", `/api/hotspot/purchase/status?ref=${d.reference}&token=${d.token}`);
-console.log("HTTP", poll0.status, JSON.stringify(poll0.json.data ?? poll0.json));
+console.log("HTTP", poll0.status, { status: poll0.json.data?.status ?? "unavailable" });
 
 banner("3. disclosure gate: wrong token and unknown ref both 404");
 const badTok = await api("GET", `/api/hotspot/purchase/status?ref=${d.reference}&token=${"0".repeat(32)}`);
@@ -58,11 +58,11 @@ const settled = await settlePayment({
   source: "CONSOLE_SIMULATION",
   correlationId: "hsp-verify-0001",
 });
-console.log(JSON.stringify(settled));
+console.log("settlement completed:", Boolean(settled));
 
 banner("5. poll after settlement -> SUCCESSFUL + code");
 const poll1 = await api("GET", `/api/hotspot/purchase/status?ref=${d.reference}&token=${d.token}`);
-console.log("HTTP", poll1.status, JSON.stringify(poll1.json.data ?? poll1.json));
+console.log("HTTP", poll1.status, { status: poll1.json.data?.status ?? "unavailable", codePresent: Boolean(poll1.json.data?.code) });
 if (poll1.json.data?.status !== "SUCCESSFUL" || !poll1.json.data?.code) { console.log("FAILED: no code after settlement"); process.exit(1); }
 const code = poll1.json.data.code;
 
@@ -83,11 +83,11 @@ if (vEarly?.status !== "SOLD" || vEarly.retailPrice !== payEarly.amount || !vEar
 
 banner("6. re-poll is idempotent (same code, no second sale)");
 const poll2 = await api("GET", `/api/hotspot/purchase/status?ref=${d.reference}&token=${d.token}`);
-console.log("same code:", poll2.json.data?.code === code);
+console.log("same code returned:", poll2.json.data?.code === code);
 
 banner("7. connect through the ordinary redeem rail (walk-in provisioning + hand-back)");
 const conn = await api("POST", "/api/hotspot/connect", { code, mac: MAC, ip: "10.5.50.88", nas: "NAS-LKK-01", dst: "https://example.com/after-purchase" });
-console.log("HTTP", conn.status, JSON.stringify(conn.json.data ?? conn.json).slice(0, 380));
+console.log("HTTP", conn.status, { outcome: conn.json.data?.outcome ?? "unavailable" });
 if (conn.json.data?.outcome !== "REDEEM") { console.log("FAILED: connect"); process.exit(1); }
 
 banner("8. DB state after redeem: lifecycle continuation + audit trail");
@@ -98,7 +98,7 @@ const v = await db.voucher.findUnique({ where: { code } });
 console.log("voucher after connect:", v?.status);
 if (v?.status !== "REDEEMED") { console.log("FAILED: connected voucher not REDEEMED"); process.exit(1); }
 const vt = await db.voucherTransaction.findFirst({ where: { voucherId: v?.id ?? "", type: "SOLD_TO_CUSTOMER" }, orderBy: { createdAt: "desc" } });
-console.log("marker tx note:", vt?.note?.slice(0, 110));
+console.log("sale marker transaction present:", Boolean(vt));
 const audits = await db.auditLog.findMany({
   where: { action: { in: ["PORTAL_PURCHASE_INITIATED", "PORTAL_VOUCHER_ACTIVATED", "PAYMENT_SETTLED", "HOTSPOT_CONNECT"] } },
   orderBy: { createdAt: "desc" }, take: 4,
@@ -119,16 +119,16 @@ console.log("HTTP", badPlan.status, badPlan.json.error?.code, "-", String(badPla
 banner("10. initiate a purchase and leave it unsettled (fresh IP, own bucket)");
 const MAC2 = (MAC.slice(0, -1) + (MAC.endsWith("9") ? "A" : "9")).toUpperCase();
 const init2 = await api("POST", "/api/hotspot/purchase", { planCode: "PRD-DAY-PASS", mac: MAC2, ip: "10.5.50.88", nas: "NAS-LKK-01" }, "10.5.50.202");
-if (init2.status !== 201) { console.log("FAILED at init2", init2.status, init2.json); process.exit(1); }
+if (init2.status !== 201) { console.log("FAILED at init2", init2.status, init2.json.error?.code ?? "UNKNOWN"); process.exit(1); }
 const d2 = init2.json.data;
-console.log("ref2:", d2.reference, "token2:", d2.token.slice(0, 8) + "…");
+console.log("second purchase initialized:", Boolean(d2.reference && d2.token));
 const pinned = await db.voucherTransaction.findFirst({
   where: { type: RESERVATION_TX_TYPE, note: { contains: refGuard(d2.reference) } },
   select: { voucherId: true },
 });
 if (!pinned) { console.log("FAILED: initiation did not pin a reservation"); process.exit(1); }
 const reservedBefore = await db.voucher.findUnique({ where: { id: pinned.voucherId }, select: { status: true, code: true } });
-console.log("pinned unit:", reservedBefore?.status, reservedBefore?.code?.slice(0, 9));
+console.log("pinned unit status:", reservedBefore?.status);
 if (reservedBefore?.status !== "RESERVED") { console.log("FAILED: pinned unit not RESERVED"); process.exit(1); }
 
 banner("11. age the payment past the FR-PAY-005 window and run the processor cycle");
@@ -146,12 +146,12 @@ const released = await db.voucherTransaction.findFirst({
   orderBy: { createdAt: "desc" },
   select: { note: true },
 });
-console.log("release note:", released?.note?.slice(0, 90));
+console.log("reservation release marker present:", Boolean(released));
 if (!released) { console.log("FAILED: no RESERVATION_RELEASED marker"); process.exit(1); }
 
 banner("12. buyer's token-gated poll after expiry → honest EXPIRED, buyer-safe copy");
 const pollExpired = await api("GET", `/api/hotspot/purchase/status?ref=${d2.reference}&token=${d2.token}`);
-console.log("HTTP", pollExpired.status, JSON.stringify(pollExpired.json.data ?? pollExpired.json));
+console.log("HTTP", pollExpired.status, { status: pollExpired.json.data?.status, failureReason: pollExpired.json.data?.failureReason });
 if (pollExpired.json.data?.status !== "EXPIRED" || pollExpired.json.data?.failureReason !== "Payment window elapsed") {
   console.log("FAILED: poll after expiry not buyer-safe EXPIRED"); process.exit(1);
 }
