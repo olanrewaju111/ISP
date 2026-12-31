@@ -15,7 +15,9 @@ start_proxy() {
   mkdir -p "$WORK/certs"
   openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
     -keyout "$WORK/certs/key.pem" -out "$WORK/certs/cert.pem" \
-    -subj "/CN=portal.int.heedfx.com" >/dev/null 2>&1
+    -subj "/CN=portal.int.heedfx.com" \
+    -addext "subjectAltName=DNS:portal.int.heedfx.com,IP:127.0.0.1" \
+    -addext "basicConstraints=critical,CA:TRUE" >/dev/null 2>&1
   cat > "$WORK/nginx.conf" <<'NGINX'
 events {}
 http {
