@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Real Nginx -> Next.js integration proof for the portal browser-origin contract.
+# Run while the isolated Next.js test server is listening on 127.0.0.1:3000.
+# The test uses disposable self-signed TLS and never touches production.
+set -Eeuo pipefail
+
+ACTION="${1:-verify}"
+CONTAINER="isp-portal-proxy-gate"
+WORK="${RUNNER_TEMP:-/tmp}/isp-portal-proxy-gate"
+BASE_URL="https://portal.int.heedfx.com:3443"
+
+start_proxy() {
+  command -v docker >/dev/null
+  command -v openssl >/dev/null
+  mkdir -p "$WORK/certs"
+  openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
+    -keyout "$WORK/certs/key.pem" -out "$WORK/certs/cert.pem" \
+    -subj "/CN=portal.int.heedfx.com" >/dev/null 2>&1
+  cat > "$WORK/nginx.conf" <<'NGINX'
+events {}
+http {
+  server {
+    listen 3443 ssl;
+    server_name portal.int.heedfx.com;
+    ssl_certificate /etc/nginx/certs/cert.pem;
+    ssl_certificate_key /etc/nginx/certs/key.pem;
+    location / {
+      proxy_pass http://127.0.0.1:3000;
+      proxy_set_header Host $http_host;
+      proxy_set_header X-Forwarded-Host $http_host;
+      proxy_set_header X-Forwarded-Proto https;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+  }
+  server {
+    listen 3444 ssl;
+    server_name portal.int.heedfx.com;
+    ssl_certificate /etc/nginx/certs/cert.pem;
+    ssl_certificate_key /etc/nginx/certs/key.pem;
+    location / {
+      proxy_pass http://127.0.0.1:3000;
+      proxy_set_header Host $http_host;
+      proxy_set_header X-Forwarded-Host attacker.example;
+      proxy_set_header X-Forwarded-Proto https;
+      proxy_set_header X-Real-IP $remote_addr;
+    }
+  }
+  server {
+    listen 3445 ssl;
+    server_name portal.int.heedfx.com;
+    ssl_certificate /etc/nginx/certs/cert.pem;
+    ssl_certificate_key /etc/nginx/certs/key.pem;
+    location / {
+      proxy_pass http://127.0.0.1:3000;
+      proxy_set_header Host $http_host;
+      proxy_set_header X-Forwarded-Host $http_host;
+      proxy_set_header X-Forwarded-Proto "https,http";
+      proxy_set_header X-Real-IP $remote_addr;
+    }
+  }
+}
+NGINX
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  docker run -d --name "$CONTAINER" --network host \
+    -v "$WORK/nginx.conf:/etc/nginx/nginx.conf:ro" \
+    -v "$WORK/certs:/etc/nginx/certs:ro" nginx:alpine >/dev/null
+  for _ in $(seq 1 30); do
+    if curl -kfsS --max-time 2 "https://127.0.0.1:3443/api/health" >/dev/null 2>&1; then
+      printf 'Reverse proxy ready: %s\n' "$BASE_URL"
+      return 0
+    fi
+    sleep 1
+  done
+  docker logs "$CONTAINER" >&2 || true
+  return 1
+}
+
+request_status() {
+  local port="$1" origin="$2" fetch_site="$3" forwarded_host="$4" forwarded_proto="$5"
+  local -a args=(--silent --show-error --insecure --max-time 10
+    --resolve "portal.int.heedfx.com:$port:127.0.0.1"
+    -o "$WORK/response-$port.json" -w "%{http_code}"
+    -X POST "https://portal.int.heedfx.com:$port/api/portal/auth/login"
+    -H "Content-Type: application/json"
+    -H "Origin: $origin"
+    -H "Sec-Fetch-Site: $fetch_site"
+    --data '{"email":"proxy-gate-unknown@example.invalid","password":"not-a-real-password"}')
+  # These values are passed as request headers only for the negative metadata
+  # probes. The normal port uses the exact trusted Nginx forwarding contract.
+  if [[ -n "$forwarded_host" ]]; then args+=(-H "X-Forwarded-Host: $forwarded_host"); fi
+  if [[ -n "$forwarded_proto" ]]; then args+=(-H "X-Forwarded-Proto: $forwarded_proto"); fi
+  curl "${args[@]}"
+}
+
+verify_proxy() {
+  local same cross mismatch bad_proto
+  same="$(request_status 3443 "$BASE_URL" same-origin "" "")"
+  cross="$(request_status 3443 "https://attacker.example" cross-site "" "")"
+  mismatch="$(request_status 3444 "$BASE_URL" same-origin "" "")"
+  bad_proto="$(request_status 3445 "$BASE_URL" same-origin "" "")"
+
+  test "$same" = "401" || { echo "Same-origin request should reach credential validation (401), got $same"; cat "$WORK/response-3443.json"; return 1; }
+  test "$cross" = "403" || { echo "Cross-origin request should be rejected (403), got $cross"; cat "$WORK/response-3443.json"; return 1; }
+  test "$mismatch" = "403" || { echo "Host/forwarded-host mismatch should be rejected (403), got $mismatch"; cat "$WORK/response-3444.json"; return 1; }
+  test "$bad_proto" = "403" || { echo "List-valued forwarded protocol should be rejected (403), got $bad_proto"; cat "$WORK/response-3445.json"; return 1; }
+
+  grep -q '"event":"browser_mutation_origin.rejected"' "$WORK/next.log" 2>/dev/null || {
+    echo "Expected structured origin-rejection diagnostics were not captured in the Next.js log"
+    return 1
+  }
+  if grep -Eqi 'not-a-real-password|proxy-gate-unknown@example.invalid' "$WORK/next.log"; then
+    echo "Sensitive login test data unexpectedly appeared in application logs"
+    return 1
+  fi
+  echo "PASS: same-origin=$same; cross-origin=$cross; host-mismatch=$mismatch; invalid-proto=$bad_proto"
+}
+
+case "$ACTION" in
+  start) start_proxy ;;
+  verify) verify_proxy ;;
+  stop) docker rm -f "$CONTAINER" >/dev/null 2>&1 || true ;;
+  *) echo "Usage: $0 {start|verify|stop}" >&2; exit 2 ;;
+esac
