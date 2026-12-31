@@ -69,6 +69,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.message : "SeaweedFS volume restore verification failed");
+  console.error(JSON.stringify({ event: "seaweedfs.volume_restore_verification_failed", errorName: error instanceof Error ? error.name : "UnknownError" }));
   process.exitCode = 1;
 });

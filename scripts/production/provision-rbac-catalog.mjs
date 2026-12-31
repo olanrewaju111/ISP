@@ -190,7 +190,7 @@ async function main() {
 try {
   await main();
 } catch (error) {
-  console.error(`RBAC provisioner failed: ${error instanceof Error ? error.message : "unknown error"}`);
+  console.error(JSON.stringify({ event: "rbac.catalog_provision_failed", errorName: error instanceof Error ? error.name : "UnknownError" }));
   process.exitCode = 1;
 } finally {
   await prisma.$disconnect();
