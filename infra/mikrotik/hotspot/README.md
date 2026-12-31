@@ -15,7 +15,7 @@ bun scripts/dev/render-mikrotik-hotspot-template.ts \
 
 Use the actual NAS code and portal origin for the target environment. The generator reads the DB row, substitutes `__MWC_NAS_CODE__` and `__MWC_PORTAL_ORIGIN__`, writes mode 0600, and refuses incomplete/offline/non-MikroTik records. It does not alter the database or RouterOS. Review the generated artifact, then upload it to the configured HotSpot html-directory. Re-render after changing the NAS code or portal origin.
 
-The captive portal must use the canonical HTTPS hostname `https://hotspot.int.heedfx.com`. Do not render an `int.myworldconnect.com` or `gateway.int.heedfx.com` URL for the production captive page.
+The captive portal must use the canonical HTTPS hostname `https://hotspot.int.heedfx.com`. Do not render retired internal hostnames or private management hostnames in the production captive page.
 
 ## Authentication flow
 
