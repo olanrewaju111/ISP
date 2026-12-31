@@ -845,13 +845,10 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     await db.nASDevice.updateMany({
       where: { id: opts.nasDeviceId },
       data: { lastSeenAt: new Date() },
-    }).catch((error) => console.warn(JSON.stringify({
-      event: "NAS_LAST_SEEN_UPDATE_FAILED",
-      source: "ENFORCEMENT",
-      nasDeviceId: opts.nasDeviceId,
+    }).catch((error) => logEvent("warn", "nas", "nas.last_seen_update_failed", {
       correlationId,
-      errorName: error instanceof Error ? error.name : "unknown",
-    })));
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    }));
   }
 
   // A log-write failure must not turn a successful NAS action into a retryable
@@ -874,14 +871,13 @@ export async function dispatchEnforcement(opts: EnforcementDispatch): Promise<Di
     });
   } catch (error) {
     logPersisted = false;
-    console.error(JSON.stringify({
-      event: "ENFORCEMENT_LOG_PERSISTENCE_FAILED",
+    logEvent("error", "gateway", "enforcement.log_persistence_failed", {
       correlationId,
       operation: opts.operation,
       adapter: outcome.adapter,
       enforcementStatus: outcome.status,
-      errorName: error instanceof Error ? error.name : "unknown",
-    }));
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    });
   }
 
   return { ...outcome, correlationId, durationMs, logPersisted };
