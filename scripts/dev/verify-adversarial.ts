@@ -36,6 +36,7 @@ const { creditWallet, debitWallet } = await import("../../src/lib/wallet");
 const { runAllProcessors } = await import("../../src/lib/processors");
 
 const BASE = "http://localhost:3000";
+const DEMO_PASSWORD = process.env.HFX_DEMO_SEED_PASSWORD ?? "demo123";
 const TS = Date.now().toString(36);
 
 // Zero-drift tripwire (AX-47): capture the shared fixture wallet's entry balance so the
