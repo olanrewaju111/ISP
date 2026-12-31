@@ -6,7 +6,12 @@ const EMAIL = process.env.PORTAL_SMOKE_EMAIL;
 const PASSWORD = process.env.PORTAL_SMOKE_PASSWORD;
 if (!EMAIL || !PASSWORD) throw new Error("Production portal smoke identity is not configured");
 
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({
+  headless: true,
+  // The private NPM edge is bound to the infrastructure VLAN address. Keep
+  // the browser's URL/SNI/Host at the portal domain while pinning its route.
+  args: ["--host-resolver-rules=MAP portal.int.heedfx.com 10.22.32.10"],
+});
 const context = await browser.newContext({ viewport: { width: 1365, height: 900 } });
 const page = await context.newPage();
 const passed = [];
