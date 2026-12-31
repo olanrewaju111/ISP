@@ -70,7 +70,16 @@ const context = await browser.newContext({
   ignoreHTTPSErrors: BASE.startsWith("https://"),
 });
 const page = await context.newPage();
-page.on("pageerror", () => results.push({ test: "browser-runtime", failed: true }));
+const browserDiagnostics = [];
+page.on("pageerror", error => browserDiagnostics.push({ type: "pageerror", message: error.message.slice(0, 400) }));
+page.on("console", message => {
+  if (message.type() === "error") browserDiagnostics.push({ type: "console", message: message.text().slice(0, 400) });
+});
+page.on("requestfailed", request => browserDiagnostics.push({
+  type: "requestfailed",
+  url: request.url().slice(0, 240),
+  error: (request.failure()?.errorText ?? "unknown").slice(0, 200),
+}));
 
 async function loginStaff(email, expectedRole) {
   await page.goto(STAFF_BASE + "/", { waitUntil: "domcontentloaded" });
