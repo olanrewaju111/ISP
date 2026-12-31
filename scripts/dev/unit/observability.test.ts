@@ -40,6 +40,17 @@ describe("structured observability sanitization", () => {
     expect(first).toBe(createHmac("sha256", "a".repeat(64)).update("10.22.32.10").digest("hex").slice(0, 16));
   });
 
+  test("does not propagate console transport failures into application work", () => {
+    process.env.HFX_LOG_ENABLED = "1";
+    process.env.HFX_LOG_HTTP_ENABLED = "1";
+    const output = spyOn(console, "log").mockImplementation(() => { throw new Error("log sink unavailable"); });
+    try {
+      expect(() => logEvent("info", "http", "request.received", { requestId: "safe-correlation" })).not.toThrow();
+    } finally {
+      output.mockRestore();
+    }
+  });
+
   test("keeps authoritative log envelope fields immune to caller overrides", () => {
     process.env.HFX_LOG_ENABLED = "1";
     process.env.HFX_LOG_HTTP_ENABLED = "1";
