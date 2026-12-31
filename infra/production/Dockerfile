@@ -70,6 +70,9 @@ RUN npm run build
 
 FROM node:22-alpine AS run
 WORKDIR /app
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.revision=$VCS_REF
+LABEL org.opencontainers.image.source="https://github.com/olanrewaju111/ISP"
 ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0
 RUN addgroup -S heedfx && adduser -S heedfx -G heedfx
 COPY --from=build /app/.next/standalone ./
