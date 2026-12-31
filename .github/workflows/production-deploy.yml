@@ -7,6 +7,10 @@ on:
         description: Exact main commit SHA with a successful ISP validation run
         required: true
         type: string
+      radius_evidence_url:
+        description: GitHub issue/PR/Actions evidence URL for the physical RB5009 RADIUS acceptance and accounting test
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -28,10 +32,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ inputs.release_sha }}
+          RADIUS_EVIDENCE_URL: ${{ inputs.radius_evidence_url }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -Eeuo pipefail
           [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "release_sha must be a full 40-character commit SHA"; exit 1; }
+          [[ "$RADIUS_EVIDENCE_URL" =~ ^https://github.com/olanrewaju111/ISP/(actions/runs|issues|pull)/[0-9]+ ]] || {
+            echo "radius_evidence_url must reference a GitHub Actions run, issue, or PR containing the physical RB5009 acceptance evidence"
+            exit 1
+          }
+          echo "Physical RADIUS evidence reference supplied: $RADIUS_EVIDENCE_URL"
           MAIN_SHA="$(gh api "repos/$REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
           test "$MAIN_SHA" = "$RELEASE_SHA" || {
             echo "Refusing stale or non-main release: requested=$RELEASE_SHA current_main=$MAIN_SHA"
@@ -91,10 +101,14 @@ jobs:
           echo "Built image $IMAGE_ID from $IMAGE_REVISION"
 
       - name: Replace only the application container
+        id: deploy
         env:
           PROD_ENV_FILE: /opt/myworldconnect/ISP/.env
         run: |
           set -Eeuo pipefail
+          PREVIOUS_IMAGE_ID="$(docker inspect --format '{{.Image}}' heedfx-app-1)"
+          test -n "$PREVIOUS_IMAGE_ID"
+          echo "previous_image_id=$PREVIOUS_IMAGE_ID" >> "$GITHUB_OUTPUT"
           # No schema change is included in this portal fix. Do not recreate
           # PostgreSQL, Redis, FreeRADIUS, proxies, or scheduled workers.
           docker compose --project-name heedfx --env-file "$PROD_ENV_FILE" -f "$GITHUB_WORKSPACE/docker-compose.yml" up -d --no-deps --no-build app
@@ -153,3 +167,27 @@ jobs:
             exit 1
           }
           echo "PASS: HTTPS login + HttpOnly cookie + protected portal reads + server-side logout revocation"
+
+      - name: Restore previous application image if production smoke fails
+        if: failure()
+        env:
+          PREVIOUS_IMAGE_ID: ${{ steps.deploy.outputs.previous_image_id }}
+          PROD_ENV_FILE: /opt/myworldconnect/ISP/.env
+        run: |
+          set -Eeuo pipefail
+          if [ -z "$PREVIOUS_IMAGE_ID" ]; then
+            echo "No previous image ID was captured; automatic rollback is unavailable"
+            exit 1
+          fi
+          docker tag "$PREVIOUS_IMAGE_ID" heedfx-app
+          docker compose --project-name heedfx --env-file "$PROD_ENV_FILE" -f "$GITHUB_WORKSPACE/docker-compose.yml" up -d --no-deps --no-build app
+          for _ in $(seq 1 60); do
+            if curl --silent --show-error --fail --max-time 5 http://127.0.0.1:3000/api/health >/dev/null; then
+              echo "Previous application image restored and healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs --tail 160 heedfx-app-1
+          echo "Previous application image did not recover to healthy state"
+          exit 1
