@@ -106,10 +106,13 @@ jobs:
       - name: Build immutable production image with source revision
         env:
           RELEASE_SHA: ${{ needs.preflight.outputs.release_sha }}
-          PROD_ENV_FILE: /opt/myworldconnect/ISP/.env
         run: |
           set -Eeuo pipefail
-          docker compose --project-name heedfx --env-file "$PROD_ENV_FILE" -f "$GITHUB_WORKSPACE/docker-compose.yml" build --build-arg "VCS_REF=$RELEASE_SHA" app
+          # Build from the exact Actions checkout, but keep the production
+          # Compose project directory/config path unchanged for continuity.
+          docker build --build-arg "VCS_REF=$RELEASE_SHA" \
+            -f "$GITHUB_WORKSPACE/infra/production/Dockerfile" \
+            -t heedfx-app "$GITHUB_WORKSPACE"
           IMAGE_ID="$(docker image inspect heedfx-app --format '{{.Id}}')"
           IMAGE_REVISION="$(docker image inspect "$IMAGE_ID" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
           test "$IMAGE_REVISION" = "$RELEASE_SHA" || {
@@ -120,8 +123,6 @@ jobs:
 
       - name: Replace only the application container
         id: deploy
-        env:
-          PROD_ENV_FILE: /opt/myworldconnect/ISP/.env
         run: |
           set -Eeuo pipefail
           PREVIOUS_IMAGE_ID="$(docker inspect --format '{{.Image}}' heedfx-app-1)"
@@ -129,7 +130,8 @@ jobs:
           echo "previous_image_id=$PREVIOUS_IMAGE_ID" >> "$GITHUB_OUTPUT"
           # No schema change is included in this portal fix. Do not recreate
           # PostgreSQL, Redis, FreeRADIUS, proxies, or scheduled workers.
-          docker compose --project-name heedfx --env-file "$PROD_ENV_FILE" -f "$GITHUB_WORKSPACE/docker-compose.yml" up -d --no-deps --no-build --force-recreate app
+          cd /opt/myworldconnect/ISP
+          docker compose --project-name heedfx --env-file /opt/myworldconnect/ISP/.env up -d --no-deps --no-build --force-recreate app
 
       - name: Verify production health and customer session lifecycle through HTTPS proxy
         env:
@@ -211,7 +213,8 @@ jobs:
             exit 1
           fi
           docker tag "$PREVIOUS_IMAGE_ID" heedfx-app
-          docker compose --project-name heedfx --env-file "$PROD_ENV_FILE" -f "$GITHUB_WORKSPACE/docker-compose.yml" up -d --no-deps --no-build app
+          cd /opt/myworldconnect/ISP
+          docker compose --project-name heedfx --env-file /opt/myworldconnect/ISP/.env up -d --no-deps --no-build --force-recreate app
           for _ in $(seq 1 60); do
             if curl --silent --show-error --fail --max-time 5 http://127.0.0.1:3000/api/health >/dev/null; then
               echo "Previous application image restored and healthy"
