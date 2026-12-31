@@ -446,6 +446,9 @@ jobs:
         run: |
           bunx prisma generate --schema prisma/schema.prisma
           bunx prisma db push --schema prisma/schema.prisma --accept-data-loss
+          HFX_DEMO_SEED_PASSWORD="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
+          echo "HFX_DEMO_SEED_PASSWORD=$HFX_DEMO_SEED_PASSWORD" >> "$GITHUB_ENV"
+          export HFX_DEMO_SEED_PASSWORD
           bun prisma/seed.ts
           bun scripts/dev/mobile-attach-demo.ts
           bun scripts/dev/seed-agent-wallets.ts
@@ -551,7 +554,9 @@ jobs:
           # Runs only against the isolated CI database and local Next.js process.
           npm install --no-save --no-package-lock playwright@1.56.1
           npx playwright install --with-deps chromium
-          BASE_URL=http://localhost:3000 node scripts/dev/browser-role-journeys.mjs
+          HFX_BROWSER_STAFF_PASSWORD="$HFX_DEMO_SEED_PASSWORD" \
+            HFX_BROWSER_AGENT_EMAIL=agent.freedomnet@heedfx.ng \
+            BASE_URL=http://localhost:3000 node scripts/dev/browser-role-journeys.mjs
       - name: Prepare isolated PostgreSQL advertising concurrency database
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_advertising?schema=public
