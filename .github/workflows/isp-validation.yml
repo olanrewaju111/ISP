@@ -466,6 +466,8 @@ jobs:
           HFX_HOTSPOT_CREDENTIAL_KEY: YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
           HFX_NAS_CREDENTIAL_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
           HFX_EXPOSE_OTP_IN_RESPONSE: "1"
+          HFX_LOG_ENABLED: "true"
+          HFX_LOG_SECURITY_ENABLED: "true"
           HOTSPOT_ENFORCEMENT_CRON_SECRET: ci-only-cleanup-secret-not-for-production-2026-12-23
           NEXT_TELEMETRY_DISABLED: "1"
         run: |
@@ -480,6 +482,7 @@ jobs:
               echo "Filtered Next.js diagnostics:"
               grep -Ei 'radius|error|exception|unauthorized' /tmp/isp-hotspot-recovery-next.log | tail -n 80 || true
             fi
+            bash scripts/dev/verify-portal-proxy-integration.sh stop >/dev/null 2>&1 || true
             if [ -n "$APP_PID" ]; then kill "$APP_PID" 2>/dev/null || true; fi
             pkill -f "[n]ext dev -p 3000" 2>/dev/null || true
             docker rm -f isp-validation-freeradius >/dev/null 2>&1 || true
@@ -495,6 +498,13 @@ jobs:
             sleep 1
           done
           if [ "$READY" != "1" ]; then cat /tmp/isp-hotspot-recovery-next.log; exit 1; fi
+
+          # Exercise the real Nginx TLS -> internal HTTP -> Next.js path used by
+          # the customer portal. The proxy gate proves same-origin requests reach
+          # credential validation, while cross-origin and poisoned forwarded
+          # metadata are rejected. Keep it alive for the browser journey below.
+          bash scripts/dev/verify-portal-proxy-integration.sh start
+          bash scripts/dev/verify-portal-proxy-integration.sh verify
 
           # Verify the live Next.js 16 Proxy emits a fresh nonce, forbids
           # unsafe-inline scripts, and Next.js applies that nonce to HTML scripts.
@@ -556,7 +566,7 @@ jobs:
           npx playwright install --with-deps chromium
           HFX_BROWSER_STAFF_PASSWORD="$HFX_DEMO_SEED_PASSWORD" \
             HFX_BROWSER_AGENT_EMAIL=agent.freedomnet@heedfx.ng \
-            BASE_URL=http://localhost:3000 node scripts/dev/browser-role-journeys.mjs
+            BASE_URL=https://127.0.0.1:3443 node scripts/dev/browser-role-journeys.mjs
       - name: Prepare isolated PostgreSQL advertising concurrency database
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_advertising?schema=public
