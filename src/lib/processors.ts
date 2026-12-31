@@ -10,6 +10,10 @@ import { sendNotification } from "@/lib/notifications";
 import { derivedSpendKobo } from "@/lib/advertising";
 import { logEvent } from "@/lib/observability";
 
+function safeProcessorLog(level: "info" | "warn" | "error", event: string, data: Record<string, unknown> = {}): void {
+  try { logEvent(level, "process", event, data); } catch { /* logging must never affect processor outcomes */ }
+}
+
 export type ProcessorReport = {
   correlationId: string;
   activation: { activated: number };
@@ -64,13 +68,13 @@ async function expireStalePayments(correlationId: string): Promise<{ expired: nu
       ]);
       for (const [kind, result] of [["PORTAL", portalRelease], ["WALKIN", walkinRelease]] as const) {
         if (result.status === "rejected") {
-          const error = result.reason instanceof Error ? result.reason.message.slice(0, 200) : "reservation release failed";
+          const errorName = result.reason instanceof Error ? result.reason.name : "UnknownError";
           await audit({
             actor: null, action: "PAYMENT_RESERVATION_RELEASE_FAILED", entityType: "Payment", entityId: p.id,
-            after: { reference: p.reference, reservationType: kind, error },
+            after: { reason: "RESERVATION_RELEASE_FAILED", reservationType: kind, errorName },
             source: "processor", correlationId,
-          }).catch(() => console.error(JSON.stringify({ event: "PROCESSOR_AUDIT_WRITE_FAILED", correlationId, paymentId: p.id, reservationType: kind })));
-          console.error(JSON.stringify({ event: "PAYMENT_RESERVATION_RELEASE_FAILED", correlationId, paymentId: p.id, reservationType: kind, error }));
+          }).catch(() => safeProcessorLog("error", "processor.audit_write_failed", { correlationId, action: "PAYMENT_RESERVATION_RELEASE_FAILED", reservationType: kind }));
+          safeProcessorLog("error", "payment.reservation_release_failed", { correlationId, reservationType: kind, errorName });
         }
       }
     }
@@ -195,16 +199,14 @@ async function runReportMaterialisation(correlationId: string): Promise<{ snapsh
     actor: null, action: "REPORT_SNAPSHOTS_MATERIALISED", entityType: "ReportSnapshot", entityId: correlationId,
     after: { keys: ["AGENTS_LEAGUE", "FINANCE_INTEGRITY"], count: 2 },
     source: "processor", correlationId,
-  }).catch(() => console.error(JSON.stringify({ event: "PROCESSOR_AUDIT_WRITE_FAILED", correlationId, action: "REPORT_SNAPSHOTS_MATERIALISED" })));
+  }).catch(() => safeProcessorLog("error", "processor.audit_write_failed", { correlationId, action: "REPORT_SNAPSHOTS_MATERIALISED" }));
   return { snapshots: 2 };
 }
 
 export async function runAllProcessors(): Promise<ProcessorReport> {
   const correlationId = newCorrelationId("ops");
   const startedAt = Date.now();
-  const safeLog = (level: "info" | "error", event: string, data: Record<string, unknown> = {}) => {
-    try { logEvent(level, "process", event, { correlationId, ...data }); } catch { /* observability must never change processor outcomes */ }
-  };
+  const safeLog = (level: "info" | "error", event: string, data: Record<string, unknown> = {}) => safeProcessorLog(level, event, { correlationId, ...data });
   safeLog("info", "processor.run.started");
   try {
     // Sequential execution: SQLite serialises writes, concurrent processor chains
@@ -225,18 +227,18 @@ export async function runAllProcessors(): Promise<ProcessorReport> {
     try {
       reportMaterialisation = await runReportMaterialisation(correlationId);
     } catch (err) {
-      const message = err instanceof Error ? err.message.slice(0, 200) : "unknown";
-      console.error(JSON.stringify({ event: "REPORT_MATERIALISATION_FAILED", correlationId, message }));
+      const errorName = err instanceof Error ? err.name : "UnknownError";
+      safeProcessorLog("error", "processor.report_materialisation_failed", { correlationId, errorName });
       await audit({
         actor: null, action: "REPORT_MATERIALISATION_FAILED", entityType: "ReportSnapshot", entityId: correlationId,
-        after: { message }, source: "processor", correlationId,
-      }).catch(() => console.error(JSON.stringify({ event: "PROCESSOR_AUDIT_WRITE_FAILED", correlationId, action: "REPORT_MATERIALISATION_FAILED" })));
+        after: { errorName }, source: "processor", correlationId,
+      }).catch(() => safeProcessorLog("error", "processor.audit_write_failed", { correlationId, action: "REPORT_MATERIALISATION_FAILED" }));
     }
     const report = { correlationId, activation, renewal, expiry, accounting, fup, paymentExpiry, voucherExpiry, rolloverSweep, ticketSla, reportMaterialisation, adCampaignSweep };
     await audit({
       actor: null, action: "PROCESSOR_RUN_COMPLETED", entityType: "ProcessorRun", entityId: correlationId,
       after: report, source: "processor", correlationId,
-    }).catch(() => console.error(JSON.stringify({ event: "PROCESSOR_AUDIT_WRITE_FAILED", correlationId, action: "PROCESSOR_RUN_COMPLETED" })));
+    }).catch(() => safeProcessorLog("error", "processor.audit_write_failed", { correlationId, action: "PROCESSOR_RUN_COMPLETED" }));
     safeLog("info", "processor.run.completed", {
       durationMs: Date.now() - startedAt,
       activationCount: activation.activated,
@@ -259,9 +261,9 @@ export async function runAllProcessors(): Promise<ProcessorReport> {
     });
     await audit({
       actor: null, action: "PROCESSOR_RUN_FAILED", entityType: "ProcessorRun", entityId: correlationId,
-      after: { error: err instanceof Error ? err.message.slice(0, 240) : "unknown" },
+      after: { errorName: err instanceof Error ? err.name : "UnknownError" },
       source: "processor", correlationId,
-    }).catch(() => console.error(JSON.stringify({ event: "PROCESSOR_AUDIT_WRITE_FAILED", correlationId, action: "PROCESSOR_RUN_FAILED" })));
+    }).catch(() => safeProcessorLog("error", "processor.audit_write_failed", { correlationId, action: "PROCESSOR_RUN_FAILED" }));
     throw err;
   }
 }
