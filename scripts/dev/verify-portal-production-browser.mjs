@@ -53,7 +53,6 @@ try {
   passed.push("authenticated-home-services-products");
 
   await page.getByRole("button", { name: "Buy internet", exact: true }).click();
-  await page.getByText("Redeem voucher", { exact: true }).waitFor({ timeout: 20000 });
   await page.getByPlaceholder("Enter your voucher code").waitFor({ state: "visible", timeout: 20000 });
   await page.getByRole("button", { name: "Redeem voucher", exact: true }).waitFor({ state: "visible", timeout: 20000 });
   passed.push("voucher-redemption-panel-and-catalogue-load");
