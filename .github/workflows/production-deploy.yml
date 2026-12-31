@@ -116,7 +116,7 @@ jobs:
           echo "previous_image_id=$PREVIOUS_IMAGE_ID" >> "$GITHUB_OUTPUT"
           # No schema change is included in this portal fix. Do not recreate
           # PostgreSQL, Redis, FreeRADIUS, proxies, or scheduled workers.
-          docker compose --project-name heedfx --env-file "$PROD_ENV_FILE" -f "$GITHUB_WORKSPACE/docker-compose.yml" up -d --no-deps --no-build app
+          docker compose --project-name heedfx --env-file "$PROD_ENV_FILE" -f "$GITHUB_WORKSPACE/docker-compose.yml" up -d --no-deps --no-build --force-recreate app
 
       - name: Verify production health and customer session lifecycle through HTTPS proxy
         env:
@@ -180,7 +180,7 @@ jobs:
           echo "PASS: HTTPS login + HttpOnly cookie + protected portal reads + server-side logout revocation"
 
       - name: Restore previous application image if production smoke fails
-        if: failure()
+        if: failure() && steps.deploy.outputs.previous_image_id != ''
         env:
           PREVIOUS_IMAGE_ID: ${{ steps.deploy.outputs.previous_image_id }}
           PROD_ENV_FILE: /opt/myworldconnect/ISP/.env
