@@ -317,6 +317,11 @@ try {
     // Keep a bounded failure reason so CI can identify the exact timed-out
     // locator/request without dumping page content, cookies or credentials.
     errorMessage: error instanceof Error ? error.message.slice(0, 600) : "Unknown browser journey failure",
+    pageUrl: page.url().slice(0, 300),
+    pageTitle: (await page.title().catch(() => "")).slice(0, 200),
+    emailVisible: await page.locator("#email").isVisible().catch(() => false),
+    bodyText: (await page.locator("body").innerText().catch(() => "")).slice(0, 800),
+    browserDiagnostics: browserDiagnostics.slice(-20),
   }, null, 2));
   process.exitCode = 1;
 } finally {
