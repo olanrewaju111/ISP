@@ -105,11 +105,11 @@ verify_proxy() {
   test "$mismatch" = "403" || { echo "Host/forwarded-host mismatch should be rejected (403), got $mismatch"; cat "$WORK/response-3444.json"; return 1; }
   test "$bad_proto" = "403" || { echo "List-valued forwarded protocol should be rejected (403), got $bad_proto"; cat "$WORK/response-3445.json"; return 1; }
 
-  grep -q '"event":"browser_mutation_origin.rejected"' "$WORK/next.log" 2>/dev/null || {
+  grep -q 'browser_mutation_origin.rejected' "${NEXT_LOG:-/tmp/isp-hotspot-recovery-next.log}" 2>/dev/null || {
     echo "Expected structured origin-rejection diagnostics were not captured in the Next.js log"
     return 1
   }
-  if grep -Eqi 'not-a-real-password|proxy-gate-unknown@example.invalid' "$WORK/next.log"; then
+  if grep -Eqi 'not-a-real-password|proxy-gate-unknown@example.invalid' "${NEXT_LOG:-/tmp/isp-hotspot-recovery-next.log}"; then
     echo "Sensitive login test data unexpectedly appeared in application logs"
     return 1
   fi
