@@ -7,7 +7,7 @@ const db = new PrismaClient();
 async function main() {
   const mac = process.argv[2] ?? "";
   const code = process.argv[3] ?? "";
-  const compactMac = mac.replace(/[:.\\-\\s]/g, "").toUpperCase();
+  const compactMac = mac.replace(/[^A-Fa-f0-9]/g, "").toUpperCase();
   if (!/^[A-F0-9]{12}$/.test(compactMac) || !code) {
     console.error("Usage: bun scripts/dev/verify-hotspot-state.ts <valid-mac> <voucherCode>");
     process.exitCode = 1;
