@@ -50,7 +50,7 @@ Before enabling production deployment, a repository administrator must configure
 - Deployment branch restriction to `main`.
 - Environment secrets `PORTAL_SMOKE_EMAIL` and `PORTAL_SMOKE_PASSWORD` for a dedicated, active, non-privileged customer smoke identity with at least one active service line. Do not use a staff account or a real customer's credentials.
 
-The deployment runner must be the self-hosted Linux x64 runner on the production host and must be able to read `/opt/myworldconnect/ISP/.env`, access Docker, and reach `https://portal.int.heedfx.com` through the configured private proxy.
+The deployment runner must be the self-hosted Linux x64 runner on the production host and must be able to read `/opt/myworldconnect/ISP/.env`, access Docker, and reach `https://portal.int.heedfx.com` through the configured private proxy. The smoke probes bind to the approved infrastructure source address `10.22.32.10` and route the portal hostname to that host's NPM ingress so the private-proxy allowlist is exercised from an approved VLAN identity.
 
 A workflow file referencing an environment does not itself create reviewer protection. Deployment remains blocked until the environment protection rules and secrets above are configured and verified.
 
