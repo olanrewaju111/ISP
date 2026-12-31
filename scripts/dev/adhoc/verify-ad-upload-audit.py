@@ -1,5 +1,5 @@
 # Verify successful creative uploads produce durable audit events.
-import binascii, http.cookiejar, json, struct, urllib.error, urllib.request, uuid, zlib
+import binascii, http.cookiejar, json, os, struct, urllib.error, urllib.request, uuid, zlib
 
 BASE = "http://localhost:3000"
 
@@ -15,6 +15,7 @@ def png_with_dimensions(width, height):
             + chunk(b"IDAT", compressed) + chunk(b"IEND", b""))
 
 PNG = png_with_dimensions(2, 2)
+DEMO_PASSWORD = os.environ.get("HFX_DEMO_SEED_PASSWORD", "demo123")
 
 def opener():
     jar = http.cookiejar.CookieJar()
@@ -34,7 +35,7 @@ def api(op, path, body=None):
 
 def main():
     op = opener()
-    login, status = api(op, "/api/auth/login", {"email": "adebayo.ogundimu@heedfx.ng", "password": "demo" + "123"})
+    login, status = api(op, "/api/auth/login", {"email": "adebayo.ogundimu@heedfx.ng", "password": DEMO_PASSWORD})
     assert status == 200 and login.get("ok"), ("admin login", status, login)
 
     def upload_probe(payload, filename="probe.png", content_type="image/png"):
