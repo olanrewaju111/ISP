@@ -198,7 +198,10 @@ try {
   const customerCookie = (await context.cookies(BASE)).find(cookie => cookie.name === "hfx_customer_session");
   assert.ok(customerCookie, "browser receives the customer session cookie");
   assert.equal(customerCookie.httpOnly, true, "browser stores the customer session as HttpOnly");
-  assert.equal(customerCookie.secure, true, "customer session cookie is Secure on the HTTPS portal");
+  // This journey runs against `next dev`, where AUTH_COOKIE_SECURE is intentionally
+  // unset and the central policy defaults to non-Secure for local development.
+  // The production-container and production-deploy gates exercise the explicit
+  // production cookie policy; do not force a production setting into this dev server.
   assert.equal(customerCookie.sameSite, "Lax", "customer session cookie uses SameSite=Lax");
   const customerSessionValue = customerCookie.value;
   await page.getByRole("button", { name: "Services & usage", exact: true }).waitFor({ timeout: 15000 });
