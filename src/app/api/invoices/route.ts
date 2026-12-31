@@ -4,7 +4,8 @@
 import { NextRequest } from "next/server";
 import { requirePermission, handle, ok, ApiError, money2dp } from "@/lib/api";
 import { db } from "@/lib/db";
-import { audit, auditInTx } from "@/lib/audit";
+import { audit, auditInTx, newCorrelationId } from "@/lib/audit";
+import { logEvent } from "@/lib/observability";
 import { debitWalletInTx, WalletError, ledRef, notifyAccount } from "@/lib/wallet";
 import { maxNumericSuffix } from "@/lib/sequence";
 
@@ -244,13 +245,10 @@ export async function PATCH(req: NextRequest) {
             dedupeKey: `INV-PAID-${invoice.id}`,
           });
         } catch (notificationError) {
-          console.error(
-            "[invoice] Payment committed but notification failed",
-            {
-              invoiceId: invoice.id,
-              error: notificationError,
-            },
-          );
+          logEvent("warn", "billing", "invoice.payment_notification_failed", {
+            correlationId: newCorrelationId("invoice-notify"),
+            errorName: notificationError instanceof Error ? notificationError.name : "UnknownError",
+          });
         }
 
         return ok({
