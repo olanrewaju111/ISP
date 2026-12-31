@@ -180,6 +180,25 @@ try {
     const button = page.getByRole("button", { name: new RegExp(tab, "i") }).first();
     if (await button.count()) await button.click();
   }
+  // Simulate a failed server revocation first. The UI must not clear local
+  // authentication or claim success when the server did not revoke the session.
+  await page.route("**/api/mobile/auth/logout", route => route.fulfill({
+    status: 500,
+    contentType: "application/json",
+    body: JSON.stringify({ ok: false, error: { code: "INTERNAL", message: "Test logout failure" } }),
+  }));
+  const failedLogoutPromise = page.waitForResponse(response =>
+    response.url().includes("/api/mobile/auth/logout") &&
+    response.request().method() === "POST"
+  , { timeout: 15000 });
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  const failedLogout = await failedLogoutPromise;
+  assert.equal(failedLogout.status(), 500, "simulated server-side logout failure");
+  await page.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 5000 });
+  assert.equal((await browserApi("/api/mobile/home")).status, 200,
+    "failed logout leaves the still-valid server session authenticated");
+  await page.unroute("**/api/mobile/auth/logout");
+
   // Logout must revoke the server-side session before the browser reports success.
   const logoutResponsePromise = page.waitForResponse(response =>
     response.url().includes("/api/mobile/auth/logout") &&
