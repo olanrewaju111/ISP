@@ -34,9 +34,6 @@ try {
   await page.getByRole("button", { name: /Sign in/i }).click();
   const loginResponse = await loginResponsePromise;
   assert.equal(loginResponse.status(), 200, "browser login through the production reverse proxy");
-  const setCookie = loginResponse.headers()["set-cookie"] ?? "";
-  assert.match(setCookie, /hfx_customer_session=/, "customer session cookie issued");
-  assert.match(setCookie.toLowerCase(), /httponly/, "customer cookie is HttpOnly");
   const sessionCookie = (await context.cookies(BASE)).find(cookie => cookie.name === "hfx_customer_session");
   assert.ok(sessionCookie?.httpOnly, "browser stores HttpOnly customer session");
   assert.ok(sessionCookie.value, "customer session value exists");
@@ -88,7 +85,6 @@ try {
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   const logoutResponse = await logoutResponsePromise;
   assert.equal(logoutResponse.status(), 200, "browser logout through production reverse proxy");
-  assert.match((logoutResponse.headers()["set-cookie"] ?? "").toLowerCase(), /max-age=0/, "logout clears cookie");
   assert.equal(
     (await context.cookies(BASE)).some(cookie => cookie.name === "hfx_customer_session"),
     false,
