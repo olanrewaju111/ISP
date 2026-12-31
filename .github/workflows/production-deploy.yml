@@ -201,6 +201,16 @@ jobs:
           }
           echo "PASS: HTTPS login + HttpOnly cookie + protected portal reads + server-side logout revocation"
 
+          # Run a real Chromium browser from a disposable Playwright image on
+          # the production host network. The browser traverses the actual NPM
+          # and private-Nginx chain; no test credentials are written to logs.
+          docker run --rm --network host --ipc host \
+            -v "$GITHUB_WORKSPACE/scripts/dev/verify-portal-production-browser.mjs:/tmp/verify.mjs:ro" \
+            -v /etc/ssl/certs:/etc/ssl/certs:ro \
+            -e PORTAL_SMOKE_EMAIL -e PORTAL_SMOKE_PASSWORD \
+            mcr.microsoft.com/playwright:v1.56.1-noble \
+            bash -lc 'set -Eeuo pipefail; mkdir -p /tmp/portal-smoke; npm install --prefix /tmp/portal-smoke --no-save --no-package-lock playwright@1.56.1; cp /tmp/verify.mjs /tmp/portal-smoke/verify.mjs; node /tmp/portal-smoke/verify.mjs'
+
       - name: Restore previous application image if production smoke fails
         if: failure() && steps.deploy.outputs.previous_image_id != ''
         env:
