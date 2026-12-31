@@ -57,6 +57,25 @@ try {
   await page.getByRole("button", { name: "Redeem voucher", exact: true }).waitFor({ state: "visible", timeout: 20000 });
   passed.push("voucher-redemption-panel-and-catalogue-load");
 
+  // Prove the UI stays authenticated if the server cannot revoke a session.
+  await page.route("**/api/mobile/auth/logout", route => route.fulfill({
+    status: 500,
+    contentType: "application/json",
+    body: JSON.stringify({ ok: false, error: { code: "INTERNAL", message: "Test logout failure" } }),
+  }));
+  const failedLogoutPromise = page.waitForResponse(response =>
+    response.url().includes("/api/mobile/auth/logout") &&
+    response.request().method() === "POST"
+  , { timeout: 20000 });
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  const failedLogout = await failedLogoutPromise;
+  assert.equal(failedLogout.status(), 500, "simulated failed server-side revocation");
+  await page.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 5000 });
+  assert.equal((await browserApi("/api/mobile/home")).status, 200,
+    "failed logout leaves the current customer session authenticated");
+  await page.unroute("**/api/mobile/auth/logout");
+  passed.push("failed-logout-does-not-falsely-clear-session");
+
   const logoutResponsePromise = page.waitForResponse(response =>
     response.url().includes("/api/mobile/auth/logout") &&
     response.request().method() === "POST"
