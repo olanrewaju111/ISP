@@ -65,7 +65,14 @@ async function login(email: string, password: string, ip: number): Promise<strin
 }
 
 /** One real UDP round trip through the lab FreeRADIUS server (radius_lab_client.py). */
-async function radLab(args: string[], env?: Record<string, string>): Promise<{ out: string; accept: boolean; reject: boolean; replied: boolean }> {
+async function radLab(args: string[], env?: Record<string, string>): Promise<{
+  out: string;
+  accept: boolean;
+  reject: boolean;
+  accountingResponse: boolean;
+  authenticatorOk: boolean;
+  replied: boolean;
+}> {
   const proc = Bun.spawn(["python3", "-u", "scripts/dev/radius_lab_client.py", ...args], {
     env: { ...process.env, RADIUS_LAB_NAS: LAB_NAS, ...(env ?? {}) },
     stdout: "pipe", stderr: "pipe",
