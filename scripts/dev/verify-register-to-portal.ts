@@ -215,7 +215,6 @@ banner("4b. browser-cookie session, same-origin voucher redemption and isolation
       headers: {
         "content-type": "application/json",
         origin: browserOrigin,
-        host: browserHost,
         "x-forwarded-host": browserHost,
         "x-forwarded-proto": new URL(BASE).protocol.slice(0, -1),
         "x-real-ip": stepIp(26),
@@ -295,7 +294,6 @@ banner("4b. browser-cookie session, same-origin voucher redemption and isolation
         "content-type": "application/json",
         cookie: `hfx_customer_session=${browserSession}`,
         origin: browserOrigin,
-        host: browserHost,
         "x-forwarded-host": browserHost,
         "x-forwarded-proto": new URL(BASE).protocol.slice(0, -1),
         "x-real-ip": stepIp(27),
