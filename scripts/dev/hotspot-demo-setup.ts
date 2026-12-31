@@ -2,10 +2,10 @@
 //  1. log in as the Channel Agent demo account
 //  2. sell 2 × Day Pass 24h as walk-in sales (the REAL retail path — codes
 //     are only redeemable after a sale, BR-012)
-//  3. print the full codes + one AVAILABLE central-stock code (read from the
-//     DB: generation responses mask codes by design) for the NOT_SOLD_YET
-//     negative test.
-// Usage: bun scripts/dev/hotspot-demo-setup.ts
+//  3. report masked voucher-code hints for the NOT_SOLD_YET negative test.
+// Set HFX_DEMO_AGENT_EMAIL and HFX_DEMO_AGENT_PASSWORD before running.
+// Full voucher codes are shown only with the explicit --reveal-vouchers flag.
+// Usage: bun scripts/dev/hotspot-demo-setup.ts [--reveal-vouchers]
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:3000";
 const agentEmail = process.env.HFX_DEMO_AGENT_EMAIL?.trim();
 const agentPassword = process.env.HFX_DEMO_AGENT_PASSWORD;
@@ -21,7 +21,7 @@ async function login(email: string, password: string): Promise<string> {
     body: JSON.stringify({ email, password }),
   });
   const body = await res.json();
-  if (!body.ok) throw new Error(`login failed: ${body?.error?.code} ${body?.error?.message} (${res.status})`);
+  if (!body.ok) throw new Error(`demo login request failed (HTTP ${res.status})`);
   const cookie = res.headers.get("set-cookie") ?? "";
   const token = /hfx_session=([^;]+)/.exec(cookie)?.[1];
   if (!token) throw new Error("login response did not include the expected session cookie");
@@ -34,7 +34,7 @@ async function api(token: string, path: string, init?: RequestInit) {
     headers: { "Content-Type": "application/json", Cookie: `hfx_session=${token}`, ...(init?.headers ?? {}) },
   });
   const body = await res.json();
-  if (!body.ok) throw new Error(`${path} failed: ${body?.error?.code} ${body?.error?.message} (${res.status})`);
+  if (!body.ok) throw new Error(`demo API request failed (HTTP ${res.status})`);
   return body.data;
 }
 
