@@ -54,6 +54,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.message : "SeaweedFS S3 smoke test failed");
+  console.error(JSON.stringify({ event: "seaweedfs.s3_smoke_failed", errorName: error instanceof Error ? error.name : "UnknownError" }));
   process.exitCode = 1;
 });
