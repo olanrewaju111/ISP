@@ -20,7 +20,7 @@ The required automated evidence is collected by the `ISP validation` workflow:
 | RADIUS | FreeRADIUS lab journey exercises real UDP Access-Accept/Reject and accounting response paths |
 | Regression | Full `ISP validation` workflow, TypeScript, unit/integration suites, Docker production build and browser journeys |
 
-The Nginx integration harness is intentionally disposable and CI-only. It terminates TLS, forwards the browser host and HTTPS protocol to the internal HTTP Next.js listener, and exercises the actual portal login route. It must not be pointed at production.
+The Nginx integration harness is intentionally disposable, loopback-bound and CI-only. It terminates TLS, forwards the browser host and HTTPS protocol to the internal HTTP Next.js listener, and exercises the actual portal login, logout and voucher-redemption routes. Its separate voucher-fixture ingress preserves synthetic test client IPs only to isolate rate-limit buckets; that test-only behavior is not a production proxy configuration. It must not be pointed at production.
 
 ## Physical RADIUS acceptance is a separate evidence item
 
