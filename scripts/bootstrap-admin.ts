@@ -84,13 +84,13 @@ async function main() {
       },
     });
 
-    console.log(`Initial SUPER_ADMIN created: ${user.email}`);
+    console.log("Initial SUPER_ADMIN created successfully.");
   }, { isolationLevel: "Serializable" });
 }
 
 main()
   .catch((error) => {
-    console.error(error instanceof Error ? error.message : "Administrator bootstrap failed");
+    console.error(JSON.stringify({ event: "bootstrap.failed", errorName: error instanceof Error ? error.name : "UNKNOWN" }));
     process.exitCode = 1;
   })
   .finally(async () => {
