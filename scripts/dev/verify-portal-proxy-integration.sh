@@ -20,7 +20,7 @@ start_proxy() {
 events {}
 http {
   server {
-    listen 3443 ssl;
+    listen 127.0.0.1:3443 ssl;
     server_name portal.int.heedfx.com;
     ssl_certificate /etc/nginx/certs/cert.pem;
     ssl_certificate_key /etc/nginx/certs/key.pem;
@@ -34,7 +34,7 @@ http {
     }
   }
   server {
-    listen 3444 ssl;
+    listen 127.0.0.1:3444 ssl;
     server_name portal.int.heedfx.com;
     ssl_certificate /etc/nginx/certs/cert.pem;
     ssl_certificate_key /etc/nginx/certs/key.pem;
@@ -47,7 +47,7 @@ http {
     }
   }
   server {
-    listen 3445 ssl;
+    listen 127.0.0.1:3445 ssl;
     server_name portal.int.heedfx.com;
     ssl_certificate /etc/nginx/certs/cert.pem;
     ssl_certificate_key /etc/nginx/certs/key.pem;
@@ -57,6 +57,23 @@ http {
       proxy_set_header X-Forwarded-Host $http_host;
       proxy_set_header X-Forwarded-Proto "https,http";
       proxy_set_header X-Real-IP $remote_addr;
+    }
+  }
+  # Isolated fixture port: preserve the synthetic client IPs emitted by the
+  # CI journey so unrelated rate-limit buckets remain independent. This port
+  # is loopback-only and is never used by production or by the browser smoke.
+  server {
+    listen 127.0.0.1:3446 ssl;
+    server_name 127.0.0.1;
+    ssl_certificate /etc/nginx/certs/cert.pem;
+    ssl_certificate_key /etc/nginx/certs/key.pem;
+    location / {
+      proxy_pass http://127.0.0.1:3000;
+      proxy_set_header Host $http_host;
+      proxy_set_header X-Forwarded-Host $http_host;
+      proxy_set_header X-Forwarded-Proto https;
+      proxy_set_header X-Real-IP $http_x_real_ip;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
   }
 }
