@@ -33,7 +33,7 @@ async function browserApi(path) {
 const browser = await chromium.launch({ headless: true });
 const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 const page = await context.newPage();
-page.on("pageerror", error => results.push({ test: "browser-runtime", error: error.message }));
+page.on("pageerror", () => results.push({ test: "browser-runtime", failed: true }));
 
 async function loginStaff(email, expectedRole) {
   await page.goto(BASE + "/", { waitUntil: "domcontentloaded" });
@@ -45,22 +45,22 @@ async function loginStaff(email, expectedRole) {
   , { timeout: 15000 });
   await page.getByRole("button", { name: "Sign in" }).click();
   const loginResponse = await loginResponsePromise;
-  assert.equal(loginResponse.status(), 200, email + " login response");
+  assert.equal(loginResponse.status(), 200, "staff login response status");
   const loginJson = await loginResponse.json();
   const loginUser = loginJson?.data?.user ?? loginJson?.user;
   assert.equal(
     loginUser?.role,
     expectedRole,
-    email + " login response role mismatch: " + JSON.stringify(loginJson)
+    "staff login response role mismatch"
   );
   const meResponse = await browserApi("/api/auth/me");
-  assert.equal(meResponse.status, 200, email + " session endpoint");
+  assert.equal(meResponse.status, 200, "staff session endpoint status");
   const meJson = meResponse.body;
   const user = meJson?.data?.user ?? meJson?.user;
   assert.equal(
     user?.role,
     expectedRole,
-    email + " session role mismatch: " + JSON.stringify(meJson)
+    "staff session role mismatch"
   );
   const agentsCheck = await browserApi("/api/agents");
   const canReadAgents = ["SUPER_ADMIN", "ISP_ADMIN", "AGENT_MANAGER"].includes(expectedRole);
@@ -201,10 +201,15 @@ try {
   results.push({ test: "responsive-mobile-desktop", pass: true });
 
   const runtimeErrors = results.filter(x => x.test === "browser-runtime");
-  assert.equal(runtimeErrors.length, 0, "uncaught browser runtime errors: " + JSON.stringify(runtimeErrors));
+  assert.equal(runtimeErrors.length, 0, "uncaught browser runtime errors");
   console.log(JSON.stringify({ ok: true, passed: results.length, results }, null, 2));
 } catch (error) {
-  console.error(JSON.stringify({ ok: false, passed: results.length, results, error: String(error), stack: error?.stack }, null, 2));
+  console.error(JSON.stringify({
+    ok: false,
+    passed: results.length,
+    results,
+    errorName: error instanceof Error ? error.name : "UNKNOWN",
+  }, null, 2));
   process.exitCode = 1;
 } finally {
   await context.close();
