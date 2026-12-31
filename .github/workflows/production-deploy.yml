@@ -1,0 +1,155 @@
+name: Approval-gated production deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact main commit SHA with a successful ISP validation run
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: myworldconnect-production-deployment
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Verify immutable release and green evidence
+    runs-on: ubuntu-latest
+    outputs:
+      release_sha: ${{ steps.verify.outputs.release_sha }}
+    steps:
+      - name: Verify release SHA is the current main head
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "release_sha must be a full 40-character commit SHA"; exit 1; }
+          MAIN_SHA="$(gh api "repos/$REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          test "$MAIN_SHA" = "$RELEASE_SHA" || {
+            echo "Refusing stale or non-main release: requested=$RELEASE_SHA current_main=$MAIN_SHA"
+            exit 1
+          }
+          RUNS="$(gh api "repos/$REPOSITORY/actions/workflows/isp-validation.yml/runs?head_sha=$RELEASE_SHA&status=completed&per_page=20")"
+          echo "$RUNS" | jq -e --arg sha "$RELEASE_SHA" '
+            [.workflow_runs[] | select(.head_sha == $sha and .status == "completed" and .conclusion == "success")] | length > 0
+          ' >/dev/null || {
+            echo "No successful ISP validation run exists for the exact release SHA"
+            exit 1
+          }
+          echo "release_sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Validated green ISP validation for $RELEASE_SHA"
+
+  deploy:
+    name: Deploy and verify production portal
+    needs: preflight
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: https://portal.int.heedfx.com
+    steps:
+      - name: Checkout the exact approved release
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.release_sha }}
+          clean: true
+          persist-credentials: false
+
+      - name: Validate production host and smoke-test credentials
+        env:
+          PORTAL_SMOKE_EMAIL: ${{ secrets.PORTAL_SMOKE_EMAIL }}
+          PORTAL_SMOKE_PASSWORD: ${{ secrets.PORTAL_SMOKE_PASSWORD }}
+        run: |
+          set -Eeuo pipefail
+          test -f /opt/myworldconnect/ISP/.env || { echo "Production .env not found; refusing deployment"; exit 1; }
+          test -n "$PORTAL_SMOKE_EMAIL" || { echo "Configure production environment secret PORTAL_SMOKE_EMAIL"; exit 1; }
+          test -n "$PORTAL_SMOKE_PASSWORD" || { echo "Configure production environment secret PORTAL_SMOKE_PASSWORD"; exit 1; }
+          docker info >/dev/null
+          docker compose version
+
+      - name: Build immutable production image with source revision
+        env:
+          RELEASE_SHA: ${{ needs.preflight.outputs.release_sha }}
+          PROD_ENV_FILE: /opt/myworldconnect/ISP/.env
+        run: |
+          set -Eeuo pipefail
+          docker compose --project-name heedfx --env-file "$PROD_ENV_FILE" -f "$GITHUB_WORKSPACE/docker-compose.yml" build --build-arg "VCS_REF=$RELEASE_SHA" app
+          IMAGE_ID="$(docker image inspect heedfx-app --format '{{.Id}}')"
+          IMAGE_REVISION="$(docker image inspect "$IMAGE_ID" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
+          test "$IMAGE_REVISION" = "$RELEASE_SHA" || {
+            echo "Built image revision mismatch: expected=$RELEASE_SHA actual=$IMAGE_REVISION"
+            exit 1
+          }
+          echo "Built image $IMAGE_ID from $IMAGE_REVISION"
+
+      - name: Replace only the application container
+        env:
+          PROD_ENV_FILE: /opt/myworldconnect/ISP/.env
+        run: |
+          set -Eeuo pipefail
+          # No schema change is included in this portal fix. Do not recreate
+          # PostgreSQL, Redis, FreeRADIUS, proxies, or scheduled workers.
+          docker compose --project-name heedfx --env-file "$PROD_ENV_FILE" -f "$GITHUB_WORKSPACE/docker-compose.yml" up -d --no-deps --no-build app
+
+      - name: Verify production health and customer session lifecycle through HTTPS proxy
+        env:
+          PORTAL_SMOKE_EMAIL: ${{ secrets.PORTAL_SMOKE_EMAIL }}
+          PORTAL_SMOKE_PASSWORD: ${{ secrets.PORTAL_SMOKE_PASSWORD }}
+        run: |
+          set -Eeuo pipefail
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          READY=0
+          for _ in $(seq 1 60); do
+            if curl --silent --show-error --fail --max-time 5 http://127.0.0.1:3000/api/health >/dev/null; then READY=1; break; fi
+            sleep 2
+          done
+          test "$READY" = "1" || { docker logs --tail 160 heedfx-app-1; exit 1; }
+
+          jq -n --arg email "$PORTAL_SMOKE_EMAIL" --arg password "$PORTAL_SMOKE_PASSWORD" '{email:$email,password:$password}' > "$WORK/login.json"
+          LOGIN_STATUS="$(curl --silent --show-error --max-time 15 -D "$WORK/login.headers" -o "$WORK/login.json.response" -w '%{http_code}' \
+            -c "$WORK/cookies.txt" -b "$WORK/cookies.txt" \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: https://portal.int.heedfx.com' \
+            -H 'Sec-Fetch-Site: same-origin' \
+            --data-binary @"$WORK/login.json" \
+            https://portal.int.heedfx.com/api/portal/auth/login)"
+          test "$LOGIN_STATUS" = "200" || { echo "Production portal login failed: HTTP $LOGIN_STATUS"; cat "$WORK/login.json.response"; exit 1; }
+          jq -e '.ok == true' "$WORK/login.json.response" >/dev/null
+          grep -Eiq '^set-cookie: hfx_customer_session=.*httponly' "$WORK/login.headers" || {
+            echo "Login did not issue the required HttpOnly customer session cookie"; exit 1;
+          }
+
+          for endpoint in /api/mobile/home /api/mobile/services /api/mobile/products; do
+            STATUS="$(curl --silent --show-error --max-time 15 -o "$WORK/response.json" -w '%{http_code}' \
+              -b "$WORK/cookies.txt" "https://portal.int.heedfx.com$endpoint")"
+            test "$STATUS" = "200" || { echo "Authenticated portal smoke failed for $endpoint: HTTP $STATUS"; cat "$WORK/response.json"; exit 1; }
+            jq -e '.ok == true' "$WORK/response.json" >/dev/null
+          done
+
+          LOGOUT_STATUS="$(curl --silent --show-error --max-time 15 -D "$WORK/logout.headers" -o "$WORK/logout.json" -w '%{http_code}' \
+            -c "$WORK/cookies.txt" -b "$WORK/cookies.txt" \
+            -X POST -H 'Content-Type: application/json' \
+            -H 'Origin: https://portal.int.heedfx.com' \
+            -H 'Sec-Fetch-Site: same-origin' --data '{}' \
+            https://portal.int.heedfx.com/api/mobile/auth/logout)"
+          test "$LOGOUT_STATUS" = "200" || { echo "Production portal logout failed: HTTP $LOGOUT_STATUS"; cat "$WORK/logout.json"; exit 1; }
+          grep -Eiq '^set-cookie: hfx_customer_session=.*max-age=0' "$WORK/logout.headers" || {
+            echo "Logout did not clear the browser session cookie"; exit 1;
+          }
+          HOME_AFTER_LOGOUT="$(curl --silent --show-error --max-time 15 -o "$WORK/after-logout.json" -w '%{http_code}' \
+            -b "$WORK/cookies.txt" https://portal.int.heedfx.com/api/mobile/home)"
+          test "$HOME_AFTER_LOGOUT" = "401" || {
+            echo "Revoked customer session still accesses protected home: HTTP $HOME_AFTER_LOGOUT"
+            cat "$WORK/after-logout.json"
+            exit 1
+          }
+          echo "PASS: HTTPS login + HttpOnly cookie + protected portal reads + server-side logout revocation"
