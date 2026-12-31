@@ -133,10 +133,17 @@ jobs:
 
       - name: Verify production health and customer session lifecycle through HTTPS proxy
         env:
+          RELEASE_SHA: ${{ needs.preflight.outputs.release_sha }}
           PORTAL_SMOKE_EMAIL: ${{ secrets.PORTAL_SMOKE_EMAIL }}
           PORTAL_SMOKE_PASSWORD: ${{ secrets.PORTAL_SMOKE_PASSWORD }}
         run: |
           set -Eeuo pipefail
+          RUNNING_IMAGE_ID="$(docker inspect --format '{{.Image}}' heedfx-app-1)"
+          RUNNING_REVISION="$(docker image inspect "$RUNNING_IMAGE_ID" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
+          test "$RUNNING_REVISION" = "$RELEASE_SHA" || {
+            echo "Running production image revision mismatch: expected=$RELEASE_SHA actual=$RUNNING_REVISION"
+            exit 1
+          }
           WORK="$(mktemp -d)"
           trap 'rm -rf "$WORK"' EXIT
           READY=0
