@@ -677,6 +677,7 @@ jobs:
       - name: Shell syntax checks
         run: |
           bash -n scripts/dev/start-freeradius-lab.sh
+          bash -n scripts/dev/verify-portal-proxy-integration.sh
           bash -n scripts/dev/rotate-radius-secret.sh
           bash -n infra/freeradius/radtest-lab.sh
           bash -n tests/compose-entrypoint-proof.sh
