@@ -553,7 +553,8 @@ jobs:
           done
           if [ "$RADIUS_READY" != "1" ]; then docker logs isp-validation-freeradius; exit 1; fi
 
-          BASE_URL=https://127.0.0.1:3446 bun scripts/dev/verify-register-to-portal.ts
+          NODE_EXTRA_CA_CERTS="${RUNNER_TEMP}/isp-portal-proxy-gate/certs/cert.pem" \
+            BASE_URL=https://127.0.0.1:3446 bun scripts/dev/verify-register-to-portal.ts
           bun scripts/dev/verify-otp-delivery.ts
           bun scripts/dev/verify-nas-wiring.ts
           bun scripts/dev/verify-pppoe-connection.ts
