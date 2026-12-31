@@ -159,6 +159,7 @@ try {
   assert.match(loginSetCookie.toLowerCase(), /httponly/, "customer session cookie is HttpOnly");
   const customerCookie = (await context.cookies(BASE)).find(cookie => cookie.name === "hfx_customer_session");
   assert.ok(customerCookie?.httpOnly, "browser stores the customer session as HttpOnly");
+  const customerSessionValue = customerCookie.value;
   await page.getByRole("button", { name: "Services & usage", exact: true }).waitFor({ timeout: 15000 });
   const customerHome = await browserApi("/api/mobile/home");
   assert.equal(customerHome.status, 200);
@@ -188,10 +189,22 @@ try {
   const customerLogoutResponse = await logoutResponsePromise;
   assert.equal(customerLogoutResponse.status(), 200, "customer logout revokes session through reverse proxy");
   assert.match((customerLogoutResponse.headers()["set-cookie"] ?? "").toLowerCase(), /max-age=0/, "logout clears the browser cookie");
-  const homeAfterLogout = await browserApi("/api/mobile/home");
-  assert.equal(homeAfterLogout.status, 401, "revoked customer session cannot access protected home");
   assert.equal((await context.cookies(BASE)).some(cookie => cookie.name === "hfx_customer_session"), false,
     "browser no longer retains the customer session cookie");
+  // Replay the exact pre-logout credential from the test harness. This proves
+  // server-side revocation, rather than merely observing that the browser
+  // cleared its cookie jar.
+  await context.addCookies([{
+    name: "hfx_customer_session",
+    value: customerSessionValue,
+    url: BASE,
+    httpOnly: true,
+    secure: true,
+    sameSite: "Lax",
+  }]);
+  const replayAfterLogout = await browserApi("/api/mobile/home");
+  assert.equal(replayAfterLogout.status, 401, "revoked customer session token cannot access protected home");
+  await context.clearCookies();
   results.push({ test: "customer-login-httponly-cookie-and-server-side-logout", pass: true });
   results.push({ test: "customer-registration-verification-portal", pass: true });
 
