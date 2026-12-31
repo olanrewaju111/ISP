@@ -35,7 +35,14 @@ async function browserApi(path) {
   }, path);
 }
 const browser = await chromium.launch({ headless: true });
-const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+const context = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  isMobile: true,
+  hasTouch: true,
+  // The reverse-proxy integration gate uses a short-lived CI self-signed TLS
+  // certificate; production certificate validation remains outside this test.
+  ignoreHTTPSErrors: BASE.startsWith("https://"),
+});
 const page = await context.newPage();
 page.on("pageerror", () => results.push({ test: "browser-runtime", failed: true }));
 
@@ -140,7 +147,18 @@ try {
   await page.goto(BASE + "/portal", { waitUntil: "domcontentloaded" });
   await page.locator("#portal-email").fill(email);
   await page.locator("#portal-password").fill("StrongPass!2026");
+  const customerLoginResponsePromise = page.waitForResponse(response =>
+    response.url().includes("/api/portal/auth/login") &&
+    response.request().method() === "POST"
+  , { timeout: 15000 });
   await page.getByRole("button", { name: /Sign in/ }).click();
+  const customerLoginResponse = await customerLoginResponsePromise;
+  assert.equal(customerLoginResponse.status(), 200, "browser customer login through reverse proxy");
+  const loginSetCookie = customerLoginResponse.headers()["set-cookie"] ?? "";
+  assert.match(loginSetCookie, /hfx_customer_session=/, "customer session cookie is issued");
+  assert.match(loginSetCookie.toLowerCase(), /httponly/, "customer session cookie is HttpOnly");
+  const customerCookie = (await context.cookies(BASE)).find(cookie => cookie.name === "hfx_customer_session");
+  assert.ok(customerCookie?.httpOnly, "browser stores the customer session as HttpOnly");
   await page.getByRole("button", { name: "Services & usage", exact: true }).waitFor({ timeout: 15000 });
   const customerHome = await browserApi("/api/mobile/home");
   assert.equal(customerHome.status, 200);
@@ -161,6 +179,20 @@ try {
     const button = page.getByRole("button", { name: new RegExp(tab, "i") }).first();
     if (await button.count()) await button.click();
   }
+  // Logout must revoke the server-side session before the browser reports success.
+  const logoutResponsePromise = page.waitForResponse(response =>
+    response.url().includes("/api/mobile/auth/logout") &&
+    response.request().method() === "POST"
+  , { timeout: 15000 });
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  const customerLogoutResponse = await logoutResponsePromise;
+  assert.equal(customerLogoutResponse.status(), 200, "customer logout revokes session through reverse proxy");
+  assert.match((customerLogoutResponse.headers()["set-cookie"] ?? "").toLowerCase(), /max-age=0/, "logout clears the browser cookie");
+  const homeAfterLogout = await browserApi("/api/mobile/home");
+  assert.equal(homeAfterLogout.status, 401, "revoked customer session cannot access protected home");
+  assert.equal((await context.cookies(BASE)).some(cookie => cookie.name === "hfx_customer_session"), false,
+    "browser no longer retains the customer session cookie");
+  results.push({ test: "customer-login-httponly-cookie-and-server-side-logout", pass: true });
   results.push({ test: "customer-registration-verification-portal", pass: true });
 
   // 5. Public hotspot: malicious redirect parameters remain inert; invalid vouchers fail safely.
