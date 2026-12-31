@@ -80,17 +80,21 @@ export async function proxy(request: NextRequest) {
   // paths, query values, or arbitrary header values supplied by the caller.
   if (/^(1|true|yes|on)$/i.test(process.env.HFX_LOG_ENABLED ?? "false") &&
       /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_HTTP_ENABLED ?? "true")) {
-    const requestMetadata = requestLogMetadata(
-      request.nextUrl.pathname,
-      request.nextUrl.searchParams,
-      request.headers.get("content-type"),
-    );
+    try {
+      const requestMetadata = requestLogMetadata(
+        request.nextUrl.pathname,
+        request.nextUrl.searchParams,
+        request.headers.get("content-type"),
+      );
 
-    console.log(JSON.stringify({
-      timestamp: new Date().toISOString(), level: "info", service: process.env.HFX_LOG_SERVICE ?? "myworldconnect",
-      category: "http", event: "request.received", requestId, method: request.method,
-      ...requestMetadata, durationMs: Date.now() - started,
-    }));
+      console.log(JSON.stringify({
+        timestamp: new Date().toISOString(), level: "info", service: process.env.HFX_LOG_SERVICE ?? "myworldconnect",
+        category: "http", event: "request.received", requestId, method: request.method,
+        ...requestMetadata, durationMs: Date.now() - started,
+      }));
+    } catch {
+      // Request handling and security headers must not depend on log output.
+    }
   }
 
   const response = routedUrl
