@@ -36,6 +36,7 @@ try {
   assert.equal(loginResponse.status(), 200, "browser login through the production reverse proxy");
   const sessionCookie = (await context.cookies(BASE)).find(cookie => cookie.name === "hfx_customer_session");
   assert.ok(sessionCookie?.httpOnly, "browser stores HttpOnly customer session");
+  assert.equal(sessionCookie.sameSite, "Lax", "customer session uses SameSite=Lax");
   assert.ok(sessionCookie.value, "customer session value exists");
   passed.push("browser-login-through-production-proxy");
   passed.push("httponly-customer-session-cookie");
