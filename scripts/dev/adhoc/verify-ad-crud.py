@@ -8,6 +8,7 @@
 import json, urllib.request, urllib.error, http.cookiejar, base64, uuid, os, time
 
 BASE = "http://localhost:3000"
+DEMO_PASSWORD = os.environ.get("HFX_DEMO_SEED_PASSWORD", "demo123")
 
 def mkopener():
     cj = http.cookiejar.CookieJar()
@@ -49,7 +50,7 @@ def cron_cleanup():
 
 def login(email):
     op = mkopener()
-    d, s = api(op, "/api/auth/login", {"email": email, "password": "demo" + "123"})
+    d, s = api(op, "/api/auth/login", {"email": email, "password": DEMO_PASSWORD})
     assert s == 200 and d.get("ok"), (email, s, d)
     return op
 

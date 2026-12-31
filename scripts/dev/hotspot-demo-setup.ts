@@ -2,11 +2,17 @@
 //  1. log in as the Channel Agent demo account
 //  2. sell 2 × Day Pass 24h as walk-in sales (the REAL retail path — codes
 //     are only redeemable after a sale, BR-012)
-//  3. print the full codes + one AVAILABLE central-stock code (read from the
-//     DB: generation responses mask codes by design) for the NOT_SOLD_YET
-//     negative test.
-// Usage: bun scripts/dev/hotspot-demo-setup.ts
-const BASE = "http://127.0.0.1:3000";
+//  3. report masked voucher-code hints for the NOT_SOLD_YET negative test.
+// Set HFX_DEMO_AGENT_EMAIL and HFX_DEMO_AGENT_PASSWORD before running.
+// Full voucher codes are shown only with the explicit --reveal-vouchers flag.
+// Usage: bun scripts/dev/hotspot-demo-setup.ts [--reveal-vouchers]
+const BASE = process.env.BASE_URL ?? "http://127.0.0.1:3000";
+const agentEmail = process.env.HFX_DEMO_AGENT_EMAIL?.trim();
+const agentPassword = process.env.HFX_DEMO_AGENT_PASSWORD;
+if (!agentEmail || !agentPassword) {
+  throw new Error("HFX_DEMO_AGENT_EMAIL and HFX_DEMO_AGENT_PASSWORD are required");
+}
+const revealVoucherCodes = process.argv.includes("--reveal-vouchers");
 
 async function login(email: string, password: string): Promise<string> {
   const res = await fetch(`${BASE}/api/auth/login`, {
@@ -15,10 +21,10 @@ async function login(email: string, password: string): Promise<string> {
     body: JSON.stringify({ email, password }),
   });
   const body = await res.json();
-  if (!body.ok) throw new Error(`login failed: ${body?.error?.code} ${body?.error?.message} (${res.status})`);
+  if (!body.ok) throw new Error(`demo login request failed (HTTP ${res.status})`);
   const cookie = res.headers.get("set-cookie") ?? "";
   const token = /hfx_session=([^;]+)/.exec(cookie)?.[1];
-  if (!token) throw new Error(`no session cookie in login response (set-cookie: ${cookie.slice(0, 80)})`);
+  if (!token) throw new Error("login response did not include the expected session cookie");
   return token;
 }
 
@@ -28,12 +34,12 @@ async function api(token: string, path: string, init?: RequestInit) {
     headers: { "Content-Type": "application/json", Cookie: `hfx_session=${token}`, ...(init?.headers ?? {}) },
   });
   const body = await res.json();
-  if (!body.ok) throw new Error(`${path} failed: ${body?.error?.code} ${body?.error?.message} (${res.status})`);
+  if (!body.ok) throw new Error(`demo API request failed (HTTP ${res.status})`);
   return body.data;
 }
 
 // --- agent session ---
-const agentToken = await login("agent.freedomnet@heedfx.ng", "demo123");
+const agentToken = await login(agentEmail, agentPassword);
 const me = await api(agentToken, "/api/auth/me");
 if (!me.user?.agentId) throw new Error("demo agent login did not carry an agentId — wrong account?");
 const agentId = me.user.agentId as string;
@@ -49,23 +55,35 @@ const sale = await api(agentToken, "/api/vouchers", {
 // --- one AVAILABLE central-stock code for the negative test ---
 const { PrismaClient } = await import("../../src/lib/prisma-client");
 const db = new PrismaClient();
-const available = await db.voucher.findFirst({
-  where: { productId: dayPass.id, status: "AVAILABLE" },
-  orderBy: { createdAt: "desc" },
-  select: { code: true, status: true },
-});
-const alreadyRedeemed = await db.voucher.findFirst({
-  where: { status: "REDEEMED", subscription: { status: "EXPIRED" } },
-  orderBy: { redeemedAt: "desc" },
-  select: { code: true, status: true },
-});
-await db.$disconnect();
+let available: { code: string; status: string } | null = null;
+let alreadyRedeemed: { code: string; status: string } | null = null;
+try {
+  available = await db.voucher.findFirst({
+    where: { productId: dayPass.id, status: "AVAILABLE" },
+    orderBy: { createdAt: "desc" },
+    select: { code: true, status: true },
+  });
+  alreadyRedeemed = await db.voucher.findFirst({
+    where: { status: "REDEEMED", subscription: { status: "EXPIRED" } },
+    orderBy: { redeemedAt: "desc" },
+    select: { code: true, status: true },
+  });
+} finally {
+  await db.$disconnect();
+}
 
+const displayVoucherCode = (code: string | null | undefined) => {
+  if (!code) return null;
+  return revealVoucherCodes ? code : `••••-••••-${code.slice(-4)}`;
+};
+if (revealVoucherCodes) {
+  console.warn("Explicit voucher-code disclosure enabled; protect this terminal output.");
+}
 console.log(JSON.stringify({
-  agent: sale.agentName,
-  productId: dayPass.id,
   product: dayPass.name,
-  soldCodes: sale.items.map((i) => i.code),
-  availableCode: available?.code ?? null,
-  expiredRedeemedCode: alreadyRedeemed?.code ?? null,
+  soldVoucherCount: sale.items.length,
+  soldVoucherCodes: sale.items.map((item) => displayVoucherCode(item.code)),
+  availableVoucherCode: displayVoucherCode(available?.code),
+  expiredRedeemedVoucherCode: displayVoucherCode(alreadyRedeemed?.code),
+  voucherCodesMasked: !revealVoucherCodes,
 }, null, 2));

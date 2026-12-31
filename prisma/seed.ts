@@ -14,6 +14,7 @@ import { FUNDING_CATEGORY, FUNDING_DEMO, FUNDING_SETTING_SPECS } from "../src/li
 import { ROLE_PERMISSION_MAP, permissionCodesForSeed } from "../src/lib/rbac";
 
 const db = new PrismaClient();
+const demoSeedPassword = process.env.HFX_DEMO_SEED_PASSWORD ?? "demo123";
 
 const K = (naira: number) => Math.round(naira * 100); // naira -> kobo
 const now = new Date();
@@ -160,7 +161,7 @@ async function main() {
   const staffIds: Record<string, string> = {};
   for (const [email, name, roleCode] of staff) {
     const u = await db.user.create({
-      data: { email, name, passwordHash: hash("demo123"), roleCode, status: "ACTIVE", phone: `+23480${ri(10000000, 99999999)}`, lastLoginAt: daysAgo(ri(0, 2)) },
+      data: { email, name, passwordHash: hash(demoSeedPassword), roleCode, status: "ACTIVE", phone: `+23480${ri(10000000, 99999999)}`, lastLoginAt: daysAgo(ri(0, 2)) },
     });
     staffIds[name] = u.id;
   }
@@ -216,7 +217,7 @@ async function main() {
   const ag1 = await mkAgent({ code: "AG-001", businessName: "FreedomNet Hub", contactName: "Emeka Duru", phone: "+2348033445566", email: "emeka@freedomnet.ng", region: "Ikorodu", status: "ACTIVE", commissionRate: 0.12, monthlySpendKobo: K(42000) });
   const ag2 = await mkAgent({ code: "AG-002", businessName: "SwiftLink Digital", contactName: "Zainab Adeleke", phone: "+2348052233445", email: "zainab@swiftlink.ng", region: "Surulere", status: "ACTIVE", commissionRate: 0.1, monthlySpendKobo: K(33000) });
   const ag3 = await mkAgent({ code: "AG-003", businessName: "Coastal Connect", contactName: "Wale Adeoye", phone: "+2348077654321", email: "wale@coastalconnect.ng", region: "Ajah", status: "PENDING", commissionRate: 0.1 });
-  await db.user.create({ data: { email: "agent.freedomnet@heedfx.ng", name: "Emeka Duru (FreedomNet)", passwordHash: hash("demo123"), roleCode: "AGENT", agentId: ag1.id, status: "ACTIVE" } });
+  await db.user.create({ data: { email: "agent.freedomnet@heedfx.ng", name: "Emeka Duru (FreedomNet)", passwordHash: hash(demoSeedPassword), roleCode: "AGENT", agentId: ag1.id, status: "ACTIVE" } });
 
   // ---------- Voucher batches ----------
   const batchDay = await db.voucherBatch.create({ data: { batchCode: "VB-2026-001", productId: pDayPass.id, quantity: 500, note: "Day Pass launch batch for agent channel", createdBy: ADMIN } });

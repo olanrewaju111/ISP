@@ -8,7 +8,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
 const BASE = process.env.BASE_URL ?? "http://localhost:3000";
-const PASSWORD = "demo123";
+const PASSWORD = process.env.HFX_BROWSER_STAFF_PASSWORD;
+const AGENT_EMAIL = process.env.HFX_BROWSER_AGENT_EMAIL;
+if (!PASSWORD || !AGENT_EMAIL) {
+  throw new Error("HFX_BROWSER_STAFF_PASSWORD and HFX_BROWSER_AGENT_EMAIL are required");
+}
 const STAFF = [
   ["adebayo.ogundimu@heedfx.ng", "SUPER_ADMIN"],
   ["funmi.adeleke@heedfx.ng", "ISP_ADMIN"],
@@ -33,7 +37,7 @@ async function browserApi(path) {
 const browser = await chromium.launch({ headless: true });
 const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 const page = await context.newPage();
-page.on("pageerror", error => results.push({ test: "browser-runtime", error: error.message }));
+page.on("pageerror", () => results.push({ test: "browser-runtime", failed: true }));
 
 async function loginStaff(email, expectedRole) {
   await page.goto(BASE + "/", { waitUntil: "domcontentloaded" });
@@ -45,22 +49,22 @@ async function loginStaff(email, expectedRole) {
   , { timeout: 15000 });
   await page.getByRole("button", { name: "Sign in" }).click();
   const loginResponse = await loginResponsePromise;
-  assert.equal(loginResponse.status(), 200, email + " login response");
+  assert.equal(loginResponse.status(), 200, "staff login response status");
   const loginJson = await loginResponse.json();
   const loginUser = loginJson?.data?.user ?? loginJson?.user;
   assert.equal(
     loginUser?.role,
     expectedRole,
-    email + " login response role mismatch: " + JSON.stringify(loginJson)
+    "staff login response role mismatch"
   );
   const meResponse = await browserApi("/api/auth/me");
-  assert.equal(meResponse.status, 200, email + " session endpoint");
+  assert.equal(meResponse.status, 200, "staff session endpoint status");
   const meJson = meResponse.body;
   const user = meJson?.data?.user ?? meJson?.user;
   assert.equal(
     user?.role,
     expectedRole,
-    email + " session role mismatch: " + JSON.stringify(meJson)
+    "staff session role mismatch"
   );
   const agentsCheck = await browserApi("/api/agents");
   const canReadAgents = ["SUPER_ADMIN", "ISP_ADMIN", "AGENT_MANAGER"].includes(expectedRole);
@@ -98,7 +102,7 @@ try {
   // 3. Agent surface: agent is identity-bound and sees only its own agency.
   await context.clearCookies();
   await page.goto(BASE + "/agent", { waitUntil: "domcontentloaded" });
-  await page.locator("#email").fill("agent.freedomnet@heedfx.ng");
+  await page.locator("#email").fill(AGENT_EMAIL);
   await page.locator("#password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.getByRole("navigation", { name: "Agent portal pages" }).waitFor({ timeout: 15000 });
@@ -201,10 +205,15 @@ try {
   results.push({ test: "responsive-mobile-desktop", pass: true });
 
   const runtimeErrors = results.filter(x => x.test === "browser-runtime");
-  assert.equal(runtimeErrors.length, 0, "uncaught browser runtime errors: " + JSON.stringify(runtimeErrors));
+  assert.equal(runtimeErrors.length, 0, "uncaught browser runtime errors");
   console.log(JSON.stringify({ ok: true, passed: results.length, results }, null, 2));
 } catch (error) {
-  console.error(JSON.stringify({ ok: false, passed: results.length, results, error: String(error), stack: error?.stack }, null, 2));
+  console.error(JSON.stringify({
+    ok: false,
+    passed: results.length,
+    results,
+    errorName: error instanceof Error ? error.name : "UNKNOWN",
+  }, null, 2));
   process.exitCode = 1;
 } finally {
   await context.close();

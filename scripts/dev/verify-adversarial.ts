@@ -36,6 +36,7 @@ const { creditWallet, debitWallet } = await import("../../src/lib/wallet");
 const { runAllProcessors } = await import("../../src/lib/processors");
 
 const BASE = "http://localhost:3000";
+const DEMO_PASSWORD = process.env.HFX_DEMO_SEED_PASSWORD ?? "demo123";
 const TS = Date.now().toString(36);
 
 // Zero-drift tripwire (AX-47): capture the shared fixture wallet's entry balance so the
@@ -62,7 +63,7 @@ async function expectErr(fn: () => Promise<any>, code: string): Promise<boolean>
 
 // ---------------------------------------------------------------- HTTP helpers
 type Session = { email: string; cookie: string };
-async function login(email: string, password = "demo123"): Promise<Session> {
+async function login(email: string, password = DEMO_PASSWORD): Promise<Session> {
   const res = await fetch(`${BASE}/api/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -97,7 +98,7 @@ if (!SUPER.cookie || !AGENT.cookie) { console.log("FATAL: dev server not reachab
 
 // staff login upgrade evidence (legacy seeded hash -> hfx2 after successful login)
 const superUser = await db.user.findUnique({ where: { email: "adebayo.ogundimu@heedfx.ng" } });
-check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && superUser.passwordHash.startsWith("hfx2:") && await verifyPassword("demo123", superUser.passwordHash),
+check("AX-31", "staff login upgrades legacy hash to scrypt", !!superUser && superUser.passwordHash.startsWith("hfx2:") && await verifyPassword(DEMO_PASSWORD, superUser.passwordHash),
   `passwordHash prefix ${superUser?.passwordHash.slice(0, 5) ?? "?"}`);
 
 // ---------------------------------------------------------------- A. authz walls
@@ -1554,7 +1555,7 @@ let portalToken40 = "";
     // SEQUENTIAL follow-up inside the same window must 429 (parallel completion
     // order would make indexing a specific attempt racy).
     const postBurst = await call(null, "POST", "/api/auth/login", { email: bfEmail, password: "totally-wrong" });
-    const other = await call(null, "POST", "/api/auth/login", { email: "funmi.adeleke@heedfx.ng", password: "demo123" });
+    const other = await call(null, "POST", "/api/auth/login", { email: "funmi.adeleke@heedfx.ng", password: DEMO_PASSWORD });
     check("AX-60", "11 bad logins trip the per-account 429 wall; concurrent logins for other accounts unaffected",
       limited >= 1 && postBurst.status === 429 && other.status === 200,
       `11 parallel bad logins -> ${limited} x 429 RATE_LIMITED; sequential follow-up in-window -> HTTP ${postBurst.status} (wall holds past the limit); funmi.adeleke@heedfx.ng logged in HTTP ${other.status} in the same window (bucket isolation)`);

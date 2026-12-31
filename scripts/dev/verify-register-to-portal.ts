@@ -50,7 +50,7 @@ banner("0. agent sells 1 × Day Pass");
 const loginRes = await fetch(`${BASE}/api/auth/login`, {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ email: "agent.freedomnet@heedfx.ng", password: "demo123" }),
+  body: JSON.stringify({ email: "agent.freedomnet@heedfx.ng", password: process.env.HFX_DEMO_SEED_PASSWORD ?? "demo123" }),
 });
 const loginBody = await loginRes.json();
 if (!loginBody.ok) { console.log("agent login failed", loginBody?.error); process.exit(1); }
@@ -691,7 +691,7 @@ banner("10. payment initiation idempotency intent and concurrent replay");
     const staffLogin = await fetch(`${BASE}/api/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: "chinedu.okafor@heedfx.ng", password: "demo123" }),
+      body: JSON.stringify({ email: "chinedu.okafor@heedfx.ng", password: process.env.HFX_DEMO_SEED_PASSWORD ?? "demo123" }),
     });
     const staffBody = await staffLogin.json().catch(() => ({}));
     const staffCookie = /hfx_session=([^;]+)/.exec(staffLogin.headers.get("set-cookie") ?? "")?.[1];
