@@ -6,6 +6,7 @@ import { runAllProcessors } from "@/lib/processors";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { processorAuditSummary } from "@/lib/processor-audit";
+import { logEvent } from "@/lib/observability";
 
 export async function GET(req: NextRequest) {
   return handle(async () => {
@@ -32,11 +33,10 @@ export async function POST(req: NextRequest) {
       actor: null, action: "PROCESSOR_CYCLE_RUN", entityType: "System", entityId: "processors",
       after: processorAuditSummary(report), source: "operations",
       correlationId: report.correlationId,
-    }).catch(() => console.error(JSON.stringify({
-      event: "PROCESSOR_AUDIT_WRITE_FAILED",
+    }).catch(() => logEvent("error", "process", "processor.audit_write_failed", {
       action: "PROCESSOR_CYCLE_RUN",
       correlationId: report.correlationId,
-    })));
+    }));
     return ok(report);
   });
 }
