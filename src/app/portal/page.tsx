@@ -99,9 +99,16 @@ export default function CustomerPortalPage() {
   const onLogin = () => { load(); };
 
   const logout = async () => {
-    try { await post("/api/mobile/auth/logout", {}); } catch { /* already out */ }
-    setHome(null);
-    setAuthed(false);
+    try {
+      await post("/api/mobile/auth/logout", {});
+      setHome(null);
+      setAuthed(false);
+    } catch (error) {
+      // Keep the authenticated UI visible when server-side revocation failed.
+      // Clearing local state here would falsely report logout while the session
+      // remains valid on the server.
+      toast.error(customerError(error, "We couldn't safely sign you out. Please try again."));
+    }
   };
 
   // Brand splash while the session check runs — matches the sign-in screen so
