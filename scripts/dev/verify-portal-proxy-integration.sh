@@ -105,14 +105,40 @@ verify_proxy() {
   test "$mismatch" = "403" || { echo "Host/forwarded-host mismatch should be rejected (403), got $mismatch"; cat "$WORK/response-3444.json"; return 1; }
   test "$bad_proto" = "403" || { echo "List-valued forwarded protocol should be rejected (403), got $bad_proto"; cat "$WORK/response-3445.json"; return 1; }
 
-  grep -q 'browser_mutation_origin.rejected' "${NEXT_LOG:-/tmp/isp-hotspot-recovery-next.log}" 2>/dev/null || {
-    echo "Expected structured origin-rejection diagnostics were not captured in the Next.js log"
-    return 1
-  }
-  if grep -Eqi 'not-a-real-password|proxy-gate-unknown@example.invalid' "${NEXT_LOG:-/tmp/isp-hotspot-recovery-next.log}"; then
-    echo "Sensitive login test data unexpectedly appeared in application logs"
-    return 1
-  fi
+  python3 - "${NEXT_LOG:-/tmp/isp-hotspot-recovery-next.log}" <<'PY'
+import json
+import re
+import sys
+
+log_path = sys.argv[1]
+events = []
+with open(log_path, encoding="utf-8", errors="replace") as stream:
+    for line in stream:
+        if "browser_mutation_origin.rejected" not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if record.get("event") == "browser_mutation_origin.rejected":
+            events.append(record)
+
+assert events, "structured browser_mutation_origin.rejected event was not captured"
+assert any(
+    isinstance(event.get("requestId"), str)
+    and re.fullmatch(r"[0-9a-fA-F-]{36}", event["requestId"])
+    and event.get("method") == "POST"
+    and isinstance(event.get("reason"), str)
+    and event["reason"]
+    for event in events
+), "origin rejection event is missing a correlatable requestId, method or reason"
+
+with open(log_path, encoding="utf-8", errors="replace") as stream:
+    logs = stream.read()
+assert "not-a-real-password" not in logs, "test password leaked to logs"
+assert "proxy-gate-unknown@example.invalid" not in logs, "test email leaked to logs"
+print(f"PASS: {len(events)} structured origin rejections are traceable and contain no test credentials")
+PY
   echo "PASS: same-origin=$same; cross-origin=$cross; host-mismatch=$mismatch; invalid-proto=$bad_proto"
 }
 
