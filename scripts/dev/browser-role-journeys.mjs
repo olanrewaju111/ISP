@@ -12,11 +12,12 @@ const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 // Keep staff console/agent journeys on the proxy's IP origin so "/" remains
 // the staff login gate; customer and hotspot journeys use the canonical portal
 // hostname to exercise the production virtual-host mapping.
-const STAFF_BASE = (() => {
-  const url = new URL(BASE);
-  if (url.hostname === "portal.int.heedfx.com") url.hostname = "127.0.0.1";
-  return url.toString().replace(/\/$/, "");
-})();
+const STAFF_BASE = BASE.includes("portal.int.heedfx.com")
+  // Staff root and agent routes are intentionally not part of the customer
+  // portal virtual host. Exercise them directly against the isolated Next.js
+  // origin; customer and hotspot journeys continue through the HTTPS proxy.
+  ? "http://127.0.0.1:3000"
+  : BASE.replace(/\/$/, "");
 const PASSWORD = process.env.HFX_BROWSER_STAFF_PASSWORD;
 const AGENT_EMAIL = process.env.HFX_BROWSER_AGENT_EMAIL;
 if (!PASSWORD || !AGENT_EMAIL) {
