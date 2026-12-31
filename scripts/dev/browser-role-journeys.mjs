@@ -191,11 +191,15 @@ try {
   await page.getByRole("button", { name: /Sign in/ }).click();
   const customerLoginResponse = await customerLoginResponsePromise;
   assert.equal(customerLoginResponse.status(), 200, "browser customer login through reverse proxy");
-  const loginSetCookie = customerLoginResponse.headers()["set-cookie"] ?? "";
-  assert.match(loginSetCookie, /hfx_customer_session=/, "customer session cookie is issued");
-  assert.match(loginSetCookie.toLowerCase(), /httponly/, "customer session cookie is HttpOnly");
+  // Chromium owns cookie processing. Playwright's ordinary response.headers()
+  // view may omit Set-Cookie because it is a forbidden browser response header;
+  // assert the actual browser cookie jar instead of treating header visibility
+  // as proof that the server did not issue a cookie.
   const customerCookie = (await context.cookies(BASE)).find(cookie => cookie.name === "hfx_customer_session");
-  assert.ok(customerCookie?.httpOnly, "browser stores the customer session as HttpOnly");
+  assert.ok(customerCookie, "browser receives the customer session cookie");
+  assert.equal(customerCookie.httpOnly, true, "browser stores the customer session as HttpOnly");
+  assert.equal(customerCookie.secure, true, "customer session cookie is Secure on the HTTPS portal");
+  assert.equal(customerCookie.sameSite, "Lax", "customer session cookie uses SameSite=Lax");
   const customerSessionValue = customerCookie.value;
   await page.getByRole("button", { name: "Services & usage", exact: true }).waitFor({ timeout: 15000 });
   const customerHome = await browserApi("/api/mobile/home");
@@ -244,9 +248,8 @@ try {
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   const customerLogoutResponse = await logoutResponsePromise;
   assert.equal(customerLogoutResponse.status(), 200, "customer logout revokes session through reverse proxy");
-  assert.match((customerLogoutResponse.headers()["set-cookie"] ?? "").toLowerCase(), /max-age=0/, "logout clears the browser cookie");
   assert.equal((await context.cookies(BASE)).some(cookie => cookie.name === "hfx_customer_session"), false,
-    "browser no longer retains the customer session cookie");
+    "browser no longer retains the customer session cookie after the server logout response");
   // Replay the exact pre-logout credential from the test harness. This proves
   // server-side revocation, rather than merely observing that the browser
   // cleared its cookie jar.
