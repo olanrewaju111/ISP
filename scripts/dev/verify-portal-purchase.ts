@@ -119,7 +119,7 @@ console.log("HTTP", badPlan.status, badPlan.json.error?.code, "-", String(badPla
 banner("10. initiate a purchase and leave it unsettled (fresh IP, own bucket)");
 const MAC2 = (MAC.slice(0, -1) + (MAC.endsWith("9") ? "A" : "9")).toUpperCase();
 const init2 = await api("POST", "/api/hotspot/purchase", { planCode: "PRD-DAY-PASS", mac: MAC2, ip: "10.5.50.88", nas: "NAS-LKK-01" }, "10.5.50.202");
-if (init2.status !== 201) { console.log("FAILED at init2", init2.status, init2.json); process.exit(1); }
+if (init2.status !== 201) { console.log("FAILED at init2", init2.status, init2.json.error?.code ?? "UNKNOWN"); process.exit(1); }
 const d2 = init2.json.data;
 console.log("second purchase initialized:", Boolean(d2.reference && d2.token));
 const pinned = await db.voucherTransaction.findFirst({
