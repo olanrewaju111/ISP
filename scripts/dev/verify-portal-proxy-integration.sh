@@ -21,6 +21,12 @@ start_proxy() {
   cat > "$WORK/nginx.conf" <<'NGINX'
 events {}
 http {
+  # Preserve HTTP/1.1 WebSocket upgrades for the Next.js development HMR
+  # channel. Empty Connection values are omitted for ordinary HTTP requests.
+  map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+  }
   server {
     listen 127.0.0.1:3443 ssl;
     server_name portal.int.heedfx.com;
@@ -28,6 +34,9 @@ http {
     ssl_certificate_key /etc/nginx/certs/key.pem;
     location / {
       proxy_pass http://127.0.0.1:3000;
+      proxy_http_version 1.1;
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection $connection_upgrade;
       proxy_set_header Host $http_host;
       proxy_set_header X-Forwarded-Host $http_host;
       proxy_set_header X-Forwarded-Proto https;
