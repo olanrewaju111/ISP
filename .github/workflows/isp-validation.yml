@@ -679,6 +679,7 @@ jobs:
           bash -n scripts/dev/start-freeradius-lab.sh
           bash -n scripts/dev/verify-portal-proxy-integration.sh
           bash -n scripts/dev/rotate-radius-secret.sh
+          node --check scripts/dev/verify-portal-production-browser.mjs
           ruby -e 'require "yaml"; ARGV.each { |path| YAML.safe_load_file(path, aliases: true); puts "YAML OK: #{path}" }' .github/workflows/isp-validation.yml .github/workflows/production-deploy.yml
           bash -n infra/freeradius/radtest-lab.sh
           bash -n tests/compose-entrypoint-proof.sh
