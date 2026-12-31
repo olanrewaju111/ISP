@@ -8,7 +8,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
 const BASE = process.env.BASE_URL ?? "http://localhost:3000";
-const PASSWORD = "demo123";
+const PASSWORD = process.env.HFX_BROWSER_STAFF_PASSWORD;
+const AGENT_EMAIL = process.env.HFX_BROWSER_AGENT_EMAIL;
+if (!PASSWORD || !AGENT_EMAIL) {
+  throw new Error("HFX_BROWSER_STAFF_PASSWORD and HFX_BROWSER_AGENT_EMAIL are required");
+}
 const STAFF = [
   ["adebayo.ogundimu@heedfx.ng", "SUPER_ADMIN"],
   ["funmi.adeleke@heedfx.ng", "ISP_ADMIN"],
@@ -98,7 +102,7 @@ try {
   // 3. Agent surface: agent is identity-bound and sees only its own agency.
   await context.clearCookies();
   await page.goto(BASE + "/agent", { waitUntil: "domcontentloaded" });
-  await page.locator("#email").fill("agent.freedomnet@heedfx.ng");
+  await page.locator("#email").fill(AGENT_EMAIL);
   await page.locator("#password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.getByRole("navigation", { name: "Agent portal pages" }).waitFor({ timeout: 15000 });
