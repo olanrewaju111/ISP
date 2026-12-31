@@ -11,7 +11,7 @@ if (process.env.NODE_ENV === "production") {
 }
 
 const db = new PrismaClient();
-const BASE = "http://localhost:3000";
+const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 // Run-unique entropy — see verify-portal-register.ts: only LOW timestamp bytes
 // move fast; high bytes roll every 65s/4.7h and once collided across runs.
 const hexTail = Date.now().toString(16).padStart(8, "0").slice(-8);
