@@ -253,7 +253,8 @@ banner("4b. browser-cookie session, same-origin voucher redemption and isolation
         },
       });
       portalForeignServiceId = foreignService.id;
-      const foreignVoucherCode = `HFXV-${voucherEntropy.slice(0, 4)}-${voucherEntropy.slice(4, 8)}-${voucherEntropy.slice(8, 12)}`;
+      const foreignVoucherEntropy = `${voucherEntropy.slice(0, 11)}${voucherEntropy[11] === "Z" ? "Y" : "Z"}`;
+      const foreignVoucherCode = `HFXV-${foreignVoucherEntropy.slice(0, 4)}-${foreignVoucherEntropy.slice(4, 8)}-${foreignVoucherEntropy.slice(8, 12)}`;
       const batch = await db.voucherBatch.create({
         data: {
           batchCode: `VB-CI-PORTAL-${ts}`,
