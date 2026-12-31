@@ -567,7 +567,7 @@ jobs:
           npx playwright install --with-deps chromium
           HFX_BROWSER_STAFF_PASSWORD="$HFX_DEMO_SEED_PASSWORD" \
             HFX_BROWSER_AGENT_EMAIL=agent.freedomnet@heedfx.ng \
-            BASE_URL=https://127.0.0.1:3443 node scripts/dev/browser-role-journeys.mjs
+            BASE_URL=https://portal.int.heedfx.com:3443 node scripts/dev/browser-role-journeys.mjs
       - name: Prepare isolated PostgreSQL advertising concurrency database
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_advertising?schema=public
