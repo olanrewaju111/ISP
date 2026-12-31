@@ -12,6 +12,7 @@ import { audit, newCorrelationId } from "@/lib/audit";
 import { isPrivateIpv4 } from "@/lib/url-guard";
 import { fetchPinnedNasHttp } from "@/lib/pinned-http";
 import { encryptNasSecret, decryptNasSecret } from "@/lib/nas-credentials";
+import { fingerprintLogValue, logEvent } from "@/lib/observability";
 
 
 const NAS_VENDORS = new Set(["MIKROTIK", "OPNSENSE", "CISCO", "OTHER"]);
@@ -514,20 +515,18 @@ export async function POST(req: NextRequest) {
           const info = res.ok ? (await res.json().catch(() => ({}))) as Record<string, unknown> : {};
           if (res.ok) {
             await db.nASDevice.updateMany({ where: { id: device.id }, data: { lastSeenAt: new Date() } }).catch((error) => {
-              console.warn(JSON.stringify({
-                event: "NAS_LAST_SEEN_UPDATE_FAILED",
-                source: "NAS_DEVICE_TEST",
-                nasDeviceId: device.id,
+              logEvent("warn", "nas", "nas.last_seen_update_failed", {
+                nasFingerprint: fingerprintLogValue(device.code),
                 correlationId,
-                message: error instanceof Error ? error.message.slice(0, 160) : "unknown",
-              }));
+                errorName: error instanceof Error ? error.name : "UnknownError",
+              });
             });
           }
           await audit({
             actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id,
             after: { ok: res.ok, http: res.status, state: res.ok ? "REACHABLE" : "UNREACHABLE", adapter: "MIKROTIK_API" },
             source: "network_console", correlationId,
-          }).catch(() => console.error(JSON.stringify({ event: "NAS_AUDIT_WRITE_FAILED", action: "NAS_DEVICE_TEST", correlationId })));
+          }).catch(() => logEvent("error", "nas", "nas.audit_write_failed", { action: "NAS_DEVICE_TEST", correlationId }));
           return ok({
             reachable: res.ok,
             configured: true,
@@ -537,14 +536,18 @@ export async function POST(req: NextRequest) {
             detail: res.ok ? `RouterOS REST answered — RouterOS ${String(info.version ?? "?")} on ${device.code}` : `HTTP ${res.status} from RouterOS REST`,
           });
         } catch (err) {
-          const error = err instanceof Error ? err.message.slice(0, 240) : "error";
+          const errorName = err instanceof Error ? err.name : "UnknownError";
           await audit({
             actor: user, action: "NAS_DEVICE_TEST", entityType: "NASDevice", entityId: device.id,
-            after: { ok: false, state: "UNREACHABLE", adapter: "MIKROTIK_API", error },
+            after: { ok: false, state: "UNREACHABLE", adapter: "MIKROTIK_API", errorName },
             source: "network_console", correlationId,
-          }).catch(() => console.error(JSON.stringify({ event: "NAS_AUDIT_WRITE_FAILED", action: "NAS_DEVICE_TEST", correlationId })));
-          console.warn(JSON.stringify({ event: "NAS_DEVICE_TEST_FAILED", nasDeviceId: device.id, correlationId, error }));
-          return ok({ reachable: false, configured: true, state: "UNREACHABLE", adapter: "MIKROTIK_API", correlationId, detail: `Unreachable: ${error}` });
+          }).catch(() => logEvent("error", "nas", "nas.audit_write_failed", { action: "NAS_DEVICE_TEST", correlationId }));
+          logEvent("warn", "nas", "nas.device_test_failed", {
+            nasFingerprint: fingerprintLogValue(device.code),
+            correlationId,
+            errorName,
+          });
+          return ok({ reachable: false, configured: true, state: "UNREACHABLE", adapter: "MIKROTIK_API", correlationId, detail: "RouterOS management probe failed. Check structured diagnostics using the correlation ID." });
         }
       }
       if (device.coaSecret) {

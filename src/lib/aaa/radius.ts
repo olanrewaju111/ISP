@@ -22,6 +22,7 @@ import { MAX_ACCOUNTING_COUNTER_MB, processAccountingEvent } from "@/lib/network
 import { activeRolloverMb, remainingMb } from "@/lib/rollover";
 import { decryptReconnectSecret, reconnectSecretMatches } from "@/lib/hotspot-credentials";
 import { selectActiveEntitlement } from "@/lib/subscription-entitlement";
+import { fingerprintLogValue, logEvent } from "@/lib/observability";
 
 // ---------------------------------------------------------------------------
 // Shared-secret authentication for the REST endpoints (SRS §9: protect APIs)
@@ -241,13 +242,12 @@ export async function authorizeRadius(req: RadiusAuthorizeRequest): Promise<Radi
     await db.nASDevice.updateMany({
       where: { id: requestingNas.id },
       data: { lastSeenAt: new Date() },
-    }).catch((error) => console.warn(JSON.stringify({
-      event: "NAS_LAST_SEEN_UPDATE_FAILED",
+    }).catch((error) => logEvent("warn", "nas", "nas.last_seen_update_failed", {
       source: "RADIUS_AUTH",
-      nasDeviceId: requestingNas.id,
+      nasFingerprint: req.nasIdentifier ? fingerprintLogValue(req.nasIdentifier) : null,
       correlationId: req.correlationId ?? null,
-      message: error instanceof Error ? error.message.slice(0, 160) : "unknown",
-    })));
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    }));
   }
 
   // --- Revocable hotspot reconnect credential path -------------------------
@@ -705,13 +705,12 @@ async function resolveNas(identifier: string, sourceIp?: string, correlationId?:
   // A liveness-write failure must not discard an otherwise valid accounting
   // packet; the packet/session write path will report its own persistence error.
   await db.nASDevice.updateMany({ where: { id: nas.id }, data: { lastSeenAt: new Date() } })
-    .catch((error) => console.warn(JSON.stringify({
-      event: "NAS_LAST_SEEN_UPDATE_FAILED",
+    .catch((error) => logEvent("warn", "nas", "nas.last_seen_update_failed", {
       source: "RADIUS_ACCOUNTING",
-      nasDeviceId: nas.id,
+      nasFingerprint: fingerprintLogValue(nas.code),
       correlationId: correlationId ?? null,
-      message: error instanceof Error ? error.message.slice(0, 160) : "unknown",
-    })));
+      errorName: error instanceof Error ? error.name : "UnknownError",
+    }));
   return nas;
 }
 /** Estimate NAS event time from RFC 2866 Acct-Delay-Time, capped to one day. */
