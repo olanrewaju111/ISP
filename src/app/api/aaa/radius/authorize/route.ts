@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
       actor: null, action: "RADIUS_AUTH_TRANSPORT_REJECT", entityType: "Radius", entityId: "request",
       after: { reason: tooLarge ? "BODY_TOO_LARGE" : "BAD_JSON", callerIpFingerprint: fingerprintLogValue(ip) },
       source: "radius_rest", correlationId,
-    }).catch(() => console.error(JSON.stringify({ event: "RADIUS_AUDIT_WRITE_FAILED", correlationId, action: "RADIUS_AUTH_TRANSPORT_REJECT" })));
+    }).catch(() => logEvent("error", "radius", "radius.audit_write_failed", { correlationId, action: "RADIUS_AUTH_TRANSPORT_REJECT" }));
     return NextResponse.json({ error: tooLarge ? "BODY_TOO_LARGE" : "BAD_JSON", message: tooLarge ? "Request body exceeds limit" : "Body must be a JSON object" }, { status: tooLarge ? 413 : 400, headers });
   }
 
@@ -106,7 +106,7 @@ export async function POST(req: NextRequest) {
       },
       source: "radius_rest",
       correlationId,
-    }).catch(() => console.error(JSON.stringify({ event: "RADIUS_AUDIT_WRITE_FAILED", correlationId, action: "RADIUS_AUTH_REJECT" })));
+    }).catch(() => logEvent("error", "radius", "radius.audit_write_failed", { correlationId, action: "RADIUS_AUTH_REJECT" }));
     return NextResponse.json({ error: "REJECT", message: "Access denied" }, { status: 401, headers });
   }
 
@@ -126,7 +126,7 @@ export async function POST(req: NextRequest) {
     },
     source: "radius_rest",
     correlationId,
-  }).catch(() => console.error(JSON.stringify({ event: "RADIUS_AUDIT_WRITE_FAILED", correlationId, action: "RADIUS_AUTH_ACCEPT" })));
+  }).catch(() => logEvent("error", "radius", "radius.audit_write_failed", { correlationId, action: "RADIUS_AUTH_ACCEPT" }));
 
   const flat: Record<string, string | number> = {};
   for (const [k, v] of Object.entries(decision.control ?? {})) flat[`control:${k}`] = v;
