@@ -37,6 +37,7 @@ The `.github/workflows/production-deploy.yml` workflow is manual-only. It:
 5. Builds the app image from the exact checked-out SHA and labels it with `org.opencontainers.image.revision`.
 6. Replaces only the application container; it does not recreate PostgreSQL, Redis, FreeRADIUS, Nginx, or scheduled workers.
 7. Runs an HTTPS proxy smoke journey: browser login, HttpOnly cookie, protected home/services/products, logout, and post-logout denial.
+8. Restores the previous application image if the post-deploy health or portal smoke step fails; the deployment remains failed for investigation even if rollback succeeds.
 
 This portal fix has no schema migration. The deployment workflow intentionally does not run schema migrations or alter the production `.env`. In particular, it preserves the existing `AUTH_COOKIE_SECURE=false` setting.
 
