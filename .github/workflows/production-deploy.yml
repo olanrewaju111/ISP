@@ -146,7 +146,7 @@ jobs:
           grep -Eiq '^set-cookie: hfx_customer_session=.*httponly' "$WORK/login.headers" || {
             echo "Login did not issue the required HttpOnly customer session cookie"; exit 1;
           }
-          SESSION_TOKEN="$(sed -nE 's/^[Ss]et-[Cc]ookie: hfx_customer_session=([^;]+).*/\\1/p' "$WORK/login.headers" | head -n 1)"
+          SESSION_TOKEN="$(sed -nE 's/^[Ss]et-[Cc]ookie: hfx_customer_session=([^;]+).*/\1/p' "$WORK/login.headers" | head -n 1)"
           test -n "$SESSION_TOKEN" || { echo "Could not capture the issued customer session for revocation verification"; exit 1; }
 
           for endpoint in /api/mobile/home /api/mobile/services /api/mobile/products; do
