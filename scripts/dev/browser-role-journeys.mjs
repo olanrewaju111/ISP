@@ -295,6 +295,9 @@ try {
     passed: results.length,
     results,
     errorName: error instanceof Error ? error.name : "UNKNOWN",
+    // Keep a bounded failure reason so CI can identify the exact timed-out
+    // locator/request without dumping page content, cookies or credentials.
+    errorMessage: error instanceof Error ? error.message.slice(0, 600) : "Unknown browser journey failure",
   }, null, 2));
   process.exitCode = 1;
 } finally {
