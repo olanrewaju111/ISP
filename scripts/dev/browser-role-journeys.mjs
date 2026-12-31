@@ -26,6 +26,17 @@ const STAFF = [
 ];
 const results = [];
 
+async function browserPost(path, payload) {
+  return page.evaluate(async ({ url, body }) => {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  }, { url: path, body: payload });
+}
+
 // Use the page's browser context so requests carry the same HttpOnly session
 // cookie as the interactive journey. page.request is not relied on for auth.
 async function browserApi(path) {
@@ -34,7 +45,12 @@ async function browserApi(path) {
     return { status: response.status, body: await response.json().catch(() => null) };
   }, path);
 }
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({
+  headless: true,
+  args: BASE.includes("portal.int.heedfx.com")
+    ? ["--host-resolver-rules=MAP portal.int.heedfx.com 127.0.0.1"]
+    : [],
+});
 const context = await browser.newContext({
   viewport: { width: 390, height: 844 },
   isMobile: true,
@@ -131,19 +147,21 @@ try {
   // 4. Customer registration/verification in isolated DB, followed by real browser login.
   await context.clearCookies();
   const email = "browser-" + randomUUID().slice(0, 8) + "@example.test";
-  const registration = await page.request.post(BASE + "/api/mobile/auth/register", {
-    data: { name: '<img src=x onerror=alert(1)> Browser QA', email, password: "StrongPass!2026", phone: "+2348012345678", type: "RESIDENTIAL" },
-    headers: { "content-type": "application/json" },
+  const registration = await browserPost("/api/mobile/auth/register", {
+    name: '<img src=x onerror=alert(1)> Browser QA',
+    email,
+    password: "StrongPass!2026",
+    phone: "+2348012345678",
+    type: "RESIDENTIAL",
   });
-  assert.equal(registration.status(), 201, "valid isolated portal registration");
-  const registrationJson = await registration.json();
-  const reg = registrationJson?.data ?? registrationJson;
+  assert.equal(registration.status, 201, "valid isolated portal registration");
+  const reg = registration.body?.data ?? registration.body;
   assert.ok(reg.devVerificationCode, "CI must expose OTP only in isolated non-production test mode");
-  const verify = await page.request.post(BASE + "/api/mobile/auth/verify", {
-    data: { email, code: reg.devVerificationCode },
-    headers: { "content-type": "application/json" },
+  const verify = await browserPost("/api/mobile/auth/verify", {
+    email,
+    code: reg.devVerificationCode,
   });
-  assert.equal(verify.status(), 200, "portal contact verification");
+  assert.equal(verify.status, 200, "portal contact verification");
   await page.goto(BASE + "/portal", { waitUntil: "domcontentloaded" });
   await page.locator("#portal-email").fill(email);
   await page.locator("#portal-password").fill("StrongPass!2026");
