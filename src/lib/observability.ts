@@ -156,23 +156,30 @@ export function fingerprintLogValue(value: string): string | null {
 export function sanitizeLogData(value: unknown): unknown { return sanitize(value); }
 
 export function logEvent(level: LogLevel, category: string, event: string, data: LogData = {}): void {
-  if (!isLogEnabled(category) || LEVELS[level] < threshold()) return;
-  // Caller data is untrusted metadata: it must never overwrite the logger's
-  // authoritative envelope (timestamp, severity, category, event, or process).
-  const record = {
-    ...sanitize(data) as LogData,
-    timestamp: new Date().toISOString(),
-    level,
-    service: process.env.HFX_LOG_SERVICE ?? "myworldconnect",
-    environment: process.env.NODE_ENV ?? "development",
-    category,
-    event,
-    pid: process.pid,
-  };
-  const line = JSON.stringify(record);
-  if (level === "error") console.error(line);
-  else if (level === "warn") console.warn(line);
-  else console.log(line);
+  // Observability is deliberately best-effort. A broken console transport,
+  // hostile metadata getter, or serialization failure must never change the
+  // outcome of payment, RADIUS, NAS, or worker business logic.
+  try {
+    if (!isLogEnabled(category) || LEVELS[level] < threshold()) return;
+    // Caller data is untrusted metadata: it must never overwrite the logger's
+    // authoritative envelope (timestamp, severity, category, event, or process).
+    const record = {
+      ...sanitize(data) as LogData,
+      timestamp: new Date().toISOString(),
+      level,
+      service: process.env.HFX_LOG_SERVICE ?? "myworldconnect",
+      environment: process.env.NODE_ENV ?? "development",
+      category,
+      event,
+      pid: process.pid,
+    };
+    const line = JSON.stringify(record);
+    if (level === "error") console.error(line);
+    else if (level === "warn") console.warn(line);
+    else console.log(line);
+  } catch {
+    // Never let logging failures interrupt application work.
+  }
 }
 
 export function logSpan<T>(category: string, name: string, data: LogData, operation: () => Promise<T>): Promise<T> {
