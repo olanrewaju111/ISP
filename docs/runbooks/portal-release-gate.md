@@ -13,7 +13,7 @@ The required automated evidence is collected by the `ISP validation` workflow:
 | Proxy headers | Host / X-Forwarded-Host mismatch and list-valued X-Forwarded-Proto are rejected |
 | Session | Browser asserts HttpOnly cookie, authenticated home, cookie clearing and post-logout 401 |
 | Authorization | Existing staff role journeys, customer-owned service/voucher checks and cross-account isolation |
-| Logout | Customer logout route must revoke server-side session before the browser reports success |
+| Logout | Successful logout revokes the server-side session; simulated revocation failure must leave the customer authenticated in the UI |
 | Voucher redemption | A disposable SOLD voucher is redeemed by its owning customer onto its own active service; replay is rejected |
 | Rate limiting | Existing adversarial login/reset rate-limit tests and strict Redis fail-closed tests |
 | Diagnostics | Proxy integration checks structured origin-rejection events and confirms test credentials are absent from logs |
