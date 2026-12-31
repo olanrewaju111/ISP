@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
       actor: null, action: "RADIUS_ACCOUNTING_TRANSPORT_REJECT", entityType: "Radius",
       entityId: `NAS:${nasIdentifier}`, after: { reason, callerIpFingerprint: fingerprintLogValue(ip), ...extra },
       source: "radius_rest", correlationId,
-    }).catch(() => console.error(JSON.stringify({ event: "RADIUS_AUDIT_WRITE_FAILED", correlationId, action: "RADIUS_ACCOUNTING_TRANSPORT_REJECT" })));
+    }).catch(() => logEvent("error", "radius", "radius.audit_write_failed", { correlationId, action: "RADIUS_ACCOUNTING_TRANSPORT_REJECT" }));
     return NextResponse.json({ ok: false, error: reason, correlationId }, { status, headers });
   };
   // Brute-force gate BEFORE verification (see authorize route rationale).
@@ -169,7 +169,7 @@ export async function POST(req: NextRequest) {
       },
       source: "radius_rest",
       correlationId,
-    }).catch(() => console.error(JSON.stringify({ event: "RADIUS_AUDIT_WRITE_FAILED", correlationId, action: "RADIUS_ACCOUNTING_EVENT" })));
+    }).catch(() => logEvent("error", "radius", "radius.audit_write_failed", { correlationId, action: "RADIUS_ACCOUNTING_EVENT" }));
     // A bounded serializable retry exhaustion is transient and no accounting
     // event was committed. Return 503 (not an acknowledged 200) so FreeRADIUS /
     // the NAS can retry the same cumulative snapshot. Persisted anomalies and
