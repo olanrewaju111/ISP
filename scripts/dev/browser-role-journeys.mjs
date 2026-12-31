@@ -8,6 +8,15 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
 const BASE = process.env.BASE_URL ?? "http://localhost:3000";
+// The portal hostname deliberately rewrites "/" to the customer portal.
+// Keep staff console/agent journeys on the proxy's IP origin so "/" remains
+// the staff login gate; customer and hotspot journeys use the canonical portal
+// hostname to exercise the production virtual-host mapping.
+const STAFF_BASE = (() => {
+  const url = new URL(BASE);
+  if (url.hostname === "portal.int.heedfx.com") url.hostname = "127.0.0.1";
+  return url.toString().replace(/\/$/, "");
+})();
 const PASSWORD = process.env.HFX_BROWSER_STAFF_PASSWORD;
 const AGENT_EMAIL = process.env.HFX_BROWSER_AGENT_EMAIL;
 if (!PASSWORD || !AGENT_EMAIL) {
@@ -63,7 +72,7 @@ const page = await context.newPage();
 page.on("pageerror", () => results.push({ test: "browser-runtime", failed: true }));
 
 async function loginStaff(email, expectedRole) {
-  await page.goto(BASE + "/", { waitUntil: "domcontentloaded" });
+  await page.goto(STAFF_BASE + "/", { waitUntil: "domcontentloaded" });
   await page.locator("#email").fill(email);
   await page.locator("#password").fill(PASSWORD);
   const loginResponsePromise = page.waitForResponse(response =>
@@ -101,12 +110,12 @@ async function loginStaff(email, expectedRole) {
 try {
   // 1. Anonymous access: private surfaces show authentication gates; hotspot is public.
   for (const gate of [
-    { route: "/", email: "#email", password: "#password" },
-    { route: "/agent", email: "#email", password: "#password" },
-    { route: "/portal", email: "#portal-email", password: "#portal-password" },
+    { base: STAFF_BASE, route: "/", email: "#email", password: "#password" },
+    { base: STAFF_BASE, route: "/agent", email: "#email", password: "#password" },
+    { base: BASE, route: "/portal", email: "#portal-email", password: "#portal-password" },
   ]) {
     await page.context().clearCookies();
-    await page.goto(BASE + gate.route, { waitUntil: "domcontentloaded" });
+    await page.goto(gate.base + gate.route, { waitUntil: "domcontentloaded" });
     await page.locator(gate.email).waitFor({ state: "visible", timeout: 20000 });
     await page.locator(gate.password).waitFor({ state: "visible", timeout: 20000 });
     await page.getByRole("button", { name: /Sign in/i }).waitFor({ state: "visible", timeout: 20000 });
@@ -124,7 +133,7 @@ try {
 
   // 3. Agent surface: agent is identity-bound and sees only its own agency.
   await context.clearCookies();
-  await page.goto(BASE + "/agent", { waitUntil: "domcontentloaded" });
+  await page.goto(STAFF_BASE + "/agent", { waitUntil: "domcontentloaded" });
   await page.locator("#email").fill(AGENT_EMAIL);
   await page.locator("#password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
