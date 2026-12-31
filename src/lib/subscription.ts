@@ -10,6 +10,7 @@ import { dispatchEnforcement } from "@/lib/gateway";
 import { getNumberSetting } from "@/lib/settings";
 import { bankCycleRollover } from "@/lib/rollover";
 import { maxNumericSuffix } from "@/lib/sequence";
+import { logEvent } from "@/lib/observability";
 import type { SessionUser } from "@/lib/auth";
 
 export type SubStatus = "DRAFT" | "PENDING_PAYMENT" | "SCHEDULED" | "ACTIVE" | "EXPIRED" | "SUSPENDED" | "CANCELLED" | "FAILED";
@@ -526,7 +527,10 @@ export async function renewSubscription(subId: string, actor: SessionUser | null
     template: "RENEWAL_SUCCESS",
     relatedType: "SUBSCRIPTION", relatedId: subId,
     dedupeKey: `REN-OK-${subId}-${newExpiry.getTime()}`,
-  }).catch((error) => console.error("[renewal] post-commit notification failed", { subId, correlationId: correlation, error }));
+  }).catch((error) => logEvent("warn", "billing", "subscription.renewal_notification_failed", {
+    correlationId: correlation,
+    errorName: error instanceof Error ? error.name : "UnknownError",
+  }));
   return { renewed: true, newExpiry };
 }
 
@@ -626,11 +630,9 @@ export async function runRenewalProcessor(correlationId?: string): Promise<{ att
       // A bad record or transient provider/database error must not abort the
       // remaining renewal batch or prevent later processor stages from running.
       failed++;
-      console.error("[renewal-processor] subscription renewal failed", {
-        subscriptionId: sub.id,
-        reference: sub.reference,
+      logEvent("error", "billing", "subscription.renewal_failed", {
         correlationId: corr,
-        error: error instanceof Error ? error.message : String(error),
+        errorName: error instanceof Error ? error.name : "UnknownError",
       });
     }
   };
