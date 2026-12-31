@@ -65,7 +65,14 @@ async function login(email: string, password: string, ip: number): Promise<strin
 }
 
 /** One real UDP round trip through the lab FreeRADIUS server (radius_lab_client.py). */
-async function radLab(args: string[], env?: Record<string, string>): Promise<{ out: string; accept: boolean; reject: boolean; replied: boolean }> {
+async function radLab(args: string[], env?: Record<string, string>): Promise<{
+  out: string;
+  accept: boolean;
+  reject: boolean;
+  accountingResponse: boolean;
+  authenticatorOk: boolean;
+  replied: boolean;
+}> {
   const proc = Bun.spawn(["python3", "-u", "scripts/dev/radius_lab_client.py", ...args], {
     env: { ...process.env, RADIUS_LAB_NAS: LAB_NAS, ...(env ?? {}) },
     stdout: "pipe", stderr: "pipe",
@@ -73,7 +80,14 @@ async function radLab(args: string[], env?: Record<string, string>): Promise<{ o
   const out = await new Response(proc.stdout).text();
   const err = await new Response(proc.stderr).text();
   await proc.exited;
-  return { out: out + (err ? `\n[stderr] ${err}` : ""), accept: out.includes("Access-Accept"), reject: out.includes("Access-Reject"), replied: !out.includes("NO REPLY") };
+  return {
+    out: out + (err ? `\n[stderr] ${err}` : ""),
+    accept: out.includes("Access-Accept"),
+    reject: out.includes("Access-Reject"),
+    accountingResponse: out.includes("Accounting-Response"),
+    authenticatorOk: /authenticator=OK/.test(out),
+    replied: !out.includes("NO REPLY"),
+  };
 }
 
 async function recentAudit(action: string): Promise<{ afterJson: string | null } | null> {
@@ -151,7 +165,8 @@ try {
     failed++;
     throw new Error("RADIUS rail down");
   }
-  check("lab RADIUS rail alive (unknown user → real Access-Reject over UDP)", alive.reject, alive.out);
+  check("lab RADIUS rail returns a cryptographically verified Access-Reject over UDP",
+    alive.reject && alive.authenticatorOk && alive.replied, alive.out);
   const token = await login(CUSTOMER_EMAIL, CUSTOMER_PASS, 2);
   check("owner portal session established (customer-plane identity)", Boolean(token));
 
@@ -207,15 +222,21 @@ try {
     });
     console.log(`${stamp()} RADIUS reject diagnostics (no credential material): ${JSON.stringify(rejectAudits)}`);
   }
-  check("dial-in with the rotated secret + CPE MAC → Access-Accept (BR-043 first use binds)",
-    firstUse.accept, { reply: firstUse.out });
+  check("dial-in with the rotated secret + CPE MAC → Access-Accept with valid response authenticator (BR-043 first use binds)",
+    firstUse.accept && firstUse.authenticatorOk && firstUse.replied, { reply: firstUse.out });
   const boundRow = await db.service.findUnique({ where: { id: service.id }, select: { boundDeviceIdentity: true } });
   check("the customer-plane rotation did not disturb the one-device rule (bind lands)",
     boundRow?.boundDeviceIdentity === "AA:BB:CC:DD:EE:0A", boundRow);
 
   // ------------------------------------------------ 5. the session surfaces in the connection block
   const sessionKey = `br047-sess-${TS}`;
-  await radLab(["acct", USER, "start"], { RADIUS_LAB_SESSION: sessionKey, RADIUS_LAB_CALLING_STATION_ID: MAC_A });
+  const accountingStart = await radLab(["acct", USER, "start"], {
+    RADIUS_LAB_SESSION: sessionKey,
+    RADIUS_LAB_CALLING_STATION_ID: MAC_A,
+  });
+  check("RADIUS Accounting-Start receives Accounting-Response with a valid response authenticator",
+    accountingStart.accountingResponse && accountingStart.authenticatorOk && accountingStart.replied,
+    accountingStart.out);
   const acctAudit = await db.auditLog.findFirst({
     where: { action: "RADIUS_ACCOUNTING_EVENT", entityId: sessionKey },
     orderBy: { createdAt: "desc" }, select: { afterJson: true },

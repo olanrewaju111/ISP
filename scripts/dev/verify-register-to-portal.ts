@@ -11,7 +11,7 @@ if (process.env.NODE_ENV === "production") {
 }
 
 const db = new PrismaClient();
-const BASE = "http://localhost:3000";
+const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 // Run-unique entropy — see verify-portal-register.ts: only LOW timestamp bytes
 // move fast; high bytes roll every 65s/4.7h and once collided across runs.
 const hexTail = Date.now().toString(16).padStart(8, "0").slice(-8);
@@ -21,6 +21,13 @@ const b1 = parseInt(hexTail.slice(6, 8), 16) % 255;
 const stepIp = (i: number) => `10.7.${b1}.${(i + 1) % 255}`;
 const EMAIL = `journey-${ts}@heedfx.ng`;
 const PASSWORD = "journey-pass-1";
+let portalVoucherId = "";
+let portalForeignVoucherId = "";
+let portalVoucherBatchId = "";
+let portalVoucherSubscriptionId = "";
+let portalForeignCustomerId = "";
+let portalForeignAccountId = "";
+let portalForeignServiceId = "";
 
 let failures = 0;
 function banner(t: string) { console.log(`\n== ${t}`); }
@@ -189,6 +196,171 @@ check("portal home includes current data balance and usage totals", typeof homeA
 check("wallet provisioned", home1.json.data?.wallet?.status === "ACTIVE");
 check("usage total present", typeof home1.json.data?.usageTotalMb === "number");
 check("home GET does not mint a shared reconnect cookie", !/mwc_hotspot_reconnect=/.test(home1.headers.get("set-cookie") ?? ""));
+
+// --- 4b. browser-cookie portal session and voucher redemption ---
+banner("4b. browser-cookie session, same-origin voucher redemption and isolation");
+{
+  const account = await db.customerAccount.findUnique({ where: { accountNumber: acct! } });
+  const service = await db.service.findUnique({
+    where: { networkIdentity: MAC_A },
+    select: { id: true, status: true, customerAccountId: true },
+  });
+  if (!account || !service || service.customerAccountId !== account.id || service.status !== "ACTIVE") {
+    check("voucher redemption fixture has an active service owned by the portal account", false);
+  } else {
+    const browserOrigin = new URL(BASE).origin;
+    const browserHost = new URL(BASE).host;
+    const browserLogin = await fetch(`${BASE}/api/portal/auth/login`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: browserOrigin,
+        "x-forwarded-host": browserHost,
+        "x-forwarded-proto": new URL(BASE).protocol.slice(0, -1),
+        "x-real-ip": stepIp(26),
+      },
+      body: JSON.stringify({ email: EMAIL, password: PASSWORD }),
+    });
+    const browserLoginBody = await browserLogin.json().catch(() => ({}));
+    const browserSetCookie = browserLogin.headers.get("set-cookie") ?? "";
+    const browserSession = /hfx_customer_session=([^;]+)/.exec(browserSetCookie)?.[1] ?? "";
+    check("browser portal login returns 200 and an HttpOnly customer session cookie",
+      browserLogin.status === 200 && browserLoginBody.ok === true
+        && !!browserSession && /httponly/i.test(browserSetCookie),
+      `HTTP ${browserLogin.status}; cookie=${!!browserSession}; HttpOnly=${/httponly/i.test(browserSetCookie)}`);
+
+    if (browserSession) {
+      const voucherEntropy = `${ts}${hexTail}`.toUpperCase().replace(/[^A-Z0-9]/g, "").padStart(12, "A").slice(-12);
+      const voucherCode = `HFXV-${voucherEntropy.slice(0, 4)}-${voucherEntropy.slice(4, 8)}-${voucherEntropy.slice(8, 12)}`;
+      const foreignCustomer = await db.customer.create({
+        data: { code: `HFX-C-VCH-${ts}`, name: "Portal voucher isolation fixture", type: "RESIDENTIAL" },
+      });
+      portalForeignCustomerId = foreignCustomer.id;
+      const foreignAccount = await db.customerAccount.create({
+        data: { accountNumber: `HFX-A-VCH-${ts}`, customerId: foreignCustomer.id },
+      });
+      portalForeignAccountId = foreignAccount.id;
+      const foreignService = await db.service.create({
+        data: {
+          code: `HFX-S-VCH-${ts}`,
+          customerAccountId: foreignAccount.id,
+          type: "PPPOE",
+          name: "Foreign voucher isolation service",
+          locationText: "CI fixture",
+          networkIdentity: `portal-voucher-foreign-${ts}`,
+          status: "ACTIVE",
+        },
+      });
+      portalForeignServiceId = foreignService.id;
+      const foreignVoucherEntropy = `${voucherEntropy.slice(0, 11)}${voucherEntropy[11] === "Z" ? "Y" : "Z"}`;
+      const foreignVoucherCode = `HFXV-${foreignVoucherEntropy.slice(0, 4)}-${foreignVoucherEntropy.slice(4, 8)}-${foreignVoucherEntropy.slice(8, 12)}`;
+      const batch = await db.voucherBatch.create({
+        data: {
+          batchCode: `VB-CI-PORTAL-${ts}`,
+          productId: dayPass.id,
+          quantity: 2,
+          note: "Disposable customer portal release-gate vouchers",
+          createdBy: "CI_PORTAL_RELEASE_GATE",
+        },
+      });
+      portalVoucherBatchId = batch.id;
+      const voucher = await db.voucher.create({
+        data: {
+          code: voucherCode,
+          batchId: batch.id,
+          productId: dayPass.id,
+          status: "SOLD",
+          soldAt: new Date(),
+          soldToAccount: account.id,
+          wholesaleCost: Math.round(dayPass.wholesaleNaira * 100),
+          retailPrice: Math.round(dayPass.retailNaira * 100),
+        },
+      });
+      portalVoucherId = voucher.id;
+      const foreignVoucher = await db.voucher.create({
+        data: {
+          code: foreignVoucherCode,
+          batchId: batch.id,
+          productId: dayPass.id,
+          status: "SOLD",
+          soldAt: new Date(),
+          soldToAccount: foreignAccount.id,
+          wholesaleCost: Math.round(dayPass.wholesaleNaira * 100),
+          retailPrice: Math.round(dayPass.retailNaira * 100),
+        },
+      });
+      portalForeignVoucherId = foreignVoucher.id;
+      const cookieHeaders = {
+        "content-type": "application/json",
+        cookie: `hfx_customer_session=${browserSession}`,
+        origin: browserOrigin,
+        "x-forwarded-host": browserHost,
+        "x-forwarded-proto": new URL(BASE).protocol.slice(0, -1),
+        "x-real-ip": stepIp(27),
+      };
+      const missingOrigin = await fetch(`${BASE}/api/mobile/vouchers/redeem`, {
+        method: "POST",
+        headers: { ...cookieHeaders, origin: "" },
+        body: JSON.stringify({ code: voucherCode, serviceId: service.id }),
+      });
+      check("cookie-authenticated voucher mutation rejects a missing browser Origin", missingOrigin.status === 403, `HTTP ${missingOrigin.status}`);
+      const crossOrigin = await fetch(`${BASE}/api/mobile/vouchers/redeem`, {
+        method: "POST",
+        headers: { ...cookieHeaders, origin: "https://attacker.example", "sec-fetch-site": "cross-site" },
+        body: JSON.stringify({ code: voucherCode, serviceId: service.id }),
+      });
+      check("cookie-authenticated voucher mutation rejects a cross-origin request", crossOrigin.status === 403, `HTTP ${crossOrigin.status}`);
+      const foreignServiceAttempt = await fetch(`${BASE}/api/mobile/vouchers/redeem`, {
+        method: "POST",
+        headers: cookieHeaders,
+        body: JSON.stringify({ code: voucherCode, serviceId: foreignService.id }),
+      });
+      check("customer cannot redeem a voucher onto another customer's service",
+        foreignServiceAttempt.status === 404, `HTTP ${foreignServiceAttempt.status}`);
+      const foreignVoucherAttempt = await fetch(`${BASE}/api/mobile/vouchers/redeem`, {
+        method: "POST",
+        headers: cookieHeaders,
+        body: JSON.stringify({ code: foreignVoucherCode, serviceId: service.id }),
+      });
+      check("customer cannot redeem a voucher sold to another account",
+        foreignVoucherAttempt.status === 403, `HTTP ${foreignVoucherAttempt.status}`);
+      const redeem = await fetch(`${BASE}/api/mobile/vouchers/redeem`, {
+        method: "POST",
+        headers: cookieHeaders,
+        body: JSON.stringify({ code: voucherCode, serviceId: service.id }),
+      });
+      const redeemBody = await redeem.json().catch(() => ({}));
+      portalVoucherSubscriptionId = redeemBody.data?.subscription?.id ?? "";
+      const redeemedRow = await db.voucher.findUnique({ where: { id: voucher.id }, select: { status: true, soldToAccount: true } });
+      check("same-origin browser session successfully redeems its own voucher onto its own service",
+        redeem.status === 201 && redeemBody.ok === true
+          && redeemBody.data?.service?.id === service.id
+          && redeemBody.data?.subscription?.product === dayPass.name
+          && redeemedRow?.status === "REDEEMED"
+          && redeemedRow.soldToAccount === account.id,
+        `HTTP ${redeem.status}; voucher=${redeemedRow?.status}; serviceMatch=${redeemBody.data?.service?.id === service.id}`);
+      const replay = await fetch(`${BASE}/api/mobile/vouchers/redeem`, {
+        method: "POST",
+        headers: cookieHeaders,
+        body: JSON.stringify({ code: voucherCode, serviceId: service.id }),
+      });
+      check("voucher replay is rejected and does not create another subscription",
+        replay.status === 409 && await db.subscription.count({ where: { voucherId: voucher.id } }) === 1,
+        `HTTP ${replay.status}`);
+      const logout = await fetch(`${BASE}/api/mobile/auth/logout`, {
+        method: "POST",
+        headers: cookieHeaders,
+        body: JSON.stringify({}),
+      });
+      const afterLogout = await fetch(`${BASE}/api/mobile/home`, {
+        headers: { cookie: `hfx_customer_session=${browserSession}` },
+      });
+      check("customer logout revokes the browser session before protected access is denied",
+        logout.status === 200 && afterLogout.status === 401,
+        `logout=${logout.status}; protected-home=${afterLogout.status}`);
+    }
+  }
+}
 
 // --- 5. verify the contact at the portal ---
 banner("5. wrong code refused, then the real code verifies");
@@ -944,6 +1116,21 @@ try {
     await db.customer.delete({ where: { id: capUser.account.customerId } });
   }
 }
+
+if (portalVoucherSubscriptionId) {
+  await db.subscriptionEvent.deleteMany({ where: { subscriptionId: portalVoucherSubscriptionId } });
+  await db.auditLog.deleteMany({ where: { entityType: "Subscription", entityId: portalVoucherSubscriptionId } });
+  await db.subscription.deleteMany({ where: { id: portalVoucherSubscriptionId } });
+}
+if (portalVoucherId || portalForeignVoucherId) {
+  const voucherIds = [portalVoucherId, portalForeignVoucherId].filter(Boolean);
+  await db.voucherTransaction.deleteMany({ where: { voucherId: { in: voucherIds } } });
+  await db.voucher.deleteMany({ where: { id: { in: voucherIds } } });
+}
+if (portalVoucherBatchId) await db.voucherBatch.deleteMany({ where: { id: portalVoucherBatchId } });
+if (portalForeignServiceId) await db.service.deleteMany({ where: { id: portalForeignServiceId } });
+if (portalForeignAccountId) await db.customerAccount.deleteMany({ where: { id: portalForeignAccountId } });
+if (portalForeignCustomerId) await db.customer.deleteMany({ where: { id: portalForeignCustomerId } });
 
 console.log(`\n${failures === 0 ? "JOURNEY COMPLETE — ALL PASS" : `JOURNEY FINISHED WITH ${failures} FAILURES`}`);
 await db.$disconnect();

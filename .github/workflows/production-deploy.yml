@@ -1,0 +1,244 @@
+name: Approval-gated production deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact main commit SHA with a successful ISP validation run
+        required: true
+        type: string
+      radius_evidence_url:
+        description: GitHub issue/PR/Actions evidence URL for the physical RB5009 RADIUS acceptance and accounting test
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: myworldconnect-production-deployment
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Verify immutable release and green evidence
+    runs-on: ubuntu-latest
+    outputs:
+      release_sha: ${{ steps.verify.outputs.release_sha }}
+    steps:
+      - name: Verify release SHA is the current main head
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          RADIUS_EVIDENCE_URL: ${{ inputs.radius_evidence_url }}
+          REPOSITORY: ${{ github.repository }}
+          WORKFLOW_REF: ${{ github.ref }}
+        run: |
+          set -Eeuo pipefail
+          test "$WORKFLOW_REF" = "refs/heads/main" || {
+            echo "Production deployment workflow must be dispatched from main"
+            exit 1
+          }
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "release_sha must be a full 40-character commit SHA"; exit 1; }
+          [[ "$RADIUS_EVIDENCE_URL" =~ ^https://github.com/olanrewaju111/ISP/(actions/runs|issues|pull)/[0-9]+ ]] || {
+            echo "radius_evidence_url must reference a GitHub Actions run, issue, or PR containing the physical RB5009 acceptance evidence"
+            exit 1
+          }
+          echo "Physical RADIUS evidence reference supplied: $RADIUS_EVIDENCE_URL"
+          MAIN_SHA="$(gh api "repos/$REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          test "$MAIN_SHA" = "$RELEASE_SHA" || {
+            echo "Refusing stale or non-main release: requested=$RELEASE_SHA current_main=$MAIN_SHA"
+            exit 1
+          }
+          RUNS="$(gh api "repos/$REPOSITORY/actions/workflows/isp-validation.yml/runs?head_sha=$RELEASE_SHA&status=completed&per_page=20")"
+          echo "$RUNS" | jq -e --arg sha "$RELEASE_SHA" '
+            [.workflow_runs[] | select(.head_sha == $sha and .status == "completed" and .conclusion == "success")] | length > 0
+          ' >/dev/null || {
+            echo "No successful ISP validation run exists for the exact release SHA"
+            exit 1
+          }
+          echo "release_sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Validated green ISP validation for $RELEASE_SHA"
+
+  deploy:
+    name: Deploy and verify production portal
+    needs: preflight
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: https://portal.int.heedfx.com
+    steps:
+      - name: Checkout the exact approved release
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.release_sha }}
+          clean: true
+          persist-credentials: false
+
+      - name: Revalidate main after production approval
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.preflight.outputs.release_sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -Eeuo pipefail
+          MAIN_SHA="$(curl --silent --show-error --fail -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$REPOSITORY/git/ref/heads/main" | jq -r '.object.sha')"
+          test "$MAIN_SHA" = "$RELEASE_SHA" || {
+            echo "main advanced after approval; refusing stale release $RELEASE_SHA (main=$MAIN_SHA)"
+            exit 1
+          }
+
+      - name: Validate production host and smoke-test credentials
+        env:
+          PORTAL_SMOKE_EMAIL: ${{ secrets.PORTAL_SMOKE_EMAIL }}
+          PORTAL_SMOKE_PASSWORD: ${{ secrets.PORTAL_SMOKE_PASSWORD }}
+        run: |
+          set -Eeuo pipefail
+          test -f /opt/myworldconnect/ISP/.env || { echo "Production .env not found; refusing deployment"; exit 1; }
+          test -n "$PORTAL_SMOKE_EMAIL" || { echo "Configure production environment secret PORTAL_SMOKE_EMAIL"; exit 1; }
+          test -n "$PORTAL_SMOKE_PASSWORD" || { echo "Configure production environment secret PORTAL_SMOKE_PASSWORD"; exit 1; }
+          docker info >/dev/null
+          docker compose version
+
+      - name: Build immutable production image with source revision
+        env:
+          RELEASE_SHA: ${{ needs.preflight.outputs.release_sha }}
+        run: |
+          set -Eeuo pipefail
+          # Build from the exact Actions checkout, but keep the production
+          # Compose project directory/config path unchanged for continuity.
+          docker build --build-arg "VCS_REF=$RELEASE_SHA" \
+            -f "$GITHUB_WORKSPACE/infra/production/Dockerfile" \
+            -t heedfx-app "$GITHUB_WORKSPACE"
+          IMAGE_ID="$(docker image inspect heedfx-app --format '{{.Id}}')"
+          IMAGE_REVISION="$(docker image inspect "$IMAGE_ID" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
+          test "$IMAGE_REVISION" = "$RELEASE_SHA" || {
+            echo "Built image revision mismatch: expected=$RELEASE_SHA actual=$IMAGE_REVISION"
+            exit 1
+          }
+          echo "Built image $IMAGE_ID from $IMAGE_REVISION"
+
+      - name: Replace only the application container
+        id: deploy
+        run: |
+          set -Eeuo pipefail
+          PREVIOUS_IMAGE_ID="$(docker inspect --format '{{.Image}}' heedfx-app-1)"
+          test -n "$PREVIOUS_IMAGE_ID"
+          echo "previous_image_id=$PREVIOUS_IMAGE_ID" >> "$GITHUB_OUTPUT"
+          # No schema change is included in this portal fix. Do not recreate
+          # PostgreSQL, Redis, FreeRADIUS, proxies, or scheduled workers.
+          cd /opt/myworldconnect/ISP
+          docker compose --project-name heedfx --env-file /opt/myworldconnect/ISP/.env up -d --no-deps --no-build --force-recreate app
+
+      - name: Verify production health and customer session lifecycle through HTTPS proxy
+        env:
+          RELEASE_SHA: ${{ needs.preflight.outputs.release_sha }}
+          PORTAL_SMOKE_EMAIL: ${{ secrets.PORTAL_SMOKE_EMAIL }}
+          PORTAL_SMOKE_PASSWORD: ${{ secrets.PORTAL_SMOKE_PASSWORD }}
+        run: |
+          set -Eeuo pipefail
+          RUNNING_IMAGE_ID="$(docker inspect --format '{{.Image}}' heedfx-app-1)"
+          RUNNING_REVISION="$(docker image inspect "$RUNNING_IMAGE_ID" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
+          test "$RUNNING_REVISION" = "$RELEASE_SHA" || {
+            echo "Running production image revision mismatch: expected=$RELEASE_SHA actual=$RUNNING_REVISION"
+            exit 1
+          }
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          READY=0
+          for _ in $(seq 1 60); do
+            if curl --silent --show-error --fail --max-time 5 http://127.0.0.1:3000/api/health >/dev/null; then READY=1; break; fi
+            sleep 2
+          done
+          test "$READY" = "1" || { docker logs --tail 160 heedfx-app-1; exit 1; }
+
+          # The private proxy allowlist expects an approved VLAN source.
+          # Force the production host's infrastructure address rather than
+          # relying on loopback or an arbitrary default route.
+          portal_curl() {
+            curl --interface 10.22.32.10 --resolve portal.int.heedfx.com:443:10.22.32.10 "$@"
+          }
+
+          jq -n --arg email "$PORTAL_SMOKE_EMAIL" --arg password "$PORTAL_SMOKE_PASSWORD" '{email:$email,password:$password}' > "$WORK/login.json"
+          LOGIN_STATUS="$(portal_curl --silent --show-error --max-time 15 -D "$WORK/login.headers" -o "$WORK/login.json.response" -w '%{http_code}' \
+            -c "$WORK/cookies.txt" -b "$WORK/cookies.txt" \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: https://portal.int.heedfx.com' \
+            -H 'Sec-Fetch-Site: same-origin' \
+            --data-binary @"$WORK/login.json" \
+            https://portal.int.heedfx.com/api/portal/auth/login)"
+          test "$LOGIN_STATUS" = "200" || { echo "Production portal login failed: HTTP $LOGIN_STATUS"; cat "$WORK/login.json.response"; exit 1; }
+          jq -e '.ok == true' "$WORK/login.json.response" >/dev/null
+          grep -Eiq '^set-cookie: hfx_customer_session=.*httponly' "$WORK/login.headers" || {
+            echo "Login did not issue the required HttpOnly customer session cookie"; exit 1;
+          }
+          SESSION_TOKEN="$(sed -nE 's/^[Ss]et-[Cc]ookie: hfx_customer_session=([^;]+).*/\1/p' "$WORK/login.headers" | head -n 1)"
+          test -n "$SESSION_TOKEN" || { echo "Could not capture the issued customer session for revocation verification"; exit 1; }
+
+          for endpoint in /api/mobile/home /api/mobile/services /api/mobile/products; do
+            STATUS="$(portal_curl --silent --show-error --max-time 15 -o "$WORK/response.json" -w '%{http_code}' \
+              -b "$WORK/cookies.txt" "https://portal.int.heedfx.com$endpoint")"
+            test "$STATUS" = "200" || { echo "Authenticated portal smoke failed for $endpoint: HTTP $STATUS"; cat "$WORK/response.json"; exit 1; }
+            jq -e '.ok == true' "$WORK/response.json" >/dev/null
+          done
+
+          LOGOUT_STATUS="$(portal_curl --silent --show-error --max-time 15 -D "$WORK/logout.headers" -o "$WORK/logout.json" -w '%{http_code}' \
+            -c "$WORK/cookies.txt" -b "$WORK/cookies.txt" \
+            -X POST -H 'Content-Type: application/json' \
+            -H 'Origin: https://portal.int.heedfx.com' \
+            -H 'Sec-Fetch-Site: same-origin' --data '{}' \
+            https://portal.int.heedfx.com/api/mobile/auth/logout)"
+          test "$LOGOUT_STATUS" = "200" || { echo "Production portal logout failed: HTTP $LOGOUT_STATUS"; cat "$WORK/logout.json"; exit 1; }
+          grep -Eiq '^set-cookie: hfx_customer_session=.*max-age=0' "$WORK/logout.headers" || {
+            echo "Logout did not clear the browser session cookie"; exit 1;
+          }
+          # Replay the exact pre-logout credential after the cookie jar has
+          # been cleared. A 401 here proves server-side revocation, not just
+          # client-side cookie deletion.
+          HOME_AFTER_LOGOUT="$(portal_curl --silent --show-error --max-time 15 -o "$WORK/after-logout.json" -w '%{http_code}' \
+            -H "Cookie: hfx_customer_session=$SESSION_TOKEN" \
+            https://portal.int.heedfx.com/api/mobile/home)"
+          test "$HOME_AFTER_LOGOUT" = "401" || {
+            echo "Revoked customer session still accesses protected home: HTTP $HOME_AFTER_LOGOUT"
+            cat "$WORK/after-logout.json"
+            exit 1
+          }
+          echo "PASS: HTTPS login + HttpOnly cookie + protected portal reads + server-side logout revocation"
+
+          # Run a real Chromium browser from a disposable Playwright image on
+          # the production host network. The browser traverses the actual NPM
+          # and private-Nginx chain; no test credentials are written to logs.
+          docker run --rm --network host --ipc host \
+            -v "$GITHUB_WORKSPACE/scripts/dev/verify-portal-production-browser.mjs:/tmp/verify.mjs:ro" \
+            -v /etc/ssl/certs:/etc/ssl/certs:ro \
+            -e PORTAL_SMOKE_EMAIL -e PORTAL_SMOKE_PASSWORD \
+            mcr.microsoft.com/playwright:v1.56.1-noble \
+            bash -lc 'set -Eeuo pipefail; mkdir -p /tmp/portal-smoke; npm install --prefix /tmp/portal-smoke --no-save --no-package-lock playwright@1.56.1; cp /tmp/verify.mjs /tmp/portal-smoke/verify.mjs; node /tmp/portal-smoke/verify.mjs'
+
+      - name: Restore previous application image if production smoke fails
+        if: failure() && steps.deploy.outputs.previous_image_id != ''
+        env:
+          PREVIOUS_IMAGE_ID: ${{ steps.deploy.outputs.previous_image_id }}
+          PROD_ENV_FILE: /opt/myworldconnect/ISP/.env
+        run: |
+          set -Eeuo pipefail
+          if [ -z "$PREVIOUS_IMAGE_ID" ]; then
+            echo "No previous image ID was captured; automatic rollback is unavailable"
+            exit 1
+          fi
+          docker tag "$PREVIOUS_IMAGE_ID" heedfx-app
+          cd /opt/myworldconnect/ISP
+          docker compose --project-name heedfx --env-file /opt/myworldconnect/ISP/.env up -d --no-deps --no-build --force-recreate app
+          for _ in $(seq 1 60); do
+            if curl --silent --show-error --fail --max-time 5 http://127.0.0.1:3000/api/health >/dev/null; then
+              echo "Previous application image restored and healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs --tail 160 heedfx-app-1
+          echo "Previous application image did not recover to healthy state"
+          exit 1
