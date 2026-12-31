@@ -15,29 +15,12 @@ const svc = await db.service.findUnique({
   where: { networkIdentity: identity },
   include: { account: { include: { customer: true } }, subscriptions: { orderBy: { activationTime: "desc" }, take: 2, include: { product: { select: { code: true, name: true } } } } },
 });
-if (!svc) { console.log("no walk-in service for", identity); process.exit(0); }
-
-const voucher = await db.voucher.findUnique({
-  where: { code },
-  select: { code: true, status: true, retailPrice: true, redeemedAt: true, expiresAt: true, subscription: { select: { reference: true, status: true, expiryTime: true } } },
-});
-
-const sessions = await db.radiusSession.findMany({
-  where: { username: code },
-  select: { sessionKey: true, status: true, startedAt: true, stoppedAt: true, sessionTimeSec: true, inputOctetsMb: true, outputOctetsMb: true, subscriptionId: true, serviceId: true },
-});
-const audits = await db.auditLog.findMany({
-  where: { action: { in: ["HOTSPOT_CONNECT", "HOTSPOT_RECONNECT"] } },
-  orderBy: { createdAt: "desc" },
-  take: 5,
-  select: { action: true, createdAt: true, afterJson: true },
-});
-
-console.log(JSON.stringify({
-  walkinCustomer: { code: svc.account.customer.code, name: svc.account.customer.name, type: svc.account.customer.type, status: svc.account.customer.status },
-  deviceService: { code: svc.code, type: svc.type, status: svc.status, networkIdentity: svc.networkIdentity, name: svc.name, location: svc.locationText },
-  latestSubscriptions: svc.subscriptions.map((s) => ({ reference: s.reference, status: s.status, product: s.product.name, source: s.source, activatedAt: s.activationTime, expiresAt: s.expiryTime, dataUsedMb: s.dataUsedMb })),
-  voucher: voucher ? { ...voucher, subscription: voucher.subscription ? { reference: voucher.subscription.reference, status: voucher.subscription.status, expiryTime: voucher.subscription.expiryTime } : null } : null,
+if (!svc) { console.log(JSON.stringify({
+  found: true,
+  walkinCustomer: { type: svc.account.customer.type, status: svc.account.customer.status },
+  deviceService: { type: svc.type, status: svc.status },
+  latestSubscriptions: svc.subscriptions.map((s) => ({ status: s.status, product: s.product.name, source: s.source, activatedAt: s.activationTime, expiresAt: s.expiryTime, dataUsedMb: s.dataUsedMb })),
+  voucher: voucher ? { status: voucher.status, retailPrice: voucher.retailPrice, redeemedAt: voucher.redeemedAt, expiresAt: voucher.expiresAt, subscription: voucher.subscription ? { status: voucher.subscription.status, expiryTime: voucher.subscription.expiryTime } : null } : null,
   radiusSessions: sessions,
   recentHotspotAudits: audits,
 }, null, 2));
