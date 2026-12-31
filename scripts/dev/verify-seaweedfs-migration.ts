@@ -71,8 +71,9 @@ try {
 
   const dryRun = runMigration(false);
   assert.equal(dryRun.status, 1, `dry-run should report the deliberate destination conflict:\n${dryRun.output}`);
-  assert.match(dryRun.output, /destination object exists with different content/);
-  assert.match(dryRun.output, /legacy creative exceeds the supported 2 MiB size limit/);
+  assert.match(dryRun.output, new RegExp(`"event":"ad_creative_migration.asset_failed","asset":"${conflictKey}","errorName":"Error"`));
+  assert.match(dryRun.output, new RegExp(`"event":"ad_creative_migration.asset_failed","asset":"${oversizedKey}","errorName":"Error"`));
+  assert.doesNotMatch(dryRun.output, /destination object exists with different content|legacy creative exceeds the supported 2 MiB size limit/);
   const afterDryRun = await db.advertisementPlacement.findMany({ where: { id: { in: placementIds } } });
   assert.equal(afterDryRun.filter((row) => row.creativeImageUrl === successUrl).length, 2, "dry-run changed successful references");
   assert.equal(afterDryRun.find((row) => row.creativeImageUrl === conflictUrl)?.creativeImageUrl, conflictUrl, "dry-run changed conflict reference");
@@ -82,8 +83,9 @@ try {
 
   const apply = runMigration(true);
   assert.equal(apply.status, 1, `migration should report the deliberate destination conflict:\n${apply.output}`);
-  assert.match(apply.output, /destination object exists with different content/);
-  assert.match(apply.output, /legacy creative exceeds the supported 2 MiB size limit/);
+  assert.match(apply.output, new RegExp(`"event":"ad_creative_migration.asset_failed","asset":"${conflictKey}","errorName":"Error"`));
+  assert.match(apply.output, new RegExp(`"event":"ad_creative_migration.asset_failed","asset":"${oversizedKey}","errorName":"Error"`));
+  assert.doesNotMatch(apply.output, /destination object exists with different content|legacy creative exceeds the supported 2 MiB size limit/);
   const afterApply = await db.advertisementPlacement.findMany({ where: { id: { in: placementIds } } });
   assert.equal(afterApply.filter((row) => row.creativeImageUrl === successObjectUrl).length, 2, "successful object references were not migrated");
   assert.equal(afterApply.find((row) => row.id === placements[2].id)?.creativeImageUrl, conflictUrl, "conflicting object reference was changed");
