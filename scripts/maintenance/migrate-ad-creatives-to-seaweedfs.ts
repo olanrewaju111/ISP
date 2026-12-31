@@ -82,7 +82,7 @@ async function main() {
       console.log(`migrated ${name} references=${rows} bytes=${source.byteLength}`);
     } catch (error) {
       failures += 1;
-      console.error(`FAILED ${name}: ${error instanceof Error ? error.message : "unknown error"}`);
+      console.error(JSON.stringify({ event: "ad_creative_migration.asset_failed", asset: name, errorName: error instanceof Error ? error.name : "UNKNOWN" }));
     }
   }
 
@@ -91,7 +91,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.message : "SeaweedFS creative migration failed");
+  console.error(JSON.stringify({ event: "ad_creative_migration.failed", errorName: error instanceof Error ? error.name : "UNKNOWN" }));
   process.exitCode = 1;
 }).finally(async () => {
   await db.$disconnect();
