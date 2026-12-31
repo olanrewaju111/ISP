@@ -247,8 +247,8 @@ banner("4b. browser-cookie session, same-origin voucher redemption and isolation
           status: "SOLD",
           soldAt: new Date(),
           soldToAccount: account.id,
-          wholesaleCost: dayPass.wholesalePrice ?? dayPass.retailPrice,
-          retailPrice: dayPass.retailPrice,
+          wholesaleCost: Math.round(dayPass.wholesaleNaira * 100),
+          retailPrice: Math.round(dayPass.retailNaira * 100),
         },
       });
       portalVoucherId = voucher.id;
