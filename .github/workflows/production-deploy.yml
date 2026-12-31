@@ -78,6 +78,19 @@ jobs:
           clean: true
           persist-credentials: false
 
+      - name: Revalidate main after production approval
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.preflight.outputs.release_sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -Eeuo pipefail
+          MAIN_SHA="$(curl --silent --show-error --fail -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$REPOSITORY/git/ref/heads/main" | jq -r '.object.sha')"
+          test "$MAIN_SHA" = "$RELEASE_SHA" || {
+            echo "main advanced after approval; refusing stale release $RELEASE_SHA (main=$MAIN_SHA)"
+            exit 1
+          }
+
       - name: Validate production host and smoke-test credentials
         env:
           PORTAL_SMOKE_EMAIL: ${{ secrets.PORTAL_SMOKE_EMAIL }}
