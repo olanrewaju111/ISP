@@ -22,8 +22,12 @@ const stepIp = (i: number) => `10.7.${b1}.${(i + 1) % 255}`;
 const EMAIL = `journey-${ts}@heedfx.ng`;
 const PASSWORD = "journey-pass-1";
 let portalVoucherId = "";
+let portalForeignVoucherId = "";
 let portalVoucherBatchId = "";
 let portalVoucherSubscriptionId = "";
+let portalForeignCustomerId = "";
+let portalForeignAccountId = "";
+let portalForeignServiceId = "";
 
 let failures = 0;
 function banner(t: string) { console.log(`\n== ${t}`); }
@@ -229,12 +233,33 @@ banner("4b. browser-cookie session, same-origin voucher redemption and isolation
     if (browserSession) {
       const voucherEntropy = `${ts}${hexTail}`.toUpperCase().replace(/[^A-Z0-9]/g, "").padStart(12, "A").slice(-12);
       const voucherCode = `HFXV-${voucherEntropy.slice(0, 4)}-${voucherEntropy.slice(4, 8)}-${voucherEntropy.slice(8, 12)}`;
+      const foreignCustomer = await db.customer.create({
+        data: { code: `HFX-C-VCH-${ts}`, name: "Portal voucher isolation fixture", type: "RESIDENTIAL" },
+      });
+      portalForeignCustomerId = foreignCustomer.id;
+      const foreignAccount = await db.customerAccount.create({
+        data: { accountNumber: `HFX-A-VCH-${ts}`, customerId: foreignCustomer.id },
+      });
+      portalForeignAccountId = foreignAccount.id;
+      const foreignService = await db.service.create({
+        data: {
+          code: `HFX-S-VCH-${ts}`,
+          customerAccountId: foreignAccount.id,
+          type: "PPPOE",
+          name: "Foreign voucher isolation service",
+          locationText: "CI fixture",
+          networkIdentity: `portal-voucher-foreign-${ts}`,
+          status: "ACTIVE",
+        },
+      });
+      portalForeignServiceId = foreignService.id;
+      const foreignVoucherCode = `HFXV-${voucherEntropy.slice(0, 4)}-${voucherEntropy.slice(4, 8)}-${voucherEntropy.slice(8, 12)}`;
       const batch = await db.voucherBatch.create({
         data: {
           batchCode: `VB-CI-PORTAL-${ts}`,
           productId: dayPass.id,
-          quantity: 1,
-          note: "Disposable customer portal release-gate voucher",
+          quantity: 2,
+          note: "Disposable customer portal release-gate vouchers",
           createdBy: "CI_PORTAL_RELEASE_GATE",
         },
       });
@@ -252,6 +277,19 @@ banner("4b. browser-cookie session, same-origin voucher redemption and isolation
         },
       });
       portalVoucherId = voucher.id;
+      const foreignVoucher = await db.voucher.create({
+        data: {
+          code: foreignVoucherCode,
+          batchId: batch.id,
+          productId: dayPass.id,
+          status: "SOLD",
+          soldAt: new Date(),
+          soldToAccount: foreignAccount.id,
+          wholesaleCost: Math.round(dayPass.wholesaleNaira * 100),
+          retailPrice: Math.round(dayPass.retailNaira * 100),
+        },
+      });
+      portalForeignVoucherId = foreignVoucher.id;
       const cookieHeaders = {
         "content-type": "application/json",
         cookie: `hfx_customer_session=${browserSession}`,
@@ -273,6 +311,20 @@ banner("4b. browser-cookie session, same-origin voucher redemption and isolation
         body: JSON.stringify({ code: voucherCode, serviceId: service.id }),
       });
       check("cookie-authenticated voucher mutation rejects a cross-origin request", crossOrigin.status === 403, `HTTP ${crossOrigin.status}`);
+      const foreignServiceAttempt = await fetch(`${BASE}/api/mobile/vouchers/redeem`, {
+        method: "POST",
+        headers: cookieHeaders,
+        body: JSON.stringify({ code: voucherCode, serviceId: foreignService.id }),
+      });
+      check("customer cannot redeem a voucher onto another customer's service",
+        foreignServiceAttempt.status === 404, `HTTP ${foreignServiceAttempt.status}`);
+      const foreignVoucherAttempt = await fetch(`${BASE}/api/mobile/vouchers/redeem`, {
+        method: "POST",
+        headers: cookieHeaders,
+        body: JSON.stringify({ code: foreignVoucherCode, serviceId: service.id }),
+      });
+      check("customer cannot redeem a voucher sold to another account",
+        foreignVoucherAttempt.status === 403, `HTTP ${foreignVoucherAttempt.status}`);
       const redeem = await fetch(`${BASE}/api/mobile/vouchers/redeem`, {
         method: "POST",
         headers: cookieHeaders,
@@ -1071,11 +1123,15 @@ if (portalVoucherSubscriptionId) {
   await db.auditLog.deleteMany({ where: { entityType: "Subscription", entityId: portalVoucherSubscriptionId } });
   await db.subscription.deleteMany({ where: { id: portalVoucherSubscriptionId } });
 }
-if (portalVoucherId) {
-  await db.voucherTransaction.deleteMany({ where: { voucherId: portalVoucherId } });
-  await db.voucher.deleteMany({ where: { id: portalVoucherId } });
+if (portalVoucherId || portalForeignVoucherId) {
+  const voucherIds = [portalVoucherId, portalForeignVoucherId].filter(Boolean);
+  await db.voucherTransaction.deleteMany({ where: { voucherId: { in: voucherIds } } });
+  await db.voucher.deleteMany({ where: { id: { in: voucherIds } } });
 }
 if (portalVoucherBatchId) await db.voucherBatch.deleteMany({ where: { id: portalVoucherBatchId } });
+if (portalForeignServiceId) await db.service.deleteMany({ where: { id: portalForeignServiceId } });
+if (portalForeignAccountId) await db.customerAccount.deleteMany({ where: { id: portalForeignAccountId } });
+if (portalForeignCustomerId) await db.customer.deleteMany({ where: { id: portalForeignCustomerId } });
 
 console.log(`\n${failures === 0 ? "JOURNEY COMPLETE — ALL PASS" : `JOURNEY FINISHED WITH ${failures} FAILURES`}`);
 await db.$disconnect();
