@@ -200,8 +200,8 @@ try {
   assert.equal(customerCookie.httpOnly, true, "browser stores the customer session as HttpOnly");
   // This journey runs against `next dev`, where AUTH_COOKIE_SECURE is intentionally
   // unset and the central policy defaults to non-Secure for local development.
-  // The production-container and production-deploy gates exercise the explicit
-  // production cookie policy; do not force a production setting into this dev server.
+  // Secure is controlled by the environment-specific AUTH_COOKIE_SECURE policy;
+  // this dev harness checks the environment-invariant HttpOnly/SameSite properties.
   assert.equal(customerCookie.sameSite, "Lax", "customer session cookie uses SameSite=Lax");
   const customerSessionValue = customerCookie.value;
   await page.getByRole("button", { name: "Services & usage", exact: true }).waitFor({ timeout: 15000 });
