@@ -34,8 +34,13 @@ jobs:
           RELEASE_SHA: ${{ inputs.release_sha }}
           RADIUS_EVIDENCE_URL: ${{ inputs.radius_evidence_url }}
           REPOSITORY: ${{ github.repository }}
+          WORKFLOW_REF: ${{ github.ref }}
         run: |
           set -Eeuo pipefail
+          test "$WORKFLOW_REF" = "refs/heads/main" || {
+            echo "Production deployment workflow must be dispatched from main"
+            exit 1
+          }
           [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "release_sha must be a full 40-character commit SHA"; exit 1; }
           [[ "$RADIUS_EVIDENCE_URL" =~ ^https://github.com/olanrewaju111/ISP/(actions/runs|issues|pull)/[0-9]+ ]] || {
             echo "radius_evidence_url must reference a GitHub Actions run, issue, or PR containing the physical RB5009 acceptance evidence"
