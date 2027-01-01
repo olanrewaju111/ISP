@@ -1,0 +1,434 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SOURCE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SOURCE_SCRIPT="$SOURCE_ROOT/scripts/maintenance/reconcile-freeradius-clients.sh"
+
+if [[ ! -f "$SOURCE_SCRIPT" ]]; then
+  echo "Cannot find reconciliation script." >&2
+  exit 2
+fi
+
+TEST_ROOT="$(mktemp -d)"
+chmod 0755 "$TEST_ROOT"
+trap 'rm -rf "$TEST_ROOT"' EXIT
+
+PASS=0
+FAIL=0
+
+pass() {
+  echo "PASS: $1"
+  PASS=$((PASS + 1))
+}
+
+fail() {
+  echo "FAIL: $1" >&2
+  FAIL=$((FAIL + 1))
+}
+
+setup_case() {
+  CASE_ROOT="$TEST_ROOT/$1"
+  mkdir -p "$CASE_ROOT/scripts/maintenance"
+  mkdir -p "$CASE_ROOT/radius"
+  mkdir -p "$CASE_ROOT/bin"
+  mkdir -p "$CASE_ROOT/tmp"
+
+  cp "$SOURCE_SCRIPT" "$CASE_ROOT/scripts/maintenance/reconcile-freeradius-clients.sh"
+  chmod 0755 "$CASE_ROOT/scripts/maintenance/reconcile-freeradius-clients.sh"
+
+  : > "$CASE_ROOT/compose.yml"
+  printf 'TEST_ENV=value\n' > "$CASE_ROOT/.env"
+  chmod 0644 "$CASE_ROOT/.env"
+  printf 'ORIGINAL-ALLOWLIST\n' > "$CASE_ROOT/radius/clients.generated.conf"
+  chmod 0600 "$CASE_ROOT/radius/clients.generated.conf"
+  ORIGINAL_META="$(stat -c '%u:%g:%a' "$CASE_ROOT/radius/clients.generated.conf")"
+
+  export MOCK_GENERATED="$CASE_ROOT/radius/clients.generated.conf"
+  export MOCK_LOG="$CASE_ROOT/docker.log"
+  export MOCK_RESTART_COUNT="$CASE_ROOT/restart-count"
+  export MOCK_SNAPSHOT_PATH="$CASE_ROOT/snapshot-path"
+  export MOCK_SCENARIO="$2"
+  export MWC_COMPOSE_FILE="$CASE_ROOT/compose.yml"
+  export MWC_ENV_FILE="$CASE_ROOT/.env"
+  export MWC_RADIUS_CONFIG_DIR="$CASE_ROOT/radius"
+  export TMPDIR="$CASE_ROOT/tmp"
+
+  : > "$MOCK_LOG"
+  echo 0 > "$MOCK_RESTART_COUNT"
+
+  cat > "$CASE_ROOT/bin/docker" <<'MOCK'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >> "$MOCK_LOG"
+
+[[ "${1:-}" == "compose" ]] || exit 90
+shift
+
+while [[ "${1:-}" == "--env-file" || "${1:-}" == "-f" ]]; do
+  flag="$1"
+  value="${2:-}"
+  [[ -n "$value" ]] || exit 92
+  if [[ "$flag" == "--env-file" ]]; then
+    [[ "$value" == "$MWC_ENV_FILE" ]] || exit 93
+    [[ -r "$value" ]] || exit 94
+  fi
+  shift 2
+done
+
+command="${1:-}"
+shift || true
+
+case "$command" in
+  ps)
+    echo freeradius
+    exit 0
+    ;;
+
+  run)
+    printf 'CANDIDATE-ALLOWLIST\n' > "$MOCK_GENERATED"
+    chmod 0600 "$MOCK_GENERATED"
+    if [[ "$MOCK_SCENARIO" == "renderer_fail" ||
+          "$MOCK_SCENARIO" == "restore_fail" ]]; then
+      exit 41
+    fi
+    exit 0
+    ;;
+
+  exec)
+    joined="$*"
+
+    if [[ "$joined" == *"freeradius -C"* ]]; then
+      if [[ "$MOCK_SCENARIO" == "validation_fail" ]]; then
+        exit 42
+      fi
+      exit 0
+    fi
+
+    if [[ "$joined" == *"/proc/1/cmdline"* ]]; then
+      exit 0
+    fi
+
+    exit 0
+    ;;
+
+  restart)
+    count="$(cat "$MOCK_RESTART_COUNT")"
+    count=$((count + 1))
+    echo "$count" > "$MOCK_RESTART_COUNT"
+
+    if [[ "$MOCK_SCENARIO" == "restart_fail" && "$count" == 1 ]] ||
+       [[ "$MOCK_SCENARIO" == "recovery_restart_fail" ]]; then
+      exit 43
+    fi
+    exit 0
+    ;;
+
+  *)
+    echo "Unexpected mocked Docker command: $command $*" >&2
+    exit 91
+    ;;
+esac
+MOCK
+
+  cat > "$CASE_ROOT/bin/mv" <<'MOCK'
+#!/usr/bin/env bash
+if [[ "${MOCK_SCENARIO:-}" == "restore_fail" ]]; then
+  last="${@: -1}"
+  if [[ "$last" == "$MOCK_GENERATED" ]]; then
+    exit 55
+  fi
+fi
+exec /bin/mv "$@"
+MOCK
+
+  cat > "$CASE_ROOT/bin/mktemp" <<'MOCK'
+#!/usr/bin/env bash
+if [[ "${MOCK_SCENARIO:-}" == "snapshot_mktemp_fail" &&
+      "${1:-}" == "/tmp/mwc-radius-clients.XXXXXX" ]]; then
+  exit 57
+fi
+exec /usr/bin/mktemp "$@"
+MOCK
+
+  cat > "$CASE_ROOT/bin/cp" <<'MOCK'
+#!/usr/bin/env bash
+dest="${@: -1}"
+if [[ "${MOCK_SCENARIO:-}" == "snapshot_copy_fail" ]]; then
+  case "$dest" in
+    /tmp/mwc-radius-clients.*)
+      printf '%s\n' "$dest" > "$MOCK_SNAPSHOT_PATH"
+      printf 'PARTIAL-SNAPSHOT\n' > "$dest"
+      exit 56
+      ;;
+  esac
+fi
+exec /bin/cp "$@"
+MOCK
+
+  chmod 0755 "$CASE_ROOT/bin/docker" "$CASE_ROOT/bin/mv" \
+    "$CASE_ROOT/bin/mktemp" "$CASE_ROOT/bin/cp"
+  export PATH="$CASE_ROOT/bin:$PATH"
+}
+
+run_script() {
+  local script="$CASE_ROOT/scripts/maintenance/reconcile-freeradius-clients.sh"
+  local rc=0
+  output="$(env \
+    MOCK_GENERATED="$MOCK_GENERATED" \
+    MOCK_LOG="$MOCK_LOG" \
+    MOCK_RESTART_COUNT="$MOCK_RESTART_COUNT" \
+    MOCK_SNAPSHOT_PATH="$MOCK_SNAPSHOT_PATH" \
+    MOCK_SCENARIO="$MOCK_SCENARIO" \
+    MWC_COMPOSE_FILE="$MWC_COMPOSE_FILE" \
+    MWC_ENV_FILE="$MWC_ENV_FILE" \
+    MWC_RADIUS_CONFIG_DIR="$MWC_RADIUS_CONFIG_DIR" \
+    TMPDIR="$TMPDIR" \
+    PATH="$PATH" \
+    bash "$script" 2>&1)" || rc=$?
+  return "$rc"
+}
+
+assert_original_restored() {
+  [[ "$(cat "$MOCK_GENERATED")" == "ORIGINAL-ALLOWLIST" ]] &&
+  [[ "$(stat -c '%u:%g:%a' "$MOCK_GENERATED")" == "$ORIGINAL_META" ]]
+}
+
+echo "=== FreeRADIUS reconciliation regression tests ==="
+
+# Root-only guard: an unprivileged invocation must stop before Docker.
+setup_case nonroot_guard success
+if ! command -v setpriv >/dev/null 2>&1; then
+  fail "setpriv unavailable; cannot verify non-root guard"
+else
+  script="$CASE_ROOT/scripts/maintenance/reconcile-freeradius-clients.sh"
+  rc=0
+  output="$(setpriv --reuid=65534 --regid=65534 --clear-groups \
+    env MWC_COMPOSE_FILE="$MWC_COMPOSE_FILE" \
+        MWC_ENV_FILE="$MWC_ENV_FILE" \
+        MWC_RADIUS_CONFIG_DIR="$MWC_RADIUS_CONFIG_DIR" \
+        TMPDIR="$TMPDIR" PATH="$PATH" \
+    bash "$script" 2>&1)" || rc=$?
+
+  if [[ "$rc" == 2 ]] &&
+     grep -q "must run as root" <<< "$output" &&
+     [[ ! -s "$MOCK_LOG" ]]; then
+    pass "non-root invocation rejected before Docker"
+  else
+    fail "non-root guard failed (rc=$rc): $output"
+  fi
+fi
+
+# Explicit Compose environment file is mandatory.
+setup_case missing_env success
+rm -f "$MWC_ENV_FILE"
+if run_script; then
+  fail "missing Compose environment file unexpectedly succeeded"
+elif grep -q "environment file is missing or unreadable" <<< "$output" &&
+     [[ ! -s "$MOCK_LOG" ]]; then
+  pass "missing .env rejected before Docker invocation"
+else
+  fail "missing .env handling incorrect: $output"
+fi
+
+# Snapshot creation failure must not reach the renderer or alter the original.
+setup_case snapshot_mktemp_failure snapshot_mktemp_fail
+if run_script; then
+  fail "snapshot mktemp failure unexpectedly succeeded"
+elif assert_original_restored &&
+     ! grep -Eq '(^|[[:space:]])(run|exec|restart)([[:space:]]|$)' "$MOCK_LOG"; then
+  pass "snapshot mktemp failure preserves original and stops before renderer"
+else
+  fail "snapshot mktemp failure handling incorrect: $output"
+fi
+
+# A failed snapshot copy must remove the partial snapshot through EXIT cleanup.
+setup_case snapshot_copy_failure snapshot_copy_fail
+if run_script; then
+  fail "snapshot copy failure unexpectedly succeeded"
+else
+  snapshot_path="$(cat "$MOCK_SNAPSHOT_PATH" 2>/dev/null || true)"
+  if assert_original_restored &&
+     [[ -n "$snapshot_path" && ! -e "$snapshot_path" ]] &&
+     ! grep -Eq '(^|[[:space:]])(run|exec|restart)([[:space:]]|$)' "$MOCK_LOG"; then
+    pass "partial snapshot copy is cleaned and original remains unchanged"
+  else
+    printf 'DEBUG: snapshot_path=<%s> exists=%s\n' \
+      "$snapshot_path" "$([[ -e "$snapshot_path" ]] && echo yes || echo no)"
+    fail "snapshot copy failure handling incorrect: $output"
+  fi
+fi
+
+# 1. Successful reconciliation.
+setup_case success success
+if run_script; then
+  if [[ "$(cat "$MOCK_GENERATED")" == "CANDIDATE-ALLOWLIST" ]] &&
+     [[ "$(cat "$MOCK_RESTART_COUNT")" == "1" ]] &&
+     [[ ! -s "$MOCK_GENERATED.bak" ]]; then
+    pass "successful reconciliation commits candidate"
+  else
+    fail "successful reconciliation state incorrect"
+  fi
+else
+  fail "successful reconciliation unexpectedly failed: $output"
+fi
+
+# Successful replacement must preserve the original file's ownership and mode.
+setup_case ownership_success success
+chown 65534:65534 "$MOCK_GENERATED"
+chmod 0640 "$MOCK_GENERATED"
+ORIGINAL_META="$(stat -c '%u:%g:%a' "$MOCK_GENERATED")"
+if run_script; then
+  if [[ "$(cat "$MOCK_GENERATED")" == "CANDIDATE-ALLOWLIST" ]] &&
+     [[ "$(stat -c '%u:%g:%a' "$MOCK_GENERATED")" == "$ORIGINAL_META" ]]; then
+    pass "successful replacement preserves UID, GID and mode"
+  else
+    fail "successful replacement did not preserve UID, GID and mode"
+  fi
+else
+  fail "ownership-preservation success case failed: $output"
+fi
+
+# Rollback must preserve the original file's ownership and mode.
+setup_case ownership_rollback renderer_fail
+chown 65534:65534 "$MOCK_GENERATED"
+chmod 0640 "$MOCK_GENERATED"
+ORIGINAL_META="$(stat -c '%u:%g:%a' "$MOCK_GENERATED")"
+if run_script; then
+  fail "ownership rollback case unexpectedly succeeded"
+elif assert_original_restored; then
+  pass "rollback preserves original UID, GID, mode and contents"
+else
+  fail "rollback did not preserve original metadata: $output"
+fi
+
+# 2. Renderer fails after writing a candidate.
+setup_case renderer_failure renderer_fail
+if run_script; then
+  fail "renderer failure unexpectedly succeeded"
+elif assert_original_restored; then
+  pass "renderer failure restores original allowlist and mode"
+else
+  fail "renderer failure did not restore original allowlist: $output"
+fi
+
+# 3. FreeRADIUS configuration validation fails.
+setup_case validation_failure validation_fail
+if run_script; then
+  fail "validation failure unexpectedly succeeded"
+elif assert_original_restored; then
+  pass "configuration validation failure restores original allowlist"
+else
+  fail "validation failure did not restore original allowlist: $output"
+fi
+
+# 4. Initial restart fails; rollback restart succeeds.
+setup_case restart_failure restart_fail
+if run_script; then
+  fail "restart failure unexpectedly succeeded"
+elif assert_original_restored &&
+     [[ "$(cat "$MOCK_RESTART_COUNT")" == "2" ]]; then
+  pass "restart failure restores original and attempts recovery restart"
+else
+  fail "restart failure recovery incorrect: $output"
+fi
+
+# 5. Recovery restart fails; the rollback snapshot must remain.
+setup_case recovery_restart_failure recovery_restart_fail
+if run_script; then
+  fail "recovery restart failure unexpectedly succeeded"
+else
+  snapshot="$(printf '%s\n' "$output" |
+    awk -F 'Rollback snapshot retained at: ' 'NF > 1 {print $2}' |
+    tail -n 1)"
+  restart_count="$(cat "$MOCK_RESTART_COUNT")"
+
+  original_ok=0
+  snapshot_exists=0
+  snapshot_content_ok=0
+
+  if assert_original_restored; then
+    original_ok=1
+  fi
+
+  if [[ -n "$snapshot" && -s "$snapshot" ]]; then
+    snapshot_exists=1
+    if grep -q 'ORIGINAL-ALLOWLIST' "$snapshot"; then
+      snapshot_content_ok=1
+    fi
+  fi
+
+  if [[ "$restart_count" == "2" &&
+        "$original_ok" == "1" &&
+        "$snapshot_exists" == "1" &&
+        "$snapshot_content_ok" == "1" ]]; then
+    pass "failed recovery restart retains snapshot and restores original file"
+    rm -f -- "$snapshot"
+  else
+    printf 'DEBUG: restart_count=%s original_ok=%s snapshot=<%s> exists=%s content_ok=%s\n' \
+      "$restart_count" "$original_ok" "$snapshot" "$snapshot_exists" "$snapshot_content_ok"
+    fail "recovery restart failure handling incorrect: $output"
+  fi
+fi
+
+# 6. Rollback atomic rename fails; snapshot must remain.
+setup_case rollback_failure restore_fail
+if run_script; then
+  fail "rollback restoration failure unexpectedly succeeded"
+else
+  snapshot="$(printf '%s\n' "$output" |
+    sed -n 's/.*snapshot retained at: //p' | tail -n 1)"
+  if [[ -n "$snapshot" && -s "$snapshot" ]] &&
+     grep -q 'ORIGINAL-ALLOWLIST' "$snapshot"; then
+    pass "failed rollback retains original snapshot"
+    rm -f -- "$snapshot"
+  else
+    fail "failed rollback did not retain a usable snapshot: $output"
+  fi
+fi
+
+# 6. Symlink generated file is rejected before Docker invocation.
+setup_case symlink symlink
+mv "$MOCK_GENERATED" "$MOCK_GENERATED.target"
+ln -s "$MOCK_GENERATED.target" "$MOCK_GENERATED"
+if run_script; then
+  fail "symlink generated file unexpectedly accepted"
+elif [[ ! -s "$MOCK_LOG" ]]; then
+  pass "symlink generated file rejected before Docker invocation"
+else
+  fail "Docker was invoked despite symlink generated file"
+fi
+
+# 7. A directory cannot be used as the generated client file.
+setup_case non_regular non_regular
+rm -f "$MOCK_GENERATED"
+mkdir "$MOCK_GENERATED"
+if run_script; then
+  fail "directory generated file unexpectedly accepted"
+elif [[ ! -s "$MOCK_LOG" ]]; then
+  pass "non-regular generated file rejected before Docker invocation"
+else
+  fail "Docker was invoked despite non-regular generated file"
+fi
+
+# 8. Concurrent invocation is rejected by flock.
+setup_case concurrent success
+flock -n "$TMPDIR/mwc-radius-clients-${UID}.lock" sleep 5 &
+holder=$!
+sleep 0.2
+
+if run_script; then
+  fail "concurrent reconciliation unexpectedly succeeded"
+elif ! grep -q 'Another RADIUS client reconciliation' <<< "$output"; then
+  fail "concurrent invocation failed for an unexpected reason: $output"
+else
+  pass "concurrent reconciliation rejected by lock"
+fi
+
+wait "$holder" || true
+
+echo
+echo "Results: $PASS passed, $FAIL failed."
+
+if [[ "$FAIL" -ne 0 ]]; then
+  exit 1
+fi

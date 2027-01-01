@@ -371,14 +371,13 @@ core stack. A failed render or invalid credential blocks the FreeRADIUS
 restart; do not bypass it with a hand-edited static client. The Admin database
 is the source of truth, but FreeRADIUS does not hot-reload the generated file.
 
-The renderer preserves the previous mode-0600 allowlist as
-`clients.generated.conf.bak` before replacing it. If the new FreeRADIUS
-configuration fails validation, restore the last-known-good file and restart:
+The renderer writes the generated allowlist atomically with mode 0600
+and does not create a separate `.bak` file.
 
-```bash
-install -m 600 infra/freeradius/etc/clients.generated.conf.bak infra/freeradius/etc/clients.generated.conf
-docker compose restart freeradius
-```
+Use `scripts/maintenance/reconcile-freeradius-clients.sh` for reconciliation.
+It snapshots the previous allowlist, validates the candidate configuration,
+and restores the previous file if reconciliation fails. Do not bypass this
+process with a hand-edited static client or manual restart.
 
 For the core stack, use the same host paths and
 `docker compose -f infra/production/docker-compose.yml restart freeradius`.

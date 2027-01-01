@@ -1,77 +1,148 @@
 #!/usr/bin/env bash
 # Safely reconcile DB-managed ONLINE NAS clients into the running FreeRADIUS
-# instance. Validate the candidate config before restarting the live daemon.
+# instance. Validate the candidate before restarting the live daemon.
 set -Eeuo pipefail
+umask 077
+
+if (( EUID != 0 )); then
+  echo "This reconciliation must run as root to preserve RADIUS configuration ownership." >&2
+  exit 2
+fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
 COMPOSE_FILE="${MWC_COMPOSE_FILE:-infra/production/docker-compose.yml}"
+ENV_FILE="${MWC_ENV_FILE:-$ROOT_DIR/.env}"
 RADIUS_DIR="${MWC_RADIUS_CONFIG_DIR:-$ROOT_DIR/infra/freeradius/etc}"
 GENERATED="$RADIUS_DIR/clients.generated.conf"
 
+if [[ ! -f "$ENV_FILE" || ! -r "$ENV_FILE" ]]; then
+  echo "Required Compose environment file is missing or unreadable: $ENV_FILE" >&2
+  exit 2
+fi
+
 dc() {
-  docker compose -f "$COMPOSE_FILE" "$@"
+  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
 }
+
+# Serialize all reconciliation attempts on this host.
+if ! command -v flock >/dev/null 2>&1; then
+  echo "flock is required; refusing an unlocked reconciliation." >&2
+  exit 2
+fi
+LOCK_FILE="${TMPDIR:-/tmp}/mwc-radius-clients-${UID}.lock"
+exec 9>"$LOCK_FILE"
+chmod 0600 "$LOCK_FILE"
+if ! flock -n 9; then
+  echo "Another RADIUS client reconciliation is already running." >&2
+  exit 2
+fi
 
 if [[ ! -f "$COMPOSE_FILE" ]]; then
   echo "Compose file not found: $COMPOSE_FILE" >&2
+  exit 2
+fi
+if [[ -L "$GENERATED" || ! -f "$GENERATED" ]]; then
+  echo "Generated RADIUS client path must be a regular, non-symlink file." >&2
   exit 2
 fi
 if [[ ! -s "$GENERATED" ]]; then
   echo "No existing generated client file; use the documented first-start procedure instead." >&2
   exit 2
 fi
+
+ORIGINAL_UID="$(stat -c '%u' "$GENERATED")"
+ORIGINAL_GID="$(stat -c '%g' "$GENERATED")"
+ORIGINAL_MODE="$(stat -c '%a' "$GENERATED")"
 if ! dc ps --status running --services | grep -qx 'freeradius'; then
   echo "FreeRADIUS must already be running; refusing an uncoordinated first start." >&2
   exit 2
 fi
 
-ROLLBACK_FILE="$(mktemp /tmp/mwc-radius-clients.XXXXXX)"
-chmod 0600 "$ROLLBACK_FILE"
-cp -- "$GENERATED" "$ROLLBACK_FILE"
-
+# Initialise rollback state before registering cleanup. Snapshot creation
+# happens only after the EXIT trap is active.
+ROLLBACK_FILE=""
 candidate_installed=0
 restart_started=0
 committed=0
 
 restore_previous() {
+  local restore_tmp
   if [[ ! -s "$ROLLBACK_FILE" ]]; then
-    echo "FATAL: previous RADIUS client backup is missing; manual recovery required." >&2
+    echo "FATAL: previous RADIUS client backup is missing." >&2
     return 1
   fi
-  cp -- "$ROLLBACK_FILE" "$GENERATED"
-  chmod 0600 "$GENERATED"
+
+  # Create the replacement in the target directory so rename is atomic.
+  restore_tmp="$(mktemp "$RADIUS_DIR/.clients.generated.conf.restore.XXXXXX")" || return 1
+  if ! cp -- "$ROLLBACK_FILE" "$restore_tmp" ||
+     ! chown "$ORIGINAL_UID:$ORIGINAL_GID" "$restore_tmp" ||
+     ! chmod "$ORIGINAL_MODE" "$restore_tmp" ||
+     ! mv -f -- "$restore_tmp" "$GENERATED"; then
+    rm -f -- "$restore_tmp"
+    echo "FATAL: atomic restoration of the previous NAS allowlist failed." >&2
+    return 1
+  fi
 }
 
 on_exit() {
   local status=$?
+  local recovery_ok=1
   trap - EXIT
+
   if [[ "$candidate_installed" == 1 && "$committed" != 1 ]]; then
     echo "Candidate was not committed; restoring the previous NAS allowlist." >&2
+
     if restore_previous; then
       if [[ "$restart_started" == 1 ]]; then
-        dc restart freeradius || echo "FATAL: FreeRADIUS rollback restart failed; inspect service immediately." >&2
+        echo "Restarting FreeRADIUS with the restored allowlist..." >&2
+        if ! dc restart freeradius; then
+          echo "FATAL: rollback restart failed. Preserve backup: $ROLLBACK_FILE" >&2
+          recovery_ok=0
+        fi
       fi
     else
-      echo "FATAL: could not restore previous NAS allowlist." >&2
+      echo "FATAL: rollback restoration failed. Preserve backup: $ROLLBACK_FILE" >&2
+      recovery_ok=0
+    fi
+
+    if [[ "$recovery_ok" == 0 ]]; then
+      echo "MANUAL RECOVERY REQUIRED. Rollback snapshot retained at: $ROLLBACK_FILE" >&2
     fi
   fi
-  rm -f -- "$ROLLBACK_FILE"
+
+  # Never delete the only recovery snapshot after a failed recovery.
+  if [[ -n "$ROLLBACK_FILE" && -e "$ROLLBACK_FILE" ]] &&
+     [[ "$committed" == 1 || "$candidate_installed" == 0 || "$recovery_ok" == 1 ]]; then
+    rm -f -- "$ROLLBACK_FILE"
+  fi
+
   exit "$status"
 }
 trap on_exit EXIT
 
-# Mark the candidate as uncommitted before invoking the renderer: if it fails
-# after replacing the file, the EXIT handler still restores this exact snapshot.
+# The trap is active before mktemp, chmod, or cp can fail. A partial snapshot
+# is removed on exit; no candidate has been installed at this point.
+ROLLBACK_FILE="$(mktemp /tmp/mwc-radius-clients.XXXXXX)"
+chmod 0600 "$ROLLBACK_FILE"
+cp -- "$GENERATED" "$ROLLBACK_FILE"
+chmod 0600 "$ROLLBACK_FILE"
+
+# Set before invoking the renderer: it may replace the file and then fail.
 candidate_installed=1
 echo "Rendering ONLINE NAS records into the protected runtime allowlist..."
 dc run --rm radius-client-render
-[[ -s "$GENERATED" ]] || {
+
+if [[ ! -s "$GENERATED" ]]; then
   echo "Renderer did not produce the candidate client file." >&2
   exit 1
-}
-chmod 0600 "$GENERATED"
+fi
+
+# The renderer may run under a different container UID. Restore the
+# established host ownership and permissions before validating the candidate.
+chown "$ORIGINAL_UID:$ORIGINAL_GID" "$GENERATED"
+chmod "$ORIGINAL_MODE" "$GENERATED"
 
 echo "Validating candidate FreeRADIUS configuration without interrupting live traffic..."
 dc exec -T freeradius sh -ec '
@@ -95,16 +166,20 @@ dc restart freeradius
 ready=0
 for _ in $(seq 1 30); do
   if dc ps --status running --services | grep -qx 'freeradius' &&
-     dc exec -T freeradius sh -ec 'kill -0 1' >/dev/null 2>&1; then
+     dc exec -T freeradius sh -ec '
+       kill -0 1
+       tr "\000" " " </proc/1/cmdline | grep -q "[f]reeradius"
+     ' >/dev/null 2>&1; then
     ready=1
     break
   fi
   sleep 1
 done
+
 if [[ "$ready" != 1 ]]; then
-  echo "FreeRADIUS did not return to running state after restart." >&2
+  echo "FreeRADIUS daemon did not return to the expected running process state." >&2
   exit 1
 fi
 
 committed=1
-echo "NAS RADIUS client reconciliation completed. FreeRADIUS is running with the validated allowlist."
+echo "NAS RADIUS client reconciliation completed. FreeRADIUS daemon process is running with the validated allowlist."
