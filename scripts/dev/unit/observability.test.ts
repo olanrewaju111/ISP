@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { fingerprintLogValue, logEvent, sanitizeLogData } from "../../../src/lib/observability";
+import { fingerprintLogValue, isLogEnabled, logEvent, sanitizeLogData } from "../../../src/lib/observability";
 
 const original = {
   enabled: process.env.HFX_LOG_ENABLED,
@@ -27,6 +27,46 @@ afterEach(() => {
 });
 
 describe("structured observability sanitization", () => {
+  test("master switch disables every category, including HTTP", () => {
+    process.env.HFX_LOG_ENABLED = "false";
+    process.env.HFX_LOG_HTTP_ENABLED = "true";
+    expect(isLogEnabled("http")).toBe(false);
+    expect(isLogEnabled("worker")).toBe(false);
+  });
+
+  test("HTTP switch disables only HTTP while non-HTTP categories remain enabled", () => {
+    process.env.HFX_LOG_ENABLED = "true";
+    process.env.HFX_LOG_HTTP_ENABLED = "false";
+    expect(isLogEnabled("http")).toBe(false);
+    expect(isLogEnabled("worker")).toBe(true);
+  });
+
+  test("HTTP switch accepts only explicit truthy values and defaults on", () => {
+    process.env.HFX_LOG_ENABLED = "true";
+    for (const value of ["1", "true", "YES", "on"]) {
+      process.env.HFX_LOG_HTTP_ENABLED = value;
+      expect(isLogEnabled("http")).toBe(true);
+    }
+    for (const value of ["", "0", "false", "no", "off", "enabled", "true;anything"]) {
+      process.env.HFX_LOG_HTTP_ENABLED = value;
+      expect(isLogEnabled("http")).toBe(false);
+    }
+    delete process.env.HFX_LOG_HTTP_ENABLED;
+    expect(isLogEnabled("http")).toBe(true);
+  });
+
+  test("master switch accepts only explicit truthy values and defaults off", () => {
+    for (const value of ["", "0", "false", "no", "off", "enabled", "true;anything"]) {
+      process.env.HFX_LOG_ENABLED = value;
+      expect(isLogEnabled("worker")).toBe(false);
+    }
+    delete process.env.HFX_LOG_ENABLED;
+    expect(isLogEnabled("worker")).toBe(false);
+    for (const value of ["1", "true", "YES", "on"]) {
+      process.env.HFX_LOG_ENABLED = value;
+      expect(isLogEnabled("worker")).toBe(true);
+    }
+  });
   test("uses an optional keyed HMAC for stable pseudonymous fingerprints", () => {
     delete process.env.HFX_LOG_FINGERPRINT_SECRET;
     expect(fingerprintLogValue("10.22.32.10")).toBeNull();
