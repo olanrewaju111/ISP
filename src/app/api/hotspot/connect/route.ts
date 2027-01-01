@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
   const traceId = validTrace ? suppliedTrace.toLowerCase() : newCorrelationId("hsp-connect");
   const requestId = newCorrelationId("hsp-request");
   logEvent("info", "hotspot", "voucher.submission_received", { traceId, requestId, originPresent: Boolean(req.headers.get("origin")), traceHeaderAccepted: validTrace });
-  return handle(async () => {
+  const response = await handle(async () => {
     if (!isTrustedHotspotOrigin(req)) {
       logEvent("warn", "hotspot", "voucher.submission_rejected", { traceId, requestId, stage: "origin", durationMs: Date.now() - started });
       throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
@@ -125,8 +125,9 @@ export async function POST(req: NextRequest) {
         maxAge: Math.max(0, Math.floor((portalCredential.expiresAt.getTime() - Date.now()) / 1000)),
       });
     }
-    response.headers.set("X-MWC-Trace-Id", traceId);
     logEvent("info", "hotspot", "voucher.response_completed", { traceId, requestId, status: 200, portalAccessAvailable: Boolean(portalCredential), durationMs: Date.now() - started });
     return response;
   });
+  response.headers.set("X-MWC-Trace-Id", traceId);
+  return response;
 }
