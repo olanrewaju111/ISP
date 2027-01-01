@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { requestLogMetadata } from "@/lib/http-request-metadata";
+import { isLogEnabled } from "@/lib/observability";
 import { NextRequest, NextResponse } from "next/server";
 import { buildContentSecurityPolicy, nasFormActionOrigins } from "@/lib/csp";
 import { getApplicationRootRoute } from "@/lib/host-routing";
@@ -78,8 +79,7 @@ export async function proxy(request: NextRequest) {
   // One authoritative Next.js 16 interception layer handles both page security
   // and API request correlation. Record bounded metadata only: never log raw
   // paths, query values, or arbitrary header values supplied by the caller.
-  if (/^(1|true|yes|on)$/i.test(process.env.HFX_LOG_ENABLED ?? "false") &&
-      /^(1|true|yes|on)$/i.test(process.env.HFX_LOG_HTTP_ENABLED ?? "true")) {
+  if (isLogEnabled("http")) {
     try {
       const requestMetadata = requestLogMetadata(
         request.nextUrl.pathname,
