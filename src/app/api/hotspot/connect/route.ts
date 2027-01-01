@@ -20,6 +20,8 @@ import {
 } from "@/lib/hotspot-credentials";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
+import { newCorrelationId } from "@/lib/audit";
+import { fingerprintLogValue, logEvent } from "@/lib/observability";
 
 function str(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
@@ -28,8 +30,17 @@ function str(v: unknown, max: number): string | null {
 }
 
 export async function POST(req: NextRequest) {
+  const started = Date.now();
+  const suppliedTrace = req.headers.get("x-mwc-trace-id")?.trim() ?? "";
+  const validTrace = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(suppliedTrace);
+  const traceId = validTrace ? suppliedTrace.toLowerCase() : newCorrelationId("hsp-connect");
+  const requestId = newCorrelationId("hsp-request");
+  logEvent("info", "hotspot", "voucher.submission_received", { traceId, requestId, originPresent: Boolean(req.headers.get("origin")), traceHeaderAccepted: validTrace });
   return handle(async () => {
-    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    if (!isTrustedHotspotOrigin(req)) {
+      logEvent("warn", "hotspot", "voucher.submission_rejected", { traceId, requestId, stage: "origin", durationMs: Date.now() - started });
+      throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    }
     const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     const ip = clientIp(req);
@@ -47,6 +58,7 @@ export async function POST(req: NextRequest) {
     const mac = str(body.mac, 40) ?? "";
     const nas = str(body.nas, 60);
     const normalizedMac = normalizeHotspotClientMac(mac);
+    logEvent("info", "hotspot", "voucher.context_received", { traceId, requestId, codePresent: Boolean(code), codeFingerprint: fingerprintLogValue(code), deviceFingerprint: normalizedMac ? fingerprintLogValue(normalizedMac) : null, nasCode: nas, clientIpFingerprint: fingerprintLogValue(ip), destinationPresent: Boolean(body.dst), destinationLength: typeof body.dst === "string" ? body.dst.length : 0 });
     if (!normalizedMac) {
       throw new ApiError("MISSING_DEVICE_MAC", "We couldn't identify your device. Reconnect to the myWorldConnect Wi-Fi network and reopen the hotspot page.", 422);
     }
@@ -70,6 +82,7 @@ export async function POST(req: NextRequest) {
         uamport: str(body.uamport, 5),
       });
     } catch (error) {
+      logEvent("warn", "hotspot", "voucher.redemption_failed", { traceId, requestId, codeFingerprint: fingerprintLogValue(code), deviceFingerprint: fingerprintLogValue(normalizedMac), nasCode: nas, errorName: error instanceof Error ? error.name : "UNKNOWN", durationMs: Date.now() - started });
       // Count only failed voucher attempts. Never pre-block a valid redemption
       // because someone else exhausted a shared-IP/code bucket; a legitimate
       // holder can still succeed even while failure counters are saturated.
@@ -81,6 +94,7 @@ export async function POST(req: NextRequest) {
       throw error;
     }
 
+    logEvent("info", "hotspot", "voucher.redemption_succeeded", { traceId, requestId, outcome: result.outcome, subscriptionReference: result.subscriptionReference, deviceFingerprint: fingerprintLogValue(result.device), nasCode: nas, redirectAdapter: result.redirect.adapter, redirectPresent: Boolean(result.redirect.url), durationMs: Date.now() - started });
     // A successful voucher connect is also the proof needed to establish the
     // device's private usage-view session. The credential is never returned
     // in JSON and does not replace the NAS/RADIUS login hand-back.
@@ -111,6 +125,8 @@ export async function POST(req: NextRequest) {
         maxAge: Math.max(0, Math.floor((portalCredential.expiresAt.getTime() - Date.now()) / 1000)),
       });
     }
+    response.headers.set("X-MWC-Trace-Id", traceId);
+    logEvent("info", "hotspot", "voucher.response_completed", { traceId, requestId, status: 200, portalAccessAvailable: Boolean(portalCredential), durationMs: Date.now() - started });
     return response;
   });
 }
