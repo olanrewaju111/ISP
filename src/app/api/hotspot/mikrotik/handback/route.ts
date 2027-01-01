@@ -7,6 +7,8 @@ import { routerOsChapResponse } from "@/lib/hotspot-chap";
 import { safeBrowsingTarget } from "@/lib/portal-url";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
+import { newCorrelationId } from "@/lib/audit";
+import { fingerprintLogValue, logEvent } from "@/lib/observability";
 
 /**
  * Public RouterOS hand-back endpoint. It revalidates the voucher/device/NAS
@@ -18,8 +20,17 @@ import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
  * envelope as the shared client-side API helper expects.
  */
 export async function POST(req: NextRequest) {
+  const started = Date.now();
+  const suppliedTrace = req.headers.get("x-mwc-trace-id")?.trim() ?? "";
+  const validTrace = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(suppliedTrace);
+  const traceId = validTrace ? suppliedTrace.toLowerCase() : newCorrelationId("hsp-handback");
+  const requestId = newCorrelationId("hsp-request");
+  logEvent("info", "hotspot", "handback.request_received", { traceId, requestId, originPresent: Boolean(req.headers.get("origin")), traceHeaderAccepted: validTrace });
   return handle(async () => {
-    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    if (!isTrustedHotspotOrigin(req)) {
+      logEvent("warn", "hotspot", "handback.rejected", { traceId, requestId, stage: "origin", durationMs: Date.now() - started });
+      throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    }
     const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     const caller = clientIp(req);
@@ -55,6 +66,7 @@ export async function POST(req: NextRequest) {
     }
 
     const voucherKey = createHash("sha256").update(code).digest("hex");
+    logEvent("info", "hotspot", "handback.context_validated", { traceId, requestId, codeFingerprint: fingerprintLogValue(code), deviceFingerprint: fingerprintLogValue(canonicalMac), nasCode: nas, chapIdPresent: Boolean(chapIdHex), chapChallengePresent: Boolean(chapChallengeHex), destinationPresent: Boolean(dst) });
     // Shared-egress and per-device ceilings are deliberately generous; the
     // tighter voucher counters below record failures only, never pre-block a
     // legitimate holder because another client exhausted a shared-IP bucket.
@@ -66,6 +78,7 @@ export async function POST(req: NextRequest) {
     try {
       verified = await connectVoucher({ code, mac: canonicalMac, ip, nas, dst });
     } catch (error) {
+      logEvent("warn", "hotspot", "handback.voucher_revalidation_failed", { traceId, requestId, codeFingerprint: fingerprintLogValue(code), nasCode: nas, errorName: error instanceof Error ? error.name : "UNKNOWN", durationMs: Date.now() - started });
       const status = Number((error as { status?: unknown } | null)?.status);
       if (Number.isInteger(status) && status >= 400 && status < 500) {
         await enforceRateLimitStrict(`mikrotik-chap:voucher-failure:${voucherKey}:device:${createHash("sha256").update(`${nas.toUpperCase()}:${canonicalMac}`).digest("hex")}`, 5, 60_000);
@@ -83,7 +96,8 @@ export async function POST(req: NextRequest) {
     trustedLogin.hash = "";
 
     const password = routerOsChapResponse({ password: code, chapIdHex, chapChallengeHex });
-    return ok({
+    logEvent("info", "hotspot", "handback.prepared", { traceId, requestId, adapter: verified.redirect.adapter, actionHost: trustedLogin.hostname, actionPath: trustedLogin.pathname, destinationPresent: Boolean(dst), durationMs: Date.now() - started });
+    const response = ok({
       actionUrl: trustedLogin.toString(),
       username: code,
       password,
@@ -93,5 +107,8 @@ export async function POST(req: NextRequest) {
       "Cache-Control": "no-store, private",
       "Pragma": "no-cache",
     });
+    response.headers.set("X-MWC-Trace-Id", traceId);
+    logEvent("info", "hotspot", "handback.response_completed", { traceId, requestId, status: 200, actionHost: trustedLogin.hostname, durationMs: Date.now() - started });
+    return response;
   });
 }
