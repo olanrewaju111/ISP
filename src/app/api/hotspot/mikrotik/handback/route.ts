@@ -26,7 +26,7 @@ export async function POST(req: NextRequest) {
   const traceId = validTrace ? suppliedTrace.toLowerCase() : newCorrelationId("hsp-handback");
   const requestId = newCorrelationId("hsp-request");
   logEvent("info", "hotspot", "handback.request_received", { traceId, requestId, originPresent: Boolean(req.headers.get("origin")), traceHeaderAccepted: validTrace });
-  return handle(async () => {
+  const response = await handle(async () => {
     if (!isTrustedHotspotOrigin(req)) {
       logEvent("warn", "hotspot", "handback.rejected", { traceId, requestId, stage: "origin", durationMs: Date.now() - started });
       throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
@@ -107,8 +107,9 @@ export async function POST(req: NextRequest) {
       "Cache-Control": "no-store, private",
       "Pragma": "no-cache",
     });
-    response.headers.set("X-MWC-Trace-Id", traceId);
     logEvent("info", "hotspot", "handback.response_completed", { traceId, requestId, status: 200, actionHost: trustedLogin.hostname, durationMs: Date.now() - started });
     return response;
   });
+  response.headers.set("X-MWC-Trace-Id", traceId);
+  return response;
 }
