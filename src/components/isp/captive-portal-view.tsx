@@ -102,15 +102,11 @@ const naira = (v: number) => `₦${v.toLocaleString("en-NG")}`;
 const fmtWhen = (iso: string | null | undefined) => iso ? new Date(iso).toLocaleString() : "—";
 const customerError = (error: unknown, fallback: string): string => {
   const message = typeof error === "string" ? error.trim() : error instanceof Error ? error.message.trim() : "";
-  if (!message || /^[A-Z][A-Z0-9_]{2,}$/.test(message) ||
-      /prisma|database|sql|stack trace|internal server error|radius|routeros|mikrotik|nas|chap|subscription reference|device identity/i.test(message)) {
-    return fallback;
+  if (/challenge.*(missing|not provide|invalid)|chap/i.test(message)) {
+    return "Your Wi-Fi login page needs to be refreshed. Please disconnect and reconnect to myWorldConnect Wi-Fi, then try again. Your voucher has not been used.";
   }
   if (/couldn't identify your device|device.*not.*identified/i.test(message)) {
     return "We couldn't recognise this device. Please reconnect to the myWorldConnect Wi-Fi and open this page again.";
-  }
-  if (/challenge.*(missing|not provide|invalid)|chap/i.test(message)) {
-    return "Your Wi-Fi login page needs to be refreshed. Please disconnect and reconnect to myWorldConnect Wi-Fi, then try again. Your voucher has not been used.";
   }
   if (/voucher.*(already|used)|already.*voucher/i.test(message)) {
     return "This voucher has already been used. If you paid for it and still cannot connect, please contact support.";
@@ -126,6 +122,10 @@ const customerError = (error: unknown, fallback: string): string => {
   }
   if (/rate.?limit|too many/i.test(message)) {
     return "You've tried too many times. Please wait a minute and try again.";
+  }
+  if (!message || /^[A-Z][A-Z0-9_]{2,}$/.test(message) ||
+      /prisma|database|sql|stack trace|internal server error|radius|routeros|mikrotik|nas|chap|subscription reference|device identity/i.test(message)) {
+    return fallback;
   }
   return message;
 };
