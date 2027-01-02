@@ -51,6 +51,7 @@ setup_case() {
   export MWC_COMPOSE_FILE="$CASE_ROOT/compose.yml"
   export MWC_ENV_FILE="$CASE_ROOT/.env"
   export MWC_RADIUS_CONFIG_DIR="$CASE_ROOT/radius"
+  export MWC_RADIUS_LOCK_FILE="$CASE_ROOT/tmp/mwc-radius-clients.lock"
   export TMPDIR="$CASE_ROOT/tmp"
 
   : > "$MOCK_LOG"
@@ -200,6 +201,7 @@ run_script() {
     MWC_COMPOSE_FILE="$MWC_COMPOSE_FILE" \
     MWC_ENV_FILE="$MWC_ENV_FILE" \
     MWC_RADIUS_CONFIG_DIR="$MWC_RADIUS_CONFIG_DIR" \
+    MWC_RADIUS_LOCK_FILE="$MWC_RADIUS_LOCK_FILE" \
     TMPDIR="$TMPDIR" \
     PATH="$PATH" \
     bash "$script" 2>&1)" || rc=$?
@@ -222,6 +224,7 @@ if (( EUID != 0 )); then
   output="$(env MWC_COMPOSE_FILE="$MWC_COMPOSE_FILE" \
       MWC_ENV_FILE="$MWC_ENV_FILE" \
       MWC_RADIUS_CONFIG_DIR="$MWC_RADIUS_CONFIG_DIR" \
+      MWC_RADIUS_LOCK_FILE="$MWC_RADIUS_LOCK_FILE" \
       TMPDIR="$TMPDIR" PATH="$PATH" \
       bash "$script" 2>&1)" || rc=$?
   if [[ "$rc" == 2 ]] &&
@@ -459,9 +462,23 @@ else
   fail "renderer or daemon operation occurred despite non-regular generated file"
 fi
 
+# A pre-created symlink lock must be rejected without touching its target.
+setup_case lock_symlink success
+printf 'DO-NOT-TRUNCATE\\n' > "$CASE_ROOT/lock-target"
+ln -s "$CASE_ROOT/lock-target" "$MWC_RADIUS_LOCK_FILE"
+if run_script; then
+  fail "symlink lock path unexpectedly accepted"
+elif grep -q "lock path must be a regular, non-symlink file" <<< "$output" &&
+     [[ "$(cat "$CASE_ROOT/lock-target")" == "DO-NOT-TRUNCATE" ]] &&
+     ! grep -Eq ' (ps|run|exec|restart)( |$)' "$MOCK_LOG"; then
+  pass "symlink lock rejected without modifying target or invoking daemon"
+else
+  fail "symlink lock handling incorrect: $output"
+fi
+
 # 8. Concurrent invocation is rejected by flock.
 setup_case concurrent success
-flock -n "$TMPDIR/mwc-radius-clients-0.lock" sleep 5 &
+flock -n "$MWC_RADIUS_LOCK_FILE" sleep 5 &
 holder=$!
 sleep 0.2
 
