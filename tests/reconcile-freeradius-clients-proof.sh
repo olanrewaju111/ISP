@@ -41,7 +41,7 @@ setup_case() {
   chmod 0644 "$CASE_ROOT/.env"
   printf 'ORIGINAL-ALLOWLIST\n' > "$CASE_ROOT/radius/clients.generated.conf"
   chmod 0600 "$CASE_ROOT/radius/clients.generated.conf"
-  ORIGINAL_META="$(stat -c '%u:%g:%a' "$CASE_ROOT/radius/clients.generated.conf")"
+  ORIGINAL_META="$(stat -c '%u:%g' "$CASE_ROOT/radius/clients.generated.conf")"
 
   export MOCK_GENERATED="$CASE_ROOT/radius/clients.generated.conf"
   export MOCK_LOG="$CASE_ROOT/docker.log"
@@ -190,7 +190,8 @@ run_script() {
 
 assert_original_restored() {
   [[ "$(cat "$MOCK_GENERATED")" == "ORIGINAL-ALLOWLIST" ]] &&
-  [[ "$(stat -c '%u:%g:%a' "$MOCK_GENERATED")" == "$ORIGINAL_META" ]]
+  [[ "$(stat -c '%u:%g' "$MOCK_GENERATED")" == "$ORIGINAL_META" ]] &&
+  [[ "$(stat -c '%a' "$MOCK_GENERATED")" == "600" ]]
 }
 
 echo "=== FreeRADIUS reconciliation regression tests ==="
@@ -279,8 +280,9 @@ chmod 0640 "$MOCK_GENERATED"
 ORIGINAL_META="$(stat -c '%u:%g:%a' "$MOCK_GENERATED")"
 if run_script; then
   if [[ "$(cat "$MOCK_GENERATED")" == "CANDIDATE-ALLOWLIST" ]] &&
-     [[ "$(stat -c '%u:%g:%a' "$MOCK_GENERATED")" == "$ORIGINAL_META" ]]; then
-    pass "successful replacement preserves UID, GID and mode"
+     [[ "$(stat -c '%u:%g' "$MOCK_GENERATED")" == "$ORIGINAL_META" ]] &&
+     [[ "$(stat -c '%a' "$MOCK_GENERATED")" == "600" ]]; then
+    pass "successful replacement preserves UID/GID and enforces mode 0600"
   else
     fail "successful replacement did not preserve UID, GID and mode"
   fi
