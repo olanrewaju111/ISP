@@ -84,6 +84,23 @@ export function getHotspotAuthMethod(raw = process.env.HOTSPOT_AUTH_METHOD): Hot
   throw new Error("HOTSPOT_AUTH_METHOD must be one of: https-pap, http-chap, both");
 }
 
+/**
+ * Read the HTTPS RouterOS login endpoint from trusted server configuration.
+ * Credentials are only handed to this exact HTTPS origin/path; browser input
+ * is never allowed to select or override it.
+ */
+export function getHotspotHttpsLoginUrl(raw = process.env.HOTSPOT_HTTPS_LOGIN_URL): string {
+  if (!raw?.trim()) throw new Error("HOTSPOT_HTTPS_LOGIN_URL is required for HTTPS-PAP hotspot authentication");
+  let url: URL;
+  try { url = new URL(raw.trim()); } catch { throw new Error("HOTSPOT_HTTPS_LOGIN_URL must be an absolute HTTPS URL"); }
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
+      url.pathname !== "/login" || (url.port && url.port !== "443") ||
+      !url.hostname.toLowerCase().endsWith(".int.heedfx.com")) {
+    throw new Error("HOTSPOT_HTTPS_LOGIN_URL must be an HTTPS /login endpoint on an *.int.heedfx.com host, without credentials, query or fragment");
+  }
+  return url.toString();
+}
+
 /** Decide which handback is permitted by policy and by the available RouterOS challenge. */
 export function selectHotspotAuthMethod(input: {
   policy?: HotspotAuthMethod;
