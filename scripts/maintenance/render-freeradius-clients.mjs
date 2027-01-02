@@ -1,7 +1,11 @@
 import { createDecipheriv } from "node:crypto";
 import { chmod, lstat, rename, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
-import { createPrismaClient } from "../../src/lib/prisma-client.ts";
+import prismaClientModule from "../../src/lib/prisma-client.ts";
+
+// Node treats .ts as CommonJS in this package (no "type": "module").
+// Default import is the portable CJS interop path; named ESM imports are not exposed.
+const { createPrismaClient } = prismaClientModule;
 
 const PREFIX = "enc:v1:";
 const AAD_PREFIX = "myWorldConnect:nas-credential:v1:";
