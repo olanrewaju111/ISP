@@ -5,9 +5,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fingerprintLogValue, logEvent } from "@/lib/observability";
 import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
-import { authorizeRadius, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure } from "@/lib/aaa/radius";
+import { authorizeRadius, verifyRadiusSecret, rateLimit } from "@/lib/aaa/radius";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { clientIp } from "@/lib/rate-limit";
+import { radiusSecretGate, noteRadiusSecretFailure } from "@/lib/aaa/radius-secret-gate";
 
 function callerIp(req: NextRequest): string {
   return clientIp(req);
@@ -21,11 +22,11 @@ export async function POST(req: NextRequest) {
   // Brute-force gate runs BEFORE verification. Transport failures are logged
   // without credentials or subscriber identifiers; the shared-secret gate
   // bounds bad-secret log volume per observed source IP.
-  if (!radiusSecretGate(ip).allowed) {
+  if (!(await radiusSecretGate(ip)).allowed) {
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429, headers });
   }
   if (!verifyRadiusSecret(req.headers.get("x-radius-secret"))) {
-    noteRadiusSecretFailure(ip);
+    await noteRadiusSecretFailure(ip);
     logEvent("warn", "radius", "authorize.transport_rejected", { reason: "BAD_SHARED_SECRET", callerIpFingerprint: fingerprintLogValue(ip), correlationId });
     return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401, headers });
   }
