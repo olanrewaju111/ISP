@@ -785,12 +785,12 @@ jobs:
             -e RADIUS_REST_SECRET="$RADIUS_REST_SECRET" \
             myworldconnect-radius-config-ci
           GENERATED="$OUTPUT_DIR/clients.generated.conf"
-          test -f "$GENERATED"
-          test "$(stat -c '%a' "$GENERATED")" = 600
-          grep -q 'client mwc_nas-ci-01' "$GENERATED"
-          grep -q 'ipaddr = 10.22.32.2' "$GENERATED"
-          grep -q "secret = $(printf 'a%.0s' $(seq 1 64))" "$GENERATED"
-          cp "$GENERATED" "$RUNNER_TEMP/radius-render-before"
+          sudo test -f "$GENERATED"
+          test "$(sudo stat -c '%a' "$GENERATED")" = 600
+          sudo grep -q 'client mwc_nas-ci-01' "$GENERATED"
+          sudo grep -q 'ipaddr = 10.22.32.2' "$GENERATED"
+          sudo grep -q "secret = $(printf 'a%.0s' $(seq 1 64))" "$GENERATED"
+          sudo cp "$GENERATED" "$RUNNER_TEMP/radius-render-before"
           # An ONLINE duplicate secret must fail closed and leave the previous file untouched.
           docker run --rm --network host \
             -e DATABASE_URL="$DATABASE_URL" \
@@ -821,7 +821,7 @@ jobs:
             myworldconnect-radius-config-ci > "$RUNNER_TEMP/radius-render-negative.log" 2>&1 || rc=$?
           test "$rc" -ne 0
           grep -q "reuses a RADIUS/CoA secret" "$RUNNER_TEMP/radius-render-negative.log"
-          cmp "$GENERATED" "$RUNNER_TEMP/radius-render-before"
+          sudo cmp "$GENERATED" "$RUNNER_TEMP/radius-render-before"
           test "$(stat -c '%a' "$GENERATED")" = 600
 
       - name: Run production container with isolated PostgreSQL and Redis
