@@ -389,9 +389,13 @@ sudo env \
 
 Do not run the renderer and daemon restart as separate manual commands for an
 existing installation; that bypasses the reconciliation lock, rollback, and
-readiness checks. If the generated allowlist does not yet exist or FreeRADIUS
-is not already running, stop and use a separately reviewed first-start
-procedure rather than bypassing these preconditions.
+readiness checks. The host lock serializes reconciliation invocations only;
+it does not block concurrent Admin → Network writes. Freeze NAS create,
+update, and status changes for the entire reconciliation window, then verify
+the intended NAS inventory before resuming edits. If the generated allowlist
+does not yet exist or FreeRADIUS is not already running, stop and use a
+separately reviewed first-start procedure rather than bypassing these
+preconditions.
 
 The rollback snapshot is a transaction-recovery artifact, not a long-term
 backup. It is deleted after the new daemon passes configuration and listener
