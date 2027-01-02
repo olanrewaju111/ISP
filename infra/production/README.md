@@ -359,30 +359,47 @@ virtual server, validates the complete configuration with `freeradius -C`,
 then starts the daemon.
 
 After adding, changing, disabling, or removing a NAS in Admin → Network,
-regenerate the allowlist and restart FreeRADIUS in a controlled window:
+reconcile the DB-backed allowlist with the maintenance script. It requires
+root, a readable Compose environment file, an existing non-empty generated
+allowlist, and an already-running FreeRADIUS service. It serializes concurrent
+runs, validates the selected Compose stack, snapshots the current allowlist,
+renders the candidate, validates the candidate configuration, restarts
+FreeRADIUS, and verifies the daemon's runtime configuration plus UDP 1812 and
+1813 listeners. Any failure after candidate installation triggers rollback;
+if rollback or recovery readiness fails, the protected snapshot is retained
+and the script reports its path for manual recovery.
+
+For the established root Compose stack:
 
 ```bash
-docker compose up -d --force-recreate radius-client-render
-docker compose restart freeradius
+sudo env \
+  MWC_ENV_FILE=/opt/myworldconnect/ISP/.env \
+  /opt/myworldconnect/ISP/scripts/maintenance/reconcile-freeradius-clients.sh
 ```
 
-Use the corresponding `-f infra/production/docker-compose.yml` prefix for the
-core stack. A failed render or invalid credential blocks the FreeRADIUS
-restart; do not bypass it with a hand-edited static client. The Admin database
-is the source of truth, but FreeRADIUS does not hot-reload the generated file.
+For the separate core stack, select its Compose file explicitly while keeping
+the repository-root environment file:
 
-The renderer writes the generated allowlist atomically with mode 0600
-and does not create a separate `.bak` file.
+```bash
+sudo env \
+  MWC_ENV_FILE=/opt/myworldconnect/ISP/.env \
+  MWC_COMPOSE_FILE=infra/production/docker-compose.yml \
+  /opt/myworldconnect/ISP/scripts/maintenance/reconcile-freeradius-clients.sh
+```
 
-Use `scripts/maintenance/reconcile-freeradius-clients.sh` for reconciliation.
-It snapshots the previous allowlist, validates the candidate configuration,
-and restores the previous file if reconciliation fails. Do not bypass this
-process with a hand-edited static client or manual restart.
+Do not run the renderer and daemon restart as separate manual commands for an
+existing installation; that bypasses the reconciliation lock, rollback, and
+readiness checks. If the generated allowlist does not yet exist or FreeRADIUS
+is not already running, stop and use a separately reviewed first-start
+procedure rather than bypassing these preconditions.
 
-For the core stack, use the same host paths and
-`docker compose -f infra/production/docker-compose.yml restart freeradius`.
-Do not remove the backup until the new NAS has passed RADIUS authentication,
-accounting, and CoA acceptance.
+The rollback snapshot is a transaction-recovery artifact, not a long-term
+backup. It is deleted after the new daemon passes configuration and listener
+readiness; it is retained only when recovery fails. Readiness does not prove
+that a real NAS can authenticate, send accounting, or accept CoA. Those checks
+remain mandatory in staging before production sign-off. For a change requiring
+a post-reconciliation rollback window, take a separately protected backup
+before running the script and define its retention and restore procedure.
 
 **Secret rotation (Runbook §14 gate).** `RADIUS_REST_SECRET` must rotate
 on both sides in the same change window: the app environment and the
@@ -390,10 +407,10 @@ FreeRADIUS `sites-enabled/heedfx` REST header. For each MikroTik, the
 encrypted NAS `coaSecret` is the per-device RADIUS/CoA secret and must match
 that router's `/radius` shared secret and incoming CoA configuration. Rotate
 one NAS at a time: update the router and Admin → Network record in the same
-maintenance window, regenerate the DB-backed clients file, then restart
-FreeRADIUS. Do not reuse another NAS's secret or any historical lab literal.
-A one-sided REST secret edit produces `401 BAD_SHARED_SECRET`; a one-sided
-NAS secret edit produces unknown-client drops or failed CoA. The lab procedure
+maintenance window, then reconcile using the script above. Do not reuse
+another NAS's secret or any historical lab literal. A one-sided REST secret
+edit produces `401 BAD_SHARED_SECRET`; a one-sided NAS secret edit produces
+unknown-client drops or failed CoA. The lab procedure
 `scripts/dev/rotate-radius-secret.sh` is for the isolated lab stack only.
 Flutterwave live keys rotate in the provider dashboard; the platform picks
 them up from `.env` at restart.
