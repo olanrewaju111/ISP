@@ -94,7 +94,7 @@ export async function POST(req: NextRequest) {
       throw error;
     }
 
-    logEvent("info", "hotspot", "voucher.redemption_succeeded", { traceId, requestId, outcome: result.outcome, subscriptionFingerprint: fingerprintLogValue(result.subscriptionReference), deviceFingerprint: fingerprintLogValue(result.device), nasCode: nas, redirectAdapter: result.redirect.adapter, redirectPresent: Boolean(result.redirect.url), durationMs: Date.now() - started });
+    logEvent("info", "hotspot", "voucher.redemption_succeeded", { traceId, requestId, outcome: result.outcome, subscriptionFingerprint: result.subscriptionReference ? fingerprintLogValue(result.subscriptionReference) : null, deviceFingerprint: fingerprintLogValue(result.device), nasCode: nas, redirectAdapter: result.redirect.adapter, redirectPresent: Boolean(result.redirect.url), durationMs: Date.now() - started });
     // A successful voucher connect is also the proof needed to establish the
     // device's private usage-view session. The credential is never returned
     // in JSON and does not replace the NAS/RADIUS login hand-back.
