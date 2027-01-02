@@ -102,6 +102,16 @@ if ! dc ps --status running --services | grep -qx 'freeradius'; then
   echo "FreeRADIUS must already be running; refusing an uncoordinated first start." >&2
   exit 2
 fi
+# Reconciliation must not start dependencies or implicitly run migrations.
+# Require the database to be online, then run only the renderer service.
+if ! dc ps --status running --services | grep -qx 'postgres'; then
+  echo "PostgreSQL must already be running; refusing dependency startup during reconciliation." >&2
+  exit 2
+fi
+if ! dc exec -T postgres pg_isready -q; then
+  echo "PostgreSQL is not accepting connections; refusing NAS reconciliation." >&2
+  exit 2
+fi
 
 # Initialise rollback state before registering cleanup. Snapshot creation
 # happens only after the EXIT trap is active.
@@ -202,7 +212,7 @@ chmod 0600 "$ROLLBACK_FILE"
 # Set before invoking the renderer: it may replace the file and then fail.
 candidate_installed=1
 echo "Rendering ONLINE NAS records into the protected runtime allowlist..."
-dc run --rm radius-client-render
+dc run --rm --no-deps radius-client-render
 
 if [[ ! -s "$GENERATED" ]]; then
   echo "Renderer did not produce the candidate client file." >&2
