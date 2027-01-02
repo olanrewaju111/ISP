@@ -215,6 +215,32 @@ describe("bounded JSON request reader", () => {
       .rejects.toThrow();
   });
 
+  test("rejects an oversized declared Content-Length before reading the body", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode("{}")); controller.close(); },
+    });
+    const request = new Request("http://localhost", {
+      method: "POST",
+      headers: { "content-length": "16385" },
+      body,
+      // Bun/Node require duplex for streaming request bodies.
+      duplex: "half",
+    } as RequestInit);
+    await expect(readJsonObject(request, 16 * 1024)).rejects.toBeInstanceOf(RequestBodyTooLargeError);
+  });
+
+  test("enforces the byte limit on chunked bodies without Content-Length", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"code":'));
+        controller.enqueue(new TextEncoder().encode('"TOO-LONG"}'));
+        controller.close();
+      },
+    });
+    const request = new Request("http://localhost", { method: "POST", body, duplex: "half" } as RequestInit);
+    await expect(readJsonObject(request, 8)).rejects.toBeInstanceOf(RequestBodyTooLargeError);
+  });
+
   test("rejects invalid byte limits", async () => {
     const request = new Request("http://localhost", { method: "POST", body: "{}" });
     await expect(readJsonObject(request, 0)).rejects.toThrow(RangeError);
