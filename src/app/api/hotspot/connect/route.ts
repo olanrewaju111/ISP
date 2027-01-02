@@ -12,7 +12,8 @@
 import { NextRequest } from "next/server";
 import { createHash } from "node:crypto";
 import { ApiError, handle, ok } from "@/lib/api";
-import { connectVoucher } from "@/lib/hotspot";
+import { connectVoucher, getHotspotAuthMethod, getHotspotHttpsLoginUrl, selectHotspotAuthMethod } from "@/lib/hotspot";
+import { db } from "@/lib/db";
 import { normalizeHotspotClientMac } from "@/lib/hotspot-mac";
 import { ensureHotspotPortalCredential, type HotspotPortalCredential } from "@/lib/hotspot-portal";
 import {
@@ -70,6 +71,34 @@ export async function POST(req: NextRequest) {
       // high enough for captive-portal retries on shared public NAT addresses.
       await enforceRateLimitStrict(`hotspot-conn:device:${nas.toUpperCase()}:${normalizedMac}`, 600, 60_000);
     }
+    // Validate the selected login method and its trusted NAS endpoint BEFORE
+    // connectVoucher can redeem the voucher. A bad/missing CHAP challenge or
+    // misconfigured HTTPS endpoint must never consume a sale.
+    let authMethod: "https-pap" | "http-chap";
+    try {
+      authMethod = selectHotspotAuthMethod({
+        policy: getHotspotAuthMethod(),
+        chapIdHex: str(body.chapIdHex, 2),
+        chapChallengeHex: str(body.chapChallengeHex, 32),
+      });
+      if (authMethod === "https-pap") {
+        const nasDevice = await db.nASDevice.findFirst({
+          where: { OR: [{ code: nas ?? "" }, { ipAddress: nas ?? "" }] },
+          select: { vendor: true, status: true, hotspotAddress: true },
+        });
+        if (!nasDevice || nasDevice.vendor !== "MIKROTIK" || nasDevice.status !== "ONLINE" || !nasDevice.hotspotAddress) {
+          throw new Error("Selected NAS has no registered HTTPS hotspot endpoint");
+        }
+        getHotspotHttpsLoginUrl(undefined, nasDevice.hotspotAddress.replace(/:\\d+$/, ""));
+      }
+    } catch (error) {
+      logEvent("warn", "hotspot", "voucher.authentication_preflight_rejected", {
+        traceId, requestId, nasCode: nas, authMethod: "policy-selected",
+        errorName: error instanceof Error ? error.name : "UNKNOWN",
+      });
+      throw new ApiError("HOTSPOT_AUTH_CONFIGURATION", "This hotspot cannot securely prepare its login. Please reconnect or contact support; your voucher has not been used.", 422);
+    }
+
     let result: Awaited<ReturnType<typeof connectVoucher>>;
     try {
       result = await connectVoucher({
