@@ -1353,8 +1353,8 @@ export default function CaptivePortalView() {
                 <div className="flex items-center gap-3">
                   <CircleCheck className="h-8 w-8 shrink-0 text-emerald-600" />
                   <div>
-                    <p className="font-semibold text-emerald-800">{receipt.reconnected ? "Welcome back — you're connected" : "You're connected"}</p>
-                    <p className="text-xs text-muted-foreground">{receipt.redirect.adapter === "MIKROTIK" ? "Your voucher is ready. We're connecting your device now." : receipt.message}</p>
+                    <p className="font-semibold text-emerald-800">{receipt.redirect.adapter === "MIKROTIK" ? "Voucher accepted — completing router login" : receipt.reconnected ? "Welcome back — you're connected" : "You're connected"}</p>
+                    <p className="text-xs text-muted-foreground">{receipt.redirect.adapter === "MIKROTIK" ? "Your device will be shown as connected only after the router confirms the session." : receipt.message}</p>
                   </div>
                 </div>
                 {receipt.plan ? (
