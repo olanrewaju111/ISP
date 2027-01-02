@@ -9,6 +9,7 @@ import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 import { newCorrelationId } from "@/lib/audit";
 import { fingerprintLogValue, logEvent } from "@/lib/observability";
+import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
 
 /**
  * Public RouterOS hand-back endpoint. It revalidates the voucher/device/NAS
@@ -39,11 +40,14 @@ export async function POST(req: NextRequest) {
 
     let body: Record<string, unknown>;
     try {
-      const parsed: unknown = await req.json();
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
-      body = parsed as Record<string, unknown>;
-    } catch {
-      throw new ApiError("BAD_JSON", "Request body must be a JSON object", 400);
+      // Bound bytes before parsing: Content-Length is advisory, so the shared
+      // reader also enforces the cap while streaming chunked request bodies.
+      body = await readJsonObject(req, 16 * 1024);
+    } catch (error) {
+      if (error instanceof RequestBodyTooLargeError) {
+        throw new ApiError("BODY_TOO_LARGE", "Request body exceeds the allowed size", 413);
+      }
+      throw new ApiError("BAD_JSON", "Request body must be a valid JSON object", 400);
     }
 
     const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
