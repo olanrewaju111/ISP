@@ -241,6 +241,12 @@ assert_original_restored() {
   [[ "$(stat -c '%a' "$MOCK_GENERATED")" == "600" ]]
 }
 
+assert_only_database_preflight() {
+  [[ "$(grep -c ' exec ' "$MOCK_LOG" || true)" == "1" ]] &&
+  grep -q 'exec -T postgres pg_isready -q' "$MOCK_LOG" &&
+  ! grep -Eq '(^|[[:space:]])(run|restart)([[:space:]]|$)' "$MOCK_LOG"
+}
+
 echo "=== FreeRADIUS reconciliation regression tests ==="
 
 # Root-only guard: run as the original CI identity even though the suite is
@@ -325,8 +331,7 @@ fi
 setup_case snapshot_mktemp_failure snapshot_mktemp_fail
 if run_script; then
   fail "snapshot mktemp failure unexpectedly succeeded"
-elif assert_original_restored &&
-     ! grep -Eq '(^|[[:space:]])(run|exec|restart)([[:space:]]|$)' "$MOCK_LOG"; then
+elif assert_original_restored && assert_only_database_preflight; then
   pass "snapshot mktemp failure preserves original and stops before renderer"
 else
   fail "snapshot mktemp failure handling incorrect: $output"
@@ -340,7 +345,7 @@ else
   snapshot_path="$(cat "$MOCK_SNAPSHOT_PATH" 2>/dev/null || true)"
   if assert_original_restored &&
      [[ -n "$snapshot_path" && ! -e "$snapshot_path" ]] &&
-     ! grep -Eq '(^|[[:space:]])(run|exec|restart)([[:space:]]|$)' "$MOCK_LOG"; then
+     assert_only_database_preflight; then
     pass "partial snapshot copy is cleaned and original remains unchanged"
   else
     printf 'DEBUG: snapshot_path=<%s> exists=%s\n' \
