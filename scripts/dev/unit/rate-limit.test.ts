@@ -115,13 +115,13 @@ describe("RESP codec", () => {
 
   test("parses nested integer arrays returned by atomic Lua scripts", () => {
     const p = new RespParser();
-    p.push(Buffer.from("*2\\r\\n:11\\r\\n:61\\r\\n"));
+    p.push(Buffer.from("*2\r\n:11\r\n:61\r\n"));
     expect(p.drain()).toEqual([[11, 61]]);
   });
 
   test("encodes EVAL with explicit key count and arguments", () => {
     const wire = encodeCommand(["EVAL", "return 1", 2, "key:a", "key:b", 60000]).toString("ascii");
-    expect(wire).toBe("*6\\r\\n$4\\r\\nEVAL\\r\\n$8\\r\\nreturn 1\\r\\n$1\\r\\n2\\r\\n$5\\r\\nkey:a\\r\\n$5\\r\\nkey:b\\r\\n$5\\r\\n60000\\r\\n");
+    expect(wire).toBe("*6\r\n$4\r\nEVAL\r\n$8\r\nreturn 1\r\n$1\r\n2\r\n$5\r\nkey:a\r\n$5\r\nkey:b\r\n$5\r\n60000\r\n");
   });
 
   test("parses arrays (e.g. KEYS-style replies)", () => {
