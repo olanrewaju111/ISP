@@ -9,6 +9,7 @@
 import { test, expect, describe } from "bun:test";
 import {
   normalizeMac, macIdentityVariants, deviceIdentity, safeDst, buildNasRedirect, chilliHandbackTrusted,
+  getHotspotAuthMethod, selectHotspotAuthMethod,
   classifyVoucher, connectMessage, planBoardRow, voucherDeviceMatches,
 } from "../../../src/lib/hotspot";
 
@@ -278,5 +279,29 @@ describe("voucherDeviceMatches — BR-016 device binding", () => {
     const msg = connectMessage("DEVICE_MISMATCH");
     expect(msg).toContain("already active on the device that first used it");
     expect(msg).toContain("buy a new code from any myWorldConnect agent");
+  });
+});
+
+describe("hotspot authentication policy", () => {
+  test("defaults to the backwards-compatible HTTP-CHAP policy", () => {
+    expect(getHotspotAuthMethod(undefined)).toBe("http-chap");
+  });
+  test("accepts each explicit policy and rejects unknown values", () => {
+    expect(getHotspotAuthMethod("https-pap")).toBe("https-pap");
+    expect(getHotspotAuthMethod("http-chap")).toBe("http-chap");
+    expect(getHotspotAuthMethod("both")).toBe("both");
+    expect(() => getHotspotAuthMethod("pap")).toThrow(/HOTSPOT_AUTH_METHOD/);
+  });
+  test("HTTPS-PAP does not require CHAP challenge parameters", () => {
+    expect(selectHotspotAuthMethod({ policy: "https-pap" })).toBe("https-pap");
+  });
+  test("HTTP-CHAP requires a well-formed challenge and identifier", () => {
+    expect(selectHotspotAuthMethod({ policy: "http-chap", chapIdHex: "01", chapChallengeHex: "ab".repeat(16) })).toBe("http-chap");
+    expect(() => selectHotspotAuthMethod({ policy: "http-chap" })).toThrow(/CHAP challenge/);
+    expect(() => selectHotspotAuthMethod({ policy: "http-chap", chapIdHex: "1", chapChallengeHex: "ab".repeat(16) })).toThrow(/CHAP challenge/);
+  });
+  test("both prefers CHAP when valid and safely falls back to HTTPS-PAP", () => {
+    expect(selectHotspotAuthMethod({ policy: "both", chapIdHex: "01", chapChallengeHex: "ab".repeat(16) })).toBe("http-chap");
+    expect(selectHotspotAuthMethod({ policy: "both" })).toBe("https-pap");
   });
 });
