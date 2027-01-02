@@ -5,7 +5,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fingerprintLogValue, logEvent } from "@/lib/observability";
 import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
-import { authorizeRadius, verifyRadiusSecret, rateLimit } from "@/lib/aaa/radius";
+import { authorizeRadius, parseRadiusAuthMethod, verifyRadiusSecret, rateLimit } from "@/lib/aaa/radius";
 import { audit, newCorrelationId } from "@/lib/audit";
 import { clientIp } from "@/lib/rate-limit";
 import { radiusSecretGate, noteRadiusSecretFailure } from "@/lib/aaa/radius-secret-gate";
@@ -65,8 +65,8 @@ export async function POST(req: NextRequest) {
   // FreeRADIUS explicitly classifies the packet from CHAP-Password/Auth-Type
   // before calling REST. Never coerce an absent or malformed method to PAP:
   // that hides a broken NAS/module contract and can create auth-method confusion.
-  const authMethod = body.authMethod;
-  if (authMethod !== "PAP" && authMethod !== "CHAP") {
+  const authMethod = parseRadiusAuthMethod(body.authMethod);
+  if (!authMethod) {
     logEvent("warn", "radius", "authorize.transport_rejected", {
       reason: "INVALID_AUTH_METHOD",
       callerIpFingerprint: fingerprintLogValue(ip),
