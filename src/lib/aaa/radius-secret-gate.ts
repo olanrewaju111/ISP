@@ -9,6 +9,7 @@ const GLOBAL_LIMIT = 60;
 let redis: RedisClient | null = null;
 let redisEndpoint: string | null = null;
 let brokenUntil = 0;
+let brokenEndpoint: string | null = null;
 
 function redisUrl(): string | null {
   return process.env.REDIS_URL || process.env.HFX_REDIS_URL || null;
@@ -44,12 +45,13 @@ async function client(): Promise<RedisClient | null> {
     redis = null;
     redisEndpoint = null;
     brokenUntil = 0;
+    brokenEndpoint = null;
   }
   if (!url) {
     if (process.env.NODE_ENV === "production") throw new Error("RADIUS_RATE_LIMIT_UNAVAILABLE");
     return null;
   }
-  if (Date.now() < brokenUntil) throw new Error("RADIUS_RATE_LIMIT_UNAVAILABLE");
+  if (brokenEndpoint === url && Date.now() < brokenUntil) throw new Error("RADIUS_RATE_LIMIT_UNAVAILABLE");
   if (!redis) {
     redis = new RedisClient(url);
     redisEndpoint = url;
@@ -68,7 +70,14 @@ async function evalScript(script: string, keys: string[], args: (string | number
     if (!r) return null;
     return await r.eval(script, keys, args);
   } catch (error) {
-    brokenUntil = Date.now() + 30_000;
+    // A command against an old endpoint may fail after another request has
+    // rotated the configured URL. Never poison the replacement endpoint's
+    // cooldown with a stale connection failure.
+    const failedEndpoint = redisUrl();
+    if (redisEndpoint === failedEndpoint && failedEndpoint) {
+      brokenEndpoint = failedEndpoint;
+      brokenUntil = Date.now() + 30_000;
+    }
     throw error;
   }
 }
