@@ -182,7 +182,16 @@ MOCK
 run_script() {
   local script="$CASE_ROOT/scripts/maintenance/reconcile-freeradius-clients.sh"
   local rc=0
-  output="$(env \
+  local -a command
+  if (( EUID == 0 )); then
+    command=(env)
+  elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+    command=(sudo -n env)
+  else
+    echo "Test harness requires root execution (directly or via passwordless sudo)." >&2
+    return 77
+  fi
+  output="$("${command[@]}" \
     MOCK_GENERATED="$MOCK_GENERATED" \
     MOCK_LOG="$MOCK_LOG" \
     MOCK_RESTART_COUNT="$MOCK_RESTART_COUNT" \
@@ -205,22 +214,16 @@ assert_original_restored() {
 
 echo "=== FreeRADIUS reconciliation regression tests ==="
 
-# Root-only guard: an unprivileged invocation must stop before Docker.
+# Root-only guard: invoke directly as the unprivileged CI runner.
 setup_case nonroot_guard success
-if ! command -v setpriv >/dev/null 2>&1; then
-  echo "SKIP: setpriv unavailable; non-root guard execution cannot be isolated"
-elif ! setpriv --reuid=65534 --regid=65534 --clear-groups true >/dev/null 2>&1; then
-  echo "SKIP: runner lacks setuid capability; non-root guard execution unavailable"
-else
+if (( EUID != 0 )); then
   script="$CASE_ROOT/scripts/maintenance/reconcile-freeradius-clients.sh"
   rc=0
-  output="$(setpriv --reuid=65534 --regid=65534 --clear-groups \
-    env MWC_COMPOSE_FILE="$MWC_COMPOSE_FILE" \
-        MWC_ENV_FILE="$MWC_ENV_FILE" \
-        MWC_RADIUS_CONFIG_DIR="$MWC_RADIUS_CONFIG_DIR" \
-        TMPDIR="$TMPDIR" PATH="$PATH" \
-    bash "$script" 2>&1)" || rc=$?
-
+  output="$(env MWC_COMPOSE_FILE="$MWC_COMPOSE_FILE" \
+      MWC_ENV_FILE="$MWC_ENV_FILE" \
+      MWC_RADIUS_CONFIG_DIR="$MWC_RADIUS_CONFIG_DIR" \
+      TMPDIR="$TMPDIR" PATH="$PATH" \
+      bash "$script" 2>&1)" || rc=$?
   if [[ "$rc" == 2 ]] &&
      grep -q "must run as root" <<< "$output" &&
      [[ ! -s "$MOCK_LOG" ]]; then
@@ -228,6 +231,8 @@ else
   else
     fail "non-root guard failed (rc=$rc): $output"
   fi
+else
+  echo "SKIP: test process is already root; cannot independently exercise non-root guard"
 fi
 
 # Explicit Compose environment file is mandatory.
