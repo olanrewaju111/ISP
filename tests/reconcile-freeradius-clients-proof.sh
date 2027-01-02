@@ -473,6 +473,18 @@ else
   fail "renderer or daemon operation occurred despite non-regular generated file"
 fi
 
+# A root-owned but group/world-writable lock directory is unsafe.
+setup_case lock_directory_permissions success
+chmod 0777 "$CASE_ROOT/tmp"
+if run_script; then
+  fail "world-writable lock directory unexpectedly accepted"
+elif grep -q "lock directory must be root-owned and not group/world writable" <<< "$output" &&
+     [[ ! -s "$MOCK_LOG" ]]; then
+  pass "unsafe lock directory rejected before Docker invocation"
+else
+  fail "unsafe lock directory handling incorrect: $output"
+fi
+
 # A pre-created symlink lock must be rejected without touching its target.
 setup_case lock_symlink success
 printf '%s\n' 'DO-NOT-TRUNCATE' > "$CASE_ROOT/lock-target"
