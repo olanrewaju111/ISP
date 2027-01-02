@@ -9,6 +9,7 @@ if [[ ! -f "$SOURCE_SCRIPT" ]]; then
   exit 2
 fi
 
+BASE_PATH="$PATH"
 TEST_ROOT="$(mktemp -d)"
 chmod 0755 "$TEST_ROOT"
 trap 'rm -rf "$TEST_ROOT"' EXIT
@@ -190,7 +191,7 @@ MOCK
 
   chmod 0755 "$CASE_ROOT/bin/docker" "$CASE_ROOT/bin/mv" \
     "$CASE_ROOT/bin/mktemp" "$CASE_ROOT/bin/cp"
-  export PATH="$CASE_ROOT/bin:$PATH"
+  export PATH="$CASE_ROOT/bin:$BASE_PATH"
 }
 
 run_script() {
