@@ -414,7 +414,7 @@ setup_case readiness_failure readiness_fail
 if run_script; then
   fail "missing RADIUS UDP listeners unexpectedly accepted as ready"
 else
-  snapshot="$(printf '%s\\n' "$output" |
+  snapshot="$(printf '%s\n' "$output" |
     sed -n 's/.*Rollback snapshot retained at: //p' | tail -n 1)"
   if assert_original_restored &&
      [[ "$(cat "$MOCK_RESTART_COUNT")" == "2" ]] &&
