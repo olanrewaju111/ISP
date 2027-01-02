@@ -22,11 +22,27 @@ export async function POST(req: NextRequest) {
   // Brute-force gate runs BEFORE verification. Transport failures are logged
   // without credentials or subscriber identifiers; the shared-secret gate
   // bounds bad-secret log volume per observed source IP.
-  if (!(await radiusSecretGate(ip)).allowed) {
+  let secretGateAllowed: boolean;
+  try {
+    secretGateAllowed = (await radiusSecretGate(ip)).allowed;
+  } catch {
+    logEvent("error", "radius", "transport.secret_gate_unavailable", {
+      callerIpFingerprint: fingerprintLogValue(ip), correlationId,
+    });
+    return NextResponse.json({ error: "RATE_LIMIT_UNAVAILABLE", message: "Authentication service temporarily unavailable" }, { status: 503, headers });
+  }
+  if (!secretGateAllowed) {
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429, headers });
   }
   if (!verifyRadiusSecret(req.headers.get("x-radius-secret"))) {
-    await noteRadiusSecretFailure(ip);
+    try {
+      await noteRadiusSecretFailure(ip);
+    } catch {
+      logEvent("error", "radius", "transport.secret_failure_record_unavailable", {
+        callerIpFingerprint: fingerprintLogValue(ip), correlationId,
+      });
+      return NextResponse.json({ error: "RATE_LIMIT_UNAVAILABLE", message: "Authentication service temporarily unavailable" }, { status: 503, headers });
+    }
     logEvent("warn", "radius", "authorize.transport_rejected", { reason: "BAD_SHARED_SECRET", callerIpFingerprint: fingerprintLogValue(ip), correlationId });
     return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401, headers });
   }
