@@ -89,7 +89,7 @@ export async function POST(req: NextRequest) {
         if (!nasDevice || nasDevice.vendor !== "MIKROTIK" || nasDevice.status !== "ONLINE" || !nasDevice.hotspotAddress) {
           throw new Error("Selected NAS has no registered HTTPS hotspot endpoint");
         }
-        getHotspotHttpsLoginUrl(undefined, nasDevice.hotspotAddress.replace(/:\\d+$/, ""));
+        getHotspotHttpsLoginUrl(undefined, nasDevice.hotspotAddress.replace(/:[0-9]+$/, ""));
       }
     } catch (error) {
       logEvent("warn", "hotspot", "voucher.authentication_preflight_rejected", {
