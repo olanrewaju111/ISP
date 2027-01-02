@@ -439,10 +439,11 @@ mv "$MOCK_GENERATED" "$MOCK_GENERATED.target"
 ln -s "$MOCK_GENERATED.target" "$MOCK_GENERATED"
 if run_script; then
   fail "symlink generated file unexpectedly accepted"
-elif [[ ! -s "$MOCK_LOG" ]]; then
-  pass "symlink generated file rejected before Docker invocation"
+elif grep -q "config --services" "$MOCK_LOG" && \
+     ! grep -Eq ' (ps|run|exec|restart)( |$)' "$MOCK_LOG"; then
+  pass "symlink generated file rejected before renderer or daemon operations"
 else
-  fail "Docker was invoked despite symlink generated file"
+  fail "renderer or daemon operation occurred despite symlink generated file"
 fi
 
 # 7. A directory cannot be used as the generated client file.
@@ -451,15 +452,16 @@ rm -f "$MOCK_GENERATED"
 mkdir "$MOCK_GENERATED"
 if run_script; then
   fail "directory generated file unexpectedly accepted"
-elif [[ ! -s "$MOCK_LOG" ]]; then
-  pass "non-regular generated file rejected before Docker invocation"
+elif grep -q "config --services" "$MOCK_LOG" && \
+     ! grep -Eq ' (ps|run|exec|restart)( |$)' "$MOCK_LOG"; then
+  pass "non-regular generated file rejected before renderer or daemon operations"
 else
-  fail "Docker was invoked despite non-regular generated file"
+  fail "renderer or daemon operation occurred despite non-regular generated file"
 fi
 
 # 8. Concurrent invocation is rejected by flock.
 setup_case concurrent success
-flock -n "$TMPDIR/mwc-radius-clients-${UID}.lock" sleep 5 &
+flock -n "$TMPDIR/mwc-radius-clients-0.lock" sleep 5 &
 holder=$!
 sleep 0.2
 
