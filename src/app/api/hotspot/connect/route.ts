@@ -12,6 +12,7 @@
 import { NextRequest } from "next/server";
 import { createHash } from "node:crypto";
 import { ApiError, handle, ok } from "@/lib/api";
+import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
 import { connectVoucher, getHotspotAuthMethod, getHotspotHttpsLoginUrl, selectHotspotAuthMethod } from "@/lib/hotspot";
 import { db } from "@/lib/db";
 import { normalizeHotspotClientMac } from "@/lib/hotspot-mac";
@@ -50,10 +51,17 @@ export async function POST(req: NextRequest) {
     // limits per device and per voucher instead of throttling every subscriber
     // behind the same public address.
     await enforceRateLimitStrict(`hotspot-conn:ip:${ip}`, 6000, 60_000);
-    const parsed = await req.json().catch(() => null);
-    const body = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
+    let body: Record<string, unknown>;
+    try {
+      // Voucher submissions contain only small scalar fields. Enforce the cap
+      // while streaming as well as checking Content-Length in the shared reader.
+      body = await readJsonObject(req, 16 * 1024);
+    } catch (error) {
+      if (error instanceof RequestBodyTooLargeError) {
+        throw new ApiError("BODY_TOO_LARGE", "Request body exceeds the allowed size", 413);
+      }
+      throw new ApiError("BAD_JSON", "Request body must be a valid JSON object", 400);
+    }
     const code = (str(body.code, 32) ?? "").toUpperCase();
     const voucherKey = createHash("sha256").update(code).digest("hex");
     const mac = str(body.mac, 40) ?? "";
