@@ -309,6 +309,8 @@ describe("hotspot authentication policy", () => {
 describe("trusted HTTPS PAP login endpoint", () => {
   test("accepts a configured internal HTTPS RouterOS login endpoint", () => {
     expect(getHotspotHttpsLoginUrl("https://gateway.int.heedfx.com/login")).toBe("https://gateway.int.heedfx.com/login");
+    expect(getHotspotHttpsLoginUrl("https://gateway.int.heedfx.com/login", "gateway.int.heedfx.com")).toBe("https://gateway.int.heedfx.com/login");
+    expect(() => getHotspotHttpsLoginUrl("https://gateway.int.heedfx.com/login", "other-nas.int.heedfx.com")).toThrow(/selected NAS/);
   });
   test("rejects HTTP, external hosts, alternate paths and credential-bearing URLs", () => {
     for (const value of [
