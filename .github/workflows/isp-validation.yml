@@ -678,6 +678,7 @@ jobs:
           bash -n scripts/security/install-routeros-syslog-firewall.sh
           bash -n scripts/dev/rotate-radius-secret.sh
           bash -n scripts/maintenance/reconcile-freeradius-clients.sh
+          bash -n tests/reconcile-freeradius-clients-proof.sh
           sh -n scripts/maintenance/ad-creative-cleanup.sh
           sh -n infra/seaweedfs/entrypoint.sh
           python3 -m py_compile scripts/dev/validate-production-stack.py
@@ -704,6 +705,8 @@ jobs:
           docker compose -f infra/freeradius/docker-compose.yml config --quiet
       - name: Runtime secret injection proof
         run: bash tests/compose-entrypoint-proof.sh
+      - name: FreeRADIUS reconciliation failure and rollback proof
+        run: bash tests/reconcile-freeradius-clients-proof.sh
       - name: Validate FreeRADIUS 3.2.11 configuration
         run: |
           REST_SECRET="$(openssl rand -hex 24)"
