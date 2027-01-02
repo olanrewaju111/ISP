@@ -129,10 +129,14 @@ export async function POST(req: NextRequest) {
     }
     const chapResponse = routerOsChapResponse({ password, chapIdHex, chapChallengeHex });
 
-    // Preparing a CHAP response is not proof that the NAS accepted the login.
-    // Do not update lastUsedAt here; RADIUS authorization owns that timestamp.
-    // Session establishment still requires a separately correlated Accounting-Start.
-    
+    // Re-check revocation/expiry atomically immediately before returning a CHAP
+    // response. Preserve lastUsedAt: hand-back preparation is not NAS acceptance.
+    const stillActive = await db.hotspotReconnectCredential.updateMany({
+      where: { id: credential.id, revokedAt: null, expiresAt: { gt: now } },
+      data: { lastUsedAt: credential.lastUsedAt },
+    });
+    if (stillActive.count !== 1) throw new ApiError("UNAUTHENTICATED", "Reconnect session was revoked", 401);
+
     await trace("CHAP_RESPONSE", "PASS", { actionUrl: redirect.url, popup: true });
     return ok({
       actionUrl: redirect.url,
