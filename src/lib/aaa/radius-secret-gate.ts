@@ -37,18 +37,19 @@ function memoryFailure(key: string): void {
 
 async function client(): Promise<RedisClient | null> {
   const url = redisUrl();
+  // A changed endpoint is a new failure domain: discard the old connection
+  // and its cooldown before deciding whether the new endpoint may be used.
+  if (redisEndpoint !== url) {
+    redis?.close();
+    redis = null;
+    redisEndpoint = null;
+    brokenUntil = 0;
+  }
   if (!url) {
     if (process.env.NODE_ENV === "production") throw new Error("RADIUS_RATE_LIMIT_UNAVAILABLE");
     return null;
   }
   if (Date.now() < brokenUntil) throw new Error("RADIUS_RATE_LIMIT_UNAVAILABLE");
-  // Tests, secret rotation and runtime configuration reloads must not silently
-  // keep sending security counters to a stale Redis endpoint.
-  if (redis && redisEndpoint !== url) {
-    redis.close();
-    redis = null;
-    redisEndpoint = null;
-  }
   if (!redis) {
     redis = new RedisClient(url);
     redisEndpoint = url;
