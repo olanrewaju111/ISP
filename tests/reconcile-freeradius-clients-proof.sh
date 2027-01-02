@@ -91,11 +91,19 @@ case "$command" in
     ;;
 
   ps)
-    echo freeradius
+    if [[ "$MOCK_SCENARIO" == "postgres_unavailable" ]]; then
+      echo freeradius
+    else
+      printf 'freeradius\npostgres\n'
+    fi
     exit 0
     ;;
 
   run)
+    [[ "$*" == *"--no-deps"* ]] || {
+      echo "Renderer must run with --no-deps" >&2
+      exit 95
+    }
     printf 'CANDIDATE-ALLOWLIST\n' > "$MOCK_GENERATED"
     chmod 0600 "$MOCK_GENERATED"
     if [[ "$MOCK_SCENARIO" == "renderer_fail" ||
@@ -107,6 +115,11 @@ case "$command" in
 
   exec)
     joined="$*"
+
+    if [[ "$joined" == *"pg_isready"* ]]; then
+      [[ "$MOCK_SCENARIO" == "postgres_not_ready" ]] && exit 45
+      exit 0
+    fi
 
     if [[ "$joined" == *"/proc/net/udp"* ]]; then
       [[ "$MOCK_SCENARIO" == "readiness_fail" ]] && exit 44
@@ -284,6 +297,28 @@ elif grep -q "no radius-client-render service" <<< "$output" &&
   pass "Compose service mismatch rejected after read-only config inspection"
 else
   fail "Compose service mismatch handling incorrect: $output"
+fi
+
+# Reconciliation must not start PostgreSQL or migrations as implicit dependencies.
+setup_case postgres_unavailable postgres_unavailable
+if run_script; then
+  fail "PostgreSQL-unavailable reconciliation unexpectedly succeeded"
+elif grep -q "PostgreSQL must already be running" <<< "$output" &&
+     ! grep -Eq '(^|[[:space:]])(run|exec|restart)([[:space:]]|$)' "$MOCK_LOG"; then
+  pass "missing PostgreSQL rejected before renderer, dependency startup, or snapshot"
+else
+  fail "PostgreSQL-unavailable handling incorrect: $output"
+fi
+
+setup_case postgres_not_ready postgres_not_ready
+if run_script; then
+  fail "PostgreSQL-not-ready reconciliation unexpectedly succeeded"
+elif grep -q "PostgreSQL is not accepting connections" <<< "$output" &&
+     grep -q "pg_isready" "$MOCK_LOG" &&
+     ! grep -Eq '(^|[[:space:]])(run|restart)([[:space:]]|$)' "$MOCK_LOG"; then
+  pass "unready PostgreSQL rejected before renderer or restart"
+else
+  fail "PostgreSQL readiness handling incorrect: $output"
 fi
 
 # Snapshot creation failure must not reach the renderer or alter the original.
