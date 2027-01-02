@@ -255,8 +255,9 @@ setup_case wrong_compose missing_renderer_service
 if run_script; then
   fail "Compose file without renderer unexpectedly accepted"
 elif grep -q "no radius-client-render service" <<< "$output" &&
-     [[ ! -s "$MOCK_LOG" ]]; then
-  pass "Compose service mismatch rejected before reconciliation"
+     grep -q "config --services" "$MOCK_LOG" &&
+     ! grep -Eq '(^|[[:space:]])(ps|run|exec|restart)([[:space:]]|$)' "$MOCK_LOG"; then
+  pass "Compose service mismatch rejected after read-only config inspection"
 else
   fail "Compose service mismatch handling incorrect: $output"
 fi
@@ -464,13 +465,13 @@ fi
 
 # A pre-created symlink lock must be rejected without touching its target.
 setup_case lock_symlink success
-printf 'DO-NOT-TRUNCATE\\n' > "$CASE_ROOT/lock-target"
+printf '%s\\n' 'DO-NOT-TRUNCATE' > "$CASE_ROOT/lock-target"
 ln -s "$CASE_ROOT/lock-target" "$MWC_RADIUS_LOCK_FILE"
 if run_script; then
   fail "symlink lock path unexpectedly accepted"
 elif grep -q "lock path must be a regular, non-symlink file" <<< "$output" &&
      [[ "$(cat "$CASE_ROOT/lock-target")" == "DO-NOT-TRUNCATE" ]] &&
-     ! grep -Eq ' (ps|run|exec|restart)( |$)' "$MOCK_LOG"; then
+     ! grep -Eq '(^|[[:space:]])(ps|run|exec|restart)([[:space:]]|$)' "$MOCK_LOG"; then
   pass "symlink lock rejected without modifying target or invoking daemon"
 else
   fail "symlink lock handling incorrect: $output"
