@@ -66,15 +66,17 @@ const FAIL = "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('PEXPI
 
 async function evalScript(script: string, keys: string[], args: (string | number)[]): Promise<unknown> {
   const endpointAtStart = redisUrl();
+  let commandClient: RedisClient | null = null;
   try {
     const r = await client();
     if (!r) return null;
+    commandClient = r;
     return await r.eval(script, keys, args);
   } catch (error) {
     // A command against an old endpoint may fail after another request has
     // rotated the configured URL. Never poison the replacement endpoint's
     // cooldown with a stale connection failure.
-    if (endpointAtStart && redisEndpoint === endpointAtStart && redisUrl() === endpointAtStart) {
+    if (commandClient && redis === commandClient && endpointAtStart && redisEndpoint === endpointAtStart && redisUrl() === endpointAtStart) {
       brokenEndpoint = endpointAtStart;
       brokenUntil = Date.now() + 30_000;
     }
