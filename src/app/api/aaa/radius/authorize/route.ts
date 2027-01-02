@@ -62,6 +62,22 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: tooLarge ? "BODY_TOO_LARGE" : "BAD_JSON", message: tooLarge ? "Request body exceeds limit" : "Body must be a JSON object" }, { status: tooLarge ? 413 : 400, headers });
   }
 
+  // FreeRADIUS explicitly classifies the packet from CHAP-Password/Auth-Type
+  // before calling REST. Never coerce an absent or malformed method to PAP:
+  // that hides a broken NAS/module contract and can create auth-method confusion.
+  const authMethod = body.authMethod;
+  if (authMethod !== "PAP" && authMethod !== "CHAP") {
+    logEvent("warn", "radius", "authorize.transport_rejected", {
+      reason: "INVALID_AUTH_METHOD",
+      callerIpFingerprint: fingerprintLogValue(ip),
+      authMethodType: typeof authMethod,
+    });
+    return NextResponse.json(
+      { error: "INVALID_AUTH_METHOD", message: "A valid RADIUS authentication method is required" },
+      { status: 400, headers },
+    );
+  }
+
   const started = Date.now();
   const traceHeader = req.headers.get("x-mwc-trace-id") ?? "";
   const requestId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(traceHeader) ? traceHeader : undefined;
@@ -78,7 +94,7 @@ export async function POST(req: NextRequest) {
   logEvent("info", "radius", "authorize.request_received", {
     requestId, correlationId, callerIpFingerprint, nasIdentifier,
     radiusSourceIpFingerprint: body.radiusSourceIp ? fingerprintLogValue(String(body.radiusSourceIp).slice(0, 45)) : null,
-    authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
+    authMethod: authMethod,
     usernameFingerprint, usernamePresent: Boolean(rawUserName),
     callingStationFingerprint: stationFingerprint(body.callingStationId ?? body["Calling-Station-Id"]),
     calledStationIdPresent: Boolean(body.calledStationId ?? body["Called-Station-Id"]),
@@ -90,7 +106,7 @@ export async function POST(req: NextRequest) {
     decision = await authorizeRadius({
       userName: rawUserName,
       password: String(body.password ?? body["Cleartext-Password"] ?? body["Password"] ?? "").slice(0, 128),
-      authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
+      authMethod: authMethod,
       nasIdentifier,
       radiusSourceIp: body.radiusSourceIp ? String(body.radiusSourceIp).slice(0, 45) : undefined,
       calledStationId: body.calledStationId ? String(body.calledStationId).slice(0, 64) : undefined,
@@ -138,7 +154,7 @@ export async function POST(req: NextRequest) {
         ? "HFXD-••••••••••"
         : "masked-subscriber",
       nas: String(body.nasIdentifier ?? body["NAS-Identifier"] ?? "unknown-nas").slice(0, 60),
-      authMethod: body.authMethod === "CHAP" ? "CHAP" : "PAP",
+      authMethod: authMethod,
       sessionTimeout: decision.reply?.["Session-Timeout"] ?? null,
     },
     source: "radius_rest",
