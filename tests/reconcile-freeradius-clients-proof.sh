@@ -79,6 +79,15 @@ command="${1:-}"
 shift || true
 
 case "$command" in
+  config)
+    if [[ "$MOCK_SCENARIO" == "missing_renderer_service" ]]; then
+      echo freeradius
+    else
+      printf 'radius-client-render\\nfreeradius\\n'
+    fi
+    exit 0
+    ;;
+
   ps)
     echo freeradius
     exit 0
@@ -231,6 +240,17 @@ else
   fail "missing .env handling incorrect: $output"
 fi
 
+# A wrong Compose file must fail before any renderer or daemon operation.
+setup_case wrong_compose missing_renderer_service
+if run_script; then
+  fail "Compose file without renderer unexpectedly accepted"
+elif grep -q "no radius-client-render service" <<< "$output" &&
+     [[ ! -s "$MOCK_LOG" ]]; then
+  pass "Compose service mismatch rejected before reconciliation"
+else
+  fail "Compose service mismatch handling incorrect: $output"
+fi
+
 # Snapshot creation failure must not reach the renderer or alter the original.
 setup_case snapshot_mktemp_failure snapshot_mktemp_fail
 if run_script; then
@@ -277,7 +297,7 @@ fi
 setup_case ownership_success success
 chown 65534:65534 "$MOCK_GENERATED"
 chmod 0640 "$MOCK_GENERATED"
-ORIGINAL_META="$(stat -c '%u:%g:%a' "$MOCK_GENERATED")"
+ORIGINAL_META="$(stat -c '%u:%g' "$MOCK_GENERATED")"
 if run_script; then
   if [[ "$(cat "$MOCK_GENERATED")" == "CANDIDATE-ALLOWLIST" ]] &&
      [[ "$(stat -c '%u:%g' "$MOCK_GENERATED")" == "$ORIGINAL_META" ]] &&
@@ -294,11 +314,11 @@ fi
 setup_case ownership_rollback renderer_fail
 chown 65534:65534 "$MOCK_GENERATED"
 chmod 0640 "$MOCK_GENERATED"
-ORIGINAL_META="$(stat -c '%u:%g:%a' "$MOCK_GENERATED")"
+ORIGINAL_META="$(stat -c '%u:%g' "$MOCK_GENERATED")"
 if run_script; then
   fail "ownership rollback case unexpectedly succeeded"
 elif assert_original_restored; then
-  pass "rollback preserves original UID, GID, mode and contents"
+  pass "rollback preserves original UID/GID and contents with mode 0600"
 else
   fail "rollback did not preserve original metadata: $output"
 fi
