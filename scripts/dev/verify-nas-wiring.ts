@@ -1059,9 +1059,10 @@ try {
   // -------------------------------------------------------- 11b. BR-016 device binding — a used code works only on the device that used it
   console.log(`${stamp()} == leg 9b: device binding (BR-016) — the thrown-away voucher paper must not work`);
   const foreignMac = "AA-BB-CC-DD-EE-F1"; // second device, different MAC dialect on purpose
+  const foreignChallenge = await issueChapContext(foreignMac);
   const foreignPortal = await api("/api/hotspot/connect", {
     method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": "203.0.113.88" },
-    body: JSON.stringify({ code, mac: foreignMac, ip: "10.5.50.42", nas: NAS_CODE }),
+    body: JSON.stringify({ code, mac: foreignMac, ip: "10.5.50.42", nas: NAS_CODE, chapIdHex: foreignChallenge.chapIdHex, chapChallengeHex: foreignChallenge.chapChallengeHex }),
   });
   check("portal connect: SAME live code from a DIFFERENT device → explained DEVICE_MISMATCH refusal (422)",
     foreignPortal.status === 422 && foreignPortal.body?.error?.code === "DEVICE_MISMATCH", foreignPortal.body);
@@ -1071,7 +1072,6 @@ try {
   });
   check("the attempted take-over is audited with bound vs attempted device",
     Boolean(mismatchAudit) && (mismatchAudit!.afterJson ?? "").includes("AA:BB:CC:DD:EE:F1"), mismatchAudit?.afterJson);
-  const foreignChallenge = await issueChapContext(foreignMac);
   const foreignHandback = await requestChapHandback(code, foreignChallenge, CLIENT_MAC);
   const foreignData = foreignHandback.body?.data as Record<string, string> | undefined;
   const foreignLogin = foreignData
@@ -1084,9 +1084,10 @@ try {
 
   // -------------------------------------------------------- 12. RECONNECT (BR-015) through the same rail
   console.log(`${stamp()} == leg 10: RECONNECT (BR-015) — and BR-016 must not break the legitimate device`);
+  const reconnectChallenge = await issueChapContext();
   const reconnect = await api("/api/hotspot/connect", {
     method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": XFF },
-    body: JSON.stringify({ code, mac: CLIENT_MAC, ip: CLIENT_IP, nas: NAS_CODE }),
+    body: JSON.stringify({ code, mac: CLIENT_MAC, ip: CLIENT_IP, nas: NAS_CODE, chapIdHex: reconnectChallenge.chapIdHex, chapChallengeHex: reconnectChallenge.chapChallengeHex }),
   });
   check("same code re-authenticates as RECONNECT (no second redemption) with a fresh hand-back",
     reconnect.body.data?.outcome === "RECONNECT" && reconnect.body.data?.redirect?.adapter === "MIKROTIK"
