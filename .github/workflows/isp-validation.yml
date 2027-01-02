@@ -761,7 +761,8 @@ jobs:
             --entrypoint node myworldconnect-radius-config-ci \
             --import tsx --input-type=module -e '
               import { randomBytes, createCipheriv } from "node:crypto";
-              import { createPrismaClient } from "./src/lib/prisma-client.ts";
+              import prismaClientModule from "./src/lib/prisma-client.ts";
+              const { createPrismaClient } = prismaClientModule;
               const key = Buffer.from(process.env.HFX_NAS_CREDENTIAL_KEY, "hex");
               const secret = process.env.NAS_TEST_SECRET;
               const code = "NAS-CI-01";
@@ -798,7 +799,8 @@ jobs:
             --entrypoint node myworldconnect-radius-config-ci \
             --import tsx --input-type=module -e '
               import { randomBytes, createCipheriv } from "node:crypto";
-              import { createPrismaClient } from "./src/lib/prisma-client.ts";
+              import prismaClientModule from "./src/lib/prisma-client.ts";
+              const { createPrismaClient } = prismaClientModule;
               const key=Buffer.from(process.env.HFX_NAS_CREDENTIAL_KEY,"hex");
               const code="NAS-CI-02", iv=randomBytes(12);
               const cipher=createCipheriv("aes-256-gcm",key,iv);
