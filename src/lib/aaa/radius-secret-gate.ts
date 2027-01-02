@@ -65,6 +65,7 @@ const CHECK = "local a=tonumber(redis.call('GET',KEYS[1]) or '0'); local b=tonum
 const FAIL = "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('PEXPIRE',KEYS[1],ARGV[1]) end; local g=redis.call('INCR',KEYS[2]); if g==1 then redis.call('PEXPIRE',KEYS[2],ARGV[1]) end; return {n,g}";
 
 async function evalScript(script: string, keys: string[], args: (string | number)[]): Promise<unknown> {
+  const endpointAtStart = redisUrl();
   try {
     const r = await client();
     if (!r) return null;
@@ -73,9 +74,8 @@ async function evalScript(script: string, keys: string[], args: (string | number
     // A command against an old endpoint may fail after another request has
     // rotated the configured URL. Never poison the replacement endpoint's
     // cooldown with a stale connection failure.
-    const failedEndpoint = redisUrl();
-    if (redisEndpoint === failedEndpoint && failedEndpoint) {
-      brokenEndpoint = failedEndpoint;
+    if (endpointAtStart && redisEndpoint === endpointAtStart && redisUrl() === endpointAtStart) {
+      brokenEndpoint = endpointAtStart;
       brokenUntil = Date.now() + 30_000;
     }
     throw error;
