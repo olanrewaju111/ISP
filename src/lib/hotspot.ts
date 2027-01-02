@@ -89,7 +89,7 @@ export function getHotspotAuthMethod(raw = process.env.HOTSPOT_AUTH_METHOD): Hot
  * Credentials are only handed to this exact HTTPS origin/path; browser input
  * is never allowed to select or override it.
  */
-export function getHotspotHttpsLoginUrl(raw = process.env.HOTSPOT_HTTPS_LOGIN_URL): string {
+export function getHotspotHttpsLoginUrl(raw = process.env.HOTSPOT_HTTPS_LOGIN_URL, expectedHost?: string | null): string {
   if (!raw?.trim()) throw new Error("HOTSPOT_HTTPS_LOGIN_URL is required for HTTPS-PAP hotspot authentication");
   let url: URL;
   try { url = new URL(raw.trim()); } catch { throw new Error("HOTSPOT_HTTPS_LOGIN_URL must be an absolute HTTPS URL"); }
@@ -97,6 +97,9 @@ export function getHotspotHttpsLoginUrl(raw = process.env.HOTSPOT_HTTPS_LOGIN_UR
       url.pathname !== "/login" || (url.port && url.port !== "443") ||
       !url.hostname.toLowerCase().endsWith(".int.heedfx.com")) {
     throw new Error("HOTSPOT_HTTPS_LOGIN_URL must be an HTTPS /login endpoint on an *.int.heedfx.com host, without credentials, query or fragment");
+  }
+  if (expectedHost && url.hostname.toLowerCase() !== expectedHost.trim().toLowerCase()) {
+    throw new Error("HOTSPOT_HTTPS_LOGIN_URL host must exactly match the selected NAS registered hotspot hostname");
   }
   return url.toString();
 }
