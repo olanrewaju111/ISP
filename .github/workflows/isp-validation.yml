@@ -678,6 +678,7 @@ jobs:
           bash -n scripts/security/install-routeros-syslog-firewall.sh
           bash -n scripts/dev/rotate-radius-secret.sh
           bash -n scripts/maintenance/reconcile-freeradius-clients.sh
+          bash -n tests/reconcile-freeradius-clients-proof.sh
           sh -n scripts/maintenance/ad-creative-cleanup.sh
           sh -n infra/seaweedfs/entrypoint.sh
           python3 -m py_compile scripts/dev/validate-production-stack.py
@@ -704,6 +705,8 @@ jobs:
           docker compose -f infra/freeradius/docker-compose.yml config --quiet
       - name: Runtime secret injection proof
         run: bash tests/compose-entrypoint-proof.sh
+      - name: FreeRADIUS reconciliation failure and rollback proof
+        run: sudo -n bash tests/reconcile-freeradius-clients-proof.sh
       - name: Validate FreeRADIUS 3.2.11 configuration
         run: |
           REST_SECRET="$(openssl rand -hex 24)"
@@ -733,6 +736,93 @@ jobs:
           docker build --target migrate -f infra/production/Dockerfile -t myworldconnect-migrate-ci .
           docker build --target storage-migrate -f infra/production/Dockerfile -t myworldconnect-storage-migrate-ci .
           docker build --target bootstrap -f infra/production/Dockerfile -t myworldconnect-bootstrap-ci .
+
+      - name: Exercise renderer image against isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/isp_radius_renderer?schema=public
+          HFX_NAS_CREDENTIAL_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
+          RADIUS_REST_SECRET: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        run: |
+          set -Eeuo pipefail
+          DB_NAME=isp_radius_renderer
+          OUTPUT_DIR="$RUNNER_TEMP/radius-render-output"
+          mkdir -p "$OUTPUT_DIR"
+          chmod 0700 "$OUTPUT_DIR"
+          docker run --rm --network host -e PGPASSWORD=ci postgres:16-alpine \
+            psql -h 127.0.0.1 -U ci -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE DATABASE $DB_NAME"
+          docker run --rm --network host -e DATABASE_URL="$DATABASE_URL" myworldconnect-migrate-ci
+          # Seed through the exact generated Prisma client shipped in the renderer image.
+          # The fixture uses the production AES-256-GCM AAD and an independent NAS secret.
+          docker run --rm --network host \
+            -e DATABASE_URL="$DATABASE_URL" \
+            -e HFX_NAS_CREDENTIAL_KEY="$HFX_NAS_CREDENTIAL_KEY" \
+            -e NAS_TEST_SECRET="$(printf 'a%.0s' $(seq 1 64))" \
+            --entrypoint node myworldconnect-radius-config-ci \
+            --import tsx --input-type=module -e '
+              import { randomBytes, createCipheriv } from "node:crypto";
+              import prismaClientModule from "./src/lib/prisma-client.ts";
+              const { createPrismaClient } = prismaClientModule;
+              const key = Buffer.from(process.env.HFX_NAS_CREDENTIAL_KEY, "hex");
+              const secret = process.env.NAS_TEST_SECRET;
+              const code = "NAS-CI-01";
+              const iv = randomBytes(12);
+              const cipher = createCipheriv("aes-256-gcm", key, iv);
+              cipher.setAAD(Buffer.from("myWorldConnect:nas-credential:v1:" + code + ":coa"));
+              const encrypted = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
+              const value = "enc:v1:" + iv.toString("base64url") + ":" +
+                cipher.getAuthTag().toString("base64url") + ":" + encrypted.toString("base64url");
+              const db = createPrismaClient();
+              try {
+                await db.nASDevice.create({data:{code,name:"CI Router",vendor:"MIKROTIK",
+                  ipAddress:"10.22.32.2",site:"CI",status:"ONLINE",coaSecret:value}});
+              } finally { await db.$disconnect(); }
+            '
+          docker run --rm --network host \
+            -v "$OUTPUT_DIR:/runtime/raddb" \
+            -e DATABASE_URL="$DATABASE_URL" \
+            -e HFX_NAS_CREDENTIAL_KEY="$HFX_NAS_CREDENTIAL_KEY" \
+            -e RADIUS_REST_SECRET="$RADIUS_REST_SECRET" \
+            myworldconnect-radius-config-ci
+          GENERATED="$OUTPUT_DIR/clients.generated.conf"
+          sudo test -f "$GENERATED"
+          test "$(sudo stat -c '%a' "$GENERATED")" = 600
+          sudo grep -q 'client mwc_nas-ci-01' "$GENERATED"
+          sudo grep -q 'ipaddr = 10.22.32.2' "$GENERATED"
+          sudo grep -q "secret = $(printf 'a%.0s' $(seq 1 64))" "$GENERATED"
+          sudo cp "$GENERATED" "$RUNNER_TEMP/radius-render-before"
+          # An ONLINE duplicate secret must fail closed and leave the previous file untouched.
+          docker run --rm --network host \
+            -e DATABASE_URL="$DATABASE_URL" \
+            -e HFX_NAS_CREDENTIAL_KEY="$HFX_NAS_CREDENTIAL_KEY" \
+            -e NAS_TEST_SECRET="$(printf 'a%.0s' $(seq 1 64))" \
+            --entrypoint node myworldconnect-radius-config-ci \
+            --import tsx --input-type=module -e '
+              import { randomBytes, createCipheriv } from "node:crypto";
+              import prismaClientModule from "./src/lib/prisma-client.ts";
+              const { createPrismaClient } = prismaClientModule;
+              const key=Buffer.from(process.env.HFX_NAS_CREDENTIAL_KEY,"hex");
+              const code="NAS-CI-02", iv=randomBytes(12);
+              const cipher=createCipheriv("aes-256-gcm",key,iv);
+              cipher.setAAD(Buffer.from("myWorldConnect:nas-credential:v1:"+code+":coa"));
+              const encrypted=Buffer.concat([cipher.update(process.env.NAS_TEST_SECRET,"utf8"),cipher.final()]);
+              const value="enc:v1:"+iv.toString("base64url")+":"+cipher.getAuthTag().toString("base64url")+":"+encrypted.toString("base64url");
+              const db=createPrismaClient();
+              try { await db.nASDevice.create({data:{code,name:"CI Duplicate Router",vendor:"MIKROTIK",
+                ipAddress:"10.22.32.3",site:"CI",status:"ONLINE",coaSecret:value}}); }
+              finally { await db.$disconnect(); }
+            '
+          rc=0
+          docker run --rm --network host \
+            -v "$OUTPUT_DIR:/runtime/raddb" \
+            -e DATABASE_URL="$DATABASE_URL" \
+            -e HFX_NAS_CREDENTIAL_KEY="$HFX_NAS_CREDENTIAL_KEY" \
+            -e RADIUS_REST_SECRET="$RADIUS_REST_SECRET" \
+            myworldconnect-radius-config-ci > "$RUNNER_TEMP/radius-render-negative.log" 2>&1 || rc=$?
+          test "$rc" -ne 0
+          grep -q "reuses a RADIUS/CoA secret" "$RUNNER_TEMP/radius-render-negative.log"
+          sudo cmp "$GENERATED" "$RUNNER_TEMP/radius-render-before"
+          test "$(stat -c '%a' "$GENERATED")" = 600
 
       - name: Run production container with isolated PostgreSQL and Redis
         env:

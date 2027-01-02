@@ -1,11 +1,15 @@
 import { createDecipheriv } from "node:crypto";
-import { chmod, copyFile, lstat, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, rename, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
-import { PrismaClient } from "../../src/lib/prisma-client.ts";
+import prismaClientModule from "../../src/lib/prisma-client.ts";
+
+// Node treats .ts as CommonJS in this package (no "type": "module").
+// Default import is the portable CJS interop path; named ESM imports are not exposed.
+const { createPrismaClient } = prismaClientModule;
 
 const PREFIX = "enc:v1:";
 const AAD_PREFIX = "myWorldConnect:nas-credential:v1:";
-const db = new PrismaClient();
+let db;
 
 function decryptCoaSecret(value, code, key) {
   if (!value || !value.startsWith(PREFIX)) {
@@ -30,6 +34,8 @@ const keyHex = (process.env.HFX_NAS_CREDENTIAL_KEY ?? "").trim();
 if (!/^[0-9a-fA-F]{64}$/.test(keyHex)) throw new Error("HFX_NAS_CREDENTIAL_KEY must be a 64-character hex key");
 const key = Buffer.from(keyHex, "hex");
 try {
+  db = createPrismaClient();
+
   const nasRows = await db.nASDevice.findMany({
     where: { status: "ONLINE" },
     select: { code: true, vendor: true, ipAddress: true, coaSecret: true, capabilitiesJson: true },
@@ -109,26 +115,13 @@ try {
     "# Regenerate with the radius-client-render Compose service after NAS changes.\n\n" +
     blocks.join("\n\n") + "\n";
   const tmp = outputPath + ".tmp-" + process.pid;
-  let hasPrevious = false;
   try {
     const existing = await lstat(outputPath);
-    if (existing.isSymbolicLink() || !existing.isFile()) throw new Error("RADIUS generated client output must be a regular file");
-    hasPrevious = true;
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw new Error("RADIUS generated client output must be a regular file");
+    }
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
-  }
-  if (hasPrevious) {
-    const backupPath = outputPath + ".bak";
-    try {
-      const backup = await lstat(backupPath);
-      if (backup.isSymbolicLink() || !backup.isFile()) throw new Error("RADIUS generated client backup must be a regular file");
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-    }
-    const backupTmp = backupPath + ".tmp-" + process.pid;
-    await copyFile(outputPath, backupTmp);
-    await chmod(backupTmp, 0o600);
-    await rename(backupTmp, backupPath);
   }
   try {
     await writeFile(tmp, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
@@ -140,5 +133,5 @@ try {
   }
   process.stdout.write(`Rendered ${blocks.length} ONLINE NAS RADIUS clients to protected runtime configuration. No secrets were logged.\n`);
 } finally {
-  await db.$disconnect();
+  if (db) await db.$disconnect();
 }
