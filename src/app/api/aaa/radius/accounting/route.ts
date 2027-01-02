@@ -5,8 +5,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fingerprintLogValue, logEvent } from "@/lib/observability";
 import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
-import { ingestAccounting, verifyRadiusSecret, rateLimit, radiusSecretGate, noteRadiusSecretFailure, type RadiusAccountingPayload } from "@/lib/aaa/radius";
+import { ingestAccounting, verifyRadiusSecret, rateLimit, type RadiusAccountingPayload } from "@/lib/aaa/radius";
 import { clientIp } from "@/lib/rate-limit";
+import { radiusSecretGate, noteRadiusSecretFailure } from "@/lib/aaa/radius-secret-gate";
 import { audit, newCorrelationId } from "@/lib/audit";
 
 function n(v: unknown, max = 4294967295): number | undefined {
@@ -45,11 +46,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: reason, correlationId }, { status, headers });
   };
   // Brute-force gate BEFORE verification (see authorize route rationale).
-  if (!radiusSecretGate(ip).allowed) {
+  if (!(await radiusSecretGate(ip)).allowed) {
     return NextResponse.json({ error: "RATE_LIMITED", message: "Too many failed attempts" }, { status: 429, headers });
   }
   if (!verifyRadiusSecret(req.headers.get("x-radius-secret"))) {
-    noteRadiusSecretFailure(ip);
+    await noteRadiusSecretFailure(ip);
     logEvent("warn", "radius", "accounting.transport_rejected", { reason: "BAD_SHARED_SECRET", callerIpFingerprint: fingerprintLogValue(ip), correlationId });
     return NextResponse.json({ error: "BAD_SHARED_SECRET", message: "Invalid or missing X-RADIUS-SECRET" }, { status: 401, headers });
   }
