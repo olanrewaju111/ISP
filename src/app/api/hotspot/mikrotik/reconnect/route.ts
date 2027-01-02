@@ -13,6 +13,7 @@ import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
 import { safeBrowsingTarget } from "@/lib/portal-url";
 import { audit, newCorrelationId } from "@/lib/audit";
+import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
 
 /**
  * RouterOS hand-back for a recovered device credential. The bearer secret is
@@ -53,10 +54,17 @@ export async function POST(req: NextRequest) {
     }
     await trace("COOKIE", "PASS", { credentialUserName: `${username.slice(0, 9)}••••••••`, secretPresent: true });
 
-    const parsed = await req.json().catch(() => null);
-    const body = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
+    let body: Record<string, unknown>;
+    try {
+      // Enforce the byte cap while streaming; Content-Length alone is advisory
+      // and can be absent on chunked requests.
+      body = await readJsonObject(req, 16 * 1024);
+    } catch (error) {
+      if (error instanceof RequestBodyTooLargeError) {
+        throw new ApiError("BODY_TOO_LARGE", "Request body exceeds the allowed size", 413);
+      }
+      throw new ApiError("BAD_JSON", "Request body must be a valid JSON object", 400);
+    }
     const mac = typeof body.mac === "string" ? normalizeMac(body.mac) : null;
     const nasCode = typeof body.nas === "string" ? body.nas.trim().slice(0, 60) : "";
     const chapIdHex = typeof body.chapIdHex === "string" ? body.chapIdHex.trim() : "";
