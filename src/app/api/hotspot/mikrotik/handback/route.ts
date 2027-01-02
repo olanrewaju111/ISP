@@ -98,7 +98,7 @@ export async function POST(req: NextRequest) {
     }
 
     const trustedLogin = authMethod === "https-pap"
-      ? new URL(getHotspotHttpsLoginUrl())
+      ? new URL(getHotspotHttpsLoginUrl(undefined, new URL(verified.redirect.url!).hostname))
       : (() => {
           const login = new URL(verified.redirect.url!);
           login.pathname = "/login";
