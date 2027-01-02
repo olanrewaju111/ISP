@@ -110,6 +110,33 @@ candidate_installed=0
 restart_started=0
 committed=0
 
+# Prove the live daemon has loaded its runtime configuration and bound both
+# required UDP listeners. A running PID alone is not a readiness signal.
+wait_for_radius_ready() {
+  local attempt
+  for attempt in $(seq 1 30); do
+    if dc ps --status running --services | grep -qx 'freeradius' &&
+       dc exec -T freeradius sh -ec '
+         set -eu
+         cmdline="$(tr "\\000" " " </proc/1/cmdline)"
+         printf "%s" "$cmdline" | grep -q "[f]reeradius"
+         runtime="$(printf "%s\\n" "$cmdline" | sed -n "s/.* -d \\([^ ]*\\).*/\\1/p")"
+         [ -n "$runtime" ] && [ -d "$runtime" ]
+         freeradius -C -d "$runtime"
+         awk '\''FNR > 1 {
+           port = substr($2, length($2) - 3)
+           if ($4 == "07" && port == "0714") auth = 1
+           if ($4 == "07" && port == "0715") acct = 1
+         } END { exit !(auth && acct) }'\'' /proc/net/udp /proc/net/udp6
+       ' >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "FreeRADIUS failed readiness: runtime config or UDP 1812/1813 listener check failed." >&2
+  return 1
+}
+
 restore_previous() {
   local restore_tmp
   if [[ ! -s "$ROLLBACK_FILE" ]]; then
@@ -140,8 +167,8 @@ on_exit() {
     if restore_previous; then
       if [[ "$restart_started" == 1 ]]; then
         echo "Restarting FreeRADIUS with the restored allowlist..." >&2
-        if ! dc restart freeradius; then
-          echo "FATAL: rollback restart failed. Preserve backup: $ROLLBACK_FILE" >&2
+        if ! dc restart freeradius || ! wait_for_radius_ready; then
+          echo "FATAL: rollback restart/readiness failed. Preserve backup: $ROLLBACK_FILE" >&2
           recovery_ok=0
         fi
       fi
@@ -206,21 +233,7 @@ echo "Candidate validated. Restarting FreeRADIUS to load the new NAS allowlist..
 restart_started=1
 dc restart freeradius
 
-ready=0
-for _ in $(seq 1 30); do
-  if dc ps --status running --services | grep -qx 'freeradius' &&
-     dc exec -T freeradius sh -ec '
-       kill -0 1
-       tr "\000" " " </proc/1/cmdline | grep -q "[f]reeradius"
-     ' >/dev/null 2>&1; then
-    ready=1
-    break
-  fi
-  sleep 1
-done
-
-if [[ "$ready" != 1 ]]; then
-  echo "FreeRADIUS daemon did not return to the expected running process state." >&2
+if ! wait_for_radius_ready; then
   exit 1
 fi
 
