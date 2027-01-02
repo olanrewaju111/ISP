@@ -216,26 +216,36 @@ assert_original_restored() {
 
 echo "=== FreeRADIUS reconciliation regression tests ==="
 
-# Root-only guard: invoke directly as the unprivileged CI runner.
+# Root-only guard: run as the original CI identity even though the suite is
+# elevated for filesystem ownership and rollback assertions.
 setup_case nonroot_guard success
-if (( EUID != 0 )); then
-  script="$CASE_ROOT/scripts/maintenance/reconcile-freeradius-clients.sh"
-  rc=0
-  output="$(env MWC_COMPOSE_FILE="$MWC_COMPOSE_FILE" \
-      MWC_ENV_FILE="$MWC_ENV_FILE" \
-      MWC_RADIUS_CONFIG_DIR="$MWC_RADIUS_CONFIG_DIR" \
-      MWC_RADIUS_LOCK_FILE="$MWC_RADIUS_LOCK_FILE" \
-      TMPDIR="$TMPDIR" PATH="$PATH" \
-      bash "$script" 2>&1)" || rc=$?
-  if [[ "$rc" == 2 ]] &&
-     grep -q "must run as root" <<< "$output" &&
-     [[ ! -s "$MOCK_LOG" ]]; then
-    pass "non-root invocation rejected before Docker"
+if (( EUID == 0 )); then
+  unprivileged_user="${SUDO_USER:-}"
+  if [[ -z "$unprivileged_user" && -n "${SUDO_UID:-}" ]]; then
+    unprivileged_user="$(getent passwd "$SUDO_UID" | cut -d: -f1)"
+  fi
+  if [[ -z "$unprivileged_user" ]] || ! id "$unprivileged_user" >/dev/null 2>&1; then
+    fail "cannot identify original unprivileged CI identity for root-guard proof"
   else
-    fail "non-root guard failed (rc=$rc): $output"
+    script="$CASE_ROOT/scripts/maintenance/reconcile-freeradius-clients.sh"
+    rc=0
+    output="$(runuser -u "$unprivileged_user" -- env \
+        MWC_COMPOSE_FILE="$MWC_COMPOSE_FILE" \
+        MWC_ENV_FILE="$MWC_ENV_FILE" \
+        MWC_RADIUS_CONFIG_DIR="$MWC_RADIUS_CONFIG_DIR" \
+        MWC_RADIUS_LOCK_FILE="$MWC_RADIUS_LOCK_FILE" \
+        TMPDIR="$TMPDIR" PATH="$PATH" \
+        bash "$script" 2>&1)" || rc=$?
+    if [[ "$rc" == 2 ]] &&
+       grep -q "must run as root" <<< "$output" &&
+       [[ ! -s "$MOCK_LOG" ]]; then
+      pass "non-root invocation rejected before Docker"
+    else
+      fail "non-root guard failed (rc=$rc): $output"
+    fi
   fi
 else
-  echo "SKIP: test process is already root; cannot independently exercise non-root guard"
+  fail "proof suite must run as root to validate ownership and rollback paths"
 fi
 
 # Explicit Compose environment file is mandatory.
