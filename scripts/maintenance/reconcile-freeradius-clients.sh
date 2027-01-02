@@ -12,7 +12,7 @@ fi
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-COMPOSE_FILE="${MWC_COMPOSE_FILE:-infra/production/docker-compose.yml}"
+COMPOSE_FILE="${MWC_COMPOSE_FILE:-docker-compose.yml}"
 ENV_FILE="${MWC_ENV_FILE:-$ROOT_DIR/.env}"
 RADIUS_DIR="${MWC_RADIUS_CONFIG_DIR:-$ROOT_DIR/infra/freeradius/etc}"
 GENERATED="$RADIUS_DIR/clients.generated.conf"
@@ -43,6 +43,19 @@ if [[ ! -f "$COMPOSE_FILE" ]]; then
   echo "Compose file not found: $COMPOSE_FILE" >&2
   exit 2
 fi
+# Fail closed if the selected stack does not contain both renderer and daemon.
+services="$(dc config --services)" || {
+  echo "Unable to validate the selected Compose configuration." >&2
+  exit 2
+}
+grep -qx 'radius-client-render' <<< "$services" || {
+  echo "Selected Compose file has no radius-client-render service." >&2
+  exit 2
+}
+grep -qx 'freeradius' <<< "$services" || {
+  echo "Selected Compose file has no freeradius service." >&2
+  exit 2
+}
 if [[ -L "$GENERATED" || ! -f "$GENERATED" ]]; then
   echo "Generated RADIUS client path must be a regular, non-symlink file." >&2
   exit 2
@@ -54,7 +67,7 @@ fi
 
 ORIGINAL_UID="$(stat -c '%u' "$GENERATED")"
 ORIGINAL_GID="$(stat -c '%g' "$GENERATED")"
-ORIGINAL_MODE="$(stat -c '%a' "$GENERATED")"
+# File mode is deliberately not preserved: NAS shared secrets require 0600.
 if ! dc ps --status running --services | grep -qx 'freeradius'; then
   echo "FreeRADIUS must already be running; refusing an uncoordinated first start." >&2
   exit 2
@@ -78,7 +91,7 @@ restore_previous() {
   restore_tmp="$(mktemp "$RADIUS_DIR/.clients.generated.conf.restore.XXXXXX")" || return 1
   if ! cp -- "$ROLLBACK_FILE" "$restore_tmp" ||
      ! chown "$ORIGINAL_UID:$ORIGINAL_GID" "$restore_tmp" ||
-     ! chmod "$ORIGINAL_MODE" "$restore_tmp" ||
+     ! chmod 0600 "$restore_tmp" ||
      ! mv -f -- "$restore_tmp" "$GENERATED"; then
     rm -f -- "$restore_tmp"
     echo "FATAL: atomic restoration of the previous NAS allowlist failed." >&2
@@ -142,7 +155,7 @@ fi
 # The renderer may run under a different container UID. Restore the
 # established host ownership and permissions before validating the candidate.
 chown "$ORIGINAL_UID:$ORIGINAL_GID" "$GENERATED"
-chmod "$ORIGINAL_MODE" "$GENERATED"
+chmod 0600 "$GENERATED"
 
 echo "Validating candidate FreeRADIUS configuration without interrupting live traffic..."
 dc exec -T freeradius sh -ec '
