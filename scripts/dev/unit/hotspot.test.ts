@@ -9,7 +9,7 @@
 import { test, expect, describe } from "bun:test";
 import {
   normalizeMac, macIdentityVariants, deviceIdentity, safeDst, buildNasRedirect, chilliHandbackTrusted,
-  getHotspotAuthMethod, selectHotspotAuthMethod,
+  getHotspotAuthMethod, getHotspotHttpsLoginUrl, selectHotspotAuthMethod,
   classifyVoucher, connectMessage, planBoardRow, voucherDeviceMatches,
 } from "../../../src/lib/hotspot";
 
@@ -303,5 +303,24 @@ describe("hotspot authentication policy", () => {
   test("both prefers CHAP when valid and safely falls back to HTTPS-PAP", () => {
     expect(selectHotspotAuthMethod({ policy: "both", chapIdHex: "01", chapChallengeHex: "ab".repeat(16) })).toBe("http-chap");
     expect(selectHotspotAuthMethod({ policy: "both" })).toBe("https-pap");
+  });
+});
+
+describe("trusted HTTPS PAP login endpoint", () => {
+  test("accepts a configured internal HTTPS RouterOS login endpoint", () => {
+    expect(getHotspotHttpsLoginUrl("https://gateway.int.heedfx.com/login")).toBe("https://gateway.int.heedfx.com/login");
+  });
+  test("rejects HTTP, external hosts, alternate paths and credential-bearing URLs", () => {
+    for (const value of [
+      "http://gateway.int.heedfx.com/login",
+      "https://example.com/login",
+      "https://gateway.int.heedfx.com/admin",
+      "https://user:pass@gateway.int.heedfx.com/login",
+      "https://gateway.int.heedfx.com/login?next=https://example.com",
+      "https://gateway.int.heedfx.com:8443/login",
+    ]) expect(() => getHotspotHttpsLoginUrl(value)).toThrow();
+  });
+  test("requires explicit configuration when HTTPS-PAP is selected", () => {
+    expect(() => getHotspotHttpsLoginUrl("")).toThrow(/required/);
   });
 });
