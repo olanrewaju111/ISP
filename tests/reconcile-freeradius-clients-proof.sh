@@ -475,7 +475,7 @@ fi
 
 # A pre-created symlink lock must be rejected without touching its target.
 setup_case lock_symlink success
-printf '%s\\n' 'DO-NOT-TRUNCATE' > "$CASE_ROOT/lock-target"
+printf '%s\n' 'DO-NOT-TRUNCATE' > "$CASE_ROOT/lock-target"
 ln -s "$CASE_ROOT/lock-target" "$MWC_RADIUS_LOCK_FILE"
 if run_script; then
   fail "symlink lock path unexpectedly accepted"
