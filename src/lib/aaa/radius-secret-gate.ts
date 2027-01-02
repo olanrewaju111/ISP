@@ -7,6 +7,7 @@ const WINDOW_MS = 60_000;
 const PER_IP_LIMIT = 10;
 const GLOBAL_LIMIT = 60;
 let redis: RedisClient | null = null;
+let redisEndpoint: string | null = null;
 let brokenUntil = 0;
 
 function redisUrl(): string | null {
@@ -41,7 +42,17 @@ async function client(): Promise<RedisClient | null> {
     return null;
   }
   if (Date.now() < brokenUntil) throw new Error("RADIUS_RATE_LIMIT_UNAVAILABLE");
-  if (!redis) redis = new RedisClient(url);
+  // Tests, secret rotation and runtime configuration reloads must not silently
+  // keep sending security counters to a stale Redis endpoint.
+  if (redis && redisEndpoint !== url) {
+    redis.close();
+    redis = null;
+    redisEndpoint = null;
+  }
+  if (!redis) {
+    redis = new RedisClient(url);
+    redisEndpoint = url;
+  }
   return redis;
 }
 
@@ -68,7 +79,15 @@ export async function radiusSecretGate(ip: string): Promise<{ allowed: boolean }
   if (result === null) {
     return { allowed: memoryCount(perIpKey) <= PER_IP_LIMIT && memoryCount(globalKey) <= GLOBAL_LIMIT };
   }
-  return { allowed: Number(result) === 1 };
+  const verdict = typeof result === "number"
+    ? result
+    : Buffer.isBuffer(result) || typeof result === "string"
+      ? Number(result.toString())
+      : Number.NaN;
+  if (verdict !== 0 && verdict !== 1) {
+    throw new Error("RADIUS_RATE_LIMIT_INVALID_RESPONSE");
+  }
+  return { allowed: verdict === 1 };
 }
 
 export async function noteRadiusSecretFailure(ip: string): Promise<void> {
