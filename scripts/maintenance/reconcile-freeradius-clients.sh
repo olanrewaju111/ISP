@@ -31,9 +31,39 @@ if ! command -v flock >/dev/null 2>&1; then
   echo "flock is required; refusing an unlocked reconciliation." >&2
   exit 2
 fi
-LOCK_FILE="${TMPDIR:-/tmp}/mwc-radius-clients-${UID}.lock"
-exec 9>"$LOCK_FILE"
+LOCK_FILE="${MWC_RADIUS_LOCK_FILE:-/run/mwc-radius-clients.lock}"
+LOCK_DIR="$(dirname -- "$LOCK_FILE")"
+if [[ ! -d "$LOCK_DIR" || -L "$LOCK_DIR" ]]; then
+  echo "RADIUS reconciliation lock directory must be a real directory." >&2
+  exit 2
+fi
+lock_dir_meta="$(stat -c '%u %a' "$LOCK_DIR")" || {
+  echo "Unable to inspect RADIUS reconciliation lock directory." >&2
+  exit 2
+}
+read -r lock_dir_uid lock_dir_mode <<< "$lock_dir_meta"
+if [[ "$lock_dir_uid" != 0 ]] || (( (8#$lock_dir_mode & 0022) != 0 )); then
+  echo "RADIUS reconciliation lock directory must be root-owned and not group/world writable." >&2
+  exit 2
+fi
+if [[ -L "$LOCK_FILE" || ( -e "$LOCK_FILE" && ! -f "$LOCK_FILE" ) ]]; then
+  echo "RADIUS reconciliation lock path must be a regular, non-symlink file." >&2
+  exit 2
+fi
+if [[ ! -e "$LOCK_FILE" ]]; then
+  # noclobber prevents replacing an unexpected file; the protected parent
+  # prevents an unprivileged process from racing this creation.
+  ( set -o noclobber; : > "$LOCK_FILE" ) 2>/dev/null || {
+    echo "Unable to create RADIUS reconciliation lock file safely." >&2
+    exit 2
+  }
+fi
+if [[ -L "$LOCK_FILE" || ! -f "$LOCK_FILE" ]] || [[ "$(stat -c '%u' "$LOCK_FILE")" != 0 ]]; then
+  echo "RADIUS reconciliation lock file must be a root-owned regular file." >&2
+  exit 2
+fi
 chmod 0600 "$LOCK_FILE"
+exec 9<>"$LOCK_FILE"
 if ! flock -n 9; then
   echo "Another RADIUS client reconciliation is already running." >&2
   exit 2
