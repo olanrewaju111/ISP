@@ -75,6 +75,31 @@ export function safeDst(raw: string | null | undefined): string | null {
   return v;
 }
 
+export type HotspotAuthMethod = "https-pap" | "http-chap" | "both";
+
+/** Resolve the deployment-wide hotspot authentication policy. Invalid values fail closed. */
+export function getHotspotAuthMethod(raw = process.env.HOTSPOT_AUTH_METHOD): HotspotAuthMethod {
+  const value = (raw ?? "http-chap").trim().toLowerCase();
+  if (value === "https-pap" || value === "http-chap" || value === "both") return value;
+  throw new Error("HOTSPOT_AUTH_METHOD must be one of: https-pap, http-chap, both");
+}
+
+/** Decide which handback is permitted by policy and by the available RouterOS challenge. */
+export function selectHotspotAuthMethod(input: {
+  policy?: HotspotAuthMethod;
+  chapIdHex?: string | null;
+  chapChallengeHex?: string | null;
+}): "https-pap" | "http-chap" {
+  const policy = input.policy ?? getHotspotAuthMethod();
+  const hasChap = /^[0-9a-f]{2}$/i.test(input.chapIdHex ?? "") && /^[0-9a-f]{32}$/i.test(input.chapChallengeHex ?? "");
+  if (policy === "https-pap") return "https-pap";
+  if (policy === "http-chap") {
+    if (!hasChap) throw Object.assign(new Error("A valid RouterOS CHAP challenge is required"), { code: "INVALID_CHAP_CHALLENGE", status: 422 });
+    return "http-chap";
+  }
+  return hasChap ? "http-chap" : "https-pap";
+}
+
 export type NasRedirect =
   | { adapter: "MIKROTIK"; url: string }
   | { adapter: "CHILLI"; url: string }
