@@ -706,7 +706,7 @@ jobs:
       - name: Runtime secret injection proof
         run: bash tests/compose-entrypoint-proof.sh
       - name: FreeRADIUS reconciliation failure and rollback proof
-        run: bash tests/reconcile-freeradius-clients-proof.sh
+        run: sudo -n bash tests/reconcile-freeradius-clients-proof.sh
       - name: Validate FreeRADIUS 3.2.11 configuration
         run: |
           REST_SECRET="$(openssl rand -hex 24)"
