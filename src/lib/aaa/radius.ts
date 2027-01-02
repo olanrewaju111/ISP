@@ -68,6 +68,11 @@ export function rateLimit(key: string, limit = 240, windowMs = 60_000): boolean 
 // Authorisation decision (FR-RAD-002/003)
 // ---------------------------------------------------------------------------
 
+/** Parse the explicit FreeRADIUS method; unknown values must never downgrade to PAP. */
+export function parseRadiusAuthMethod(value: unknown): "PAP" | "CHAP" | null {
+  return value === "PAP" || value === "CHAP" ? value : null;
+}
+
 export type RadiusAuthorizeRequest = {
   userName: string;
   password?: string;
