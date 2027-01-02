@@ -107,6 +107,11 @@ case "$command" in
   exec)
     joined="$*"
 
+    if [[ "$joined" == *"/proc/net/udp"* ]]; then
+      [[ "$MOCK_SCENARIO" == "readiness_fail" ]] && exit 44
+      exit 0
+    fi
+
     if [[ "$joined" == *"freeradius -C"* ]]; then
       if [[ "$MOCK_SCENARIO" == "validation_fail" ]]; then
         exit 42
@@ -139,6 +144,14 @@ case "$command" in
     ;;
 esac
 MOCK
+
+  if [[ "$MOCK_SCENARIO" == "readiness_fail" ]]; then
+    cat > "$CASE_ROOT/bin/sleep" <<'MOCK'
+#!/usr/bin/env bash
+exit 0
+MOCK
+    chmod 0755 "$CASE_ROOT/bin/sleep"
+  fi
 
   cat > "$CASE_ROOT/bin/mv" <<'MOCK'
 #!/usr/bin/env bash
@@ -391,6 +404,27 @@ elif assert_original_restored &&
   pass "restart failure restores original and attempts recovery restart"
 else
   fail "restart failure recovery incorrect: $output"
+fi
+
+# A running process with missing RADIUS sockets is not ready. Roll back,
+# retry readiness on the restored configuration, and retain the snapshot if
+# the daemon still cannot prove both required listeners.
+setup_case readiness_failure readiness_fail
+if run_script; then
+  fail "missing RADIUS UDP listeners unexpectedly accepted as ready"
+else
+  snapshot="$(printf '%s\\n' "$output" |
+    sed -n 's/.*Rollback snapshot retained at: //p' | tail -n 1)"
+  if assert_original_restored &&
+     [[ "$(cat "$MOCK_RESTART_COUNT")" == "2" ]] &&
+     [[ -n "$snapshot" && -s "$snapshot" ]] &&
+     grep -q 'ORIGINAL-ALLOWLIST' "$snapshot" &&
+     grep -q 'UDP 1812/1813 listener check failed' <<< "$output"; then
+    pass "missing UDP listeners trigger rollback and preserve recovery snapshot"
+    rm -f -- "$snapshot"
+  else
+    fail "RADIUS listener readiness failure did not fail closed: $output"
+  fi
 fi
 
 # 5. Recovery restart fails; the rollback snapshot must remain.
