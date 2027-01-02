@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test, beforeEach } from "bun:test";
 import { createServer } from "node:net";
 import { enforceRateLimitStrict, rateLimit, resetRateLimiter } from "@/lib/rate-limit";
 import { encodeCommand, parseRedisUrl, RedisClient, RespParser } from "@/lib/resp";
+import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
 
 describe("rateLimit (memory store)", () => {
   beforeEach(() => resetRateLimiter());
@@ -184,5 +185,38 @@ describe("parseRedisUrl", () => {
   test("rejects non-redis schemes and TLS (documented limitation)", () => {
     expect(() => parseRedisUrl("http://nope")).toThrow();
     expect(() => parseRedisUrl("rediss://secure")).toThrow(/TLS/);
+  });
+});
+
+
+describe("bounded JSON request reader", () => {
+  test("accepts a JSON object at the exact byte limit", async () => {
+    const body = '{"code":"ABC"}';
+    await expect(readJsonObject(new Request("http://localhost", { method: "POST", body }), Buffer.byteLength(body)))
+      .resolves.toEqual({ code: "ABC" });
+  });
+
+  test("rejects a body that exceeds the streaming byte limit", async () => {
+    const body = '{"code":"ABCD"}';
+    await expect(readJsonObject(new Request("http://localhost", { method: "POST", body }), 10))
+      .rejects.toBeInstanceOf(RequestBodyTooLargeError);
+  });
+
+  test("rejects malformed JSON and non-object JSON", async () => {
+    await expect(readJsonObject(new Request("http://localhost", { method: "POST", body: "{" }), 32))
+      .rejects.toThrow();
+    await expect(readJsonObject(new Request("http://localhost", { method: "POST", body: '["x"]' }), 32))
+      .rejects.toThrow("Request body must be a JSON object");
+  });
+
+  test("rejects invalid UTF-8 instead of silently replacing bytes", async () => {
+    const body = new Uint8Array([0x7b, 0x22, 0x78, 0x22, 0x3a, 0xff, 0x7d]);
+    await expect(readJsonObject(new Request("http://localhost", { method: "POST", body }), 32))
+      .rejects.toThrow();
+  });
+
+  test("rejects invalid byte limits", async () => {
+    const request = new Request("http://localhost", { method: "POST", body: "{}" });
+    await expect(readJsonObject(request, 0)).rejects.toThrow(RangeError);
   });
 });
