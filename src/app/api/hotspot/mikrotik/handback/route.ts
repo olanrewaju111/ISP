@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { ApiError, handle, ok } from "@/lib/api";
-import { connectVoucher, normalizeMac } from "@/lib/hotspot";
+import { connectVoucher, normalizeMac, getHotspotAuthMethod, getHotspotHttpsLoginUrl, selectHotspotAuthMethod } from "@/lib/hotspot";
 import { routerOsChapResponse } from "@/lib/hotspot-chap";
 import { safeBrowsingTarget } from "@/lib/portal-url";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
@@ -61,8 +61,15 @@ export async function POST(req: NextRequest) {
     if (!canonicalMac || isIP(ip) === 0 || !nas) {
       throw new ApiError("MISSING_NAS_CONTEXT", "MikroTik device context is incomplete", 422);
     }
-    if (!/^[0-9a-fA-F]{2}$/.test(chapIdHex) || !/^[0-9a-fA-F]{32}$/.test(chapChallengeHex)) {
-      throw new ApiError("INVALID_CHAP_CHALLENGE", "RouterOS CHAP challenge is invalid", 422);
+    let authMethod: "https-pap" | "http-chap";
+    try {
+      authMethod = selectHotspotAuthMethod({
+        policy: getHotspotAuthMethod(),
+        chapIdHex,
+        chapChallengeHex,
+      });
+    } catch (error) {
+      throw new ApiError("INVALID_CHAP_CHALLENGE", error instanceof Error ? error.message : "RouterOS CHAP challenge is invalid", 422);
     }
 
     const voucherKey = createHash("sha256").update(code).digest("hex");
@@ -90,17 +97,25 @@ export async function POST(req: NextRequest) {
       throw new ApiError("MIKROTIK_NAS_NOT_REGISTERED", "Registered MikroTik hotspot was not found", 422);
     }
 
-    const trustedLogin = new URL(verified.redirect.url);
-    trustedLogin.pathname = "/login";
-    trustedLogin.search = "";
-    trustedLogin.hash = "";
+    const trustedLogin = authMethod === "https-pap"
+      ? new URL(getHotspotHttpsLoginUrl())
+      : (() => {
+          const login = new URL(verified.redirect.url!);
+          login.pathname = "/login";
+          login.search = "";
+          login.hash = "";
+          return login;
+        })();
 
-    const password = routerOsChapResponse({ password: code, chapIdHex, chapChallengeHex });
-    logEvent("info", "hotspot", "handback.prepared", { traceId, requestId, adapter: verified.redirect.adapter, actionHost: trustedLogin.hostname, actionPath: trustedLogin.pathname, destinationPresent: Boolean(dst), durationMs: Date.now() - started });
+    const password = authMethod === "https-pap"
+      ? code
+      : routerOsChapResponse({ password: code, chapIdHex, chapChallengeHex });
+    logEvent("info", "hotspot", "handback.prepared", { traceId, requestId, adapter: verified.redirect.adapter, authMethod, actionHost: trustedLogin.hostname, actionPath: trustedLogin.pathname, destinationPresent: Boolean(dst), durationMs: Date.now() - started });
     const response = ok({
       actionUrl: trustedLogin.toString(),
       username: code,
       password,
+      authMethod,
       dst: dst ?? "",
       popup: "true",
     }, 200, {
