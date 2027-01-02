@@ -310,7 +310,7 @@ try {
   await db.nASDevice.update({ where: { id: bench.id }, data: { lastSeenAt: lastSeenBeforeRadius } });
   const connect = await api("/api/hotspot/connect", {
     method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": XFF },
-    body: JSON.stringify({ code, mac: CLIENT_MAC, ip: CLIENT_IP, nas: NAS_CODE, dst: "http://example.com/after-login" }),
+    body: JSON.stringify({ code, mac: CLIENT_MAC, ip: CLIENT_IP, nas: NAS_CODE, dst: "http://example.com/after-login", chapIdHex: initialChallenge.chapIdHex, chapChallengeHex: initialChallenge.chapChallengeHex }),
   });
   const red = connect.body.data?.redirect ?? {};
   check("portal connect REDEEMs and returns the registered MikroTik login endpoint without credentials in its URL",
