@@ -83,7 +83,7 @@ case "$command" in
     if [[ "$MOCK_SCENARIO" == "missing_renderer_service" ]]; then
       echo freeradius
     else
-      printf 'radius-client-render\\nfreeradius\\n'
+      printf 'radius-client-render\nfreeradius\n'
     fi
     exit 0
     ;;
