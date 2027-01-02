@@ -90,7 +90,7 @@ check("account + dev verification code present", !!acct && /^\d{6}$/.test(devCod
 
 // --- 2. redeem a plan on the linked device (lands under HER account) ---
 banner("2. device A redeems the plan");
-const conn = await api("POST", "/api/hotspot/connect", { code, mac: MAC_A, ip: stepIp(2), nas: "NAS-LKK-01" }, stepIp(2));
+const conn = await api("POST", "/api/hotspot/connect", { code, mac: MAC_A, ip: stepIp(2), nas: "NAS-LKK-01", chapIdHex: "01", chapChallengeHex: "00112233445566778899aabbccddeeff" }, stepIp(2));
 check("connect REDEEM", conn.json.data?.outcome === "REDEEM");
 const portalCookie = /mwc_hotspot_reconnect=([^;]+)/.exec(conn.headers.get("set-cookie") ?? "")?.[1] ?? "";
 check("voucher connect issues a device-bound HttpOnly portal cookie",
@@ -117,7 +117,7 @@ check("first-time visitor without a reconnect cookie is safely directed to vouch
 
 const nasAddress = await db.nASDevice.findUnique({ where: { code: "NAS-LKK-01" }, select: { ipAddress: true } });
 const reconnectByNasAddress = await api("POST", "/api/hotspot/connect", {
-  code, mac: MAC_A, ip: stepIp(2), nas: nasAddress?.ipAddress,
+  code, mac: MAC_A, ip: stepIp(2), nas: nasAddress?.ipAddress, chapIdHex: "01", chapChallengeHex: "00112233445566778899aabbccddeeff",
 }, stepIp(2));
 check("voucher reconnect accepts the registered NAS IP as well as its NAS-Identifier",
   reconnectByNasAddress.json.data?.outcome === "RECONNECT"
@@ -165,7 +165,7 @@ const nasBoundService = await db.service.findUnique({ where: { networkIdentity: 
 const registeredNas = await db.nASDevice.findUnique({ where: { code: "NAS-LKK-01" }, select: { id: true } });
 check("new hotspot service is bound to the serving registered NAS", !!nasBoundService?.nasDeviceId && nasBoundService.nasDeviceId === registeredNas?.id);
 const invalidNasConnect = await api("POST", "/api/hotspot/connect", {
-  code, mac: MAC_A, ip: stepIp(2), nas: "NAS-NOT-REGISTERED",
+  code, mac: MAC_A, ip: stepIp(2), nas: "NAS-NOT-REGISTERED", chapIdHex: "01", chapChallengeHex: "00112233445566778899aabbccddeeff",
 }, stepIp(2));
 check("voucher reconnection requires its registered NAS", invalidNasConnect.status === 422);
 

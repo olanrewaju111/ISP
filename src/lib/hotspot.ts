@@ -75,6 +75,51 @@ export function safeDst(raw: string | null | undefined): string | null {
   return v;
 }
 
+export type HotspotAuthMethod = "https-pap" | "http-chap" | "both";
+
+/** Resolve the deployment-wide hotspot authentication policy. Invalid values fail closed. */
+export function getHotspotAuthMethod(raw = process.env.HOTSPOT_AUTH_METHOD): HotspotAuthMethod {
+  const value = (raw ?? "http-chap").trim().toLowerCase();
+  if (value === "https-pap" || value === "http-chap" || value === "both") return value;
+  throw new Error("HOTSPOT_AUTH_METHOD must be one of: https-pap, http-chap, both");
+}
+
+/**
+ * Read the HTTPS RouterOS login endpoint from trusted server configuration.
+ * Credentials are only handed to this exact HTTPS origin/path; browser input
+ * is never allowed to select or override it.
+ */
+export function getHotspotHttpsLoginUrl(raw = process.env.HOTSPOT_HTTPS_LOGIN_URL, expectedHost?: string | null): string {
+  if (!raw?.trim()) throw new Error("HOTSPOT_HTTPS_LOGIN_URL is required for HTTPS-PAP hotspot authentication");
+  let url: URL;
+  try { url = new URL(raw.trim()); } catch { throw new Error("HOTSPOT_HTTPS_LOGIN_URL must be an absolute HTTPS URL"); }
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
+      url.pathname !== "/login" || (url.port && url.port !== "443") ||
+      !url.hostname.toLowerCase().endsWith(".int.heedfx.com")) {
+    throw new Error("HOTSPOT_HTTPS_LOGIN_URL must be an HTTPS /login endpoint on an *.int.heedfx.com host, without credentials, query or fragment");
+  }
+  if (expectedHost && url.hostname.toLowerCase() !== expectedHost.trim().toLowerCase()) {
+    throw new Error("HOTSPOT_HTTPS_LOGIN_URL host must exactly match the selected NAS registered hotspot hostname");
+  }
+  return url.toString();
+}
+
+/** Decide which handback is permitted by policy and by the available RouterOS challenge. */
+export function selectHotspotAuthMethod(input: {
+  policy?: HotspotAuthMethod;
+  chapIdHex?: string | null;
+  chapChallengeHex?: string | null;
+}): "https-pap" | "http-chap" {
+  const policy = input.policy ?? getHotspotAuthMethod();
+  const hasChap = /^[0-9a-f]{2}$/i.test(input.chapIdHex ?? "") && /^[0-9a-f]{32}$/i.test(input.chapChallengeHex ?? "");
+  if (policy === "https-pap") return "https-pap";
+  if (policy === "http-chap") {
+    if (!hasChap) throw Object.assign(new Error("A valid RouterOS CHAP challenge is required"), { code: "INVALID_CHAP_CHALLENGE", status: 422 });
+    return "http-chap";
+  }
+  return hasChap ? "http-chap" : "https-pap";
+}
+
 export type NasRedirect =
   | { adapter: "MIKROTIK"; url: string }
   | { adapter: "CHILLI"; url: string }

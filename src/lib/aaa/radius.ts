@@ -64,32 +64,14 @@ export function rateLimit(key: string, limit = 240, windowMs = 60_000): boolean 
   return rec.count <= limit;
 }
 
-/**
- * Shared-secret brute-force gate (adversarial sweep): invalid-secret attempts
- * previously hit verifyRadiusSecret unthrottled, and XFF rotation defeated the
- * per-IP buckets. FAILED attempts accumulate per caller IP AND in a global
- * bucket — secret guessing is bounded no matter how the caller rotates
- * forwarding headers. Only failures consume budget; legitimate NAS traffic is
- * never throttled by this gate.
- */
-export function radiusSecretGate(ip: string): { allowed: boolean } {
-  const now = Date.now();
-  const perIp = hits.get(`radius-secfail:${ip}`);
-  if (perIp && perIp.resetAt > now && perIp.count > 10) return { allowed: false };
-  const glob = hits.get("radius-secfail:__global__");
-  if (glob && glob.resetAt > now && glob.count > 60) return { allowed: false };
-  return { allowed: true };
-}
-
-/** Record a failed shared-secret attempt (never counts valid traffic). */
-export function noteRadiusSecretFailure(ip: string): void {
-  rateLimit(`radius-secfail:${ip}`, Number.MAX_SAFE_INTEGER, 60_000);
-  rateLimit("radius-secfail:__global__", Number.MAX_SAFE_INTEGER, 60_000);
-}
-
 // ---------------------------------------------------------------------------
 // Authorisation decision (FR-RAD-002/003)
 // ---------------------------------------------------------------------------
+
+/** Parse the explicit FreeRADIUS method; unknown values must never downgrade to PAP. */
+export function parseRadiusAuthMethod(value: unknown): "PAP" | "CHAP" | null {
+  return value === "PAP" || value === "CHAP" ? value : null;
+}
 
 export type RadiusAuthorizeRequest = {
   userName: string;

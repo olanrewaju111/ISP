@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test, beforeEach } from "bun:test";
 import { createServer } from "node:net";
 import { enforceRateLimitStrict, rateLimit, resetRateLimiter } from "@/lib/rate-limit";
 import { encodeCommand, parseRedisUrl, RedisClient, RespParser } from "@/lib/resp";
+import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
 
 describe("rateLimit (memory store)", () => {
   beforeEach(() => resetRateLimiter());
@@ -113,6 +114,17 @@ describe("RESP codec", () => {
     expect(p.pending).toBe(0);
   });
 
+  test("parses nested integer arrays returned by atomic Lua scripts", () => {
+    const p = new RespParser();
+    p.push(Buffer.from("*2\r\n:11\r\n:61\r\n"));
+    expect(p.drain()).toEqual([[11, 61]]);
+  });
+
+  test("encodes EVAL with explicit key count and arguments", () => {
+    const wire = encodeCommand(["EVAL", "return 1", 2, "key:a", "key:b", 60000]).toString("ascii");
+    expect(wire).toBe("*6\r\n$4\r\nEVAL\r\n$8\r\nreturn 1\r\n$1\r\n2\r\n$5\r\nkey:a\r\n$5\r\nkey:b\r\n$5\r\n60000\r\n");
+  });
+
   test("parses arrays (e.g. KEYS-style replies)", () => {
     const p = new RespParser();
     p.push(Buffer.from("*2\r\n$1\r\na\r\n$1\r\nb\r\n"));
@@ -173,5 +185,64 @@ describe("parseRedisUrl", () => {
   test("rejects non-redis schemes and TLS (documented limitation)", () => {
     expect(() => parseRedisUrl("http://nope")).toThrow();
     expect(() => parseRedisUrl("rediss://secure")).toThrow(/TLS/);
+  });
+});
+
+
+describe("bounded JSON request reader", () => {
+  test("accepts a JSON object at the exact byte limit", async () => {
+    const body = '{"code":"ABC"}';
+    await expect(readJsonObject(new Request("http://localhost", { method: "POST", body }), Buffer.byteLength(body)))
+      .resolves.toEqual({ code: "ABC" });
+  });
+
+  test("rejects a body that exceeds the streaming byte limit", async () => {
+    const body = '{"code":"ABCD"}';
+    await expect(readJsonObject(new Request("http://localhost", { method: "POST", body }), 10))
+      .rejects.toBeInstanceOf(RequestBodyTooLargeError);
+  });
+
+  test("rejects malformed JSON and non-object JSON", async () => {
+    await expect(readJsonObject(new Request("http://localhost", { method: "POST", body: "{" }), 32))
+      .rejects.toThrow();
+    await expect(readJsonObject(new Request("http://localhost", { method: "POST", body: '["x"]' }), 32))
+      .rejects.toThrow("Request body must be a JSON object");
+  });
+
+  test("rejects invalid UTF-8 instead of silently replacing bytes", async () => {
+    const body = new Uint8Array([0x7b, 0x22, 0x78, 0x22, 0x3a, 0xff, 0x7d]);
+    await expect(readJsonObject(new Request("http://localhost", { method: "POST", body }), 32))
+      .rejects.toThrow();
+  });
+
+  test("rejects an oversized declared Content-Length before reading the body", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode("{}")); controller.close(); },
+    });
+    const request = new Request("http://localhost", {
+      method: "POST",
+      headers: { "content-length": "16385" },
+      body,
+      // Bun/Node require duplex for streaming request bodies.
+      duplex: "half",
+    } as RequestInit);
+    await expect(readJsonObject(request, 16 * 1024)).rejects.toBeInstanceOf(RequestBodyTooLargeError);
+  });
+
+  test("enforces the byte limit on chunked bodies without Content-Length", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"code":'));
+        controller.enqueue(new TextEncoder().encode('"TOO-LONG"}'));
+        controller.close();
+      },
+    });
+    const request = new Request("http://localhost", { method: "POST", body, duplex: "half" } as RequestInit);
+    await expect(readJsonObject(request, 8)).rejects.toBeInstanceOf(RequestBodyTooLargeError);
+  });
+
+  test("rejects invalid byte limits", async () => {
+    const request = new Request("http://localhost", { method: "POST", body: "{}" });
+    await expect(readJsonObject(request, 0)).rejects.toThrow(RangeError);
   });
 });

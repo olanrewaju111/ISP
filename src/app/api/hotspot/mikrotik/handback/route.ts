@@ -2,11 +2,14 @@ import { NextRequest } from "next/server";
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { ApiError, handle, ok } from "@/lib/api";
-import { connectVoucher, normalizeMac } from "@/lib/hotspot";
+import { connectVoucher, normalizeMac, getHotspotAuthMethod, getHotspotHttpsLoginUrl, selectHotspotAuthMethod } from "@/lib/hotspot";
 import { routerOsChapResponse } from "@/lib/hotspot-chap";
 import { safeBrowsingTarget } from "@/lib/portal-url";
 import { clientIp, enforceRateLimitStrict } from "@/lib/rate-limit";
 import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
+import { newCorrelationId } from "@/lib/audit";
+import { fingerprintLogValue, logEvent } from "@/lib/observability";
+import { readJsonObject, RequestBodyTooLargeError } from "@/lib/bounded-json";
 
 /**
  * Public RouterOS hand-back endpoint. It revalidates the voucher/device/NAS
@@ -18,8 +21,17 @@ import { isTrustedHotspotOrigin } from "@/lib/hotspot-origin";
  * envelope as the shared client-side API helper expects.
  */
 export async function POST(req: NextRequest) {
-  return handle(async () => {
-    if (!isTrustedHotspotOrigin(req)) throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+  const started = Date.now();
+  const suppliedTrace = req.headers.get("x-mwc-trace-id")?.trim() ?? "";
+  const validTrace = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(suppliedTrace);
+  const traceId = validTrace ? suppliedTrace.toLowerCase() : newCorrelationId("hsp-handback");
+  const requestId = newCorrelationId("hsp-request");
+  logEvent("info", "hotspot", "handback.request_received", { traceId, requestId, originPresent: Boolean(req.headers.get("origin")), traceHeaderAccepted: validTrace });
+  const response = await handle(async () => {
+    if (!isTrustedHotspotOrigin(req)) {
+      logEvent("warn", "hotspot", "handback.rejected", { traceId, requestId, stage: "origin", durationMs: Date.now() - started });
+      throw new ApiError("FORBIDDEN", "Cross-origin request rejected", 403);
+    }
     const contentType = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (contentType !== "application/json") throw new ApiError("UNSUPPORTED_MEDIA_TYPE", "Expected application/json", 415);
     const caller = clientIp(req);
@@ -28,11 +40,14 @@ export async function POST(req: NextRequest) {
 
     let body: Record<string, unknown>;
     try {
-      const parsed: unknown = await req.json();
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
-      body = parsed as Record<string, unknown>;
-    } catch {
-      throw new ApiError("BAD_JSON", "Request body must be a JSON object", 400);
+      // Bound bytes before parsing: Content-Length is advisory, so the shared
+      // reader also enforces the cap while streaming chunked request bodies.
+      body = await readJsonObject(req, 16 * 1024);
+    } catch (error) {
+      if (error instanceof RequestBodyTooLargeError) {
+        throw new ApiError("BODY_TOO_LARGE", "Request body exceeds the allowed size", 413);
+      }
+      throw new ApiError("BAD_JSON", "Request body must be a valid JSON object", 400);
     }
 
     const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
@@ -50,11 +65,19 @@ export async function POST(req: NextRequest) {
     if (!canonicalMac || isIP(ip) === 0 || !nas) {
       throw new ApiError("MISSING_NAS_CONTEXT", "MikroTik device context is incomplete", 422);
     }
-    if (!/^[0-9a-fA-F]{2}$/.test(chapIdHex) || !/^[0-9a-fA-F]{32}$/.test(chapChallengeHex)) {
-      throw new ApiError("INVALID_CHAP_CHALLENGE", "RouterOS CHAP challenge is invalid", 422);
+    let authMethod: "https-pap" | "http-chap";
+    try {
+      authMethod = selectHotspotAuthMethod({
+        policy: getHotspotAuthMethod(),
+        chapIdHex,
+        chapChallengeHex,
+      });
+    } catch (error) {
+      throw new ApiError("INVALID_CHAP_CHALLENGE", error instanceof Error ? error.message : "RouterOS CHAP challenge is invalid", 422);
     }
 
     const voucherKey = createHash("sha256").update(code).digest("hex");
+    logEvent("info", "hotspot", "handback.context_validated", { traceId, requestId, codeFingerprint: fingerprintLogValue(code), deviceFingerprint: fingerprintLogValue(canonicalMac), nasCode: nas, chapIdPresent: Boolean(chapIdHex), chapChallengePresent: Boolean(chapChallengeHex), destinationPresent: Boolean(dst) });
     // Shared-egress and per-device ceilings are deliberately generous; the
     // tighter voucher counters below record failures only, never pre-block a
     // legitimate holder because another client exhausted a shared-IP bucket.
@@ -66,6 +89,7 @@ export async function POST(req: NextRequest) {
     try {
       verified = await connectVoucher({ code, mac: canonicalMac, ip, nas, dst });
     } catch (error) {
+      logEvent("warn", "hotspot", "handback.voucher_revalidation_failed", { traceId, requestId, codeFingerprint: fingerprintLogValue(code), nasCode: nas, errorName: error instanceof Error ? error.name : "UNKNOWN", durationMs: Date.now() - started });
       const status = Number((error as { status?: unknown } | null)?.status);
       if (Number.isInteger(status) && status >= 400 && status < 500) {
         await enforceRateLimitStrict(`mikrotik-chap:voucher-failure:${voucherKey}:device:${createHash("sha256").update(`${nas.toUpperCase()}:${canonicalMac}`).digest("hex")}`, 5, 60_000);
@@ -77,21 +101,34 @@ export async function POST(req: NextRequest) {
       throw new ApiError("MIKROTIK_NAS_NOT_REGISTERED", "Registered MikroTik hotspot was not found", 422);
     }
 
-    const trustedLogin = new URL(verified.redirect.url);
-    trustedLogin.pathname = "/login";
-    trustedLogin.search = "";
-    trustedLogin.hash = "";
+    const trustedLogin = authMethod === "https-pap"
+      ? new URL(getHotspotHttpsLoginUrl(undefined, new URL(verified.redirect.url!).hostname))
+      : (() => {
+          const login = new URL(verified.redirect.url!);
+          login.pathname = "/login";
+          login.search = "";
+          login.hash = "";
+          return login;
+        })();
 
-    const password = routerOsChapResponse({ password: code, chapIdHex, chapChallengeHex });
-    return ok({
+    const password = authMethod === "https-pap"
+      ? code
+      : routerOsChapResponse({ password: code, chapIdHex, chapChallengeHex });
+    logEvent("info", "hotspot", "handback.prepared", { traceId, requestId, adapter: verified.redirect.adapter, authMethod, actionHost: trustedLogin.hostname, actionPath: trustedLogin.pathname, destinationPresent: Boolean(dst), durationMs: Date.now() - started });
+    const response = ok({
       actionUrl: trustedLogin.toString(),
       username: code,
       password,
+      authMethod,
       dst: dst ?? "",
       popup: "true",
     }, 200, {
       "Cache-Control": "no-store, private",
       "Pragma": "no-cache",
     });
+    logEvent("info", "hotspot", "handback.response_completed", { traceId, requestId, status: 200, actionHost: trustedLogin.hostname, durationMs: Date.now() - started });
+    return response;
   });
+  response.headers.set("X-MWC-Trace-Id", traceId);
+  return response;
 }

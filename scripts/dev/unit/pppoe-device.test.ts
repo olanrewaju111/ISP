@@ -5,7 +5,7 @@
 // scripts/dev/verify-pppoe-one-device.ts (Runbook §26).
 import { test, expect, describe } from "bun:test";
 import {
-  pppoeDeviceVerdict, pppoeFreshnessWindowSec, splitFreshSessions, voucherRadiusDeviceMatches,
+  parseRadiusAuthMethod, pppoeDeviceVerdict, pppoeFreshnessWindowSec, splitFreshSessions, voucherRadiusDeviceMatches,
 } from "../../../src/lib/aaa/radius";
 
 describe("pppoeDeviceVerdict — BR-043 device decision", () => {
@@ -117,6 +117,20 @@ describe("voucherRadiusDeviceMatches — BR-016 fail-closed wire proof", () => {
       ["AA:BB:CC:DD:EE:F0", "AA:BB:CC:DD:EE:F1"],
     ] as const) {
       expect(voucherRadiusDeviceMatches(bound, presented)).toBe(false);
+    }
+  });
+});
+
+
+describe("parseRadiusAuthMethod — fail-closed FreeRADIUS contract", () => {
+  test("accepts only explicit PAP and CHAP values", () => {
+    expect(parseRadiusAuthMethod("PAP")).toBe("PAP");
+    expect(parseRadiusAuthMethod("CHAP")).toBe("CHAP");
+  });
+
+  test("rejects missing, malformed, differently-cased and non-string values without downgrade", () => {
+    for (const value of [undefined, null, "", "pap", "chap", "CHAP ", "MS-CHAP", 1, {}, []]) {
+      expect(parseRadiusAuthMethod(value)).toBeNull();
     }
   });
 });

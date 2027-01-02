@@ -179,7 +179,7 @@ services:
         condition: service_healthy
       seaweedfs-s3-proxy:
         condition: service_healthy
-    networks: [default, seaweedfs-client]
+    networks: [default, seaweedfs-client, radius-backend]
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:3000/api/health >/dev/null 2>&1 || exit 1"]
       interval: 15s
@@ -351,6 +351,7 @@ services:
         condition: service_healthy
       radius-client-render:
         condition: service_completed_successfully
+    networks: [radius-backend]
     ports:
       # Bind AAA only to the server's private LAN address, never wildcard interfaces.
       # Host firewall additionally allowlists exact NAS source IPs.
@@ -416,6 +417,10 @@ volumes:
   routeros-vector-data:
 
 networks:
+  # Isolate the FreeRADIUS REST client from unrelated Compose services.
+  # Only the app and FreeRADIUS join this private bridge.
+  radius-backend:
+    internal: true
   seaweedfs-backend:
     internal: true
   seaweedfs-client:

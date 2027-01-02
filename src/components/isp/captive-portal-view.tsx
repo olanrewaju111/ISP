@@ -102,9 +102,32 @@ const naira = (v: number) => `₦${v.toLocaleString("en-NG")}`;
 const fmtWhen = (iso: string | null | undefined) => iso ? new Date(iso).toLocaleString() : "—";
 const customerError = (error: unknown, fallback: string): string => {
   const message = typeof error === "string" ? error.trim() : error instanceof Error ? error.message.trim() : "";
-  return !message || /^[A-Z][A-Z0-9_]{2,}$/.test(message) || /prisma|database|sql|stack trace|internal server error/i.test(message)
-    ? fallback
-    : message;
+  if (/challenge.*(missing|not provide|invalid)|chap/i.test(message)) {
+    return "Your Wi-Fi login page needs to be refreshed. Please disconnect and reconnect to myWorldConnect Wi-Fi, then try again. Your voucher has not been used.";
+  }
+  if (/couldn't identify your device|device.*not.*identified/i.test(message)) {
+    return "We couldn't recognise this device. Please reconnect to the myWorldConnect Wi-Fi and open this page again.";
+  }
+  if (/voucher.*(already|used)|already.*voucher/i.test(message)) {
+    return "This voucher has already been used. If you paid for it and still cannot connect, please contact support.";
+  }
+  if (/voucher.*(expired|expiry)/i.test(message)) {
+    return "This voucher has expired. Please get a new voucher from an authorised myWorldConnect agent.";
+  }
+  if (/voucher.*(not found|unknown|invalid)|code.*(not found|invalid)/i.test(message)) {
+    return "We couldn't find that voucher. Please check the code on your receipt and try again.";
+  }
+  if (/not sold|not ready/i.test(message)) {
+    return "This voucher is not ready to use yet. Please check with the agent who sold it to you.";
+  }
+  if (/rate.?limit|too many/i.test(message)) {
+    return "You've tried too many times. Please wait a minute and try again.";
+  }
+  if (!message || /^[A-Z][A-Z0-9_]{2,}$/.test(message) ||
+      /prisma|database|sql|stack trace|internal server error|radius|routeros|mikrotik|nas|chap|subscription reference|device identity/i.test(message)) {
+    return fallback;
+  }
+  return message;
 };
 const displayMac = (mac: string | null | undefined) => mac?.trim().replace(/-/g, ":").toUpperCase() || null;
 /**
@@ -527,13 +550,6 @@ export default function CaptivePortalView() {
     manualConnectStarted.current = true;
     const theCode = (codeArg ?? code).trim().toUpperCase();
     if (!theCode) return;
-    // Do not consume a voucher until a RouterOS CHAP challenge is available.
-    // Previously the code was redeemed first, then the missing challenge was
-    // detected, leaving the customer activated but unable to log in.
-    if (connectionParams?.nas && !connectionParams?.uamip && (!connectionParams?.chapIdHex || !connectionParams?.chapChallengeHex)) {
-      setError("The MikroTik hotspot did not provide its CHAP challenge. Reconnect to the Wi-Fi network and try again; your voucher has not been used.");
-      return;
-    }
     setBusy(true);
     const traceId = crypto.randomUUID();
     const traceHeaders = { "X-MWC-Trace-Id": traceId };
@@ -545,10 +561,9 @@ export default function CaptivePortalView() {
       setPurchase(null);
       setPayPhase(null);
       savePendingPurchase(null);
-      setReceipt(d);
       if (d.redirect.adapter === "MIKROTIK") {
         if (!connectionParams) throw new Error("Missing RouterOS connection parameters; reconnect to the Wi-Fi network and try again.");
-        const handback = await post<{ actionUrl: string; username: string; password: string; dst: string; popup: string }>("/api/hotspot/mikrotik/handback", {
+        const handback = await post<{ actionUrl: string; username: string; password: string; authMethod: "https-pap" | "http-chap"; dst: string; popup: string }>("/api/hotspot/mikrotik/handback", {
           code: theCode,
           mac: connectionParams.mac,
           ip: params?.ip,
@@ -1331,8 +1346,8 @@ export default function CaptivePortalView() {
                 <div className="flex items-center gap-3">
                   <CircleCheck className="h-8 w-8 shrink-0 text-emerald-600" />
                   <div>
-                    <p className="font-semibold text-emerald-800">{receipt.redirect.adapter === "MIKROTIK" ? "Voucher activated — completing router login" : receipt.reconnected ? "Welcome back — you are online" : "You are online"}</p>
-                    <p className="text-xs text-muted-foreground">{receipt.message}</p>
+                    <p className="font-semibold text-emerald-800">{receipt.redirect.adapter === "MIKROTIK" ? "Voucher accepted — completing router login" : receipt.reconnected ? "Welcome back — you're connected" : "You're connected"}</p>
+                    <p className="text-xs text-muted-foreground">{receipt.redirect.adapter === "MIKROTIK" ? "Your device will be shown as connected only after the router confirms the session." : receipt.message}</p>
                   </div>
                 </div>
                 {receipt.plan ? (

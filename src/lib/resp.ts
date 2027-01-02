@@ -212,4 +212,5 @@ export class RedisClient {
   }
   del(key: string): Promise<number> { return this.raw(["DEL", key]) as Promise<number>; }
   ping(): Promise<string> { return this.raw(["PING"]) as Promise<string>; }
+  eval(script: string, keys: string[], args: (string | number)[] = []): Promise<RedisReply> { return this.raw(["EVAL", script, keys.length, ...keys, ...args]); }
 }
