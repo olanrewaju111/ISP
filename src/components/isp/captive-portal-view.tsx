@@ -550,13 +550,6 @@ export default function CaptivePortalView() {
     manualConnectStarted.current = true;
     const theCode = (codeArg ?? code).trim().toUpperCase();
     if (!theCode) return;
-    // Do not consume a voucher until a RouterOS CHAP challenge is available.
-    // Previously the code was redeemed first, then the missing challenge was
-    // detected, leaving the customer activated but unable to log in.
-    if (connectionParams?.nas && !connectionParams?.uamip && (!connectionParams?.chapIdHex || !connectionParams?.chapChallengeHex)) {
-      setError("The MikroTik hotspot did not provide its CHAP challenge. Reconnect to the Wi-Fi network and try again; your voucher has not been used.");
-      return;
-    }
     setBusy(true);
     const traceId = crypto.randomUUID();
     const traceHeaders = { "X-MWC-Trace-Id": traceId };
@@ -570,7 +563,7 @@ export default function CaptivePortalView() {
       savePendingPurchase(null);
       if (d.redirect.adapter === "MIKROTIK") {
         if (!connectionParams) throw new Error("Missing RouterOS connection parameters; reconnect to the Wi-Fi network and try again.");
-        const handback = await post<{ actionUrl: string; username: string; password: string; dst: string; popup: string }>("/api/hotspot/mikrotik/handback", {
+        const handback = await post<{ actionUrl: string; username: string; password: string; authMethod: "https-pap" | "http-chap"; dst: string; popup: string }>("/api/hotspot/mikrotik/handback", {
           code: theCode,
           mac: connectionParams.mac,
           ip: params?.ip,
